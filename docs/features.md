@@ -80,12 +80,12 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Documented exit codes | named process exit codes | 3 | yes | - |
 | Ignore file | keep files out of context | 3 | yes (`.tongsignore` alongside `.gitignore`, honoured by `list`, `grep`, `@` and `overview`, opened through `beneath::Dir` with no symlinks followed; `.tongsignore` rules apply after `.gitignore` at the same directory depth so `!` negations can un-hide gitignored files; `read` still opens an explicit path) | - |
 | Memory across sessions | the agent keeps notes | 3 | yes (plain text files you own, one line a note, for every folder and for one folder; a new session is told them once, in a note before its first message; the model saves and removes a note with `remember` and `forget`, which ask as a file edit does; `tongs memory` and `/memory` show them, `tongs memory --edit` opens one in your editor; `memory` in the config file or `--no-memory` turns it off; a line is 400 bytes and a file 8 KiB at most; `docs/model-context.md`, "Memory"; `docs/design.md` §7.7) | - |
-| Project trust | ask before loading project config | 3 | no | S |
+| Project trust | ask before loading project config | 3 | yes (`tongs chat` prompts once with every hook's event, matcher and full command and saves per-folder SHA-256 trust under `trusted_project_hooks` before running repository hooks in `.tongs/hooks.json` or read-only `.claude/settings.local.json` / `.claude/settings.json`; `/hooks trust` and `/hooks untrust` toggle live; `tongs run` skips untrusted repository hooks without prompting unless `--trust-project-hooks=<sha256>` matches; `docs/hooks.md`) | - |
 | OS sandbox | the OS limits what a command can touch | 3 | partial (the `shell` tool's writes in `tongs chat` and `tongs run PROMPT`, by Landlock on Linux or `sandbox-exec` on macOS; not the network, reads, MCP servers or `!` lines) | L |
 | Vim mode | vi keys in the composer | 3 | no | M |
 | Todo or task list | visible list of steps | 3 | yes (the model's `todo` tool sends the whole list each call, at most 20 items and one `doing`; the chat draws it as a checklist above the status line only while the run that wrote it is going, and says `stopped` when a run is cut off; `/todo` lists and edits it between runs; `todo: off` takes it out of every request) | - |
 | Stdin pipe | piped input becomes the prompt or its context | 3 | yes (after the `-p` text; `tongs run -` takes the whole prompt from it) | - |
-| Structured final output | final answer must match a JSON schema | 2 | no | S |
+| Structured final output | final answer must match a JSON schema | 2 | yes (`tongs run PROMPT --output-schema FILE`: reads and checks a UTF-8 JSON Schema file up to 256 KiB before the first request, runs tools unconstrained, validates the final answer — including fenced JSON — against the schema with at most one bounded repair turn on mismatch, writes validated JSON to stdout, and exits 79 as `schema_mismatch` when validation still fails; `docs/run.md`) | - |
 | ACP | Agent Client Protocol server mode | 2 | no | L |
 | Shell completions | bash, zsh, fish script | 2 | yes (`tongs completions bash|zsh|fish`, generated directly from the CLI's command and flag tables with no extra dependency) | - |
 | Copy last answer | copy to clipboard | 2 | yes | - |
@@ -101,11 +101,11 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Event stream size | a smaller `--json` stream for a long run | - | yes (`--json-deltas off` writes one event a finished text or reasoning block; the other events and the `result` are unchanged) | - |
 | Empty answer asked again | a model that thinks and then ends its turn with nothing is asked once more, visibly, instead of ending the run | - | yes (an answer that ends with `stop` and holds no text and no call is kept off the path as an `empty` entry, and the run asks once more after an `empty` note, with the answer and its reasoning in no request; a second empty answer in the turn ends the run, `tongs run` exit 79 saying it was asked twice; the chat shows one row, `tongs run` an outcome line ending `empty:asked`, `empty:twice` or `empty:barred`, `--json` the same word on `turn_ended` and a `noted` event; each request counts in the speed figures; the re-ask counts toward `--max-turns`) | - |
 
-85 rows: 55 yes, 11 partial, 0 in progress, 19 no.
+85 rows: 57 yes, 11 partial, 0 in progress, 17 no.
 
 ## What works, and what does not exist yet
 
-The README gives these two lists in short. Here they are in full; the table above has every feature row by row.
+A summary of what works today and what does not exist yet; the table above has every feature row by row.
 
 Works today ([`chat.md`](chat.md) describes each part):
 

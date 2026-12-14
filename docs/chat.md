@@ -84,7 +84,8 @@ is built.
   the status rule and the tool rows. The whole thought is always in `/inspect` (Ctrl-X). `Ctrl-E` with nothing typed
   opens a thought cut by the screen's height in place, with every row the screen has, and the next press folds it (the
   hint row says `^E all` and then `^E fold`); with no live thought it opens `/inspect` on the newest one.
-- **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
+- **Approval before effect.** A write or edit shows the diff it would make with line numbers, and a command shows
+  itself; `y` allows once, `a`
   allows the same again without asking, for the branch you are on (that exact command; that tool writing in the work
   folder; that one tool of that MCP server), `n` rejects. Nothing is written or run before the answer, unless the mode
   (`edits`, `all`) or an allow rule of your config lets that call through (`docs/permissions.md`).

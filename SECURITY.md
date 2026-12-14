@@ -140,6 +140,17 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   `~/.agents/skills`), the `skill` tool grants **read-only** access to that skill's folder so `read`, `list` and `grep`
   can open its companion files; `write`, `edit` and `move` into it are refused (`read_only`), and the OS sandbox's
   writable roots are never widened.
+- **Lifecycle hooks run outside the work-folder sandbox with your own user permissions.** Hooks from your user config
+  file (`hooks`) and trusted repository hooks (`.tongs/hooks.json`, or read-only `.claude/settings.local.json` /
+  `.claude/settings.json`) execute their command argv directly (compatible repository hook entries written as shell
+  strings are wrapped explicitly as `["/bin/sh", "-c", "..."]` and shown verbatim in the trust prompt before you
+  decide), using tongs's allow-listed environment plus per-hook `env` (repository hooks may not set `env`) and Unix
+  process-group kill on timeout or cancellation (`docs/hooks.md`). They are not confined by the work-folder sandbox:
+  once trusted, a hook can read, write, or reach the network with your own rights. Repository hooks never run before
+  explicit per-folder SHA-256 trust (saved under `trusted_project_hooks` in `tongs chat`, or passed per run with
+  `--trust-project-hooks=<sha256>` in `tongs run`); that SHA-256 verifies the hooks file itself, not external scripts
+  inside the repository that a hook's command invokes. Hooks can never widen tool permissions, and `--no-hooks` (or
+  `"hooks": "off"`) disables them altogether.
 - **MCP servers are programs from your config file.** tongs starts the servers listed under `mcpServers` and nothing it
   finds in a work folder. A server gets the variables `shell` gets and its own `env`, and its process group is ended
   with the chat or the run, but nothing confines it, and a program it starts can write to the terminal directly

@@ -50,6 +50,13 @@ with every exit but 0 of a run that began: here a call was refused, so the run s
   (`tongs: …`), and a last line of totals. `--json` makes stdout one JSON object a line, the events of the run and a
   last `result` object (`tongs run --help` lists its keys); `--quiet` prints the final text alone, and only the named
   line (and the `no sandbox` line above, when it applies) still reaches stderr. Both together are refused.
+- **Structured final output (`--output-schema FILE`).** Validates the final answer of `tongs run PROMPT` against a
+  UTF-8 JSON Schema file (up to 256 KiB, checked before the first request; a missing, unreadable, oversized, or invalid
+  schema file fails before any request with exit 78). Tools run unconstrained in phase 1, and when the model ends its
+  turn tongs checks the final answer (stripping a surrounding Markdown code fence when present) against the schema. If
+  it does not match, tongs sends at most one bounded repair turn naming the validation error; if the answer still fails
+  validation, the run exits 79 (`incomplete`) as `schema_mismatch`. When validation succeeds, stdout holds the validated
+  JSON (and `--json` carries it in `result.text`).
 - **The stop check** (experimental in 0.1.0: its default may change). A run that wrote or edited a page (`.html`, `.htm`) opens it in a headless browser before its
   turn ends (`docs/design.md`, §7.10), and a check of the config file's `stop_checks` whose `when` glob names a file the
   run wrote, edited or moved, or after any `shell` or MCP call of the model's ran, runs its command first
