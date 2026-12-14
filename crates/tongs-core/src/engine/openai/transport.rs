@@ -26,7 +26,7 @@ use super::endpoint::{Bearer, Endpoint, SetupError};
 use super::error::{OpenAiError, Overflow, RetryAfter, ServerError, chain, connect_detail};
 use super::http_date;
 use super::pages::{PageError, Unreachable, Unreadable};
-use super::status::{Bound, MAX_PAGE_BODY, Remembered, Route, SHORT_BOUND, ServerStatus, Urls};
+use super::status::{Bound, MAX_PAGE_BODY, Remembered, Route, ServerStatus, Urls};
 use super::stream::ChatStream;
 use super::tls;
 use super::units::Millis;
@@ -46,6 +46,7 @@ pub struct Timeouts {
     pub connect: Duration,
     pub first_byte: Duration,
     pub drain: Duration,
+    pub short: Duration,
 }
 
 impl Default for Timeouts {
@@ -62,6 +63,9 @@ impl Default for Timeouts {
             // that
             // is slower costs the next request a new connection, never an error.
             drain: Duration::from_millis(100),
+            // PIN(2026-12-14): design value; llama-server answers /slots and /metrics between decode batches, so a long
+            // prompt batch can hold an answer for seconds; a reading that waits longer is not a reading.
+            short: Duration::from_secs(10),
         }
     }
 }
@@ -80,6 +84,11 @@ impl Timeouts {
     #[must_use]
     pub const fn with_drain(self, drain: Duration) -> Self {
         Self { drain, ..self }
+    }
+
+    #[must_use]
+    pub const fn with_short(self, short: Duration) -> Self {
+        Self { short, ..self }
     }
 }
 
@@ -275,6 +284,10 @@ impl Transport {
         self.timeouts.first_byte
     }
 
+    pub(crate) const fn short(&self) -> Duration {
+        self.timeouts.short
+    }
+
     pub async fn status(&self, remembered: &mut Remembered) -> ServerStatus {
         super::status::read(self, remembered).await
     }
@@ -307,7 +320,7 @@ impl Transport {
             Bound::Until(until) => match timeout_at(until, reading).await {
                 Ok(read) => read,
                 Err(_elapsed) => Err(PageError::Unreachable(Unreachable::TimedOut {
-                    waited: SHORT_BOUND,
+                    waited: Millis::from_duration(started.elapsed()),
                 })),
             },
             Bound::Unbounded => reading.await,

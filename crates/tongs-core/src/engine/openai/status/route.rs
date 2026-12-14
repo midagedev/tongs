@@ -2,16 +2,11 @@ use hyper::Uri;
 use tokio::time::Instant;
 
 use crate::engine::openai::endpoint::{Endpoint, SetupError};
-use crate::engine::openai::units::Millis;
 
 // PIN(2026-12-14): design value; a page is a small JSON document or a page of metric lines; the captured /props
 // documents are 14 KB with an 11 KB chat template (tests/shapes/*/03-props.body), and a server lists tens of models at
 // about 200 bytes each.
 pub(crate) const MAX_PAGE_BODY: usize = 1024 * 1024;
-
-// PIN(2026-12-14): design value; llama-server answers /slots and /metrics between decode batches, so a long prompt
-// batch can hold an answer for seconds; a reading that waits longer is not a reading.
-pub(crate) const SHORT_BOUND: Millis = Millis::new(10_000);
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Bound {

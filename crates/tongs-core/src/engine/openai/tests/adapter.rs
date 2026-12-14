@@ -1065,7 +1065,7 @@ async fn an_optional_probe_that_drops_the_connection_leaves_the_fact_unknown_and
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn an_optional_probe_that_never_answers_times_out_at_the_short_bound_without_failing_connect()
 -> Res<()> {
     let server = RawServer::start(|_, mut conn| async move {
@@ -1093,15 +1093,18 @@ async fn an_optional_probe_that_never_answers_times_out_at_the_short_bound_witho
         }
     })
     .await?;
+    let short = Duration::from_millis(300);
+    let config = OpenAiConfig::new(Endpoint::parse(&server.url())?)
+        .timeouts(Timeouts::default().with_short(short));
     let began = tokio::time::Instant::now();
-    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    let engine = OpenAi::connect(config).await?;
     assert_eq!(engine.id().served_model.as_str(), "m");
     assert_eq!(engine.id().backend, "unknown");
     assert_eq!(engine.loaded_window(), None);
     let elapsed = began.elapsed();
     assert!(
-        elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(60),
-        "bounded by the 10 s short read bound, not the 600 s first-byte ceiling: {elapsed:?}"
+        elapsed >= short && elapsed < Duration::from_secs(60),
+        "bounded by the short read bound, not the 600 s first-byte ceiling: {elapsed:?}"
     );
     Ok(())
 }
@@ -1167,17 +1170,23 @@ async fn an_unreachable_or_silent_props_fails_connect_under_the_first_byte_bound
     Ok(())
 }
 
+async fn props_seen_times(gate: &tokio::sync::watch::Sender<usize>, times: usize) -> bool {
+    let mut seen = gate.subscribe();
+    timeout(Duration::from_secs(2), seen.wait_for(|n| *n >= times))
+        .await
+        .is_ok_and(|waited| waited.is_ok())
+}
+
 #[tokio::test]
 async fn models_and_props_at_connect_and_status_routes_go_out_together() -> Res<()> {
-    let props_seen = Arc::new(tokio::sync::Notify::new());
+    let props_seen = Arc::new(tokio::sync::watch::channel(0_usize).0);
     let gate = Arc::clone(&props_seen);
     let server = RawServer::start(move |_, mut conn| {
         let gate = Arc::clone(&gate);
         async move {
             while let Ok(Some(req)) = conn.request().await {
                 if req.head.starts_with("GET /v1/models ") {
-                    let arrived = timeout(Duration::from_secs(2), gate.notified()).await;
-                    if arrived.is_err() {
+                    if !props_seen_times(&gate, 1).await {
                         conn.hang_up().await;
                         return;
                     }
@@ -1190,7 +1199,7 @@ async fn models_and_props_at_connect_and_status_routes_go_out_together() -> Res<
                         return;
                     }
                 } else if req.head.starts_with("GET /props ") {
-                    gate.notify_waiters();
+                    gate.send_modify(|n| *n += 1);
                     let body =
                         br#"{"model_alias":"m","default_generation_settings":{"n_ctx":4096}}"#;
                     if conn
@@ -1201,8 +1210,7 @@ async fn models_and_props_at_connect_and_status_routes_go_out_together() -> Res<
                         return;
                     }
                 } else if req.head.starts_with("GET /health ") {
-                    let arrived = timeout(Duration::from_secs(2), gate.notified()).await;
-                    if arrived.is_err() {
+                    if !props_seen_times(&gate, 2).await {
                         conn.hang_up().await;
                         return;
                     }

@@ -13,7 +13,7 @@ use super::transport::Transport;
 mod route;
 
 pub use route::Route;
-pub(super) use route::{Bound, MAX_PAGE_BODY, SHORT_BOUND, Urls};
+pub(super) use route::{Bound, MAX_PAGE_BODY, Urls};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

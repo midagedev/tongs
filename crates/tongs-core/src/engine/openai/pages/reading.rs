@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use bytes::Bytes;
 use serde_json::json;
 use tokio::time::Instant;
@@ -10,7 +8,7 @@ use super::{
 };
 use crate::engine::ModelName;
 use crate::engine::openai::error::ServerError;
-use crate::engine::openai::status::{Bound, Remembered, Route, SHORT_BOUND};
+use crate::engine::openai::status::{Bound, Remembered, Route};
 use crate::engine::openai::transport::Transport;
 
 pub(crate) struct Reading<'a> {
@@ -60,7 +58,7 @@ impl<'a> Reading<'a> {
     }
 
     fn short_bound(&self) -> Bound {
-        let limit = Duration::from_millis(SHORT_BOUND.get()).min(self.transport.first_byte());
+        let limit = self.transport.short().min(self.transport.first_byte());
         Bound::Until(Instant::now() + limit)
     }
 
