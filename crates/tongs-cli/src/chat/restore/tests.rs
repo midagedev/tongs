@@ -13,9 +13,11 @@ use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::Journal;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec, UserInput};
 use tongs_core::store::{DirStore, Holder, Store as _};
-use tongs_core::tools::FROZEN_ERROR_NAME;
 #[cfg(unix)]
 use tongs_core::tools::ShellEnv;
+use tongs_core::tools::{
+    CheckTable, FROZEN_ERROR_NAME, LocalExecutor, SchemaSubset, ToolCx, Toolbox,
+};
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
 use tongs_tui::{
@@ -1047,21 +1049,21 @@ async fn a_session_whose_run_is_alive_is_not_listed_as_left_behind() {
 #[test]
 fn a_calls_row_shows_a_shell_command_or_the_path_it_names() {
     assert_eq!(
-        call_view("shell", r#"{"command":"ls -la"}"#),
+        call_view("shell", r#"{"command":"ls -la"}"#, None),
         Some("ls -la".into()),
         "a command"
     );
     assert_eq!(
-        call_view("write", r#"{"path":"a.txt","content":"x"}"#),
+        call_view("write", r#"{"path":"a.txt","content":"x"}"#, None),
         Some("a.txt".into()),
         "a path"
     );
     assert_eq!(
-        call_view("move", r#"{"from":"a","to":"b"}"#),
+        call_view("move", r#"{"from":"a","to":"b"}"#, None),
         Some("a".into()),
         "a move's source"
     );
-    assert_eq!(call_view("odd", "not json"), None, "else nothing");
+    assert_eq!(call_view("odd", "not json", None), None, "else nothing");
 }
 
 #[test]
@@ -1119,12 +1121,12 @@ fn an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed() {
         panic!("the live row has a detail: {live:?}");
     };
     assert_eq!(
-        call_view(registered, &arguments).as_deref(),
+        call_view(registered, &arguments, None).as_deref(),
         Some(live.as_str()),
         "a reopened session's row is the live row's text, the same bound and the same count"
     );
     assert_eq!(
-        call_view(registered, ""),
+        call_view(registered, "", None),
         None,
         "a call with no arguments shows none, as live"
     );
@@ -1261,7 +1263,7 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
             .plan(name, arguments, &cx)
             .unwrap_or_else(|refused| panic!("{name} {arguments}: planned: {refused}"));
         let live = live_row(name, arguments, plan.effects().to_vec());
-        let reopened = call_view(name, arguments);
+        let reopened = call_view(name, arguments, None);
         assert_eq!(
             reopened, live,
             "{name} {arguments}: a reopened session's row is the live row's text"
@@ -1280,6 +1282,92 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
             covered.contains(&spec.name().as_str()),
             "{}: the registry holds a tool no call here compares with its live row",
             spec.name()
+        );
+    }
+}
+
+#[test]
+fn absolute_paths_inside_work_folder_shorten_identically_live_and_reopened() {
+    let dir = Dir::new("rows-abs");
+    let work = dir.0.join("work");
+    std::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    let registry =
+        Toolbox::builtin_registry_with(SchemaSubset::BLOOMERY, &CheckTable::builtin()).unwrap();
+    let cx = ToolCx::new(
+        WorkFolder::new([work]).unwrap(),
+        Arc::new(LocalExecutor::default()),
+    );
+    let work_canonical = cx.work().roots()[0].clone();
+    let abs_a = format!("{work_canonical}/a.txt");
+    let abs_sub = format!("{work_canonical}/sub");
+    for (name, arguments, expected) in [
+        (
+            "read",
+            serde_json::json!({"path": &abs_a}).to_string(),
+            "a.txt",
+        ),
+        (
+            "read",
+            serde_json::json!({"path": &abs_a, "start_line": 1, "end_line": 2}).to_string(),
+            "a.txt:1\u{2013}2",
+        ),
+        (
+            "edit",
+            serde_json::json!({"path": &abs_a, "old_text": "one", "new_text": "1"}).to_string(),
+            "a.txt",
+        ),
+        (
+            "write",
+            serde_json::json!({"path": &abs_a, "content": "x"}).to_string(),
+            "a.txt",
+        ),
+        (
+            "grep",
+            serde_json::json!({"pattern": "one", "path": &abs_sub}).to_string(),
+            "sub",
+        ),
+        (
+            "grep",
+            serde_json::json!({"pattern": "one", "path": &work_canonical}).to_string(),
+            ".",
+        ),
+        (
+            "list",
+            serde_json::json!({"path": &abs_sub}).to_string(),
+            "sub",
+        ),
+        (
+            "list",
+            serde_json::json!({"path": format!("{abs_sub}/")}).to_string(),
+            "sub",
+        ),
+        (
+            "read",
+            serde_json::json!({"path": "./a.txt"}).to_string(),
+            "a.txt",
+        ),
+        (
+            "move",
+            serde_json::json!({"from": &abs_a, "to": format!("{work_canonical}/c.txt")})
+                .to_string(),
+            "a.txt",
+        ),
+    ] {
+        let (_, plan) = registry
+            .plan(name, &arguments, &cx)
+            .unwrap_or_else(|refused| panic!("{name} {arguments}: {refused}"));
+        let live = live_row(name, &arguments, plan.effects().to_vec());
+        let reopened = call_view(name, &arguments, Some(&work_canonical));
+        assert_eq!(
+            live.as_deref(),
+            Some(expected),
+            "live {name} row shortens absolute path"
+        );
+        assert_eq!(
+            reopened.as_deref(),
+            Some(expected),
+            "reopened {name} row shortens absolute path identically"
         );
     }
 }

@@ -467,7 +467,7 @@ impl Mapper {
         });
         let mut path = effects.iter().find_map(|effect| match effect {
             Effect::Read(path) | Effect::Write(path) | Effect::Move { from: path, .. } => {
-                Some(path.requested().to_owned())
+                Some(shown_path(path))
             }
             Effect::Browser { page } => Some(page.clone()),
             Effect::Process { .. }
@@ -1024,6 +1024,18 @@ fn finished(
         && image_refusal(error.as_str())
     {
         out.push(note_of(refusal, IMAGE_REFUSAL_NEXT));
+    }
+}
+
+fn shown_path(path: &WorkPath) -> String {
+    if path.root_index() == 0 {
+        if path.is_root() {
+            ".".to_owned()
+        } else {
+            path.below().join("/")
+        }
+    } else {
+        path.shown().to_owned()
     }
 }
 

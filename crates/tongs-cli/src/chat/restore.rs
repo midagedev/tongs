@@ -5,8 +5,8 @@ use serde_json::Value;
 use tongs_core::compaction;
 use tongs_core::engine::{Answer, CallId};
 use tongs_core::entry::{
-    Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, HeadName, Origin, ToolResult, Why,
-    note_said,
+    Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, Folder, HeadName, Origin, ToolResult,
+    Why, note_said,
 };
 use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
@@ -85,7 +85,7 @@ impl Shows {
         }
     }
 
-    fn view(&self, arguments: &Value) -> Option<String> {
+    fn view(&self, arguments: &Value, root: Option<&str>) -> Option<String> {
         let field = |name: &str| {
             arguments
                 .get(name)
@@ -96,25 +96,79 @@ impl Shows {
         match self {
             Self::Nothing => None,
             Self::Command => field("command"),
-            Self::Read => field("path").map(|path| read_target(&path, arguments)),
-            Self::Path { none } => field("path").or_else(|| none.map(str::to_owned)),
-            Self::Source => field("from"),
+            Self::Read => {
+                field("path").map(|path| read_target(&shorten_to_root(&path, root), arguments))
+            }
+            Self::Path { none } => field("path")
+                .map(|path| shorten_to_root(&path, root))
+                .or_else(|| none.map(str::to_owned)),
+            Self::Source => field("from").map(|path| shorten_to_root(&path, root)),
             Self::Note => field("text"),
             Self::Skill => field("name"),
         }
     }
 }
 
-pub(crate) fn call_view(tool: &str, arguments: &str) -> Option<String> {
+fn work_root(tree: &Tree) -> Option<&str> {
+    let entry = tree.get(tree.root_id())?;
+    let EntryBody::Header(header) = &entry.body else {
+        return None;
+    };
+    match &header.folder {
+        Folder::At(path) | Folder::With { start: path, .. } => Some(path.as_str()),
+        Folder::Unrecorded => None,
+    }
+}
+
+fn normalize_rel(rel: &str) -> String {
+    let parts: Vec<&str> = rel
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn shorten_to_root(raw: &str, root: Option<&str>) -> String {
+    if raw.contains("://") {
+        return raw.to_owned();
+    }
+    if let Some(root) = root {
+        let base = root.trim_end_matches(['/', '\\']);
+        if !base.is_empty() {
+            let trimmed = raw.trim_end_matches(['/', '\\']);
+            if trimmed == base {
+                return ".".to_owned();
+            }
+            if let Some(rest) = raw.strip_prefix(base)
+                && let Some(rel) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\'))
+            {
+                return normalize_rel(rel);
+            }
+        }
+    }
+    if !raw.starts_with(['/', '\\']) && (raw.starts_with("./") || raw.ends_with(['/', '\\'])) {
+        return normalize_rel(raw);
+    }
+    raw.to_owned()
+}
+
+pub(crate) fn call_view(tool: &str, arguments: &str, root: Option<&str>) -> Option<String> {
     if is_mcp_tool(tool) {
         return Some(ShownArguments::new(arguments).to_string()).filter(|shown| !shown.is_empty());
     }
     let parsed: Value = serde_json::from_str(arguments).ok()?;
     match Shows::of(tool) {
-        Some(shows) => shows.view(&parsed),
-        None => ["path", "from"]
-            .into_iter()
-            .find_map(|name| parsed.get(name).and_then(Value::as_str).map(str::to_owned)),
+        Some(shows) => shows.view(&parsed, root),
+        None => ["path", "from"].into_iter().find_map(|name| {
+            parsed
+                .get(name)
+                .and_then(Value::as_str)
+                .map(|path| shorten_to_root(path, root))
+        }),
     }
 }
 
@@ -281,7 +335,7 @@ impl Player<'_> {
             .map(|call| Call {
                 id: call.id.clone(),
                 tool: call.name.as_str().to_owned(),
-                detail: call_view(call.name.as_str(), &call.arguments),
+                detail: call_view(call.name.as_str(), &call.arguments, work_root(self.tree)),
                 listed: todo::is_todo(call.name.as_str())
                     .then(|| todo::listed(&call.arguments))
                     .flatten(),
@@ -321,7 +375,7 @@ impl Player<'_> {
             .rewritten
             .get(call_id)
             .map(|(hook, rewritten_arguments)| {
-                if let Some(view) = call_view(&tool, rewritten_arguments) {
+                if let Some(view) = call_view(&tool, rewritten_arguments, work_root(self.tree)) {
                     detail = Some(view);
                 }
                 hook.clone()
