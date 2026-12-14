@@ -19,8 +19,8 @@ use crate::answer::Answer;
 use crate::api_error::ApiError;
 use crate::body::ScriptedBody;
 use crate::config::{
-    Config, CountsMode, DEFAULT_MODEL, Declares, Echo, Gate, ImageInput, ModelsRoute, Profile,
-    PropsRoute, Spoken,
+    Config, CountsMode, DEFAULT_MODEL, Declares, Echo, Gate, ImageInput, ModelsRoute, Page,
+    Profile, PropsRoute, Spoken,
 };
 use crate::delivery::{self, Ending};
 use crate::dialect::Dialect;
@@ -119,6 +119,11 @@ impl FakeBuilder {
 
     pub fn start_up_rate(mut self, tokens_per_second: u64) -> Self {
         self.config.start_up_rate = Some(tokens_per_second);
+        self
+    }
+
+    pub fn page(mut self, path: &str, page: Page) -> Self {
+        self.config.pages.insert(path.to_owned(), page);
         self
     }
 
@@ -349,6 +354,11 @@ fn serve_request(
     let dialect = config.dialect;
     if let Some(refusal) = gate(config, state.requests.len(), headers) {
         return refuse(&refusal, dialect, tap);
+    }
+    if method == Method::GET
+        && let Some(page) = config.pages.get(path)
+    {
+        return Served::of(delivery::scripted_page(page, dialect, tap));
     }
     match path {
         CHAT_PATH if method == Method::POST => chat(shared, state, departure, body, tap),

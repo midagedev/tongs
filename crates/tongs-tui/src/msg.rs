@@ -160,6 +160,7 @@ pub enum Effect {
     TrustProjectHooks { confirm_hash: Option<String> },
     UntrustProjectHooks,
     ListStats,
+    ListServer,
     ListConfig,
     Set { key: String, value: String },
     Resume { session: SessionId },

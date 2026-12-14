@@ -12,6 +12,7 @@ mod error;
 mod held;
 mod http_date;
 mod image;
+pub mod pages;
 mod read_routes;
 mod record;
 mod request;
@@ -24,8 +25,8 @@ mod wire;
 
 pub use answer::{Answer, Finish, ToolCallReply};
 pub use config::{
-    Caps, CountsMode, Declares, Echo, ImageInput, ModelsRoute, PastReasoning, Profile, PropsRoute,
-    Spoken,
+    Caps, CountsMode, Declares, Echo, ImageInput, ModelsRoute, Page, PastReasoning, Profile,
+    PropsRoute, Spoken,
 };
 pub use dead_port::DeadPort;
 pub use error::FakeError;

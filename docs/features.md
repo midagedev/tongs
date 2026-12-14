@@ -33,7 +33,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus (a terminal that reports none never rings), and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
-| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/skills`, `/hooks`, `/stats`, `/config`, `/set`, `/theme`, `/inspect`, `/quit`, plus `/<name> [text]` for loaded Agent Skills; no standalone custom command files) | M |
+| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/skills`, `/hooks`, `/stats`, `/server`, `/config`, `/set`, `/theme`, `/inspect`, `/quit`, plus `/<name> [text]` for loaded Agent Skills; no standalone custom command files) | M |
 | MCP client | use tools from MCP servers | 6 | yes (`tongs chat` and `tongs run PROMPT`: stdio servers listed under `mcpServers` in the config file, started with the chat or the run, each call asks unless the mode or a rule decides it first, and a `tongs run PROMPT` refuses a call that would ask, by name; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
 | Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
@@ -100,8 +100,9 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Served model | say which model a server answered with when it is not the one asked for | - | yes (`model` on `turn_ended` and the journal's `assistant` entry, and one `model_served_differs` line a session) | - |
 | Event stream size | a smaller `--json` stream for a long run | - | yes (`--json-deltas off` writes one event a finished text or reasoning block; the other events and the `result` are unchanged) | - |
 | Empty answer asked again | a model that thinks and then ends its turn with nothing is asked once more, visibly, instead of ending the run | - | yes (an answer that ends with `stop` and holds no text and no call is kept off the path as an `empty` entry, and the run asks once more after an `empty` note, with the answer and its reasoning in no request; a second empty answer in the turn ends the run, `tongs run` exit 79 saying it was asked twice; the chat shows one row, `tongs run` an outcome line ending `empty:asked`, `empty:twice` or `empty:barred`, `--json` the same word on `turn_ended` and a `noted` event; each request counts in the speed figures; the re-ask counts toward `--max-turns`) | - |
+| Seeing the server | see health, slots, cache and metrics from inside tongs, without curl | - | yes (`tongs server [--json] [--watch SECONDS]` reads `/health`, `/props`, `/slots`, `/metrics`, bloomery's `/cache` and `/cache/files`, and Ollama's `/api/version` and `/api/ps` when `/props` did not answer, at the same time under one 10 s bound; each section says `not offered`, `refused (401)`, `loading`, `unreachable` or `unreadable`, never an invented value, and a route that answered 404 is not asked again; `/server` in the chat reads the engine the chat is on, and after a missed reuse adds what the server shows about the slot; `docs/servers.md`, "Seeing the server") | - |
 
-85 rows: 57 yes, 11 partial, 0 in progress, 17 no.
+86 rows: 58 yes, 11 partial, 0 in progress, 17 no.
 
 ## What works, and what does not exist yet
 

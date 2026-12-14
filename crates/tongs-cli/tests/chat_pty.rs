@@ -18,8 +18,8 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{
-    Answer, Caps, Declares, FakeServer, ModelsRoute, Profile, PropsRoute, RecordedRequest, Reply,
-    Spoken, StatusCode, ToolCallReply,
+    Answer, Caps, Declares, FakeServer, ModelsRoute, Page, Profile, PropsRoute, RecordedRequest,
+    Reply, ReuseModel, Spoken, StatusCode, ToolCallReply, pages,
 };
 
 #[expect(
@@ -8611,5 +8611,153 @@ fn chat_started_with_allow_all_and_mode_all_shows_mode_all_on_first_frame_runs_u
         mode_pos < call_pos,
         "journal must record mode all before the first judged tool call:\n{journal}"
     );
+    Ok(())
+}
+
+fn server_rows(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with("endpoint "))
+        .unwrap_or(0);
+    lines
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .map(|line| one_line(line))
+        .collect()
+}
+
+fn the_server_block(url: &str, alias: &str) -> Vec<String> {
+    [
+        format!("endpoint {url}"),
+        "health".to_owned(),
+        "status ok".to_owned(),
+        "props".to_owned(),
+        format!("model_alias {alias}"),
+        "model_path —".to_owned(),
+        "build_info —".to_owned(),
+        "n_ctx —".to_owned(),
+        "total_slots —".to_owned(),
+        "supports_tools —".to_owned(),
+        "supports_parallel_tool_calls —".to_owned(),
+        "vision —".to_owned(),
+        "is_sleeping —".to_owned(),
+    ]
+    .to_vec()
+}
+
+fn serving_pages(alias: &str) -> Res<(tokio::runtime::Runtime, FakeServer)> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let props = format!(r#"{{"model_alias":"{alias}"}}"#);
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Slot)
+            .models([alias])
+            .page("/health", Page::json(pages::LLAMA_HEALTH))
+            .page("/props", Page::json(props))
+            .replies([Reply::text("Hello from the fake.")])
+            .start(),
+    )?;
+    Ok((runtime, server))
+}
+
+#[test]
+fn slash_server_reads_the_engine_the_chat_is_on_now_not_the_one_it_started_on() -> Res<()> {
+    let dir = Tmp::new("slash-server-model")?;
+    let (_first_runtime, first) = serving_pages("alias-one")?;
+    let (_second_runtime, second) = serving_pages("alias-two")?;
+    let config = dir.0.join("c.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"default": "first", "engines": {{"first": {{"endpoint": "{}", "model": "alias-one"}}, "second": {{"endpoint": "{}", "model": "alias-two"}}}}}}"#,
+            first.url(),
+            second.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let how = Start {
+        more: &["--no-tools", "--config", &config],
+        addressed: false,
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with("", &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.command("/server")?;
+    chat.until("the first engine's rows", |text| {
+        server_rows(text).contains(&"is_sleeping —".to_owned())
+    })?;
+    let rows = server_rows(&chat.text());
+    assert_eq!(
+        rows.get(..13),
+        Some(&the_server_block(&first.url(), "alias-one")[..]),
+        "the rows of the engine it started on:\n{rows:?}"
+    );
+    chat.keys(b"/model second\r")?;
+    chat.until("the move drawn", |text| {
+        one_line(text).contains("now on second")
+    })?;
+    chat.command("/server")?;
+    chat.until("the second engine's rows", |text| {
+        server_rows(text).contains(&format!("endpoint {}", second.url()))
+    })?;
+    let rows = server_rows(&chat.text());
+    assert_eq!(
+        rows.get(..13),
+        Some(&the_server_block(&second.url(), "alias-two")[..]),
+        "after /model the rows are the second engine's:\n{rows:?}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn slash_server_after_a_cache_miss_adds_what_the_server_shows_about_the_slot() -> Res<()> {
+    let dir = Tmp::new("slash-server-miss")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Slot)
+            .reuse(ReuseModel::Whole)
+            .page("/cache", Page::json(pages::BLOOMERY_CACHE))
+            .replies([Reply::text("First."), Reply::text("Second.")])
+            .start(),
+    )?;
+    let how = Start {
+        more: &["--no-tools", "--reuse", "live-append:1", "--exclusive"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.until_turn_over("start › one")?;
+    chat.command("/server")?;
+    chat.until("the rows", |text| {
+        server_rows(text).contains(&"ram 56 B of 1 MiB".to_owned())
+    })?;
+    assert!(
+        !chat.text().contains("missed the cache"),
+        "a turn that met its floor adds no line:\n{}",
+        chat.text()
+    );
+    chat.keys(b"two\r")?;
+    chat.expect("Second.")?;
+    chat.until_turn_over("start › one › two")?;
+    chat.command("/server")?;
+    chat.until("the line after the miss", |text| {
+        one_line(text).contains(
+            "the last turn missed the cache; /cache: s0 idle, 10 tokens held, 10m00s left",
+        )
+    })?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    runtime.block_on(server.shutdown())?;
     Ok(())
 }

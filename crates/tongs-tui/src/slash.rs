@@ -103,6 +103,9 @@ table! {
     Stats: "stats", Shape::NoArgument,
         "last run and session speed: tokens a second, prompt processing, first token",
         "the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript";
+    Server: "server", Shape::NoArgument,
+        "what the server reports now: health, slots, cache and metrics",
+        "the server's status read now: the chat answers with its rows, apart from what was typed and never sent";
     Config: "config", Shape::NoArgument,
         "the settings in force, each with where it came from",
         "the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript";
@@ -166,6 +169,7 @@ pub(crate) enum Command {
     Skills,
     Hooks(Option<Word>),
     Stats,
+    Server,
     Config,
     Set(Option<(Word, Word)>),
     Theme(Option<Word>),
@@ -191,6 +195,7 @@ impl Command {
             Name::Skills => Command::Skills,
             Name::Hooks => Command::Hooks(argument.map(|word| Word(word.to_owned()))),
             Name::Stats => Command::Stats,
+            Name::Server => Command::Server,
             Name::Config => Command::Config,
             Name::Set => Command::Set(argument.and_then(|rest| {
                 rest.split_once(char::is_whitespace)

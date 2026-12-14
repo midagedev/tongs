@@ -377,7 +377,7 @@ fn address_sentence(from: &Address, heard: Heard) -> String {
     }
 }
 
-const fn of_status(status: u16) -> Exit {
+pub(crate) const fn of_status(status: u16) -> Exit {
     match status {
         401 | 403 => Exit::NoPermission,
         408 | 425 | 429 | 500..=599 => Exit::TryAgain,

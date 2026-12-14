@@ -361,6 +361,7 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             | Effect::TrustProjectHooks { .. }
             | Effect::UntrustProjectHooks
             | Effect::ListStats
+            | Effect::ListServer
             | Effect::ListConfig
             | Effect::Set { .. }
             | Effect::ListFiles

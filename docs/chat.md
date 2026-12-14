@@ -186,6 +186,7 @@ is built.
   | `/skills` | the Agent Skills loaded for this session |
   | `/hooks [trust]` | the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks |
   | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
+  | `/server` | what the server reports now: health, slots, cache and metrics |
   | `/config` | the settings in force, each with where it came from |
   | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
   | `/theme [NAME]` | the colour palette in use; a name switches it for this chat |

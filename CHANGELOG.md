@@ -14,6 +14,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+### Added
+
+- **`tongs server` and `/server` in the chat:** a read-only view of what the server reports now, with no model request: `/health`, `/props`, `/slots`, `/metrics` (the series llama-server's README names; every other series is counted and in the JSON), bloomery-serve's `/cache` and `/cache/files`, and Ollama's `/api/version` and `/api/ps` when `/props` did not answer. The routes are asked at the same time under one 10 s bound, and a route that answered 404 or 501 is not asked again. Each section says `not offered`, `refused (401)`, `loading`, `unreachable` or `unreadable`, and a field the server did not send is `—`; every string the server sent is written out safely and cut to 80 columns. `--json` prints one object, `--watch SECONDS` reprints until interrupted, and exit codes follow `tongs doctor` (69 nothing reachable, 77 a refused key, 75 refused with a retryable status or still loading). `/server` reads the engine the chat is on after `/model`, and after a missed reuse adds what the server shows about the slot (`docs/servers.md`, "Seeing the server").
 ### Chat
 
 - **The thinking row says how long and about how many tokens:** while the model reasons, the live row reads

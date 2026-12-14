@@ -84,6 +84,10 @@ declared`, and a stream count the server does not send is `not reported`.
 A server that is still loading its model, is busy or refuses the key is named, with the next step, by `tongs doctor`, by
 `tongs run` and by `tongs chat`: see `docs/servers.md`.
 
+`tongs doctor` asks what the server can do; `tongs server` (and `/server` in the chat) reads what it reports now, with no
+model request: health, slots, cache and metrics. It ends with the same exit codes: 69 when the server is not there, 75
+while it loads, 77 when it refuses the key (`docs/servers.md`, "Seeing the server").
+
 ## A hosted API's prompt cache: `--hosted-cache`
 
 A hosted API's prompt cache usually holds nothing of a prompt under a minimum (OpenAI documents 1,024 tokens) and then

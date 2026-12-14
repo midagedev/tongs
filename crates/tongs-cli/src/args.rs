@@ -23,6 +23,7 @@ pub(crate) enum Verb {
     Memory,
     Config,
     Doctor,
+    Server,
     Send,
     Completions,
 }
@@ -34,13 +35,14 @@ pub(crate) enum Attached {
 }
 
 impl Verb {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Run,
         Self::Chat,
         Self::Sessions,
         Self::Memory,
         Self::Config,
         Self::Doctor,
+        Self::Server,
         Self::Send,
         Self::Completions,
     ];
@@ -57,6 +59,7 @@ impl Verb {
             Self::Memory => Topic::Memory,
             Self::Config => Topic::Config,
             Self::Doctor => Topic::Doctor,
+            Self::Server => Topic::Server,
             Self::Send => Topic::Send,
             Self::Completions => Topic::Completions,
         }
@@ -70,6 +73,7 @@ impl Verb {
             Self::Memory => "memory",
             Self::Config => "config",
             Self::Doctor => "doctor",
+            Self::Server => "server",
             Self::Send => "send",
             Self::Completions => "completions",
         }
@@ -83,6 +87,7 @@ impl Verb {
             Self::Memory => &MEMORY_FLAGS,
             Self::Config => &CONFIG_FLAGS,
             Self::Doctor => &DOCTOR_FLAGS,
+            Self::Server => &SERVER_FLAGS,
             Self::Send => &SEND_FLAGS,
             Self::Completions => &COMPLETIONS_FLAGS,
         }
@@ -715,7 +720,7 @@ pub(crate) const DOCTOR_FLAGS: [Flag; 9] = [
         name: "--json",
         short: None,
         value: None,
-        about: "print one JSON object with the same facts instead of the rows",
+        about: "print one JSON object on one line with the same facts instead of the rows",
     },
     Flag {
         name: "--save",
@@ -730,6 +735,66 @@ pub(crate) const DOCTOR_FLAGS: [Flag; 9] = [
         about: "where the reuse row failed because the repeat reused nothing of its short prompt (no_reuse) or its counts fit no rule (no_rule_fits), send further pairs of one longer prompt, each repeated exactly (at most 32 requests, under the same one-minute bound), to measure a hosted prompt cache's rule granular:MIN:STEP (nothing under MIN tokens, then whole steps of STEP; OpenAI documents 1,024 and 128, larger hosted caches start at 4,096); the row says what came of it, and --save keeps a rule measured; without the flag the four questions are all that is asked",
     },
 ];
+
+pub(crate) const SERVER_FLAGS: [Flag; 6] = [
+    Flag {
+        name: "--endpoint",
+        short: None,
+        value: Some("URL"),
+        about: "the server's address, e.g. http://127.0.0.1:8080; without it, the endpoint of the engine --engine names, else $TONGS_ENDPOINT, else the file's default engine's",
+    },
+    Flag {
+        name: "--engine",
+        short: None,
+        value: Some("NAME"),
+        about: "an entry of `engines` in the config file; without it, the file's `default`; with it, $TONGS_ENDPOINT is not read",
+    },
+    Flag {
+        name: "--config",
+        short: None,
+        value: Some("FILE"),
+        about: "the config file (place below)",
+    },
+    Flag {
+        name: "--key-env",
+        short: None,
+        value: Some("NAME"),
+        about: "the environment variable that holds the bearer key; the key itself is never a flag",
+    },
+    Flag {
+        name: "--json",
+        short: None,
+        value: None,
+        about: "print one JSON object on one line with the same facts instead of the rows",
+    },
+    Flag {
+        name: "--watch",
+        short: None,
+        value: Some("SECONDS"),
+        about: "reprint the reading every SECONDS seconds (1 or more) until interrupted (Ctrl-C); with --json one object a reading",
+    },
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ServerArgs {
+    pub(crate) endpoint: Option<String>,
+    pub(crate) engine: Option<String>,
+    pub(crate) config: Option<PathBuf>,
+    pub(crate) key_env: Option<String>,
+    pub(crate) json: bool,
+    pub(crate) watch: Option<NonZeroU64>,
+}
+
+impl ServerArgs {
+    pub(crate) fn flags(&self) -> Flags<'_> {
+        Flags {
+            engine: self.engine.as_deref(),
+            endpoint: self.endpoint.as_deref(),
+            key_env: self.key_env.as_deref(),
+            ..Flags::default()
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DoctorArgs {
@@ -1168,6 +1233,7 @@ pub(crate) enum Topic {
     Memory,
     Config,
     Doctor,
+    Server,
     Send,
     Completions,
 }
@@ -1183,6 +1249,7 @@ pub(crate) enum Command {
     Memory(MemoryArgs),
     Config(ConfigArgs),
     Doctor(DoctorArgs),
+    Server(ServerArgs),
     Send(SendArgs),
     Completions(Shell),
 }
@@ -1320,6 +1387,10 @@ fn unexpected_argument(verb: Verb, given: &str) -> String {
         ),
         Verb::Config => format!(
             "`{}` is not a flag, and `tongs config` takes flags, or `get KEY`, `set KEY VALUE` or `unset KEY` — `tongs config` shows the settings, and `tongs config --init` writes a starter file",
+            quoted(given)
+        ),
+        Verb::Server => format!(
+            "`{}` is not a flag, and `tongs server` takes flags only — `tongs server --endpoint URL` shows what the server at URL reports now",
             quoted(given)
         ),
         Verb::Doctor => format!(
@@ -2323,6 +2394,20 @@ fn parse_config(args: &[OsString]) -> Result<ConfigArgs, ArgError> {
     })
 }
 
+fn parse_server(args: &[OsString]) -> Result<ServerArgs, ArgError> {
+    let given = parse_flags(Verb::Server, args)?;
+    let json = given.has("--json");
+    let watch = count::<NonZeroU64>(&given, "--watch", "a whole number of seconds, 1 or more")?;
+    Ok(ServerArgs {
+        endpoint: given.text("--endpoint")?,
+        engine: given.text("--engine")?,
+        config: given.value("--config").map(PathBuf::from),
+        key_env: given.text("--key-env")?,
+        json,
+        watch,
+    })
+}
+
 fn parse_doctor(args: &[OsString]) -> Result<DoctorArgs, ArgError> {
     let given = parse_flags(Verb::Doctor, args)?;
     Ok(DoctorArgs {
@@ -2452,6 +2537,10 @@ pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, Ar
             Ok(Command::Help(Topic::Doctor))
         }
         "doctor" => parse_doctor(rest).map(Command::Doctor),
+        "server" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
+            Ok(Command::Help(Topic::Server))
+        }
+        "server" => parse_server(rest).map(Command::Server),
         "send" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Send))
         }

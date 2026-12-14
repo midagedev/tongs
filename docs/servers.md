@@ -147,6 +147,91 @@ says; tongs does not start or stop one.
   re-ask counts as a turn toward `--max-turns` and as a request in the speed figures. It is shown: one row in the chat,
   an outcome line of `tongs run` that ends `empty:asked`, and the same word on `turn_ended` in `--json`.
 
+
+## Seeing the server
+
+`tongs server` prints what the configured server reports now, read-only, and `/server` in the chat shows the same
+reading in the transcript, for the engine the chat is on at that moment (after `/model` it reads the new one). Neither
+sends a model request. The first row, `endpoint`, is the address that was read. Each route is a section. A section the
+server does not offer says `not offered` (the server answered 404 or 501), one it refuses says `refused (401)`, one that
+is still loading its model says `loading`, one that cannot be reached says `unreachable: ...`, and one whose body does
+not parse says `unreadable: ...` for that section only. Nothing is invented: a field the server did not send is `—`.
+Every string the server sent is written out before it is printed (a control character shows as `\u{1b}`), and a row
+is cut to 80 display columns with `…`.
+
+The routes are asked at the same time under one bound of 10 seconds, and Ctrl-C ends a reading at once. A route that
+answered 404 or 501 is not asked again by a later `/server` or watch tick of the same engine. The two Ollama routes
+are asked only when `/props` did not answer: `/api/version` first, once, and `/api/ps` only if it answers.
+
+What each section shows, and where the field is named (fetched 2026-12-14):
+
+- `/health` — `status`. llama.cpp's server README: `{"status": "ok" }` once the model is loaded, and a 503
+  `{"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}}` while it is loading
+  (<https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md>).
+- `/props` — `model_alias`, `model_path`, `build_info`, `default_generation_settings.n_ctx` as `n_ctx`,
+  `total_slots`, `chat_template_caps.supports_tools` and `.supports_parallel_tool_calls`, `modalities.vision` as
+  `vision`, `is_sleeping`. The README lists `total_slots`, `model_path`, `chat_template_caps`, `modalities`,
+  `build_info` and `is_sleeping` (same page); `model_alias` and the two `supports_*` keys are read from a captured
+  llama-server b13129 answer (`tests/shapes/llama/03-props.body`).
+- `/slots` — per slot `id`, `is_processing` (shown as `processing` or `idle`), `n_ctx` and `next_token.n_decoded` (same
+  README, "GET `/slots`", and the capture `tests/shapes/llama/04-slots.body`). Neither source has a field for the
+  tokens a slot holds, so none is shown. An entry with no `id` is not a slot: `N entries unreadable`.
+- `/metrics` (llama-server needs `--metrics`) — only the series the README table names are labelled: `llamacpp:prompt_tokens_seconds`,
+  `llamacpp:predicted_tokens_seconds` (tokens/s), `llamacpp:prompt_tokens_total`, `llamacpp:tokens_predicted_total`,
+  `llamacpp:requests_processing`, `llamacpp:requests_deferred` and `llamacpp:n_tokens_max` ("High watermark of the
+  context size observed", shown as `context size high watermark`). Every other series is counted in `other metrics`
+  and is in the JSON by its full name and labels. A line with a timestamp is read without it; `NaN`, `+Inf` and `-Inf`
+  are shown as they are; a line that does not parse, or repeats a series, is counted in `N lines unreadable`; after
+  4096 lines the reading stops and a row says so.
+- bloomery-serve's `/cache` — `ram.limit_bytes`, `ram.used_bytes`, `ttl_s`, and per entry `id`, `kind`, `tokens`, `state`,
+  `name`, `pinned`, `age_s`, `ttl_left_s` (<https://github.com/midagedev/bloomery/blob/main/docs/serving.md>, "GET
+  /cache"). `/cache/files` — its page of files, per file `file`, `loadable`, `reason`, and the `entries` it holds with
+  their `tokens`. The documentation describes this answer in prose only; the shape was read from the server's source,
+  `crates/serve/src/cachestore.rs` (`files_of`, `file_json`) in the same repository.
+- a detected Ollama's `/api/version` (`version`) and `/api/ps` (per model `name`, `size`, `size_vram`, `context_length`,
+  `expires_at`, shown as date, time and zone) (<https://docs.ollama.com/api-reference/get-version> and
+  <https://docs.ollama.com/api/ps>).
+
+```
+$ tongs server --endpoint http://127.0.0.1:8080
+endpoint  http://127.0.0.1:8080
+health
+  status  ok
+props
+  model_alias                   qwen3-8b
+  model_path                    /models/qwen3-8b-q4_k_m.gguf
+  build_info                    b13129-79fb30779
+  n_ctx                         16384 tokens
+  total_slots                   2
+  ...
+slots
+  slot 0  processing · n_ctx 16384 tokens · n_decoded 57
+  slot 1  idle · n_ctx 16384 tokens · n_decoded —
+metrics
+  prompt throughput            480 tokens/s
+  ...
+  other metrics                2 series not shown
+cache
+  not offered
+...
+```
+
+`--json` prints one object on one line: `endpoint`, then one key a section (`health`, `props`, `slots`, `metrics`, `cache`,
+`cache_files`, `ollama_version`, `ollama_ps`), each `{"state": "answered" | "not_offered" | "loading" | "refused" |
+"unreadable" | "unreachable", ...}` with `data` when it answered, `status` when it refused and `detail` when it could not
+be read. The `data` keys are the server's own field names (above); a list that held entries without an `id` carries an
+`unreadable` count, and `metrics` carries `series` (every series by its full name and labels), `unreadable_lines` and
+`cut_at_lines`. `--watch SECONDS` (1 or more) reprints the reading every SECONDS seconds until interrupted (Ctrl-C exits
+130).
+
+Exit codes follow `tongs doctor` (`docs/doctor.md`): 69 when no route could be reached, else the code of the first
+refusal (77 for a 401 or 403, 75 for a 408, 425, 429 or 5xx, else 69), else 75 when the model is still loading, else 0.
+64 is a bad command line.
+
+When the last turn's reuse was a miss, `/server` in the chat adds one line with what the server shows about the slot
+now: from `/cache` the slot entries (`s0 idle, 10 tokens held, 10m00s left`), else from `/slots` each slot's state. Only
+what the server sent; no cause is guessed.
+
 ## Which servers and models it was run against
 
 Source: [`records/2026-12-12-servers.md`](records/2026-12-12-servers.md), runs R1 to R4 and R6. 2026-12-12; R1 to R4

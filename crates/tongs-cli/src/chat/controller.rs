@@ -125,6 +125,9 @@ pub(crate) enum Action {
     New,
     Files,
     Memory,
+    Server {
+        after_miss: bool,
+    },
     EditTodo {
         edit: TodoEdit,
     },
@@ -159,6 +162,7 @@ impl Action {
             | Action::New
             | Action::Files
             | Action::Memory
+            | Action::Server { .. }
             | Action::EditTodo { .. }
             | Action::ReadBranch
             | Action::ReadHistory
@@ -252,6 +256,7 @@ struct Here {
     prompt: Option<CoreTokens>,
     images: PathImages,
     speeds: Ledger,
+    last_missed: bool,
     speed_run: u32,
     tree_shed: bool,
     served: ServedAs,
@@ -278,6 +283,7 @@ impl Here {
             prompt: None,
             images: PathImages::default(),
             speeds: Ledger::new(),
+            last_missed: false,
             speed_run: 0,
             tree_shed: false,
             served: ServedAs::default(),
@@ -304,6 +310,7 @@ pub(crate) enum Wake {
     Made(Result<(SessionId, Replay), Refusal>),
     Files(Result<WorkFiles, ToolError>),
     Memory(Result<String, MemoryError>),
+    Server(String),
     Todo(Result<(TodoEdit, TodoList), SessionError>),
     History(Result<Recalled, StoreError>),
     Remembered(Result<usize, StoreError>),
@@ -332,6 +339,7 @@ impl Wake {
             | Wake::Made(_)
             | Wake::Files(_)
             | Wake::Memory(_)
+            | Wake::Server(_)
             | Wake::Todo(_)
             | Wake::History(_)
             | Wake::Remembered(_)
@@ -784,6 +792,7 @@ impl Controller {
             Wake::Made(result) => self.made(result),
             Wake::Files(result) => self.told([files_event(result)]),
             Wake::Memory(result) => self.told([memory_event(result)]),
+            Wake::Server(text) => self.show(UiEvent::ConfigListed { text }),
             Wake::Todo(edited) => self.told([todo::edited_event(edited)]),
             Wake::History(result) => self.told(history_events(result)),
             Wake::Remembered(result) => self.told(kept_event(result)),
@@ -1135,6 +1144,15 @@ impl Controller {
     }
 
     fn note_run_and_hooks(&mut self, event: &Event) {
+        if let Event::TurnEnded {
+            verdict: tongs_core::outcome::Verdict::Missed { .. },
+            ..
+        } = event
+        {
+            self.here.last_missed = true;
+        } else if matches!(event, Event::TurnEnded { .. } | Event::RunStarted { .. }) {
+            self.here.last_missed = false;
+        }
         if matches!(
             event,
             Event::RunStarted {
@@ -2284,6 +2302,9 @@ impl Controller {
                 }),
                 Effect::ListStats => self.show(UiEvent::StatsListed {
                     card: speed::card(&self.here.speeds),
+                }),
+                Effect::ListServer => self.actions.push(Action::Server {
+                    after_miss: self.here.last_missed,
                 }),
                 Effect::ListConfig => self.show(UiEvent::ConfigListed {
                     text: chat_text(&self.entries, self.chosen, &self.chosen_here),

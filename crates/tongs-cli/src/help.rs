@@ -4,7 +4,7 @@ use crate::app::input::STDIN_LIMIT;
 use crate::app::project;
 use crate::args::{
     CHAT_FLAGS, COMPLETIONS_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS,
-    SEND_FLAGS, SESSIONS_FLAGS,
+    SEND_FLAGS, SERVER_FLAGS, SESSIONS_FLAGS,
 };
 use crate::chat::KEYS;
 use crate::config::{
@@ -295,6 +295,10 @@ pub(crate) fn top(version: &str) -> String {
         (
             "tongs doctor [--endpoint URL] [--save]",
             "ask a server what it can do, and see what tongs will do about each gap (tongs doctor --help)",
+        ),
+        (
+            "tongs server [--endpoint URL] [--json] [--watch SECONDS]",
+            "show what the configured server reports now: health, slots, cache and metrics (tongs server --help)",
         ),
         (
             "tongs completions (bash | zsh | fish)",
@@ -678,3 +682,31 @@ pub(crate) fn doctor(version: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn server(version: &str) -> String {
+    let mut out = format!(
+        "tongs {version} server: show what the configured server reports now, read-only, in one reading\n\n"
+    );
+    out.push_str(
+        "usage: tongs server [--endpoint URL | --engine NAME] [--config FILE] [--key-env NAME]\n",
+    );
+    out.push_str("                  [--json] [--watch SECONDS]\n\n");
+    out.push_str("flags (a value is the next argument or follows `=`):\n");
+    flag_rows(&mut out, &SERVER_FLAGS);
+    out.push('\n');
+    paragraph(
+        &mut out,
+        "what it reads: each route is a section, asked at the same time under one 10 s bound. A section the server does not offer says `not offered`, one it refuses says `refused (401)`, one still loading its model says `loading`, one it cannot reach says `unreachable`, and one whose body does not parse says `unreadable` for that section only; a field the server did not send is `—`, and nothing is invented. The routes: `/health`, `/props` (model, path, build, window, slots, tools, vision, sleeping), `/slots` (each slot's state, window and decoded tokens), `/metrics` (llama-server with --metrics: the series its README names; every other series is counted and is in the JSON), bloomery-serve's `/cache` and `/cache/files` (each entry's tokens, state, age and time left, and the files it can load), and, when `/props` did not answer, Ollama's `/api/version` and `/api/ps` (loaded models, sizes, context length, expiry). A route that answered 404 or 501 is not asked again in a watch. In chat, `/server` reads the engine the chat is on now and shows the same rows.",
+    );
+    paragraph(
+        &mut out,
+        "output: rows grouped by section after an `endpoint` row, cut to 80 columns, with every string the server sent written out safely. --json prints one object on one line: `endpoint`, then a key for each section with `state` (answered, not_offered, loading, refused, unreadable or unreachable), `data` when it answered, `status` when it refused and `detail` when it could not be read (docs/servers.md, \"Seeing the server\"). --watch SECONDS (1 or more) reprints the reading every SECONDS seconds until interrupted (Ctrl-C ends it with exit 130); with --json it prints one object a reading.",
+    );
+    paragraph(
+        &mut out,
+        "exit: 0 when the server answered; 69 (unavailable) when no route could be reached; the code of the first refusal otherwise: 77 (no_permission) for a 401 or 403, as `tongs doctor` reports a refused key, 75 (try_again) for a 408, 425, 429 or 5xx; 75 too while the model is loading; 64 (usage) for a bad command line, as for every command.",
+    );
+    out.push_str("config file: as for tongs doctor (tongs doctor --help).\n\n");
+    exit_codes(&mut out);
+    out
+}

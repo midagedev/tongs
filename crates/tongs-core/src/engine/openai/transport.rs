@@ -26,6 +26,7 @@ use super::answer::Answer;
 use super::endpoint::{Bearer, Endpoint, SetupError};
 use super::error::{OpenAiError, RetryAfter, ServerError, chain, connect_detail};
 use super::http_date;
+use super::status::{Remembered, Route, ServerStatus, Urls};
 use super::stream::ChatStream;
 use super::tls;
 use super::units::Millis;
@@ -33,8 +34,6 @@ use super::units::Millis;
 const CHAT_ROUTE: &str = "/chat/completions";
 
 pub(crate) const MODELS_ROUTE: &str = "/models";
-
-const PROPS_ROUTE: &str = "/props";
 
 // PIN(2026-12-09): design value; an error object is a few hundred bytes, an HTML error page a few kilobytes.
 const MAX_ERROR_BODY: usize = 64 * 1024;
@@ -44,6 +43,9 @@ const MAX_MODELS_BODY: usize = 1024 * 1024;
 
 // PIN(2026-12-09): design value; the captured documents are 14 KB with an 11 KB chat template (tests/shapes/*/03-props.body).
 const MAX_PROPS_BODY: usize = 1024 * 1024;
+
+// PIN(2026-12-14): design value; a status answer is a small JSON document or a page of metric lines.
+const MAX_STATUS_BODY: usize = 1024 * 1024;
 
 const ACCEPT_STREAM: &str = "text/event-stream";
 
@@ -219,7 +221,7 @@ pub struct Transport {
     pool: Pool,
     chat_url: Uri,
     models_url: Uri,
-    props_url: Uri,
+    status_urls: Urls,
     bearer: Option<Bearer>,
     timeouts: Timeouts,
 }
@@ -259,7 +261,7 @@ impl Transport {
             pool,
             chat_url: endpoint.api(CHAT_ROUTE)?,
             models_url: endpoint.api(MODELS_ROUTE)?,
-            props_url: endpoint.server(PROPS_ROUTE)?,
+            status_urls: Urls::of(endpoint)?,
             bearer,
             timeouts,
         })
@@ -292,8 +294,32 @@ impl Transport {
     }
 
     pub(crate) async fn props(&self) -> Result<Vec<u8>, OpenAiError> {
-        self.get(&self.props_url, MAX_PROPS_BODY, "the /props document")
-            .await
+        self.get(
+            self.status_urls.get(Route::Props),
+            MAX_PROPS_BODY,
+            "the /props document",
+        )
+        .await
+    }
+
+    pub(crate) async fn status_section(&self, route: Route) -> Result<Vec<u8>, OpenAiError> {
+        match route {
+            Route::Props => self.props().await,
+            Route::Health
+            | Route::Slots
+            | Route::Metrics
+            | Route::Cache
+            | Route::CacheFiles
+            | Route::OllamaVersion
+            | Route::OllamaPs => {
+                self.get(self.status_urls.get(route), MAX_STATUS_BODY, route.answer())
+                    .await
+            }
+        }
+    }
+
+    pub async fn status(&self, remembered: &mut Remembered) -> ServerStatus {
+        super::status::read(self, remembered).await
     }
 
     async fn get(&self, url: &Uri, limit: usize, what: &str) -> Result<Vec<u8>, OpenAiError> {

@@ -5,6 +5,7 @@ use hyper::{Response, StatusCode};
 use crate::answer::Answer;
 use crate::api_error::{self, ApiError};
 use crate::body::{ScriptedBody, Segment};
+use crate::config::Page;
 use crate::dialect::Dialect;
 use crate::held::Progress;
 use crate::request::ChatRequest;
@@ -137,6 +138,42 @@ pub(crate) fn error_response(
             }
         },
     )
+}
+
+pub(crate) fn scripted_page(page: &Page, dialect: Dialect, tap: Tap) -> Response<ScriptedBody> {
+    match page {
+        Page::Body { content_type, body } => with_type(
+            json_response(
+                StatusCode::OK,
+                Bytes::from(body.clone().into_bytes()),
+                dialect,
+                tap,
+                |_| {},
+            ),
+            content_type,
+        ),
+        Page::Status { status, body } => with_type(
+            json_response(
+                *status,
+                Bytes::from(body.clone().into_bytes()),
+                dialect,
+                tap,
+                |_| {},
+            ),
+            "application/json",
+        ),
+        Page::Hold => with_type(
+            Response::new(ScriptedBody::held_whole(&Bytes::from_static(b"{}"), tap)),
+            dialect.json_content_type(),
+        ),
+    }
+}
+
+fn with_type(mut response: Response<ScriptedBody>, content_type: &str) -> Response<ScriptedBody> {
+    if let Ok(value) = HeaderValue::from_str(content_type) {
+        response.headers_mut().insert(CONTENT_TYPE, value);
+    }
+    response
 }
 
 pub(crate) fn json_ok(body: Bytes, dialect: Dialect, tap: Tap) -> Response<ScriptedBody> {

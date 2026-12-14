@@ -9,6 +9,7 @@ mod identity;
 mod props;
 mod ready;
 mod sse;
+mod status;
 mod stream;
 mod tls;
 mod transport;
@@ -23,6 +24,11 @@ pub use error::{OpenAiError, Retry, RetryAfter, ServerError, ServerState};
 pub use identity::IdentityError;
 pub use props::Declaration;
 pub use ready::{Loading, POLL, Wait};
+pub use status::{
+    CacheEntry, CacheFile, CacheFilesView, CacheRam, CacheView, Health, Kind, Known, MetricsView,
+    NotFinite, OllamaModel, OllamaModels, OllamaVersion, PropsView, Remembered, Route, Sample,
+    Section, ServerStatus, SlotView, SlotsView, Unit,
+};
 pub use stream::ChatStream;
 pub use transport::{Timeouts, Transport};
 pub use units::{Millis, Tokens, UnixMillis};

@@ -103,6 +103,7 @@ fn unix_now() -> u64 {
 
 #[derive(Clone)]
 pub(crate) struct Saved {
+    pub(crate) aim: crate::server::Aim,
     pub(crate) harness: Harness,
     pub(crate) store: Arc<DirStore>,
     pub(crate) placed: Placed,
@@ -201,6 +202,9 @@ impl Saved {
     fn moved_by(&mut self, finish: Finish<Connected>) -> Finish<Connected> {
         if let Finish::Returned(Connected::Moved(moved)) = &finish {
             self.placed.moved_to(moved);
+            if let Some(aim) = self.engines.aim(&moved.name) {
+                self.aim = aim;
+            }
             self.fixed.reasoning = moved.reasoning;
             self.fixed.effort = moved.effort.clone();
         }
@@ -388,6 +392,7 @@ enum Done {
     Listed(Result<Listing, SessionError>),
     Files(Result<WorkFiles, ToolError>),
     Memory(Result<String, MemoryError>),
+    Server(String),
     Todo(Result<(TodoEdit, TodoList), SessionError>),
     Branch(Branch),
     History(Result<Recalled, StoreError>),
@@ -720,6 +725,7 @@ fn wake_task(done: Done, saved: &mut Saved, controller: &mut Controller, now: No
         Done::Listed(result) => controller.wake(Wake::Listed(result), now),
         Done::Files(result) => controller.wake(Wake::Files(result), now),
         Done::Memory(result) => controller.wake(Wake::Memory(result), now),
+        Done::Server(text) => controller.wake(Wake::Server(text), now),
         Done::Todo(edited) => controller.wake(Wake::Todo(edited), now),
         Done::Branch(branch) => controller.wake(Wake::Branch(branch), now),
         Done::History(result) => controller.wake(Wake::History(result), now),
@@ -904,6 +910,7 @@ fn act(
             }
             Action::Files => read_files(tasks, saved),
             Action::Memory => read_memory(tasks, saved),
+            Action::Server { after_miss } => read_server(tasks, saved, after_miss),
             Action::EditTodo { edit } => edit_todo(tasks, session, edit),
             Action::ReadBranch => read_branch(tasks, saved),
             Action::ReadHistory => {
@@ -1034,6 +1041,11 @@ fn edit_todo(tasks: &mut Tasks, session: &Session, edit: TodoEdit) {
 fn read_memory(tasks: &mut Tasks, saved: &Saved) {
     let notebook = saved.fixed.memory.clone();
     tasks.spawn_blocking(move || Done::Memory(shown(notebook.as_deref())));
+}
+
+fn read_server(tasks: &mut Tasks, saved: &Saved, missed: bool) {
+    let aim = saved.aim.clone();
+    tasks.spawn(async move { Done::Server(crate::server::rows_after(&aim, missed).await) });
 }
 
 fn read_branch(tasks: &mut Tasks, saved: &Saved) {

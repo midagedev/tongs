@@ -13,9 +13,11 @@ pub(crate) struct Props {
     software: Option<String>,
     model_alias: Option<String>,
     model: Vec<(&'static str, String)>,
+    model_path: Option<String>,
     chat_template: Option<String>,
     context: Option<Tokens>,
     vision: Option<bool>,
+    sleeping: Option<bool>,
     declared: Declaration,
 }
 
@@ -77,10 +79,11 @@ impl Props {
                 }
             }
         }
+        let model_path = text(top.get("model_path"));
         if model.is_empty()
-            && let Some(path) = text(top.get("model_path"))
+            && let Some(path) = &model_path
         {
-            model.push(("model_path", path));
+            model.push(("model_path", path.clone()));
         }
         let context = top
             .get("default_generation_settings")
@@ -128,9 +131,11 @@ impl Props {
             software,
             model_alias,
             model,
+            model_path,
             chat_template: text(top.get("chat_template")),
             context,
             vision,
+            sleeping: top.get("is_sleeping").and_then(Value::as_bool),
             declared,
         })
     }
@@ -152,6 +157,14 @@ impl Props {
 
     pub(crate) fn model_alias(&self) -> Option<&str> {
         self.model_alias.as_deref()
+    }
+
+    pub(crate) fn model_path(&self) -> Option<&str> {
+        self.model_path.as_deref()
+    }
+
+    pub(crate) fn is_sleeping(&self) -> Option<bool> {
+        self.sleeping
     }
 
     pub(crate) const fn context(&self) -> Option<Tokens> {

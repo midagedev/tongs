@@ -360,9 +360,9 @@ fn no_arguments_and_an_unknown_command_say_what_to_type() {
     );
     assert!(
         unknown.to_string().contains(
-            "the commands are `run`, `chat`, `sessions`, `memory`, `config`, `doctor`, `send` and `completions`; type `tongs --help`, or `tongs help COMMAND` for one"
+            "the commands are `run`, `chat`, `sessions`, `memory`, `config`, `doctor`, `server`, `send` and `completions`; type `tongs --help`, or `tongs help COMMAND` for one"
         ),
-        "the refusal lists the commands the table has (2026-12-11: it named two of the four; 2026-12-12: `doctor` is the sixth, after `memory`; 2026-12-14: `completions` is the eighth, after `send`): {unknown}"
+        "the refusal lists the commands the table has (2026-12-11: it named two of the four; 2026-12-12: `doctor` is the sixth, after `memory`; 2026-12-14: `completions` is the eighth, after `send`; 2026-12-14: `server` is the seventh, after `doctor`): {unknown}"
     );
     assert_eq!(
         parse(&words("completions zsh"), Attached::Elsewhere),

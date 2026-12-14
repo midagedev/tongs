@@ -83,6 +83,12 @@ tongs
     prompt
     processing,
     first token
+  /server
+    what the server
+    reports now:
+    health, slots,
+    cache and
+    metrics
   /config
     the settings in
     force, each with
@@ -125,7 +131,7 @@ tongs
     message, not as
     a command
 
-  ↑ 122 lines above
+  ↑ 128 lines above
 ────────────────────
 ›
 --

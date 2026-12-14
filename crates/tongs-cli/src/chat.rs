@@ -846,6 +846,7 @@ impl Afloat<'_> {
             #[cfg(debug_assertions)]
             seam: self.seam,
             saved: runtime::Saved {
+                aim: self.engaged.basis.aim(),
                 harness,
                 store,
                 placed: engines::Placed::started(&self.engaged.basis, engine_id),

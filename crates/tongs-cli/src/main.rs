@@ -27,6 +27,7 @@ mod printed;
 mod reach;
 mod script;
 mod served;
+mod server;
 mod sessions;
 mod signals;
 mod situation;

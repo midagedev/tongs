@@ -1,3 +1,7 @@
+use std::collections::BTreeMap;
+
+use hyper::StatusCode;
+
 use crate::dialect::Dialect;
 use crate::reuse::ReuseModel;
 use crate::units::Tokens;
@@ -129,6 +133,44 @@ pub enum PastReasoning {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Page {
+    Body { content_type: String, body: String },
+    Status { status: StatusCode, body: String },
+    Hold,
+}
+
+impl Page {
+    #[must_use]
+    pub fn json(body: impl Into<String>) -> Self {
+        Self::Body {
+            content_type: "application/json; charset=utf-8".to_owned(),
+            body: body.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn text(body: impl Into<String>) -> Self {
+        Self::Body {
+            content_type: "text/plain; version=0.0.4; charset=utf-8".to_owned(),
+            body: body.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn status(status: StatusCode, body: impl Into<String>) -> Self {
+        Self::Status {
+            status,
+            body: body.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn hold() -> Self {
+        Self::Hold
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) reuse: Option<ReuseModel>,
     pub(crate) counts: CountsMode,
@@ -145,6 +187,7 @@ pub(crate) struct Config {
     pub(crate) prompt_rate: Option<u64>,
     pub(crate) start_up_rate: Option<u64>,
     pub(crate) answers_as: Option<String>,
+    pub(crate) pages: BTreeMap<String, Page>,
 }
 
 pub(crate) const DEFAULT_MODEL: &str = "tongs-fake";
@@ -197,6 +240,7 @@ impl Config {
             prompt_rate: None,
             start_up_rate: None,
             answers_as: None,
+            pages: BTreeMap::new(),
         }
     }
 }

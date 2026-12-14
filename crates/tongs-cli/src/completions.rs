@@ -61,7 +61,7 @@ fn sub_words(verb: Verb) -> &'static [&'static str] {
         Verb::Sessions => &["list", "export"],
         Verb::Config => &["get", "set", "unset"],
         Verb::Completions => &["bash", "zsh", "fish"],
-        Verb::Run | Verb::Chat | Verb::Memory | Verb::Doctor | Verb::Send => &[],
+        Verb::Run | Verb::Chat | Verb::Memory | Verb::Doctor | Verb::Server | Verb::Send => &[],
     }
 }
 
@@ -73,6 +73,7 @@ const fn verb_about(verb: Verb) -> &'static str {
         Verb::Memory => "Show or edit cross-session memory notes",
         Verb::Config => "Show or edit the config file",
         Verb::Doctor => "Probe an engine and report its capabilities",
+        Verb::Server => "Show what the server reports now: health, slots, cache and metrics",
         Verb::Send => "Append a message to a running session's inbox",
         Verb::Completions => "Print shell completion script (bash, zsh, fish)",
     }

@@ -15,6 +15,7 @@ argument or after `=`.
 | `tongs memory` | the notes earlier sessions saved: where the two files are and what they hold; `--edit` opens one in your editor |
 | `tongs config` | the config file and the settings it gives; `--init` writes a starter file |
 | `tongs doctor` | ask a server what it can do, in at most four small requests, and say what tongs will do about each gap; `--save` keeps what it measured; `--hosted-cache` measures a hosted prompt cache's rule where the four could not |
+| `tongs server` | show what the configured server reports now, with no model request: health, props, slots, metrics, cache and, on Ollama, the loaded models; `--json` one object; `--watch SECONDS` reprints until interrupted |
 | `tongs send` | one message to the inbox of a run or a chat that was started with `--inbox` |
 | `tongs completions` | print a shell completion script for `bash`, `zsh` or `fish` |
 | `tongs --help` | the help text (`-h` and `tongs help` print it too) |
@@ -177,6 +178,18 @@ its bytes.
 | `--json` | print one JSON object with the same facts instead of the rows |
 | `--save` | keep what was measured (the reuse rule, the prompt rate) as this engine's facts, source probed, and the thinking budget the server declares at `/props`, source declared; without it nothing is written |
 | `--hosted-cache` | where the reuse row failed because the repeat reused nothing of its short prompt (`no_reuse`) or its counts fit no rule (`no_rule_fits`), send further pairs of one longer prompt, each repeated exactly (at most 28 requests, under the same one-minute bound), to measure a hosted prompt cache's rule `granular:MIN:STEP` (nothing under MIN tokens, then whole steps of STEP); the `reuse` row says what came of it, and `--save` keeps a rule measured |
+| `-h, --help` | the help text |
+
+### `tongs server`
+
+| flag | what it does |
+|---|---|
+| `--endpoint URL` | the server's address; without it the endpoint of the engine `--engine` names, else `$TONGS_ENDPOINT`, else the file's default engine's |
+| `--engine NAME` | an entry of `engines` in the config file; without it the file's `default`; with it `$TONGS_ENDPOINT` is not read |
+| `--config FILE` | the config file to read |
+| `--key-env NAME` | the environment variable that holds the bearer key |
+| `--json` | print one JSON object with the same facts instead of the rows |
+| `--watch SECONDS` | reprint the reading every SECONDS seconds (1 or more) until interrupted (Ctrl-C exits 130); with `--json` one object a reading |
 | `-h, --help` | the help text |
 
 ### `tongs completions`

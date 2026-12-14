@@ -1,6 +1,6 @@
 use crate::args::{
     CHAT_FLAGS, COMPLETIONS_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS,
-    SEND_FLAGS, SESSIONS_FLAGS, Verb,
+    SEND_FLAGS, SERVER_FLAGS, SESSIONS_FLAGS, Verb,
 };
 use crate::config::{ENGINE, HOOK, HOOKS, MCP_SERVER, PERMISSIONS, SHOW, STOP_CHECK, Shape, TOP};
 use crate::exit::Exit;
@@ -51,7 +51,7 @@ const DOCS: [(&str, &str, bool); 21] = [
     ("docs/install.md", INSTALL, true),
 ];
 
-const FOREIGN: [(&str, &str); 21] = [
+const FOREIGN: [(&str, &str); 22] = [
     (
         "--no-reasoning-preserve",
         "llama-server's, in `docs/servers.md`'s section on attaching to it",
@@ -118,18 +118,23 @@ const FOREIGN: [(&str, &str); 21] = [
         "Chrome's, which the `page` tool passes",
     ),
     (
+        "--metrics",
+        "llama-server's, which turns its `/metrics` endpoint on, in `docs/servers.md`",
+    ),
+    (
         "--allow-file-access-from-files",
         "Chrome's, which the `page` tool does not pass, in `SECURITY.md`",
     ),
 ];
 
-const VERBS: [Verb; 8] = [
+const VERBS: [Verb; 9] = [
     Verb::Run,
     Verb::Chat,
     Verb::Sessions,
     Verb::Memory,
     Verb::Config,
     Verb::Doctor,
+    Verb::Server,
     Verb::Send,
     Verb::Completions,
 ];
@@ -142,6 +147,7 @@ fn flags_of(verb: Verb) -> &'static [Flag] {
         Verb::Memory => &MEMORY_FLAGS,
         Verb::Config => &CONFIG_FLAGS,
         Verb::Doctor => &DOCTOR_FLAGS,
+        Verb::Server => &SERVER_FLAGS,
         Verb::Send => &SEND_FLAGS,
         Verb::Completions => &COMPLETIONS_FLAGS,
     }

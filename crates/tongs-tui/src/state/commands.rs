@@ -223,6 +223,7 @@ impl State {
                 }
             }
             Command::Stats => Answered::Used(vec![Effect::ListStats]),
+            Command::Server => Answered::Used(vec![Effect::ListServer]),
             Command::Config => Answered::Used(vec![Effect::ListConfig]),
             Command::Set(Some((key, value))) => Answered::Used(vec![Effect::Set {
                 key: key.as_str().to_owned(),

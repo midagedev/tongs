@@ -26,6 +26,7 @@ use crate::config::{self, CompactAt, Flags, Resolved};
 use crate::effort::{self, Ask, Learned, Settled};
 use crate::failure::Failure;
 use crate::reach;
+use crate::server::Aim;
 use crate::state_dir::Os;
 
 pub(crate) struct Basis {
@@ -38,6 +39,10 @@ pub(crate) struct Basis {
 }
 
 impl Basis {
+    pub(crate) fn aim(&self) -> Aim {
+        Aim::new(self.endpoint.clone(), self.config.clone())
+    }
+
     pub(crate) fn of(settings: Resolved, flags: &Flags<'_>, env: Env<'_>) -> Result<Self, Failure> {
         let mut basis = Self::of_owing(settings, flags, env)?;
         basis.pay()?;
@@ -462,6 +467,15 @@ impl Prepared {
 }
 
 impl Engines {
+    pub(crate) fn aim(&self, name: &str) -> Option<Aim> {
+        match self.by_name.get(name) {
+            Some(Ok(prepared)) => {
+                Some(Aim::new(prepared.endpoint.clone(), prepared.config.clone()))
+            }
+            Some(Err(_)) | None => None,
+        }
+    }
+
     pub(crate) fn of(start: &Basis, os: Os, file: Option<&Path>, env: Env<'_>) -> Self {
         let started = start
             .settings

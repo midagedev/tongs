@@ -54,6 +54,10 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                   second, prompt
                   processing, first
                   token
+  /server         what the server
+                  reports now: health,
+                  slots, cache and
+                  metrics
   /config         the settings in force,
                   each with where it
                   came from
@@ -80,7 +84,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                   message, not as a
                   command
 
-  ↑ 65 lines above
+  ↑ 69 lines above
 ────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline      qwen3.8-27b q4

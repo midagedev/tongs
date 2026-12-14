@@ -62,6 +62,10 @@ impl OpenAiConfig {
         &self.endpoint
     }
 
+    pub fn status_transport(&self) -> Result<Transport, SetupError> {
+        Transport::new(&self.endpoint, self.bearer.clone(), self.timeouts)
+    }
+
     #[must_use]
     pub fn first_byte_limit(&self) -> crate::units::Millis {
         crate::units::Millis::new(

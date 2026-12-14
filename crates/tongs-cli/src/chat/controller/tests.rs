@@ -181,6 +181,7 @@ impl Rig {
                 | Action::New
                 | Action::Files
                 | Action::Memory
+                | Action::Server { .. }
                 | Action::EditTodo { .. }
                 | Action::ReadBranch
                 | Action::ReadHistory
@@ -3295,6 +3296,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Tell(_)
         | Action::Files
         | Action::Memory
+        | Action::Server { .. }
         | Action::EditTodo { .. }
         | Action::ReadBranch
         | Action::ReadHistory
@@ -4476,6 +4478,7 @@ mod editing {
                 | Action::New
                 | Action::Files
                 | Action::Memory
+                | Action::Server { .. }
                 | Action::EditTodo { .. }
                 | Action::ReadBranch
                 | Action::ReadHistory
@@ -4944,6 +4947,7 @@ mod held {
             | Action::New
             | Action::Files
             | Action::Memory
+            | Action::Server { .. }
             | Action::EditTodo { .. }
             | Action::ReadBranch
             | Action::ReadHistory

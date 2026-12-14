@@ -48,6 +48,7 @@ fn name_of(command: &Command) -> Name {
         Command::Skills => Name::Skills,
         Command::Hooks(_) => Name::Hooks,
         Command::Stats => Name::Stats,
+        Command::Server => Name::Server,
         Command::Config => Name::Config,
         Command::Set(_) => Name::Set,
         Command::Theme(_) => Name::Theme,
@@ -305,20 +306,22 @@ fn a_bare_slash_offers_every_command_and_letters_offer_those_they_start() {
     // `/ses` is the one that starts `/sessions` alone. FAIL-first: with `/set` out of the table the earlier lines come
     // back.
     // RE-PIN(2026-12-13): `/skills` joined the table, so `/s` starts four names (`sessions`, `skills`, `stats`, `set`).
+    // RE-PIN(2026-12-14): `/server` joined the table, so `/s` starts five names (`sessions`, `skills`, `stats`, `server`, `set`).
     assert_eq!(
         offer("/s"),
         Some(Offer::Names(vec![
             Name::Sessions,
             Name::Skills,
             Name::Stats,
+            Name::Server,
             Name::Set,
         ])),
-        "four commands start with s"
+        "five commands start with s"
     );
     assert_eq!(
         offer("/se"),
-        Some(Offer::Names(vec![Name::Sessions, Name::Set])),
-        "two commands start with se"
+        Some(Offer::Names(vec![Name::Sessions, Name::Server, Name::Set])),
+        "three commands start with se"
     );
     assert_eq!(
         offer("/ses"),
