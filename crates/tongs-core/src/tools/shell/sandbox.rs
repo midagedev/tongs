@@ -34,6 +34,7 @@ mod probe;
 #[cfg(any(target_os = "macos", test))]
 mod seatbelt;
 
+#[cfg(any(unix, test))]
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -817,6 +818,7 @@ impl Confine {
     /// # Errors
     ///
     /// [`SandboxError::Apply`] when a folder of the confinement cannot be resolved for the profile.
+    #[cfg(any(unix, test))]
     pub(crate) fn command_line<'a>(
         &self,
         argv: &'a [String],
@@ -837,7 +839,7 @@ fn work_command_line<'a>(
 }
 
 /// Landlock restricts the thread the command is started from, so the line is the command's own.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(any(unix, test), not(target_os = "macos")))]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the macOS build wraps the line and can fail; one signature for both"

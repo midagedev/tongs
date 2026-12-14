@@ -43,6 +43,7 @@ impl fmt::Display for Cpus {
 }
 
 /// One CPU the process may use, as the system describes it.
+#[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Cpu {
     /// Its number.
@@ -59,10 +60,12 @@ pub(super) struct Cpu {
 // (718 to 731), another job running on it] a one-thread loop ran at 52.8 million steps in 2 s on a fast core and 26.9 on a
 // slow one, so a slow core is half a fast one; the fast cores differ among themselves by a few percent (a part's preferred
 // cores), so the class is the CPUs within 15 % of the fastest, not the ones equal to it.
+#[cfg(any(target_os = "linux", test))]
 const AS_FAST_PERCENT: u64 = 85;
 
 /// The CPUs a row is taken from: the cores (a core's first thread; all the CPUs where the cores are fewer than `count`)
 /// that are as fast as the fastest, or, where those are fewer than `count`, the `count` fastest. Numbers, in order.
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn pool(cpus: &[Cpu], count: usize) -> Vec<usize> {
     let count = count.max(1);
     let firsts: Vec<&Cpu> = cpus.iter().filter(|cpu| cpu.first_thread).collect();
@@ -91,6 +94,7 @@ pub(super) fn pool(cpus: &[Cpu], count: usize) -> Vec<usize> {
 /// `count` of the CPUs in `pool`, in a row from the one at `start` (wrapping at the end of the list), or all of them when
 /// there are no more than `count`. The start moves from look to look, so the looks of two sessions on one machine are not
 /// all on the same CPUs.
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn pick(pool: &[usize], count: usize, start: usize) -> Vec<usize> {
     if pool.len() <= count {
         return pool.to_vec();

@@ -4,7 +4,9 @@
 //! the browser draws in software anyway, or does not start with the request, the look is the software look it was, and
 //! the run remembers it, so no later look asks again.
 
-use std::path::{Component, Path, PathBuf};
+#[cfg(any(target_os = "linux", test))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -76,6 +78,7 @@ pub(super) fn devices(_folder: &Path) -> Vec<PathBuf> {
 /// The paths below `folder` that [`devices`] lists among `found` (each path relative to it, with whether it is a device
 /// node), in a fixed order: a node of the proprietary driver directly in it (`nvidia…`) and a node directly in its `dri`
 /// folder.
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn nodes(
     folder: &Path,
     found: impl IntoIterator<Item = (PathBuf, bool)>,

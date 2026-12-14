@@ -51,17 +51,24 @@ impl Executor for LocalExecutor {
         &'a self,
         request: &'a ExecRequest,
     ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>> {
-        Box::pin(async move { launch(request, self.grace).await })
+        #[cfg(target_os = "linux")]
+        {
+            Box::pin(async move { launch(request, self.grace).await })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Box::pin(async move { start(request, self.grace) })
+        }
     }
 }
 
 /// Starts `request`: in place, or, for a command that Landlock confines, from a thread made for it (the restriction
 /// binds the thread it is applied to and what that thread starts, so it must not be one the host goes on using).
+#[cfg(target_os = "linux")]
 async fn launch(
     request: &ExecRequest,
     grace: Millis,
 ) -> Result<Box<dyn RunningCommand>, ExecError> {
-    #[cfg(target_os = "linux")]
     if let Confine::Work(work) = &request.confine {
         let work = std::sync::Arc::clone(work);
         return confined::start_on_thread(request, grace, move || {

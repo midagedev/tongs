@@ -2,7 +2,6 @@
 //! tools always were. No Windows build ships (SECURITY.md), so nothing here closes the race; it keeps the library
 //! building there and the tools working.
 
-use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -70,7 +69,7 @@ impl Iterator for Entries {
                 Kind::Special(Special::of(file_type))
             };
             Ok(Entry {
-                name: OsString::from(entry.file_name()),
+                name: entry.file_name(),
                 kind,
             })
         }))
@@ -128,6 +127,10 @@ impl Dir {
     /// # Errors
     ///
     /// None here; the signature is the one the descriptor-holding form has.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the Unix descriptor-holding Dir::dup can fail; one signature for both"
+    )]
     pub(crate) fn dup(&self) -> io::Result<Self> {
         Ok(Self {
             path: self.path.clone(),

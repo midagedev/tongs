@@ -9,13 +9,17 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+#[cfg(unix)]
+use tokio::process::{ChildStderr, Command};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, sleep_until, timeout, timeout_at};
 
@@ -24,6 +28,7 @@ use super::cpus::Cpus;
 use crate::tools::Confine;
 
 /// The line `sh` runs: the browser, with the two pipes moved to the descriptors the protocol uses.
+#[cfg(unix)]
 pub(super) const REMAP: &str = r#"exec "$0" "$@" 3<&0 4>&1 0</dev/null 1>&2"#;
 
 /// The most bytes one message may hold: a screenshot of the largest viewport is far under it.
@@ -35,12 +40,14 @@ const MESSAGE_MAX: usize = 32 << 20;
 const READ_CHUNK: usize = 64 * 1024;
 
 /// The most bytes of the browser's standard error kept from its end, for the error of a browser that did not start.
+#[cfg(unix)]
 const STDERR_KEPT: usize = 2048;
 
 /// The bytes of the browser's standard error kept from its start: where a browser that ends at start says why (its
 /// fatal line comes before the crash dump that fills the end).
 // PIN(2026-12-13): design value; a fatal line with its explanation is about 900 bytes [m: "No usable sandbox!" from a
 // Chromium run as a user on a machine that restricts user namespaces].
+#[cfg(unix)]
 const STDERR_HEAD: usize = 2048;
 
 /// How long the pipe is read after the browser ended, for what it wrote before it did.
@@ -88,6 +95,7 @@ pub(super) enum Quiet {
 /// The browser as a process: the child, its pipes, and the group it leads.
 pub(super) struct Wire {
     child: Child,
+    #[cfg(unix)]
     group: Group,
     input: ChildStdin,
     output: ChildStdout,
@@ -123,6 +131,7 @@ impl Wire {
     /// # Errors
     ///
     /// [`PageError::Start`] when it cannot be started.
+    #[cfg(unix)]
     pub(super) async fn start(start: Start<'_>) -> Result<Self, PageError> {
         let mut command = Command::new("/bin/sh");
         command
@@ -162,6 +171,31 @@ impl Wire {
             exited: None,
             cpus,
         })
+    }
+
+    /// Starts the browser of `start` (non-Unix platforms do not support `/bin/sh` descriptor 3/4 remapping).
+    ///
+    /// # Errors
+    ///
+    /// Always returns [`PageError::Start`] naming the platform limitation.
+    #[cfg(not(unix))]
+    pub(super) async fn start(start: Start<'_>) -> Result<Self, PageError> {
+        let Start {
+            program,
+            arguments,
+            env,
+            confine,
+            cwd,
+            cpus,
+        } = start;
+        let _ = (arguments, env, confine, cwd, cpus);
+        std::future::ready(Err(PageError::Start {
+            detail: format!(
+                "{}: the headless browser pipe transport requires Unix descriptor remapping",
+                program.display()
+            ),
+        }))
+        .await
     }
 
     /// What the browser was held to when it was started.
@@ -283,7 +317,10 @@ impl Wire {
             // R4 reason: the wait is bounded and the group is killed after it whatever it answered.
             timeout_at(deadline, self.child.wait()).await.ok();
         }
+        #[cfg(unix)]
         self.group.kill();
+        #[cfg(not(unix))]
+        self.child.start_kill().ok();
         // The child is reaped here; the kill above ended it.
         self.child.wait().await.ok();
         self.stderr.written(AFTER_KILL).await
@@ -292,7 +329,10 @@ impl Wire {
     /// Kills the whole group now and returns what the browser had written to its standard error by then: for a browser
     /// that did not answer, or ended.
     pub(super) async fn kill(mut self) -> Vec<u8> {
+        #[cfg(unix)]
         self.group.kill();
+        #[cfg(not(unix))]
+        self.child.start_kill().ok();
         self.child.wait().await.ok();
         self.stderr.written(AFTER_KILL).await
     }
@@ -307,6 +347,7 @@ struct Stderr {
 
 impl Stderr {
     /// Starts reading `error`.
+    #[cfg(unix)]
     fn read(mut error: ChildStderr) -> Self {
         let kept = Arc::new(Mutex::new(Written::default()));
         let into = Arc::clone(&kept);
@@ -346,6 +387,7 @@ struct Written {
 }
 
 impl Written {
+    #[cfg(unix)]
     fn add(&mut self, mut read: &[u8]) {
         let room = STDERR_HEAD.saturating_sub(self.head.len()).min(read.len());
         if let Some((first, rest)) = read.split_at_checked(room) {
@@ -429,7 +471,7 @@ async fn spawn(
 }
 
 /// Starts `command` unconfined and not held to CPUs: see the Linux version for why.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 async fn spawn(
     mut command: Command,
     _confine: &Confine,
@@ -445,10 +487,12 @@ async fn spawn(
 
 /// The browser's process group, led by the child: killed when it is dropped, so no helper process of the browser
 /// outlives the call.
+#[cfg(unix)]
 struct Group {
     pgid: Option<nix::unistd::Pid>,
 }
 
+#[cfg(unix)]
 impl Group {
     /// The group `child` leads.
     fn of(child: &Child) -> Result<Self, PageError> {
@@ -472,6 +516,7 @@ impl Group {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
         self.kill();
