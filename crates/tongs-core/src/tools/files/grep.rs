@@ -1,4 +1,11 @@
 //! `grep`: a regular expression over the lines of the files below a path.
+//!
+//! Regex dialect: Rust `regex` linear-time syntax with Unicode support for case folding (`(?i)`), Perl character
+//! classes (`\w`, `\d`, `\s`, `\b`), general categories (`\p{L}`, `\p{Nd}`, …), and scripts (`\p{Hangul}`,
+//! `\p{Greek}`, …). The rarely used `unicode-age` (`\p{Age:…}`), `unicode-bool` (`\p{Emoji}`, `\p{Alphabetic}`, …),
+//! and `unicode-segment` (`\p{Grapheme_Cluster_Break:…}`) tables are omitted to save release binary size (`docs/size.md`);
+//! patterns naming those classes fail explicitly as [`ToolError::BadPattern`] (`bad_pattern`), never silently matching
+//! nothing.
 
 use std::io::{self, Read as _};
 use std::sync::Arc;

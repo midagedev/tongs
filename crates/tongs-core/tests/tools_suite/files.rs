@@ -702,16 +702,21 @@ async fn grep_counting_stops_at_its_bound_and_names_it() {
 
 #[tokio::test]
 async fn grep_keeps_the_regex_features_a_size_cut_would_switch_off() {
-    // docs/size.md measured that building regex without its Unicode tables makes `\w`, `\d`, `\b`, `(?i)` and `\p{..}`
-    // fail to compile; nothing else in the suite would notice, so these four patterns stand for them.
+    // docs/size.md keeps `unicode-case`, `unicode-gencat`, `unicode-perl`, and `unicode-script` (dropping only
+    // `unicode-age`, `unicode-bool`, and `unicode-segment`); these patterns pin every kept class so a future feature
+    // cut cannot drop them unnoticed.
     let dir = TempDir::new("grep_features");
-    dir.file("t.txt", "alpha_1 beta\n12 34\nFooBar\n한글 text\nplain\n");
+    dir.file(
+        "t.txt",
+        "alpha_1 beta\n12 34\nFooBar\n한글 text\ncafé 99\nplain\n",
+    );
     let toolbox = toolbox(cx_over(&[dir.path()]));
     for (pattern, line) in [
         (r"^\w+_\d\b", "t.txt:1: alpha_1 beta"),
         (r"^\d+\s\d+$", "t.txt:2: 12 34"),
         ("(?i)^foobar$", "t.txt:3: FooBar"),
         (r"\p{Hangul}+ t", "t.txt:4: 한글 text"),
+        (r"^\p{L}+\s99$", "t.txt:5: café 99"),
     ] {
         let text = call(&toolbox, "grep", &json!({"pattern": pattern}))
             .await

@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::time::timeout;
-use tongs_fake::{FakeServer, Reply};
+use tongs_fake::{FakeServer, Reply, ToolCallReply};
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -43,9 +44,13 @@ fn required(name: &str) -> Res<String> {
     })
 }
 
-/// Runs `binary` with `args` in a folder of its own, with the variables it reads cleared, and returns its exit code,
-/// standard output and standard error.
-async fn run(binary: &Path, args: &[&OsStr]) -> Res<(Option<i32>, String, String)> {
+/// Runs `binary` with `args` in `dir` (or a fresh unique temporary folder when `None`), with the variables it reads
+/// cleared, and returns its exit code, standard output and standard error.
+async fn run_in(
+    binary: &Path,
+    dir: Option<&Path>,
+    args: &[&OsStr],
+) -> Res<(Option<i32>, String, String)> {
     let mut command = Command::new(binary);
     command.args(args);
     for name in [
@@ -57,10 +62,17 @@ async fn run(binary: &Path, args: &[&OsStr]) -> Res<(Option<i32>, String, String
     ] {
         command.env_remove(name);
     }
-    let folder = std::env::temp_dir().join(format!("tongs-smoke-{}", std::process::id()));
-    std::fs::create_dir_all(&folder)?;
+    let own_folder = if dir.is_none() {
+        let folder = std::env::temp_dir().join(format!("tongs-smoke-{}", std::process::id()));
+        std::fs::create_dir_all(&folder)?;
+        Some(folder)
+    } else {
+        None
+    };
+    let cwd = dir.or(own_folder.as_deref()).ok_or("missing working dir")?;
     command
-        .current_dir(&folder)
+        .current_dir(cwd)
+        .env("TONGS_ASK_BUDGET", "off")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -68,12 +80,19 @@ async fn run(binary: &Path, args: &[&OsStr]) -> Res<(Option<i32>, String, String
     let out = timeout(DEADLINE, command.spawn()?.wait_with_output())
         .await
         .map_err(|_| format!("the binary ran past {DEADLINE:?}: it was killed"))??;
-    std::fs::remove_dir_all(&folder).ok();
+    if let Some(folder) = own_folder {
+        std::fs::remove_dir_all(&folder).ok();
+    }
     Ok((
         out.status.code(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     ))
+}
+
+/// Runs `binary` with `args` in a folder of its own.
+async fn run(binary: &Path, args: &[&OsStr]) -> Res<(Option<i32>, String, String)> {
+    run_in(binary, None, args).await
 }
 
 #[tokio::test]
@@ -134,4 +153,110 @@ async fn the_packed_binary_prints_its_version_and_answers_a_run() -> Res<()> {
     );
     assert!(asked >= 1, "the fake server was asked");
     Ok(())
+}
+
+/// Runs one `grep` call through `binary` in `work` and returns the tool message sent back to `FakeServer`.
+async fn smoke_grep(binary: &Path, work: &Path, state: &Path, pattern: &str) -> Res<String> {
+    let server = FakeServer::start([
+        Reply::tool_call(ToolCallReply::new(
+            "g1",
+            "grep",
+            json!({ "pattern": pattern }).to_string(),
+        )),
+        Reply::text("done"),
+    ])
+    .await?;
+    let url = server.url();
+    let state_text = state.display().to_string();
+    let args = [
+        OsStr::new("run"),
+        OsStr::new("--endpoint"),
+        OsStr::new(&url),
+        OsStr::new("--state-dir"),
+        OsStr::new(&state_text),
+        OsStr::new("--mode"),
+        OsStr::new("plan"),
+        OsStr::new("search"),
+    ];
+    let (code, _out, err) = run_in(binary, Some(work), &args).await?;
+    let chats: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|req| req.path.ends_with("/chat/completions"))
+        .collect();
+    server.shutdown().await?;
+    assert_eq!(code, Some(0), "smoke grep `{pattern}` stderr: {err}");
+    assert!(
+        chats.len() >= 2,
+        "smoke grep `{pattern}` expected follow-up request with tool result, got {}",
+        chats.len()
+    );
+    let body: Value = serde_json::from_str(&chats[1].body)?;
+    let tool = body["messages"]
+        .as_array()
+        .ok_or("missing messages array")?
+        .iter()
+        .find(|message| message["role"] == "tool")
+        .ok_or("missing tool message")?;
+    Ok(tool["content"]
+        .as_str()
+        .ok_or("tool content is not a string")?
+        .to_owned())
+}
+
+#[tokio::test]
+#[ignore = "release smoke: set TONGS_SMOKE_BIN (tools/release/package.sh and the release CI job do)"]
+async fn the_packed_binary_keeps_b1_unicode_classes_and_fails_dropped_classes_by_name() -> Res<()> {
+    let binary = PathBuf::from(required("TONGS_SMOKE_BIN")?);
+    let root = std::env::temp_dir().join(format!("tongs-smoke-regex-{}", std::process::id()));
+    let work = root.join("work");
+    std::fs::create_dir_all(&work)?;
+    std::fs::write(
+        work.join("sample.txt"),
+        "alpha_7 beta\n12 34\nFooBar\ncafé 99\n한글 text\n",
+    )?;
+
+    let res: Res<()> = async {
+        for (idx, (pattern, expected)) in [
+            (r"^\w+_\d\b", "sample.txt:1: alpha_7 beta"),
+            (r"^\d+\s\d+$", "sample.txt:2: 12 34"),
+            (r"(?i)^foobar$", "sample.txt:3: FooBar"),
+            (r"^\p{L}+\s99$", "sample.txt:4: café 99"),
+            (r"\p{Hangul}+ text", "sample.txt:5: 한글 text"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let got = smoke_grep(&binary, &work, &root.join(format!("kept-{idx}")), pattern).await?;
+            assert!(
+                got.contains(expected),
+                "release binary must keep `{pattern}` matching `{expected}`:\n{got}"
+            );
+        }
+
+        for (idx, pattern) in [
+            r"\p{Age:15.0}",
+            r"\p{Emoji}",
+            r"\p{Grapheme_Cluster_Break:Extend}",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let got =
+                smoke_grep(&binary, &work, &root.join(format!("drop-{idx}")), pattern).await?;
+            assert!(
+                got.starts_with("bad_pattern:"),
+                "release binary must fail dropped class `{pattern}` by name as `bad_pattern`:\n{got}"
+            );
+            assert!(
+                !got.contains("no matches"),
+                "release binary must not silently return `no matches` for `{pattern}`:\n{got}"
+            );
+        }
+        Ok(())
+    }
+    .await;
+
+    std::fs::remove_dir_all(&root).ok();
+    res
 }

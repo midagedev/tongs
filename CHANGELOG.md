@@ -30,6 +30,14 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   read-only tool refusal (`frozen: <path> is read-only in this run`) while letting the run continue; the summary line
   and `--json` result count them under `refusals` (`frozen N`) without changing the run's own exit code.
 
+### Binary size
+
+- **Trimmed unused `regex` Unicode tables (−161 KB on `x86_64-unknown-linux-gnu`, 0 % speed cost):** `grep` keeps
+  `unicode-case`, `unicode-gencat`, `unicode-perl`, and `unicode-script` (`\w`, `\d`, `\s`, `\b`, `(?i)`, `\p{L}`,
+  `\p{Hangul}`) alongside `perf-dfa` and `perf-inline`, and drops only `unicode-age`, `unicode-bool`, and
+  `unicode-segment` (patterns using `\p{Age:…}`, `\p{Emoji}`, or `\p{Grapheme_Cluster_Break:…}` fail explicitly
+  as `bad_pattern`; `docs/size.md`).
+
 ## 0.1.2 — 2026-12-14
 
 Lifecycle hooks; read-only paths (`--freeze`, `permissions.frozen`) and schema-checked answers

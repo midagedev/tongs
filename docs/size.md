@@ -546,3 +546,43 @@ Breakdown by entry kind:
   assistant :     2 entries |    0.00 MiB |     1.2 B/turn |   5.4%
   user      :     1 entries |    0.00 MiB |     0.4 B/turn |   1.6%
 ```
+
+## 2026-12-14 — Post-0.1.2 breakdown and `regex` Unicode table trim (`B1`)
+
+After hooks, `--freeze`, and `--output-schema` landed in `0.1.2` (`49d80be`), the released glibc-2.28 `x86_64-unknown-linux-gnu`
+binary stood at **9,821,496 bytes** (178,504 under 10,000,000 B), and the native `x86_64-unknown-linux-gnu` release build
+on the 64-core Linux build host stood at **9,826,752 bytes** (173,248 under 10,000,000 B).
+
+### Unstripped ELF breakdown at `49d80be` (`x86_64-unknown-linux-gnu`)
+
+- Sections: `.text` 6,905,441 B, `.rodata` 1,135,269 B, unwind tables (`.eh_frame` + `.eh_frame_hdr` +
+  `.gcc_except_table`) 1,143,216 B, `.rela.dyn` 346,680 B, `.data.rel.ro` 278,008 B.
+- Largest `.text` owners: `tongs_core` 1,818,561 B, `core`+`alloc`+`std` 1,414,844 B, `tongs` 1,081,200 B, `tongs_tui`
+  845,418 B, `rustls` 271,254 B.
+
+### Candidate cuts measured at `49d80be` (64-core `x86_64-unknown-linux-gnu`, interleaved 3-round budgets + 15-round `ab.py`)
+
+| Variant | Stripped bytes | Delta vs `49d80be` | Room under 10 MB | Speed impact | Decision |
+|---|---:|---:|---:|---|---|
+| `49d80be` baseline | 9,826,752 | — | 173,248 | — | — |
+| **`B1`**: `regex` drops `unicode-age`, `unicode-bool`, `unicode-segment` (keeps `unicode-case`, `unicode-gencat`, `unicode-perl`, `unicode-script`, `perf-dfa`, `perf-inline`) | **9,665,568** | **−161,184** | **334,432** | 0 % (within noise) | **Taken** |
+| `P2`: `B1` + `tongs-tui` at `opt-level = "s"` | 9,281,576 | −545,176 | 718,424 | TUI 100k `view` 11 → 12 µs, `frame` 15 → 17 µs | Not taken |
+| `P3`: `B1` + `tongs-core` `2`, `tongs-tui` `"s"`, `serde_json` `"s"` | 9,197,680 | −629,072 | 802,320 | `tree_overhead` `open_session` +4.3 %, `view_session` +7.1 % | Not taken |
+| `P4`: `B1` + `tongs-core` `"s"`, `tongs-tui` `"s"` | 8,347,392 | −1,479,360 | 1,652,608 | `tree_overhead` +15 %–19 % | Not taken |
+
+**Decision:** take **`B1` only**, keeping speed ahead of size while headroom remains comfortable.
+- Kept Unicode classes (pinned in `crates/tongs-core/tests/tools_suite/files.rs` and
+  `crates/tongs-cli/tests/diet_contracts.rs`): `\w`, `\d`, `\s`, `\b`, `(?i)`, `\p{L}`, and `\p{Hangul}`.
+- Dropped Unicode classes (pinned on the standalone release binary in `crates/tongs-cli/tests/smoke.rs` and
+  `crates/tongs-cli/tests/diet_contracts.rs`): `\p{Age:15.0}`, `\p{Emoji}`,
+  and `\p{Grapheme_Cluster_Break:Extend}`, each failing explicitly by name as `bad_pattern` rather than silently
+  matching nothing.
+- Measured on `0.1.3` development (`7d571d72`, `x86_64-unknown-linux-gnu`): **9,831,120 B → 9,670,000 B**
+  (**−161,120 B / −1.64 %**, **330,000 B** under the 10,000,000-byte gate).
+
+### Medium-term architectural lever (deferred)
+
+Inside `tongs_core` (compiled at `opt-level = 3`), five cold subprocess/CDP modules account for ~570 KiB of `.text`
+at `49d80be`: `tools::page` (207 KiB), `tools::check` (101 KiB), `mcp` (98 KiB), `tools::shell` (84 KiB), and `hooks`
+(79 KiB). Extracting those cold modules into a sibling workspace crate compiled at `opt-level = "s"` can reclaim
+headroom later without slowing `tongs-core`'s hot journal/tree/wire/grep loops or `tongs-tui`'s renderer.

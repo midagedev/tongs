@@ -813,8 +813,11 @@ rule [d]. Rewinding is a user action: a branch from before the call.
 
 ### 7.1 The v0 set and the host interface
 
-Built in, all under the work-folder limit: `read` (a file or a range of its lines), `list`, `grep`, `write`, `edit` (an
-exact replacement; 0 or 2+ matches is an error by name), `move`, `shell` (§7.5) and `page` (§7.10). The CLI registers no host tool (a
+Built in, all under the work-folder limit: `read` (a file or a range of its lines), `list`, `grep` (Rust `regex`
+linear-time syntax with Unicode case folding `(?i)`, Perl classes `\w`/`\d`/`\s`/`\b`, general categories `\p{L}`, and
+scripts `\p{Hangul}`; `unicode-age`, `unicode-bool`, and `unicode-segment` tables are omitted to save binary size
+(`docs/size.md`), so `\p{Age:…}`, `\p{Emoji}`, and `\p{Grapheme_Cluster_Break:…}` fail by name as `bad_pattern`),
+`write`, `edit` (an exact replacement; 0 or 2+ matches is an error by name), `move`, `shell` (§7.5) and `page` (§7.10). The CLI registers no host tool (a
 `fetch` tool was planned and is not built); web, desktop and app tools stay in the host (§13). Plan, then approve, then
 run. A `Tool` has `spec(&self) ->
 &ToolSpec` (name, description, JSON schema; bytes fixed within a session), `plan(&self, args: &str, cx: &ToolCx) ->

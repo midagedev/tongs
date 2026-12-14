@@ -37,8 +37,10 @@ serde_json = { workspace = true, features = ["std", "raw_value"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 # regex: MIT OR Apache-2.0. The `grep` tool's patterns; linear-time matching, so a model's pattern cannot stall a run.
 # `perf-dfa` + `perf-inline` keep lazy-DFA speed for general regexes without pulling in `aho-corasick` (`grep.rs`
-# handles literal patterns directly with SIMD `memchr::memmem`).
-regex = { version = "1", default-features = false, features = ["std", "unicode", "perf-dfa", "perf-inline"] }
+# handles literal patterns directly with SIMD `memchr::memmem`). Keeps `unicode-case`, `unicode-gencat`, `unicode-perl`,
+# and `unicode-script` (`\w`, `\d`, `\s`, `\b`, `(?i)`, `\p{L}`, `\p{Hangul}`), dropping only `unicode-age`,
+# `unicode-bool`, and `unicode-segment` (saving ~161 KB at 0% speed cost; dropped classes fail as `bad_pattern`).
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "perf-dfa", "perf-inline"] }
 # tokio-util: MIT. `CancellationToken`, the token every `run` takes (design §4.1, §6.2).
 tokio-util = { version = "0.7", default-features = false }
 # hyper-rustls: Apache-2.0 OR ISC OR MIT. The `https` connector over rustls; ring and the platform verifier only, so no

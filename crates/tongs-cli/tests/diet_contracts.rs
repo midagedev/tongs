@@ -241,6 +241,109 @@ async fn grep_unicode_gitignore_skips_and_deterministic_order_hold_on_release_bi
 }
 
 #[tokio::test]
+async fn grep_keeps_b1_unicode_classes_and_cargo_toml_pins_features() -> Res<()> {
+    let tmp = Tmp::new()?;
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&work)?;
+    // Every kept Unicode regex class (`\w`, `\d`, `\s`, `\b`, `(?i)`, `\p{L}`, `\p{Hangul}`) works in the binary.
+    fs::write(
+        work.join("unicode_classes.txt"),
+        "alpha_7 beta\n12 34\nFooBar\ncafé 99\n한글_끝\n",
+    )?;
+    for (idx, (pattern, expected_line)) in [
+        (r"^\w+_\d\b", "unicode_classes.txt:1: alpha_7 beta"),
+        (r"^\d+\s\d+$", "unicode_classes.txt:2: 12 34"),
+        (r"(?i)^foobar$", "unicode_classes.txt:3: FooBar"),
+        (r"^\p{L}+\s99$", "unicode_classes.txt:4: café 99"),
+        (r"\p{Hangul}+_\p{Hangul}+", "unicode_classes.txt:5: 한글_끝"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = run_grep(
+            &work,
+            &tmp.path().join(format!("state-kept-{idx}")),
+            json!({ "pattern": pattern, "path": "unicode_classes.txt" }),
+        )
+        .await?;
+        assert!(
+            out.contains(expected_line),
+            "kept Unicode class {pattern} must match `{expected_line}`:\n{out}"
+        );
+    }
+
+    // Pin Cargo.toml B1 regex features so a future change cannot silently re-enable `"unicode"` or drop a kept class.
+    let core_toml =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tongs-core/Cargo.toml"))?;
+    let regex_line = core_toml
+        .lines()
+        .find(|line| line.trim_start().starts_with("regex ="))
+        .ok_or("crates/tongs-core/Cargo.toml missing regex dependency line")?;
+    for required in [
+        "\"unicode-case\"",
+        "\"unicode-gencat\"",
+        "\"unicode-perl\"",
+        "\"unicode-script\"",
+        "\"perf-dfa\"",
+        "\"perf-inline\"",
+    ] {
+        assert!(
+            regex_line.contains(required),
+            "tongs-core regex dependency must keep {required}: {regex_line}"
+        );
+    }
+    for omitted in [
+        "\"unicode\"",
+        "\"unicode-age\"",
+        "\"unicode-bool\"",
+        "\"unicode-segment\"",
+    ] {
+        assert!(
+            !regex_line.contains(omitted),
+            "tongs-core regex dependency must omit {omitted} under B1: {regex_line}"
+        );
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "standalone binary (cargo test --workspace unifies tongs-core dev-dep proptest -> regex-syntax/unicode); run via `cargo test -p tongs-cli --test diet_contracts -- --ignored` or with TONGS_TEST_BIN=target/release/tongs (also runs in CI via tests/smoke.rs)"]
+async fn grep_dropped_unicode_classes_fail_by_name_as_bad_pattern() -> Res<()> {
+    // Option B1 omits `unicode-age`, `unicode-bool`, and `unicode-segment` from `regex` (`docs/size.md`).
+    // Patterns using those classes must fail explicitly as `bad_pattern`, never silently return "no matches".
+    let tmp = Tmp::new()?;
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&work)?;
+    fs::write(work.join("sample.txt"), "hello world\n")?;
+
+    for (idx, pattern) in [
+        r"\p{Age:15.0}",
+        r"\p{Emoji}",
+        r"\p{Grapheme_Cluster_Break:Extend}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = run_grep(
+            &work,
+            &tmp.path().join(format!("state-dropped-{idx}")),
+            json!({ "pattern": pattern }),
+        )
+        .await?;
+        assert!(
+            out.starts_with("bad_pattern:"),
+            "dropped Unicode class {pattern} must fail by name as `bad_pattern` (never silently match nothing):\n{out}"
+        );
+        assert!(
+            !out.contains("no matches"),
+            "dropped Unicode class {pattern} must not report `no matches`:\n{out}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn grep_across_many_directories_returns_exact_byte_sorted_order() -> Res<()> {
     let tmp = Tmp::new()?;
     let work = tmp.path().join("work");
