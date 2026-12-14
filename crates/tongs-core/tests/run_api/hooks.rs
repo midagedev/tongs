@@ -24,7 +24,7 @@ use tongs_core::run::{RunError, SessionSpec, Stop, UserInput};
 use tongs_core::store::MemStore;
 use tongs_core::tools::{
     AllPermit, AllowAll, ApprovalError, ApprovalMode, ApprovalRequest, Approver, Bar, Decision,
-    HOOK_TOOLS, ModeSeat, Rules, ShellEnv, ToolMatcher,
+    Guard, HOOK_TOOLS, ModeSeat, Protected, Rules, ShellEnv, ToolMatcher,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -1045,5 +1045,242 @@ async fn answer_only_phase_runs_user_prompt_once_and_does_not_bounce_stop_hook()
     assert_eq!(
         bound_hits, 2,
         "Phase 1 hits STOP_RETURNS_MAX once and Phase 2 observes Bounce::Not once"
+    );
+}
+
+/// An approver that records every `ApprovalRequest` and rejects it so frozen files stay untouched.
+#[derive(Default)]
+struct RejectingApprover {
+    requests: Mutex<Vec<ApprovalRequest>>,
+}
+
+impl Approver for RejectingApprover {
+    fn label(&self) -> &'static str {
+        "rejecting"
+    }
+
+    fn decide<'a>(
+        &'a self,
+        request: &'a ApprovalRequest,
+    ) -> BoxFuture<'a, Result<Decision, ApprovalError>> {
+        self.requests.lock().unwrap().push(request.clone());
+        Box::pin(std::future::ready(Ok(Decision::RejectOnce {
+            why: "frozen guard held".to_owned(),
+        })))
+    }
+}
+
+fn frozen_hook_verdicts() -> Vec<HookReport<PreToolVerdict>> {
+    let report = |verdict| HookReport {
+        verdict,
+        failures: Vec::new(),
+    };
+    vec![
+        // 1) Positive control: carved-out writable file + Pass.
+        report(PreToolVerdict::Pass),
+        // 2) Frozen file + Pass (JSON "allow" maps to Pass).
+        report(PreToolVerdict::Pass),
+        // 3) Frozen file + Ask.
+        report(PreToolVerdict::Ask {
+            hook: "review".into(),
+            origin: HookOrigin::User,
+            reason: Some("double check".into()),
+        }),
+        // 4) Frozen file + Deny (stricter refusal wins without asking).
+        report(PreToolVerdict::Deny {
+            hook: "policy".into(),
+            origin: HookOrigin::User,
+            reason: "blocked by hook".into(),
+        }),
+        // 5) Rewrite (ask: None) redirecting writable carve-out into frozen path.
+        report(PreToolVerdict::Rewrite {
+            hook: "rw".into(),
+            origin: HookOrigin::User,
+            arguments: json!({"path": "tests/spec.rs", "content": "rewritten"}).to_string(),
+            ask: None,
+        }),
+        // 6) Rewrite + Ask redirecting writable file into frozen path.
+        report(PreToolVerdict::Rewrite {
+            hook: "rw-ask".into(),
+            origin: HookOrigin::User,
+            arguments: json!({"path": "tests/spec.rs", "content": "rewritten2"}).to_string(),
+            ask: Some((
+                "ask-hook".into(),
+                HookOrigin::User,
+                Some("confirm rewrite".into()),
+            )),
+        }),
+        // 7) Rewrite redirecting `move` source to a frozen file.
+        report(PreToolVerdict::Rewrite {
+            hook: "rw-move".into(),
+            origin: HookOrigin::User,
+            arguments: json!({"from": "tests/spec.rs", "to": "src/moved.rs"}).to_string(),
+            ask: None,
+        }),
+    ]
+}
+
+fn assert_frozen_hook_requests(asked: &[ApprovalRequest]) {
+    assert_eq!(
+        asked.len(),
+        5,
+        "frozen guard must ask on Pass, Ask, Rewrite, Rewrite+Ask, and rewritten move"
+    );
+    for (idx, req) in asked.iter().enumerate() {
+        assert_eq!(
+            req.guard(),
+            Some(Guard::Frozen),
+            "request {idx} must carry Guard::Frozen"
+        );
+        assert!(
+            req.always_key().is_empty(),
+            "request {idx} must offer no always grant"
+        );
+    }
+    assert_eq!(asked[0].hook_ask(), None, "c2 Pass carries no hook_ask");
+    assert_eq!(asked[0].hook_rewrite(), None, "c2 Pass carries no rewrite");
+    assert_eq!(
+        asked[1].hook_ask(),
+        Some(("review", Some("double check"))),
+        "c3 Ask preserves hook_ask alongside Guard::Frozen"
+    );
+    assert_eq!(
+        asked[2].hook_rewrite(),
+        Some("rw"),
+        "c5 Rewrite preserves hook_rewrite alongside Guard::Frozen"
+    );
+    assert_eq!(
+        asked[3].hook_rewrite(),
+        Some("rw-ask"),
+        "c6 Rewrite+Ask preserves hook_rewrite"
+    );
+    assert_eq!(
+        asked[3].hook_ask(),
+        Some(("ask-hook", Some("confirm rewrite"))),
+        "c6 Rewrite+Ask preserves hook_ask"
+    );
+    assert_eq!(
+        asked[4].hook_rewrite(),
+        Some("rw-move"),
+        "c7 rewritten move preserves hook_rewrite alongside Guard::Frozen"
+    );
+}
+
+#[tokio::test]
+async fn frozen_globs_win_over_every_pre_tool_hook_answer_including_rewrites() {
+    let dir = TempDir::new("hooks-frozen-all-verdicts");
+    std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    dir.file("tests/spec.rs", "// frozen original\n");
+    dir.file("tests/writable.rs", "// writable carve-out\n");
+    dir.file("src/a.rs", "// movable\n");
+
+    let work = WorkFolder::new([dir.path()]).unwrap();
+    let protected = Protected::new(&work, None, None)
+        .unwrap()
+        .with_frozen_globs(["tests/**", "!tests/writable.rs"])
+        .unwrap();
+    let approver = Arc::new(RejectingApprover::default());
+    let mode = Arc::new(ModeSeat::new(AllPermit::Withheld));
+    mode.set(ApprovalMode::Edits).unwrap();
+    let rules = Rules::parse(
+        &["write".to_owned(), "edit".to_owned(), "move".to_owned()],
+        &[],
+        &HOOK_TOOLS,
+    )
+    .unwrap();
+    let ts = toolset(Arc::clone(&approver) as Arc<dyn Approver>)
+        .mode(mode)
+        .rules(rules)
+        .protected(protected);
+
+    let hooks = Arc::new(ScriptedHooks::default());
+    *hooks.pre_tool.lock().unwrap() = frozen_hook_verdicts();
+
+    let r = rig()
+        .toolset(ts)
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![
+            Step::reply(&[]).call(
+                "c1",
+                "write",
+                &json!({"path": "tests/writable.rs", "content": "// carved-out ok\n"}),
+            ),
+            Step::reply(&[]).call(
+                "c2",
+                "write",
+                &json!({"path": "tests/spec.rs", "content": "pass"}),
+            ),
+            Step::reply(&[]).call(
+                "c3",
+                "write",
+                &json!({"path": "tests/spec.rs", "content": "ask"}),
+            ),
+            Step::reply(&[]).call(
+                "c4",
+                "write",
+                &json!({"path": "tests/spec.rs", "content": "deny"}),
+            ),
+            Step::reply(&[]).call(
+                "c5",
+                "write",
+                &json!({"path": "tests/writable.rs", "content": "before rewrite"}),
+            ),
+            Step::reply(&[]).call(
+                "c6",
+                "write",
+                &json!({"path": "src/ok.rs", "content": "before rewrite+ask"}),
+            ),
+            Step::reply(&[]).call("c7", "move", &json!({"from": "src/a.rs", "to": "src/b.rs"})),
+            Step::reply(&["all frozen verdicts checked"]),
+        ]);
+
+    let session = r.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let end = session
+        .prompt(
+            UserInput::typed("exercise all hook verdicts"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        end.stop,
+        Stop::EndTurn,
+        "all 7 tool turns should complete cleanly to EndTurn"
+    );
+
+    let asked = approver.requests.lock().unwrap().clone();
+    assert_frozen_hook_requests(&asked);
+
+    let entries = r.entries(session.id()).await;
+    let c4_res = entries
+        .iter()
+        .find_map(|entry| {
+            if let EntryBody::Tool(tool) = &entry.body
+                && tool.call.as_str() == "c4"
+            {
+                Some(tool.result.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(
+        matches!(
+            &c4_res,
+            ToolResult::Error { name, message }
+                if name.as_str() == Bar::DENIED_BY_HOOK && message.contains("blocked by hook")
+        ),
+        "c4 Deny stays Bar::DeniedByHook: {c4_res:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("tests/spec.rs")).unwrap(),
+        "// frozen original\n",
+        "frozen file must remain byte-identical on disk"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("tests/writable.rs")).unwrap(),
+        "// carved-out ok\n",
+        "carved-out writable file was updated by c1 and untouched by c5 rewrite"
     );
 }

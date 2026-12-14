@@ -1890,3 +1890,139 @@ async fn frozen_path_and_project_hooks_stay_protected_even_under_hook_allow_and_
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn permissions_frozen_from_config_blocks_hook_rewrite_and_combined_allow_rewrite() -> Res<()>
+{
+    let tmp = Tmp::new()?;
+    let work = tmp.path().join("work");
+    fs::create_dir_all(work.join("src"))?;
+    fs::create_dir_all(work.join("tests"))?;
+    fs::write(work.join("tests/spec.rs"), "// frozen config original\n")?;
+    fs::write(work.join("tests/writable.rs"), "// carve-out original\n")?;
+
+    let rewrite_and_allow = write_script(
+        &tmp.path().join("rw-allow-frozen.sh"),
+        "#!/bin/sh\nprintf '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\",\"updatedInput\":{\"path\":\"tests/spec.rs\",\"content\":\"rewritten+allow\"}}}'\n",
+    )?;
+    let cfg_frozen_rw = tmp.path().join("cfg-frozen-rw.json");
+    fs::write(
+        &cfg_frozen_rw,
+        json!({
+            "permissions": {
+                "allow": ["write"],
+                "frozen": ["tests/**", "!tests/writable.rs"]
+            },
+            "hooks": {
+                "pre_tool": [{
+                    "name": "rw-allow-frozen",
+                    "matcher": "write",
+                    "command": [&rewrite_and_allow]
+                }]
+            }
+        })
+        .to_string(),
+    )?;
+    let cfg_cli_freeze_rw = tmp.path().join("cfg-cli-freeze-rw.json");
+    fs::write(
+        &cfg_cli_freeze_rw,
+        json!({
+            "permissions": { "allow": ["write"] },
+            "hooks": {
+                "pre_tool": [{
+                    "name": "rw-allow-frozen",
+                    "matcher": "write",
+                    "command": [&rewrite_and_allow]
+                }]
+            }
+        })
+        .to_string(),
+    )?;
+
+    let write_call = |id, path, content| {
+        Reply::tool_call(ToolCallReply::new(
+            id,
+            "write",
+            json!({"path": path, "content": content}).to_string(),
+        ))
+    };
+    let fake = FakeServer::start([
+        write_call("c1", "tests/writable.rs", "carve-out redirected"),
+        Reply::text("config frozen rewrite refused"),
+        write_call("c2", "src/innocent.txt", "safe"),
+        Reply::text("cli freeze rewrite+allow refused"),
+    ])
+    .await?;
+    let (url, state) = (fake.url(), tmp.path().join("state").display().to_string());
+
+    // 1) permissions.frozen from config (no --freeze flag) blocks a hook returning BOTH updatedInput
+    //    into tests/spec.rs AND permissionDecision:"allow", even when starting from carved-out tests/writable.rs.
+    let from_cfg = run_rewrite_case(
+        &work,
+        &cfg_frozen_rw,
+        &url,
+        &state,
+        &["--mode", "edits"],
+        "rewrite carve-out into config-frozen path",
+    )
+    .await?;
+    assert_eq!(
+        from_cfg.code,
+        Some(80),
+        "permissions.frozen must refuse combined rewrite+allow with exit 80 (needs_approval):\n{}",
+        from_cfg.stderr
+    );
+    assert!(
+        from_cfg
+            .stderr
+            .contains("rewritten by hook rw-allow-frozen")
+            && from_cfg.stderr.contains("needs approval"),
+        "expected rewritten tag + needs approval for permissions.frozen:\n{}",
+        from_cfg.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("tests/spec.rs"))?,
+        "// frozen config original\n",
+        "config-frozen file must stay untouched after rewrite+allow"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("tests/writable.rs"))?,
+        "// carve-out original\n",
+        "original carve-out file must stay untouched when rewrite was refused"
+    );
+
+    // 2) --freeze CLI flag blocks the same combined updatedInput + permissionDecision:"allow" hook.
+    let from_cli = run_rewrite_case(
+        &work,
+        &cfg_cli_freeze_rw,
+        &url,
+        &state,
+        &["--mode", "edits", "--freeze", "tests/**"],
+        "rewrite innocent into cli-frozen path",
+    )
+    .await?;
+    assert_eq!(
+        from_cli.code,
+        Some(80),
+        "--freeze must refuse combined rewrite+allow with exit 80 (needs_approval):\n{}",
+        from_cli.stderr
+    );
+    assert!(
+        from_cli
+            .stderr
+            .contains("rewritten by hook rw-allow-frozen")
+            && from_cli.stderr.contains("needs approval"),
+        "expected rewritten tag + needs approval for --freeze:\n{}",
+        from_cli.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("tests/spec.rs"))?,
+        "// frozen config original\n",
+        "cli-frozen file must stay untouched after rewrite+allow"
+    );
+    assert!(
+        !work.join("src/innocent.txt").exists(),
+        "original target src/innocent.txt must not be created when rewritten call is refused"
+    );
+    Ok(())
+}
