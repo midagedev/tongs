@@ -1391,8 +1391,9 @@ fn scan_file(
                 sha256,
                 trust,
             } => {
+                let stamp_changed = meta.stamp != saved_meta.stamp;
                 let racy = matches!(*trust, StampTrust::VerifyContent { .. });
-                if meta.stamp != saved_meta.stamp || racy {
+                if stamp_changed || racy {
                     let mode_ok = same_mode(meta.stamp, saved_meta.stamp);
                     let hash = hash_open_file(dir, name).map_err(|error| FrozenRestoreError {
                         path: shown_path(root_path, multi_root, rel),
@@ -1400,7 +1401,11 @@ fn scan_file(
                     })?;
                     if mode_ok && hash == Some(sha256) {
                         *saved_meta = meta;
-                        settle_if_past(trust, meta.stamp, now_ns);
+                        if stamp_changed {
+                            *trust = stamp_trust(meta.stamp, now_ns);
+                        } else {
+                            settle_if_past(trust, meta.stamp, now_ns);
+                        }
                     } else {
                         out.changed.push(rel.to_owned());
                     }
@@ -1443,15 +1448,20 @@ fn scan_link(
                 target,
                 trust,
             } => {
+                let stamp_changed = meta.stamp != *stamp;
                 let racy = matches!(*trust, StampTrust::VerifyContent { .. });
-                if meta.stamp != *stamp || racy {
+                if stamp_changed || racy {
                     let current = dir.read_link(name).map_err(|error| FrozenRestoreError {
                         path: shown_path(root_path, multi_root, rel),
                         detail: error.to_string(),
                     })?;
                     if current == *target {
                         *stamp = meta.stamp;
-                        settle_if_past(trust, meta.stamp, now_ns);
+                        if stamp_changed {
+                            *trust = stamp_trust(meta.stamp, now_ns);
+                        } else {
+                            settle_if_past(trust, meta.stamp, now_ns);
+                        }
                     } else {
                         out.changed.push(rel.to_owned());
                     }
