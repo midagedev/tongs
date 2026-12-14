@@ -12,16 +12,20 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## 0.1.2 — unreleased
+## 0.1.2 — 2026-12-14
 
-Binary size brought back under the 10,000,000-byte release gate (10,129,248 to 9,347,216 bytes on x86_64 Linux, −7.72 %,
-652,784 bytes under the limit, R43) while keeping `panic = "unwind"` for RAII cleanup; bounded session memory via entry
-shedding and on-demand byte-range reload (80-byte slots, 1.21 MiB accounted heap over 2,000 compacted turns); paired
-speedups across `grep` (2.84× wall), `edit8` (2.64× CPU), `view_session` (−17.1 %), `switch` (−21.7 %), and
-`Session::prices` (6.26×) (`docs/size.md`); hosted cache probing (`tongs doctor --hosted-cache`), session export
-(`tongs sessions export`), shell completions (`tongs completions`), and `.tongsignore`. Zero wire or journal format
-changes: every request matches `tests/golden/` byte for byte, and live runs on `bloomery-serve` 0.4.7
-(`docs/records/2026-12-14-local-bloomery.md`) and hosted `glm-5.4` (`docs/records/2026-12-14-hosted-glm54.md`) pass.
+Lifecycle hooks; read-only paths (`--freeze`, `permissions.frozen`) and schema-checked answers
+(`tongs run --output-schema FILE`); lower memory in long sessions; a smaller, faster binary. The x86_64 Linux release
+binary is 9,826,752 bytes, 173,248 under the 10,000,000-byte release gate that 0.1.1 was over, with `panic = "unwind"`
+kept for RAII cleanup. Paired speedups across `grep` (2.84× wall), `edit8` (2.64× CPU), `view_session` (−17.1 %),
+`switch` (−21.7 %) and `Session::prices` (6.26×) (`docs/size.md`); hosted cache probing
+(`tongs doctor --hosted-cache`), session export (`tongs sessions export`), shell completions (`tongs completions`) and
+`.tongsignore`.
+
+Session files: a session that used hooks holds entries 0.1.1 cannot read (it says to upgrade); a session that used
+none is written as before. With no hooks configured, every request matches `tests/golden/` byte for byte. Live runs on
+`bloomery-serve` 0.4.7 (`docs/records/2026-12-14-local-bloomery.md`) and hosted `glm-5.4`
+(`docs/records/2026-12-14-hosted-glm54.md`) were made before hooks, `--freeze` and `--output-schema` landed.
 
 ### Lifecycle hooks
 
@@ -80,7 +84,12 @@ changes: every request matches `tests/golden/` byte for byte, and live runs on `
   `slice::sort*` instantiations with a safe type-erased `heapsort_steps` helper.
 - Restored `tools/check-size.sh` `LIMIT=10000000` (was provisionally 10,250,000 for 0.1.1).
 
-### Bounded session memory
+### Session memory
+
+- Measured on a development build of this release (before hooks landed), one chat session held open for 97 minutes
+  and 1,728 turns against a fake server on x86_64 Linux: 9.0 MiB of anonymous memory, where 0.1.0 held 71.1 MiB at the
+  same point, and CPU per turn stayed flat. Memory still rises slowly with history (2.9 MiB per hour in that run), so a
+  session is not bounded; the thread count also creeps up across `/new`. Both are open as issues #30 and #31.
 
 - Long sessions no longer keep every historical entry body in memory. After a compaction, a head move (`branch` /
   `switch`), an open or a settle, the in-memory `Tree` sheds entry bodies outside the active path's live projection
