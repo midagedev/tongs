@@ -104,6 +104,55 @@ pub(crate) fn prefix_within(text: &str, max: u16) -> &str {
     text.get(..end).unwrap_or("")
 }
 
+fn trim_trailing_cut(text: &str) -> &str {
+    text.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ';' | ','))
+}
+
+fn boundary_prefix(prefix: &str, next: Option<char>) -> &str {
+    if next.is_some_and(|c| c.is_whitespace() || matches!(c, '/' | '\\')) {
+        let trimmed = trim_trailing_cut(prefix);
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    for (idx, ch) in prefix.char_indices().rev() {
+        if ch.is_whitespace() {
+            let head = trim_trailing_cut(prefix.get(..idx).unwrap_or(""));
+            if !head.is_empty() {
+                return head;
+            }
+        } else if matches!(ch, '/' | '\\') {
+            let before = prefix.get(..idx).unwrap_or("");
+            let token_before = before.rsplit(char::is_whitespace).next().unwrap_or("");
+            if token_before.chars().any(|c| !matches!(c, '/' | '\\')) {
+                return prefix.get(..idx + ch.len_utf8()).unwrap_or(prefix);
+            }
+        }
+    }
+    prefix.trim_end()
+}
+
+pub(crate) fn truncate_boundary(text: &str, max: u16) -> String {
+    if display_width(text) <= max {
+        return text.to_owned();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    if max == 1 {
+        return "…".to_owned();
+    }
+    let prefix = prefix_within(text, max - 1);
+    let next = text
+        .get(prefix.len()..)
+        .and_then(|rest| rest.chars().next());
+    let head = boundary_prefix(prefix, next);
+    let mut out = String::with_capacity(head.len() + '…'.len_utf8());
+    out.push_str(head);
+    out.push('…');
+    out
+}
+
 #[must_use]
 pub(crate) fn suffix_within(text: &str, max: u16) -> &str {
     if is_printable_ascii(text) {
@@ -345,6 +394,48 @@ mod tests {
             prefix_within("abc", 9),
             "abc",
             "a string that fits comes back whole"
+        );
+    }
+
+    #[test]
+    fn truncate_boundary_cuts_at_words_and_path_segments() {
+        assert_eq!(
+            truncate_boundary("fix the narrow terminal wrapping bug", 20),
+            "fix the narrow…",
+            "cuts at word boundary instead of mid-word"
+        );
+        assert_eq!(
+            truncate_boundary(
+                "the work folder is /Users/alice/projects/tongs/humpback",
+                45
+            ),
+            "the work folder is /Users/alice/projects/…",
+            "cuts long path at slash segment boundary"
+        );
+        assert_eq!(
+            truncate_boundary("the work folder is /w; the system is linux; commands", 44),
+            "the work folder is /w; the system is linux…",
+            "trims trailing semicolon before ellipsis"
+        );
+        assert_eq!(
+            truncate_boundary("한글 테스트 문장입니다 긴 제목", 16),
+            "한글 테스트…",
+            "wide CJK text cuts at word boundary within cell budget"
+        );
+        assert_eq!(
+            truncate_boundary("/verylongsinglecomponent", 10),
+            "/verylong…",
+            "leading slash alone falls back to cell cap instead of /…"
+        );
+        assert_eq!(
+            truncate_boundary("the work folder is /verylongsinglecomponent", 26),
+            "the work folder is…",
+            "leading slash after prose steps back to word boundary instead of leaving /…"
+        );
+        assert_eq!(
+            truncate_boundary("the folder is /w; /other/path", 19),
+            "the folder is /w…",
+            "next slash after semicolon trims trailing semicolon before ellipsis"
         );
     }
 }

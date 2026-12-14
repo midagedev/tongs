@@ -1,4 +1,4 @@
-use crate::width::{display_width, is_invisible_format, is_terminal_hazard, prefix_within};
+use crate::width::{is_invisible_format, is_terminal_hazard, truncate_boundary};
 
 pub const PUSH: &[u8] = b"\x1b[22;2t";
 pub const POP: &[u8] = b"\x1b[23;2t";
@@ -43,22 +43,13 @@ fn one_line(text: &str) -> String {
     out
 }
 
-fn cut(name: &str) -> String {
-    if display_width(name) <= NAME_COLUMNS {
-        return name.to_owned();
-    }
-    let mut out = prefix_within(name, NAME_COLUMNS - 1).trim_end().to_owned();
-    out.push('…');
-    out
-}
-
 #[must_use]
 pub fn text(folder: &str, session: Option<&str>, attention: Attention) -> String {
     let session = session.map(one_line).filter(|name| !name.is_empty());
     let folder = one_line(folder);
     let name = match (&session, folder.is_empty()) {
-        (Some(name), _) => cut(name),
-        (None, false) => cut(&folder),
+        (Some(name), _) => truncate_boundary(name, NAME_COLUMNS),
+        (None, false) => truncate_boundary(&folder, NAME_COLUMNS),
         (None, true) => String::new(),
     };
     if name.is_empty() {
@@ -111,6 +102,7 @@ pub fn saved_after(saved: bool, written: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::width::display_width;
 
     #[test]
     fn the_title_names_the_folder_before_a_prompt_and_the_session_after() {
@@ -149,6 +141,12 @@ mod tests {
         assert_eq!(
             text("p", Some(&fits), Attention::Idle),
             format!("tongs · {fits}")
+        );
+        let words = "fix the narrow terminal word wrapping bug in chat display";
+        assert_eq!(
+            text("p", Some(words), Attention::Idle),
+            "tongs · fix the narrow terminal word wrapping bug in…",
+            "multi-word title cuts at word boundary with ellipsis"
         );
     }
 

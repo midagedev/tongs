@@ -7,7 +7,7 @@ use crate::meter::{at_most, format_tokens};
 use crate::status::{Motion, elapsed, ember};
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
-use crate::width::{clean, display_width, wrap_words};
+use crate::width::{clean, display_width, truncate_boundary, wrap_words};
 
 const WORDMARK: &str = "tongs";
 const SERVED_GAP: &str = " ∙ ";
@@ -502,13 +502,25 @@ pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Lin
 pub(crate) fn note_row(text: &str, width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("· ", palette.style(Role::Faint));
     line.push_text("note: ", palette.style(Role::Dim));
-    line.push_text(&clean(text), palette.style(Role::Dim));
+    let room = width.saturating_sub(line.width());
+    if room > 0 {
+        line.push_text(
+            &truncate_boundary(&clean(text), room),
+            palette.style(Role::Dim),
+        );
+    }
     line.truncated(width)
 }
 
 pub(crate) fn hook_note_row(text: &str, width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("· ", palette.style(Role::Faint));
-    line.push_text(&clean(text), palette.style(Role::Dim));
+    let room = width.saturating_sub(line.width());
+    if room > 0 {
+        line.push_text(
+            &truncate_boundary(&clean(text), room),
+            palette.style(Role::Dim),
+        );
+    }
     line.truncated(width)
 }
 
@@ -2072,8 +2084,8 @@ mod tests {
         glyph.width() == Some(1) && glyph.width_cjk() == Some(1)
     }
 
-    const STILL_AMBIGUOUS: [(&str, &str); 19] = [
-        ("title.rs", "·●…"),
+    const STILL_AMBIGUOUS: [(&str, &str); 20] = [
+        ("title.rs", "·●"),
         ("approval.rs", "·…↑↓─│╭╰"),
         ("cards.rs", "·×–─┬┴╰○◐…"),
         ("esc.rs", "⇧"),
@@ -2092,6 +2104,7 @@ mod tests {
         ("text.rs", "…"),
         ("tree.rs", "·…↑↓─│└├○●"),
         ("view.rs", "·…←↑→▍"),
+        ("width.rs", "…"),
     ];
 
     fn source_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
@@ -2662,6 +2675,44 @@ mod tests {
             row.plain(),
             "✓ grep ×2  \"foo\" · \"bar\"",
             "differing folders omit the trailing in <folder>"
+        );
+    }
+
+    #[test]
+    fn note_row_cuts_work_folder_path_and_words_at_boundaries() {
+        let path_note =
+            "the work folder is /Users/alice/workspace/tongs/humpback; the system is macos";
+        let cut_mid_segment = note_row(path_note, 54, palette());
+        assert!(
+            cut_mid_segment.width() <= 54,
+            "fits 54 cols: {}",
+            cut_mid_segment.plain()
+        );
+        assert_eq!(
+            cut_mid_segment.plain(),
+            "· note: the work folder is /Users/alice/workspace/…",
+            "cuts mid-segment path at slash boundary with ellipsis"
+        );
+        let cut_at_slash = note_row(path_note, 56, palette());
+        assert!(
+            cut_at_slash.width() <= 56,
+            "fits 56 cols: {}",
+            cut_at_slash.plain()
+        );
+        assert_eq!(
+            cut_at_slash.plain(),
+            "· note: the work folder is /Users/alice/workspace/tongs…",
+            "keeps complete segment when next character is slash"
+        );
+
+        let word_note =
+            "the work folder is /work; the system is linux x86_64; commands run with sh";
+        let cut_word = note_row(word_note, 66, palette());
+        assert!(cut_word.width() <= 66, "fits 66 cols: {}", cut_word.plain());
+        assert_eq!(
+            cut_word.plain(),
+            "· note: the work folder is /work; the system is linux x86_64…",
+            "cuts at word boundary and trims trailing semicolon"
         );
     }
 }

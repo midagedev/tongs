@@ -6,7 +6,7 @@ use crate::meter::{at_most, format_tokens};
 use crate::sessions::{hints, overlay_title};
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
-use crate::width::{clean, display_width};
+use crate::width::{clean, display_width, truncate_boundary};
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
@@ -364,7 +364,7 @@ impl TreeModel {
             need = need.saturating_sub(usize::from(*w) + 3);
         }
         let Some(from) = from else {
-            return Line::styled(active, end).truncated(width);
+            return Line::styled(&truncate_boundary(active, width), end);
         };
         let mut line = Line::new();
         if from > 0 {
@@ -759,6 +759,16 @@ mod tests {
         assert!(
             model.breadcrumb(3, palette(), None).width() <= 3,
             "and it is cut rather than overflow"
+        );
+        let mut long = TreeModel::default();
+        long.set(TreeSnapshot {
+            nodes: vec![node(1, None, "explain how prefix caching works", 1, 0)],
+            active: NodeId(1),
+        });
+        assert_eq!(
+            long.breadcrumb(20, palette(), None).plain(),
+            "explain how prefix…",
+            "narrow active title cuts at word boundary with ellipsis"
         );
     }
 

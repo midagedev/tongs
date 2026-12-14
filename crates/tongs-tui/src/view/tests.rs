@@ -1623,8 +1623,8 @@ fn the_breadcrumb_comes_and_goes_by_width_beside_the_eyes_and_the_modes_word() {
     );
     assert_eq!(
         status_row(&on_a_tree(41, Some(ApprovalMode::Edits))),
-        "▗▗ working (0s) ─ fix par… · mode edits ─",
-        "41 columns: the eyes, and eight cells for the path"
+        "▗▗ working (0s) ───── fix… · mode edits ─",
+        "41 columns: the eyes, and eight cells for the path cut at a word boundary"
     );
     assert_eq!(
         status_row(&on_a_tree(40, Some(ApprovalMode::Edits))),

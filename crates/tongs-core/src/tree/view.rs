@@ -357,16 +357,49 @@ fn first_line(text: &str) -> &str {
         .unwrap_or_default()
 }
 
+fn trim_trailing_cut(text: &str) -> &str {
+    text.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ';' | ','))
+}
+
 fn cap(text: &str) -> String {
-    match text.char_indices().nth(LABEL) {
-        None => text.to_owned(),
-        Some((end, _)) => {
-            let mut out = text.get(..end).unwrap_or_default().to_owned();
-            out.pop();
-            out.push('…');
-            out
-        }
+    if text.char_indices().nth(LABEL).is_none() {
+        return text.to_owned();
     }
+    let Some((keep_end, next)) = text.char_indices().nth(LABEL.saturating_sub(1)) else {
+        return "…".to_owned();
+    };
+    let prefix = text.get(..keep_end).unwrap_or("");
+    let head = if next.is_whitespace() || matches!(next, '/' | '\\') {
+        let trimmed = trim_trailing_cut(prefix);
+        if trimmed.is_empty() {
+            prefix.trim_end()
+        } else {
+            trimmed
+        }
+    } else {
+        let mut found = None;
+        for (idx, ch) in prefix.char_indices().rev() {
+            if ch.is_whitespace() {
+                let candidate = trim_trailing_cut(prefix.get(..idx).unwrap_or(""));
+                if !candidate.is_empty() {
+                    found = Some(candidate);
+                    break;
+                }
+            } else if matches!(ch, '/' | '\\') {
+                let before = prefix.get(..idx).unwrap_or("");
+                let token_before = before.rsplit(char::is_whitespace).next().unwrap_or("");
+                if token_before.chars().any(|c| !matches!(c, '/' | '\\')) {
+                    found = Some(prefix.get(..idx + ch.len_utf8()).unwrap_or(prefix));
+                    break;
+                }
+            }
+        }
+        found.unwrap_or_else(|| prefix.trim_end())
+    };
+    let mut out = String::with_capacity(head.len() + '…'.len_utf8());
+    out.push_str(head);
+    out.push('…');
+    out
 }
 
 fn count(len: usize) -> u32 {
@@ -393,5 +426,21 @@ mod tests {
             "a long line is cut to the cap, ellipsis included"
         );
         assert!(capped.ends_with('…'), "a cut line says it was cut");
+        let words = "alpha ".repeat(25);
+        let capped_words = cap(words.trim());
+        assert!(
+            capped_words.chars().count() <= LABEL,
+            "word-cut label stays within cap: {capped_words}"
+        );
+        assert!(
+            capped_words.ends_with("alpha…"),
+            "word-cut label ends on a whole word: {capped_words}"
+        );
+        let leading_slash = format!("{} /{}", "word ".repeat(21).trim(), "x".repeat(40));
+        let capped_slash = cap(&leading_slash);
+        assert!(
+            !capped_slash.ends_with("/…"),
+            "leading slash after prose steps back to word boundary: {capped_slash}"
+        );
     }
 }

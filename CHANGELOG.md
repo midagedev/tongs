@@ -32,7 +32,12 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ### Chat display (issue #32)
 
+- **Expanded thought stays open and short thoughts do not flash:** `Ctrl-E` expanded reasoning now stays expanded when committed instead of collapsing back to 10 rows, and short thoughts (`<= 2` rows under `500 ms`) wait before opening the live thinking section so brief thoughts do not flicker.
 - **One-row thinking-budget start note:** shortened the default budget notice to fit one row at 66 columns (`budget 4096 (medium, unconfirmed; --effort max lifts it)`).
+- **Plain-English `todo` failures:** replaced internal `todo_*` error identifiers on screen with plain words (such as `item too long` and `the todo item was too long, the model was told to shorten it`).
+- **Typed `/skill` echo:** typing `/explain` now echoes `› /explain` in live and reopened transcripts while keeping the wire prompt unchanged.
+- **Shortened tool-row paths:** `edit`, `write`, `grep`, `list`, `move`, and `read` rows all shorten work-folder absolute paths identically live and reopened.
+- **Word and path-segment truncation:** terminal/session titles, status-rule breadcrumbs, and `· note:` rows cut at word or path-segment boundaries with an ellipsis instead of mid-word.
 
 ## 0.1.3 — 2026-12-14
 
