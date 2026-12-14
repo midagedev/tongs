@@ -23,7 +23,8 @@ argument or after `=`.
 `tongs` typed alone in a terminal is `tongs chat`; with input or output piped it prints one line to standard error,
 `no_command`, and exits 64. Every exit code has a name, listed in each `--help`; the ones that matter in a pipeline are
 0 (done), 64 (a usage error), 78 (a config or setup error), 79 (`tongs run` ended without a whole answer, or at its own
-bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81 (its `--timeout` ran out).
+bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused), 81 (its `--timeout` ran out) and 82 (a frozen
+path could not be put back).
 
 ### `tongs chat`
 

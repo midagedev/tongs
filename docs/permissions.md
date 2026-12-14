@@ -332,7 +332,7 @@ A call that changes a file a later command reads as instructions is a way past t
     Landlock on Linux cannot carve read-only paths out of a writable root, and `--sandbox off` and MCP servers are not
     confined by the sandbox. Whenever frozen globs are active, tongs captures a bounded baseline of matching files and
     symlinks in every writable root at run start through `beneath::Dir` without following symlinks (default bounds:
-    10,000 files and 64 MiB; measured at 45.31 ms capture and 11.20 ms median per-call check over 10,000 frozen files on
+    10,000 files and 64 MiB; measured at 35.90 ms capture and 6.88 ms median per-call check over 10,000 frozen files on
     x86_64 Linux [m: `guard::watch::tests::measure_ten_thousand_frozen_files_check_cost_ms`]). If the frozen set exceeds
     either bound, the run refuses to start by name (`frozen_too_large`, exit 78) unless `--freeze-detect-only` opts into
     hash-only detection without keeping restoration copies. After every tool call and stop check, tongs stats the
