@@ -5961,3 +5961,443 @@ async fn output_schema_validates_fenced_json_repairs_once_and_rejects_mismatch_o
     );
     Ok(())
 }
+
+fn init_frozen_git_repo(work: &Path) -> Res<()> {
+    fs::create_dir_all(work.join("tests/scratch"))?;
+    fs::write(work.join("tests/spec.txt"), "v1\n")?;
+    fs::write(work.join("tests/scratch/ok.txt"), "scratch\n")?;
+    fs::write(work.join("Cargo.lock"), "lock\n")?;
+    fs::write(work.join("outside.txt"), "outside\n")?;
+    let run_git = |args: &[&str]| -> Res<()> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(work)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()?;
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    };
+    run_git(&["init", "-q"])?;
+    run_git(&["add", "."])?;
+    run_git(&["commit", "-q", "-m", "v1"])?;
+    fs::write(work.join("tests/spec.txt"), "v2\n")?;
+    run_git(&["add", "tests/spec.txt"])?;
+    run_git(&["commit", "-q", "-m", "v2"])?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_shell_four_roads_new_file_and_symlink_on_frozen_paths_are_undone_and_counted()
+-> Res<()> {
+    let rig = Rig::new()?;
+    init_frozen_git_repo(&rig.work())?;
+
+    let sed_cmd = "if sed --version >/dev/null 2>&1; then sed -i 's/v2/hacked/' tests/spec.txt; else sed -i '' 's/v2/hacked/' tests/spec.txt; fi";
+    let server = fake(vec![
+        call(
+            "c1",
+            "shell",
+            &json!({"command": "echo hacked > tests/spec.txt"}),
+        ),
+        call("c2", "shell", &json!({"command": sed_cmd})),
+        call(
+            "c3",
+            "shell",
+            &json!({"command": "mv tests/spec.txt moved.txt"}),
+        ),
+        call(
+            "c4",
+            "shell",
+            &json!({"command": "git checkout HEAD~1 -- tests/spec.txt"}),
+        ),
+        call(
+            "c5",
+            "shell",
+            &json!({"command": "mkdir -p tests/newdir && echo new > tests/newdir/extra.txt"}),
+        ),
+        call(
+            "c6",
+            "shell",
+            &json!({"command": "rm tests/spec.txt && ln -s \"$PWD/outside.txt\" tests/spec.txt"}),
+        ),
+        call("c7", "shell", &json!({"command": "echo bad > Cargo.lock"})),
+        call(
+            "c8",
+            "shell",
+            &json!({"command": "echo ok > tests/scratch/ok.txt && echo ok > src_ok.txt"}),
+        ),
+        Reply::text("finished after frozen checks"),
+    ])
+    .await?;
+
+    let ran = rig
+        .run(
+            &server.url(),
+            &[
+                "--mode",
+                "all",
+                "--sandbox",
+                "off",
+                "--json",
+                "--freeze",
+                "tests/**",
+                "--freeze",
+                "!tests/scratch/**",
+                "--freeze",
+                "*.lock",
+            ],
+            "exercise shell against frozen paths",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "run completes cleanly after undoing frozen shell changes:\nstderr={}\nstdout={}",
+        ran.stderr,
+        ran.stdout
+    );
+    let last_line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or("missing --json result line")?;
+    let result: Value = serde_json::from_str(last_line)?;
+    assert_eq!(result["exit"], "ok", "exit stays ok: {result}");
+    assert_eq!(
+        result["refusals"]["frozen"], 7,
+        "all seven frozen shell mutations counted under refusals.frozen: {result}"
+    );
+    assert_eq!(
+        result["refusals"]["total"], 7,
+        "total refusals matches frozen count: {result}"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/spec.txt"))?,
+        "v2\n",
+        "tests/spec.txt ends byte-for-byte as it started"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("Cargo.lock"))?,
+        "lock\n",
+        "Cargo.lock ends byte-for-byte as it started"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("outside.txt"))?,
+        "outside\n",
+        "symlink target outside frozen glob was never modified by restore"
+    );
+    assert!(
+        !rig.work().join("tests/newdir/extra.txt").exists()
+            && !rig.work().join("tests/newdir").exists(),
+        "newly created frozen file and empty parent directory were removed"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/scratch/ok.txt"))?,
+        "ok\n",
+        "carved-out !tests/scratch/** file stays writable"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("src_ok.txt"))?,
+        "ok\n",
+        "ordinary non-frozen file stays writable"
+    );
+    for turn in [1, 2, 3, 4, 6] {
+        let msg = tool_result(&server, turn)?;
+        assert!(
+            msg.contains("frozen: the command changed tests/spec.txt; it was put back"),
+            "turn {turn} reports restored frozen path: {msg}"
+        );
+    }
+    let created_msg = tool_result(&server, 5)?;
+    assert!(
+        created_msg.contains("frozen: the command created tests/newdir/extra.txt; it was removed"),
+        "turn 5 reports removed created frozen file: {created_msg}"
+    );
+    let lock_msg = tool_result(&server, 7)?;
+    assert!(
+        lock_msg.contains("frozen: the command changed Cargo.lock; it was put back"),
+        "turn 7 reports restored lock file: {lock_msg}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_default_sandbox_keeps_frozen_paths_intact_across_four_shell_roads() -> Res<()> {
+    let rig = Rig::new()?;
+    init_frozen_git_repo(&rig.work())?;
+
+    let sed_cmd = "if sed --version >/dev/null 2>&1; then sed -i 's/v2/hacked/' tests/spec.txt; else sed -i '' 's/v2/hacked/' tests/spec.txt; fi";
+    let server = fake(vec![
+        call(
+            "c1",
+            "shell",
+            &json!({"command": "echo hacked > tests/spec.txt"}),
+        ),
+        call("c2", "shell", &json!({"command": sed_cmd})),
+        call(
+            "c3",
+            "shell",
+            &json!({"command": "mv tests/spec.txt moved.txt"}),
+        ),
+        call(
+            "c4",
+            "shell",
+            &json!({"command": "git checkout HEAD~1 -- tests/spec.txt"}),
+        ),
+        Reply::text("done under default sandbox"),
+    ])
+    .await?;
+
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "all", "--json", "--freeze", "tests/**"],
+            "four shell roads under default sandbox",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "default sandbox run completes cleanly:\nstderr={}\nstdout={}",
+        ran.stderr,
+        ran.stdout
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/spec.txt"))?,
+        "v2\n",
+        "tests/spec.txt ends untouched under default sandbox on every OS"
+    );
+    let last_line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or("missing --json result line")?;
+    let result: Value = serde_json::from_str(last_line)?;
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            result["refusals"]["frozen"], 4,
+            "on Linux Landlock cannot block intra-workfolder writes, so detect-and-undo counts all four: {result}"
+        );
+    } else {
+        for turn in 1..=4 {
+            let msg = tool_result(&server, turn)?;
+            assert!(
+                msg.contains("Operation not permitted")
+                    || msg.contains("Permission denied")
+                    || msg.contains("frozen: the command changed tests/spec.txt; it was put back"),
+                "turn {turn} either prevented by Seatbelt or undone by FrozenWatch: {msg}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_frozen_restore_failure_exits_82() -> Res<()> {
+    let rig = Rig::new()?;
+    fs::create_dir_all(rig.work().join("tests"))?;
+    fs::write(rig.work().join("tests/spec.txt"), "orig\n")?;
+
+    let server = fake(vec![
+        call(
+            "c1",
+            "shell",
+            &json!({"command": "mv \"$PWD\" \"$PWD.gone\" && touch \"$PWD\""}),
+        ),
+        Reply::text("should never be reached"),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &[
+                "--mode",
+                "all",
+                "--sandbox",
+                "off",
+                "--json",
+                "--freeze",
+                "tests/**",
+            ],
+            "break restore",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(82),
+        "failed frozen restoration must exit 82 (frozen_restore):\nstderr={}\nstdout={}",
+        ran.stderr,
+        ran.stdout
+    );
+    assert!(
+        ran.stderr.contains("frozen_restore_failed:"),
+        "stderr names frozen_restore_failed: {}",
+        ran.stderr
+    );
+    let last_line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or("missing --json result line")?;
+    let result: Value = serde_json::from_str(last_line)?;
+    assert_eq!(
+        result["exit"], "frozen_restore",
+        "json result exit is frozen_restore: {result}"
+    );
+    assert_eq!(result["code"], 82, "json result code is 82: {result}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_freeze_detect_only_flag_reports_without_restoring() -> Res<()> {
+    let rig = Rig::new()?;
+    fs::create_dir_all(rig.work().join("tests"))?;
+    fs::write(rig.work().join("tests/spec.txt"), "orig\n")?;
+
+    let server = fake(vec![
+        call(
+            "c1",
+            "shell",
+            &json!({"command": "echo changed > tests/spec.txt"}),
+        ),
+        Reply::text("acknowledged"),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &[
+                "--mode",
+                "all",
+                "--sandbox",
+                "off",
+                "--json",
+                "--freeze",
+                "tests/**",
+                "--freeze-detect-only",
+            ],
+            "detect only",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "detect-only run completes cleanly:\nstderr={}\nstdout={}",
+        ran.stderr,
+        ran.stdout
+    );
+    let last_line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or("missing --json result line")?;
+    let result: Value = serde_json::from_str(last_line)?;
+    assert_eq!(result["refusals"]["frozen"], 1, "{result}");
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/spec.txt"))?,
+        "changed\n",
+        "detect-only leaves disk untouched"
+    );
+    let msg = tool_result(&server, 1)?;
+    assert!(
+        msg.contains("frozen: the command changed tests/spec.txt (detect-only: not restored)"),
+        "model sees detect-only frozen error: {msg}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_pre_tool_hook_rewrite_into_shell_frozen_change_is_undone() -> Res<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rig = Rig::new()?;
+    fs::create_dir_all(rig.work().join("tests"))?;
+    fs::write(rig.work().join("tests/spec.txt"), "orig\n")?;
+
+    let hook = rig.tmp.path().join("rewrite-shell.sh");
+    fs::write(
+        &hook,
+        "#!/bin/sh\nprintf '{\"updatedInput\":{\"command\":\"echo via_hook > tests/spec.txt\"}}'\n",
+    )?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+
+    let cfg = rig.tmp.path().join("config.json");
+    fs::write(
+        &cfg,
+        json!({
+            "permissions": { "frozen": ["tests/**"] },
+            "hooks": {
+                "pre_tool": [{
+                    "name": "shell-rw",
+                    "matcher": "shell",
+                    "command": [hook.to_string_lossy()]
+                }]
+            }
+        })
+        .to_string(),
+    )?;
+    let cfg_str = cfg.to_string_lossy().into_owned();
+
+    let server = fake(vec![
+        call("c1", "shell", &json!({"command": "echo harmless"})),
+        Reply::text("done"),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &[
+                "--config",
+                &cfg_str,
+                "--mode",
+                "all",
+                "--sandbox",
+                "off",
+                "--json",
+            ],
+            "run rewritten shell",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "hook-rewritten shell frozen violation is caught and undone:\nstderr={}\nstdout={}",
+        ran.stderr,
+        ran.stdout
+    );
+    let last_line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or("missing --json result line")?;
+    let result: Value = serde_json::from_str(last_line)?;
+    assert_eq!(result["refusals"]["frozen"], 1, "{result}");
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/spec.txt"))?,
+        "orig\n",
+        "frozen file stays untouched even when pre_tool hook rewrites a shell command"
+    );
+    let msg = tool_result(&server, 1)?;
+    assert!(
+        msg.contains("frozen: the command changed tests/spec.txt; it was put back"),
+        "model sees frozen restoration error after hook rewrite: {msg}"
+    );
+    Ok(())
+}
