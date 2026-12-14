@@ -419,6 +419,15 @@ fn session_failures() -> Vec<(Failure, Exit)> {
             })),
             Exit::Internal,
         ),
+        (
+            Failure::Session(SessionError::Wire(
+                tongs_core::wire::WireError::BadExtraField {
+                    given: "custom_budget".to_owned(),
+                    why: "collides with the active budget_field",
+                },
+            )),
+            Exit::Config,
+        ),
         (Failure::SessionTooLarge(too_large()), Exit::CantCreate),
         (
             Failure::TimedOut {

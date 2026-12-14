@@ -44,7 +44,7 @@ use crate::tree::{
     TreeError, TreeView,
 };
 use crate::units::{Bytes, Tokens};
-use crate::wire::{Reasoning, RenderSettings, RequestFields, Temperature};
+use crate::wire::{ExtraField, Reasoning, RenderSettings, RequestFields, Temperature, WireError};
 use crate::workfolder::WorkFolder;
 
 /// The engines a harness holds: the default, every one, and the configured facts and `vision` of each. A harness is made with its
@@ -338,19 +338,21 @@ impl State {
     }
 }
 
-/// The request fields for `engine`: its served model, and the sampling fields given.
+/// The request fields for `engine`: its served model, the sampling fields, and any host-supplied extra fields.
 pub(crate) fn fields(
     engine: &EngineId,
     max_tokens: Option<Tokens>,
     temperature: Option<Temperature>,
     reasoning: Reasoning,
-) -> RequestFields {
+    extra: BTreeMap<ExtraField, serde_json::Value>,
+) -> Result<RequestFields, WireError> {
     RequestFields {
         max_tokens,
         temperature,
         ..RequestFields::model(engine.served_model.clone())
     }
     .reasoning(reasoning)
+    .replace_extras(extra)
 }
 
 /// One shared session.
@@ -492,7 +494,10 @@ impl Session {
             last_fields
                 .map(RequestFields::reasoning_of)
                 .unwrap_or_default(),
-        );
+            last_fields
+                .map(|last| last.extra.clone())
+                .unwrap_or_default(),
+        )?;
         let sight = seats.sight_of(engine.as_ref());
         let tools = SessionTools::opened(seats.tools.as_ref(), journal.tree(), work, sight);
         let facts = seats.facts_of(engine.id()).await?;
@@ -834,7 +839,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`SessionError::Busy`] while a call of the session is running.
+    /// [`SessionError::Busy`] while a call of the session is running; [`SessionError::Wire`] when the reasoning
+    /// budget's wire field name collides with one of the session's extra request fields.
     pub fn set_reasoning(&self, reasoning: Reasoning) -> Result<(), SessionError> {
         let session = self.inner.id;
         let mut state = self
@@ -842,7 +848,42 @@ impl Session {
             .door
             .hold()
             .map_err(|Busy| SessionError::Busy { session })?;
-        state.fields = state.fields.clone().reasoning(reasoning);
+        state.fields = state.fields.clone().try_reasoning(reasoning)?;
+        Ok(())
+    }
+
+    /// The host-supplied extra top-level JSON request fields carried by every request of this session.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a call of the session is running.
+    pub fn extra_fields(&self) -> Result<BTreeMap<ExtraField, serde_json::Value>, SessionError> {
+        self.inner
+            .door
+            .read(|state| state.fields.extra.clone())
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
+    }
+
+    /// Replaces the host-supplied extra top-level JSON request fields carried by every request from the next run on.
+    /// Never enters the prefix digest.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a call of the session is running; [`SessionError::Wire`] when a key collides with
+    /// the session's active `budget_field`.
+    pub fn set_extra_fields(
+        &self,
+        extra: BTreeMap<ExtraField, serde_json::Value>,
+    ) -> Result<(), SessionError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| SessionError::Busy { session })?;
+        state.fields = state.fields.clone().replace_extras(extra)?;
         Ok(())
     }
 

@@ -631,3 +631,137 @@ async fn a_run_a_store_failure_ends_still_syncs_the_lines_it_had_written() {
     assert_eq!(end.stop, Stop::EndTurn);
     rig.path_is_whole(session.id()).await;
 }
+
+#[tokio::test]
+async fn session_extra_fields_flow_to_wire_survive_reopen_and_reject_budget_collision() {
+    use std::collections::BTreeMap;
+    use tongs_core::wire::{BudgetField, ExtraField, Reasoning, ReasoningBudget, WireError};
+
+    let rig = rig().build(vec![
+        Step::reply(&["First."]),
+        Step::reply(&["Second."]),
+        Step::reply(&["Third."]),
+    ]);
+    let spec = SessionSpec::new()
+        .extra_field(
+            ExtraField::new("output_lang").unwrap(),
+            serde_json::json!("ko"),
+        )
+        .extra_field(
+            ExtraField::new("timings_per_token").unwrap(),
+            serde_json::json!(true),
+        )
+        .extra_field(
+            ExtraField::new("response_format").unwrap(),
+            serde_json::json!({"type": "json_object"}),
+        );
+    let session = rig.harness.new_session(spec).await.unwrap();
+    let id = session.id();
+    session.prompt(typed("One."), token()).await.unwrap();
+
+    // Update extra fields on the live session before the second turn.
+    let mut updated = BTreeMap::new();
+    updated.insert(
+        ExtraField::new("cache").unwrap(),
+        serde_json::json!({"mode": "prefix"}),
+    );
+    session.set_extra_fields(updated.clone()).unwrap();
+    assert_eq!(
+        session.extra_fields().unwrap(),
+        updated,
+        "extra_fields returns what set_extra_fields installed"
+    );
+    session.prompt(typed("Two."), token()).await.unwrap();
+
+    // Reopen restores the last request's extra fields from the journal.
+    drop(session);
+    let reopened = rig.harness.open_session(&id).await.unwrap();
+    assert_eq!(
+        reopened.extra_fields().unwrap(),
+        updated,
+        "reopening a session restores the last request's extra fields"
+    );
+    reopened.prompt(typed("Three."), token()).await.unwrap();
+
+    let sent = rig.engine.seen();
+    assert_eq!(sent.len(), 3, "three turns sent three requests");
+    let first_body: serde_json::Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(
+        first_body["output_lang"], "ko",
+        "turn 1 sends output_lang extra field"
+    );
+    assert_eq!(
+        first_body["timings_per_token"], true,
+        "turn 1 sends timings_per_token extra field"
+    );
+    assert_eq!(
+        first_body["response_format"]["type"], "json_object",
+        "turn 1 sends response_format extra field"
+    );
+    let second_body: serde_json::Value = serde_json::from_slice(&sent[1].body).unwrap();
+    assert_eq!(
+        second_body["cache"]["mode"], "prefix",
+        "turn 2 sends updated cache extra field"
+    );
+    assert!(
+        second_body.get("output_lang").is_none(),
+        "turn 2 drops replaced output_lang extra field"
+    );
+    let third_body: serde_json::Value = serde_json::from_slice(&sent[2].body).unwrap();
+    assert_eq!(
+        third_body["cache"]["mode"], "prefix",
+        "turn 3 after reopen keeps cache extra field from the journal"
+    );
+
+    // Colliding with a custom budget_field is refused by new_session, set_extra_fields, and set_reasoning.
+    let collision_spec = SessionSpec::new()
+        .reasoning(Reasoning {
+            effort: None,
+            thinking: None,
+            budget: Some(ReasoningBudget::Tokens(512)),
+            budget_field: Some(BudgetField::new("custom_budget").unwrap()),
+        })
+        .extra_field(
+            ExtraField::new("custom_budget").unwrap(),
+            serde_json::json!(1024),
+        );
+    let Err(err) = rig.harness.new_session(collision_spec).await else {
+        panic!("collision rejected by new_session");
+    };
+    assert!(
+        matches!(err, SessionError::Wire(WireError::BadExtraField { .. })),
+        "new_session rejects budget_field collision: {err}"
+    );
+
+    let err = reopened
+        .set_reasoning(Reasoning {
+            effort: None,
+            thinking: None,
+            budget: Some(ReasoningBudget::Tokens(512)),
+            budget_field: Some(BudgetField::new("cache").unwrap()),
+        })
+        .unwrap_err();
+    assert!(
+        matches!(err, SessionError::Wire(WireError::BadExtraField { .. })),
+        "set_reasoning rejects collision with existing extra field: {err}"
+    );
+
+    reopened
+        .set_reasoning(Reasoning {
+            effort: None,
+            thinking: None,
+            budget: Some(ReasoningBudget::Tokens(512)),
+            budget_field: Some(BudgetField::new("custom_budget").unwrap()),
+        })
+        .unwrap();
+    let mut colliding = BTreeMap::new();
+    colliding.insert(
+        ExtraField::new("custom_budget").unwrap(),
+        serde_json::json!(999),
+    );
+    let err = reopened.set_extra_fields(colliding).unwrap_err();
+    assert!(
+        matches!(err, SessionError::Wire(WireError::BadExtraField { .. })),
+        "set_extra_fields rejects collision with active budget_field: {err}"
+    );
+}

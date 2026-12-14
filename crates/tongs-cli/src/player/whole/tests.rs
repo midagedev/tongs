@@ -103,17 +103,7 @@ fn ended_empty(reask: Reask, stop: Stop) -> RunEnd {
                         served_model: ModelName::new("m"),
                         fingerprint: "f".to_owned(),
                     },
-                    fields: RequestFields {
-                        model: ModelName::new("m"),
-                        max_tokens: None,
-                        temperature: None,
-                        tool_choice: None,
-                        parallel_tool_calls: None,
-                        reasoning_effort: None,
-                        thinking: None,
-                        reasoning_budget: None,
-                        budget_field: None,
-                    },
+                    fields: RequestFields::model(ModelName::new("m")),
                 },
                 usage: Usage {
                     reused: Reused::NotReported,

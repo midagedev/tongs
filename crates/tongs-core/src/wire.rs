@@ -21,6 +21,7 @@
 //! (R22, design §15.2).
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -332,6 +333,86 @@ fn is_default_budget_field(field: &Option<BudgetField>) -> bool {
     field.as_ref().is_none_or(BudgetField::is_default)
 }
 
+/// One host-supplied extra top-level JSON field name on a chat request (`output_lang`, `cache`,
+/// `timings_per_token`, `response_format`, …): checked against the identifier and reserved-key rules so it can
+/// never collide with the request's own fields, `stream`, the header keys, or `messages` (design §3.2, §3.4).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExtraField(String);
+
+impl ExtraField {
+    /// The longest accepted extra field name.
+    const MAX_LEN: usize = 64;
+
+    /// Top-level keys [`ChatRequest::body`] or [`RequestFields`] already own, which an extra field must not shadow.
+    const RESERVED: [&'static str; 14] = [
+        "model",
+        "max_tokens",
+        "temperature",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning_effort",
+        "thinking",
+        "reasoning_budget",
+        "budget_field",
+        "stream",
+        "stream_options",
+        "tools",
+        "chat_template_kwargs",
+        "messages",
+    ];
+
+    /// An extra field name checked against the identifier and collision rules.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::BadExtraField`] when `name` is empty, longer than 64 characters, holds a character outside ASCII
+    /// letters, digits, `_` and `-`, or names one of the request's own reserved keys.
+    pub fn new(name: &str) -> Result<Self, WireError> {
+        let len = name.chars().count();
+        let valid_chars = name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+        if len == 0 || len > Self::MAX_LEN || !valid_chars {
+            return Err(WireError::BadExtraField {
+                given: name.to_owned(),
+                why: "is not a valid extra request field name",
+            });
+        }
+        if Self::RESERVED.contains(&name) {
+            return Err(WireError::BadExtraField {
+                given: name.to_owned(),
+                why: "names a reserved request field",
+            });
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    /// The field name as written on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ExtraField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for ExtraField {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ExtraField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::new(&text).map_err(D::Error::custom)
+    }
+}
+
 /// What a host asks of a model's reasoning through request fields: a level, the switch, a budget (and the wire field
 /// name that carries it when not the default), any of them or none. None is the request every earlier build wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -425,6 +506,16 @@ pub enum WireError {
         "bad_budget_field: `{given}` {why} — pass 1 to 64 ASCII letters, digits, `_` or `-`, not a reserved request field"
     )]
     BadBudgetField {
+        /// The value as given.
+        given: String,
+        /// Why it was refused.
+        why: &'static str,
+    },
+    /// A host-supplied extra request field name that is invalid, reserved, or collides with the active budget field.
+    #[error(
+        "bad_extra_field: `{given}` {why} — pass 1 to 64 ASCII letters, digits, `_` or `-`, not a reserved or active budget request field"
+    )]
+    BadExtraField {
         /// The value as given.
         given: String,
         /// Why it was refused.
@@ -822,6 +913,57 @@ fn escape_into(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(bytes.get(start..).unwrap_or_default());
 }
 
+/// Writes `value` as compact JSON using [`write_json_str`] for every string and object key so string escaping and
+/// sorted object key order stay deterministic and independent of a dependency's formatting choices.
+fn write_json_value(out: &mut Vec<u8>, value: &serde_json::Value) {
+    match value {
+        serde_json::Value::Null => out.extend_from_slice(b"null"),
+        serde_json::Value::Bool(true) => out.extend_from_slice(b"true"),
+        serde_json::Value::Bool(false) => out.extend_from_slice(b"false"),
+        serde_json::Value::Number(number) => out.extend_from_slice(number.to_string().as_bytes()),
+        serde_json::Value::String(text) => write_json_str(out, text),
+        serde_json::Value::Array(items) => {
+            out.push(b'[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(b',');
+                }
+                write_json_value(out, item);
+            }
+            out.push(b']');
+        }
+        serde_json::Value::Object(entries) => {
+            out.push(b'{');
+            // Fast path when keys are already sorted (serde_json's default BTreeMap); fall back to sorting
+            // via crate::sort::by if a linking host enables `serde_json/preserve_order` (R42).
+            if entries.keys().is_sorted() {
+                for (index, (key, entry)) in entries.iter().enumerate() {
+                    if index > 0 {
+                        out.push(b',');
+                    }
+                    write_json_str(out, key);
+                    out.push(b':');
+                    write_json_value(out, entry);
+                }
+            } else {
+                let mut pairs: Vec<(&String, &serde_json::Value)> = entries.iter().collect();
+                crate::sort::by(&mut pairs, |left, right| {
+                    left.0.as_str().cmp(right.0.as_str())
+                });
+                for (index, (key, entry)) in pairs.into_iter().enumerate() {
+                    if index > 0 {
+                        out.push(b',');
+                    }
+                    write_json_str(out, key);
+                    out.push(b':');
+                    write_json_value(out, entry);
+                }
+            }
+            out.push(b'}');
+        }
+    }
+}
+
 /// A sampling temperature: a finite number, so JSON can carry it.
 #[derive(Clone, Copy, Debug)]
 pub struct Temperature(f64);
@@ -912,6 +1054,11 @@ pub struct RequestFields {
     /// the default name is used, so default requests and journal lines stay byte for byte unchanged.
     #[serde(default, skip_serializing_if = "is_default_budget_field")]
     pub budget_field: Option<BudgetField>,
+    /// Host-supplied extra top-level JSON fields (`output_lang`, `cache`, `timings_per_token`, `response_format`, …),
+    /// written in sorted key order after the built-in fields and before `stream`. Empty by default and omitted when
+    /// empty so default requests and journal lines stay byte for byte unchanged.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<ExtraField, serde_json::Value>,
 }
 
 impl RequestFields {
@@ -928,10 +1075,81 @@ impl RequestFields {
             thinking: None,
             reasoning_budget: None,
             budget_field: None,
+            extra: BTreeMap::new(),
         }
     }
 
-    /// These fields with `reasoning` as the request's reasoning fields.
+    /// Adds or replaces one host-supplied extra top-level JSON field on this request.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::BadExtraField`] when `name` collides with this request's active `budget_field`.
+    pub fn with_extra(
+        mut self,
+        name: ExtraField,
+        value: serde_json::Value,
+    ) -> Result<Self, WireError> {
+        self.check_extra_collision(&name)?;
+        self.extra.insert(name, value);
+        Ok(self)
+    }
+
+    /// Merges `extra` into this request's extra top-level JSON fields.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::BadExtraField`] when any key collides with this request's active `budget_field`.
+    pub fn with_extras(
+        mut self,
+        extra: BTreeMap<ExtraField, serde_json::Value>,
+    ) -> Result<Self, WireError> {
+        for name in extra.keys() {
+            self.check_extra_collision(name)?;
+        }
+        self.extra.extend(extra);
+        Ok(self)
+    }
+
+    /// Replaces this request's extra top-level JSON fields with `extra`.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::BadExtraField`] when any key collides with this request's active `budget_field`.
+    pub fn replace_extras(
+        mut self,
+        extra: BTreeMap<ExtraField, serde_json::Value>,
+    ) -> Result<Self, WireError> {
+        for name in extra.keys() {
+            self.check_extra_collision(name)?;
+        }
+        self.extra = extra;
+        Ok(self)
+    }
+
+    /// The host-supplied extra top-level JSON fields carried by this request.
+    #[must_use]
+    pub const fn extra_fields(&self) -> &BTreeMap<ExtraField, serde_json::Value> {
+        &self.extra
+    }
+
+    /// Checks whether `name` collides with an active custom `budget_field` on this request.
+    fn check_extra_collision(&self, name: &ExtraField) -> Result<(), WireError> {
+        let collides = self
+            .budget_field
+            .as_ref()
+            .is_some_and(|field| field.as_str() == name.as_str())
+            || (self.reasoning_budget.is_some() && name.as_str() == self.budget_field_name());
+        if collides {
+            return Err(WireError::BadExtraField {
+                given: name.as_str().to_owned(),
+                why: "collides with the active budget_field",
+            });
+        }
+        Ok(())
+    }
+
+    /// These fields with `reasoning` as the request's reasoning fields. When `extra` may already hold a key matching
+    /// `reasoning`'s custom `budget_field`, prefer [`RequestFields::try_reasoning`] so collisions are refused by name.
     #[must_use]
     pub fn reasoning(self, reasoning: Reasoning) -> Self {
         let budget_field = reasoning
@@ -944,6 +1162,26 @@ impl RequestFields {
             budget_field,
             ..self
         }
+    }
+
+    /// These fields with `reasoning` as the request's reasoning fields, refusing a custom `budget_field` that collides
+    /// with an existing key in `extra`.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::BadExtraField`] when `reasoning.budget` is set and its wire field name matches an existing key in
+    /// `self.extra`.
+    pub fn try_reasoning(self, reasoning: Reasoning) -> Result<Self, WireError> {
+        if reasoning.budget.is_some() {
+            let budget_name = reasoning.budget_field_name();
+            if self.extra.keys().any(|name| name.as_str() == budget_name) {
+                return Err(WireError::BadExtraField {
+                    given: budget_name.to_owned(),
+                    why: "collides with an extra request field",
+                });
+            }
+        }
+        Ok(self.reasoning(reasoning))
     }
 
     /// The reasoning fields the request carries.
@@ -1010,6 +1248,17 @@ impl RequestFields {
             write_json_str(out, self.budget_field_name());
             out.push(b':');
             out.extend_from_slice(budget.wire().to_string().as_bytes());
+        }
+        for (name, value) in &self.extra {
+            // Defensive duplicate-key guard if a caller bypassed `with_extra`/`try_reasoning` via direct `pub` field
+            // mutation or infallible `reasoning(...)` after setting `extra`.
+            if self.reasoning_budget.is_some() && name.as_str() == self.budget_field_name() {
+                continue;
+            }
+            out.push(b',');
+            write_json_str(out, name.as_str());
+            out.push(b':');
+            write_json_value(out, value);
         }
     }
 }
@@ -1343,6 +1592,7 @@ mod tests {
             thinking: None,
             reasoning_budget: budget,
             budget_field: None,
+            extra: BTreeMap::new(),
         };
         let request = ChatRequest::new(
             WireVersion::V1,
@@ -1535,6 +1785,7 @@ mod tests {
             thinking: None,
             reasoning_budget: None,
             budget_field: None,
+            extra: BTreeMap::new(),
         };
         let request = ChatRequest::new(
             WireVersion::V1,
@@ -1634,6 +1885,143 @@ mod tests {
             RenderSettings::from_json("[]"),
             Err(WireError::NotAnObject { found: '[' }),
             "render settings are an object"
+        );
+    }
+
+    #[test]
+    fn extra_fields_validate_names_refuse_reserved_and_budget_collisions() {
+        for ok in [
+            "output_lang",
+            "cache",
+            "timings_per_token",
+            "response_format",
+            "x-custom-1",
+            &"a".repeat(64),
+        ] {
+            let field = ExtraField::new(ok).unwrap_or_else(|e| panic!("{ok:?} should pass: {e}"));
+            assert_eq!(field.as_str(), ok, "extra field keeps exact spelling");
+        }
+        for bad in [
+            "",
+            "has space",
+            "bad.dot",
+            "a/b",
+            "model",
+            "max_tokens",
+            "temperature",
+            "tool_choice",
+            "parallel_tool_calls",
+            "reasoning_effort",
+            "thinking",
+            "reasoning_budget",
+            "budget_field",
+            "stream",
+            "stream_options",
+            "tools",
+            "chat_template_kwargs",
+            "messages",
+            &"a".repeat(65),
+        ] {
+            let err = ExtraField::new(bad).unwrap_err();
+            assert!(
+                err.to_string().starts_with("bad_extra_field: ") && err.to_string().contains(" — "),
+                "{bad:?}: error follows R3 format: {err}"
+            );
+        }
+
+        // Colliding with a custom budget_field is refused explicitly.
+        let with_custom_budget = RequestFields::model(ModelName::new("m")).reasoning(Reasoning {
+            effort: None,
+            thinking: None,
+            budget: Some(ReasoningBudget::Tokens(1024)),
+            budget_field: Some(BudgetField::new("reasoning_budget_tokens").unwrap()),
+        });
+        let err = with_custom_budget
+            .with_extra(
+                ExtraField::new("reasoning_budget_tokens").unwrap(),
+                serde_json::json!(2048),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, WireError::BadExtraField { ref given, .. } if given == "reasoning_budget_tokens"),
+            "colliding with active budget_field is refused: {err}"
+        );
+    }
+
+    #[test]
+    fn extra_fields_write_deterministically_keep_digest_and_omit_when_empty() {
+        let plain = RequestFields::model(ModelName::new("m"));
+        let plain_line = serde_json::to_string(&plain).unwrap();
+        assert!(
+            !plain_line.contains("extra"),
+            "empty extra map is omitted from journal lines: {plain_line}"
+        );
+        let back: RequestFields = serde_json::from_str(&plain_line).unwrap();
+        assert_eq!(back, plain, "old journal lines without extra round-trip");
+
+        let plain_req = ChatRequest::new(
+            WireVersion::V1,
+            WireHeader::new(None, None),
+            vec![WireMessage::user(&[UserPart::Text("hi")])],
+            plain,
+        );
+        let fields = RequestFields::model(ModelName::new("m"))
+            .with_extra(
+                ExtraField::new("timings_per_token").unwrap(),
+                serde_json::json!(true),
+            )
+            .unwrap()
+            .with_extra(
+                ExtraField::new("output_lang").unwrap(),
+                serde_json::json!("ko"),
+            )
+            .unwrap()
+            .with_extra(
+                ExtraField::new("cache").unwrap(),
+                serde_json::json!({"mode": "prefix", "ttl": 60}),
+            )
+            .unwrap()
+            .with_extra(
+                ExtraField::new("response_format").unwrap(),
+                serde_json::json!({"type": "json_object"}),
+            )
+            .unwrap();
+        let req = ChatRequest::new(
+            WireVersion::V1,
+            WireHeader::new(None, None),
+            vec![WireMessage::user(&[UserPart::Text("hi")])],
+            fields.clone(),
+        );
+        assert_eq!(
+            req.digest(),
+            plain_req.digest(),
+            "extra request fields never enter the prefix digest"
+        );
+        let body = req.body();
+        assert_eq!(
+            body.len(),
+            body.capacity(),
+            "request body is still allocated once at exact size with extra fields"
+        );
+        let body_text = std::str::from_utf8(&body).unwrap();
+        assert_eq!(
+            body_text,
+            r#"{"model":"m","cache":{"mode":"prefix","ttl":60},"output_lang":"ko","response_format":{"type":"json_object"},"timings_per_token":true,"stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}"#,
+            "extra fields serialize in sorted key order after built-in fields and before stream"
+        );
+        let json_line = serde_json::to_string(&fields).unwrap();
+        assert!(
+            !json_line.contains('\n') && !json_line.contains('\r'),
+            "journal line stays single-line compact JSON"
+        );
+        let round_trip: RequestFields = serde_json::from_str(&json_line).unwrap();
+        assert_eq!(round_trip, fields, "extra fields round-trip in journal");
+
+        // Deserializing an invalid extra field key from JSON is refused by ExtraField::new.
+        let bad_json = r#"{"model":"m","extra":{"messages":[]}}"#;
+        assert!(
+            serde_json::from_str::<RequestFields>(bad_json).is_err(),
+            "reserved key in journal extra map is refused on deserialize"
         );
     }
 }

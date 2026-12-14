@@ -571,8 +571,8 @@ impl Failure {
             | Self::Memory(_)
             | Self::OutputSchemaRead { .. }
             | Self::OutputSchema { .. }
-            // The inbox the person named cannot be read at its end.
-            | Self::Session(SessionError::Inbox(_))
+            // The inbox the person named cannot be read at its end, or a request field failed wire validation.
+            | Self::Session(SessionError::Inbox(_) | SessionError::Wire(_))
             | Self::DumbTerminal { .. } => Exit::Config,
             Self::ScriptRead { .. } => Exit::NoScript,
             // A step that names a place the tree lacks cannot run where it stands, as `NothingToResume` cannot;
@@ -661,8 +661,8 @@ const fn of_open(error: &SessionError) -> Exit {
         SessionError::Locked { .. } | SessionError::HeldHere { .. } => Exit::TryAgain,
         SessionError::Journal(JournalError::Store(StoreError::NotFound { .. })) => Exit::Usage,
         SessionError::Journal(_) => Exit::CantCreate,
-        // The inbox the person named cannot be read at its end.
-        SessionError::Inbox(_) => Exit::Config,
+        // The inbox the person named cannot be read at its end, or a request field failed wire validation.
+        SessionError::Inbox(_) | SessionError::Wire(_) => Exit::Config,
         // Opening runs nothing, branches nothing and records no facts, so these are defects in tongs.
         SessionError::UnknownEngine { .. }
         | SessionError::Tools(_)

@@ -1655,17 +1655,7 @@ mod tests {
     }
 
     fn fields() -> RequestFields {
-        RequestFields {
-            model: crate::engine::ModelName::new("m"),
-            max_tokens: None,
-            temperature: None,
-            tool_choice: None,
-            parallel_tool_calls: None,
-            reasoning_effort: None,
-            thinking: None,
-            reasoning_budget: None,
-            budget_field: None,
-        }
+        RequestFields::model(crate::engine::ModelName::new("m"))
     }
 
     /// Every request the loop can be at.

@@ -1310,6 +1310,7 @@ impl Reader<'_> {
                     ..
                 } => "names a reserved request field that tongs writes itself",
                 WireError::BadBudgetField { .. }
+                | WireError::BadExtraField { .. }
                 | WireError::NotJson { .. }
                 | WireError::NotAnArray { .. }
                 | WireError::NotAnObject { .. }

@@ -54,15 +54,11 @@ fn sent() -> Sent {
         messages: 3,
         engine: engine(),
         fields: RequestFields {
-            model: ModelName::new("qwen"),
             max_tokens: Some(Tokens::new(64)),
             temperature: Some(Temperature::new(0.7).unwrap()),
             tool_choice: Some(ToolChoice::Required),
             parallel_tool_calls: Some(false),
-            reasoning_effort: None,
-            thinking: None,
-            reasoning_budget: None,
-            budget_field: None,
+            ..RequestFields::model(ModelName::new("qwen"))
         },
     }
 }

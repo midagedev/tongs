@@ -23,7 +23,7 @@ use crate::tools::{
 };
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::{Millis, Tokens};
-use crate::wire::{Reasoning, RenderSettings, Temperature, WireProfile};
+use crate::wire::{ExtraField, Reasoning, RenderSettings, Temperature, WireProfile};
 use crate::workfolder::WorkFolder;
 
 /// How many events a reader may fall behind before it loses the oldest: from 1 to [`EventCapacity::MAX`]. The ring
@@ -475,6 +475,9 @@ pub struct SessionSpec {
     temperature: Option<Temperature>,
     /// The reasoning fields of every request, when set.
     reasoning: Reasoning,
+    /// Host-supplied extra top-level JSON request fields (`output_lang`, `cache`, `timings_per_token`,
+    /// `response_format`, …).
+    extra: BTreeMap<ExtraField, serde_json::Value>,
     /// The harness's tools the session lists, in header order.
     tools: Vec<String>,
     /// The granted folders; `None` grants none.
@@ -534,6 +537,21 @@ impl SessionSpec {
     #[must_use]
     pub fn reasoning(mut self, reasoning: Reasoning) -> Self {
         self.reasoning = reasoning;
+        self
+    }
+
+    /// Sets one host-supplied extra top-level JSON field on every request (`output_lang`, `cache`,
+    /// `timings_per_token`, `response_format`, …). Never enters the prefix digest.
+    #[must_use]
+    pub fn extra_field(mut self, name: ExtraField, value: serde_json::Value) -> Self {
+        self.extra.insert(name, value);
+        self
+    }
+
+    /// Replaces the host-supplied extra top-level JSON fields sent on every request.
+    #[must_use]
+    pub fn extra_fields(mut self, extra: BTreeMap<ExtraField, serde_json::Value>) -> Self {
+        self.extra = extra;
         self
     }
 
@@ -626,7 +644,8 @@ impl Harness {
     /// # Errors
     ///
     /// [`SessionError::UnknownEngine`] when the spec names an engine the harness lacks; [`SessionError::Tools`] for a
-    /// tool name the harness lacks or lists twice; [`SessionError::Journal`] when the store refuses.
+    /// tool name the harness lacks or lists twice; [`SessionError::Wire`] when an extra request field collides with
+    /// the spec's active `budget_field`; [`SessionError::Journal`] when the store refuses.
     ///
     /// # Cancel safety
     ///
@@ -657,7 +676,8 @@ impl Harness {
             spec.max_tokens,
             spec.temperature,
             spec.reasoning,
-        );
+            spec.extra,
+        )?;
         Session::create(
             &self.seats,
             self.seats.ids.session(),
@@ -677,6 +697,7 @@ impl Harness {
     /// # Errors
     ///
     /// [`SessionError::Locked`] while another client has it open, [`SessionError::HeldHere`] while this process does;
+    /// [`SessionError::Wire`] when the journal's last request fields carry a colliding extra/budget field;
     /// [`SessionError::Journal`] when it cannot be read or repaired.
     ///
     /// # Cancel safety

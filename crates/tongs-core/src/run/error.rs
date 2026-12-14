@@ -13,6 +13,7 @@ use crate::memory::MemoryError;
 use crate::sight::Sight;
 use crate::todo::TodoError;
 use crate::tools::ToolError;
+use crate::wire::WireError;
 
 /// A [`super::HarnessConfig`] the harness cannot run with.
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +90,9 @@ pub enum SessionError {
     /// ([`crate::todo::TodoError`]).
     #[error(transparent)]
     Todo(#[from] TodoError),
+    /// A request field failed wire validation (for example an extra field colliding with the active budget field).
+    #[error(transparent)]
+    Wire(#[from] WireError),
     /// [`crate::run::Harness::record_facts`] on a harness with no fact store.
     #[error(
         "no_fact_store: this harness keeps no facts — configure one with HarnessConfig::fact_store (the CLI uses its \
