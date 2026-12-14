@@ -19,15 +19,9 @@ use crate::failure::Failure;
 
 const TEMPLATE_OFF: &str = r#"{"enable_thinking":false}"#;
 
-pub(crate) const BUDGET_UNCONFIRMED: &str = "the server's answer gives no sign it was read";
-
-pub(crate) fn asked_for_budget(tokens: u32, field: &str) -> String {
-    format!("asked for a budget of {tokens} via {field}")
-}
-
 pub(crate) fn asked_budget_words(budget: ReasoningBudget, field: &str) -> String {
     match budget {
-        ReasoningBudget::Tokens(tokens) => asked_for_budget(tokens, field),
+        ReasoningBudget::Tokens(tokens) => format!("asked for a budget of {tokens} via {field}"),
         ReasoningBudget::Unbounded => format!("asked for an unbounded budget (-1) via {field}"),
     }
 }
@@ -472,22 +466,30 @@ impl Settled {
         let level = DEFAULT_LEVEL.word();
         let top = ReasoningEffort::Max.word();
         let field = self.budget_field_name();
-        let asked = asked_for_budget(tokens, field);
+        let via = if field == "reasoning_budget" {
+            String::new()
+        } else {
+            format!(" via {field}")
+        };
         Some(match self.from {
-            FieldFrom::Learned(Learned::Takes(Source::Saved)) => format!(
-                "{asked} (effort {level}; this engine's saved facts say /props declared it; {BUDGET_UNCONFIRMED}); --effort {top} {lifts}"
-            ),
-            FieldFrom::Learned(Learned::Takes(Source::Declared)) => format!(
-                "{asked} (effort {level}; this server's /props declares it; {BUDGET_UNCONFIRMED}); --effort {top} {lifts}"
-            ),
-            FieldFrom::Learned(Learned::Takes(Source::Asked)) => format!(
-                "thinking_budget_asked: {asked} (effort {level}); one probe got 2xx, which gives no sign it was read (kept for this engine; set budget_field if it reads another name); --effort {top} {lifts}"
-            ),
-            FieldFrom::Learned(Learned::Takes(Source::AskedBefore)) => format!(
-                "{asked} (effort {level}); saved facts say a probe got 2xx, which gives no sign it was read (set budget_field if it reads another name); --effort {top} {lifts}"
-            ),
+            FieldFrom::Learned(Learned::Takes(Source::Saved)) => {
+                format!("budget {tokens}{via} ({level}, saved; --effort {top} {lifts})")
+            }
+            FieldFrom::Learned(Learned::Takes(Source::Declared)) => {
+                format!("budget {tokens}{via} ({level}, /props; --effort {top} {lifts})")
+            }
+            FieldFrom::Learned(Learned::Takes(Source::Asked)) => {
+                format!("thinking_budget_asked: {tokens}{via} ({level}, 2xx unconfirmed)")
+            }
+            FieldFrom::Learned(Learned::Takes(Source::AskedBefore)) => {
+                format!("budget {tokens}{via} ({level}, 2xx unconfirmed; --effort {top} {lifts})")
+            }
             FieldFrom::Entry | FieldFrom::Learned(Learned::Refused(_) | Learned::Unknown(_)) => {
-                format!("{asked} (effort {level}; {BUDGET_UNCONFIRMED}); --effort {top} {lifts}")
+                if via.is_empty() {
+                    format!("budget {tokens} ({level}, unconfirmed; --effort {top} {lifts})")
+                } else {
+                    format!("budget {tokens}{via} ({level}, unconfirmed)")
+                }
             }
         })
     }
@@ -495,13 +497,20 @@ impl Settled {
     pub(crate) fn asked_line(&self) -> Option<String> {
         matches!(self.from, FieldFrom::Learned(Learned::Takes(Source::Asked))).then(|| {
             let field = self.budget_field_name();
-            let asked = self.reasoning.budget.map_or_else(
-                || format!("asked for a budget via {field}"),
-                |budget| asked_budget_words(budget, field),
-            );
-            format!(
-                "thinking_budget_asked: {asked}; one probe got 2xx, which gives no sign it was read (kept for this engine; set budget_field if it reads another name)"
-            )
+            let via = if field == "reasoning_budget" {
+                String::new()
+            } else {
+                format!(" via {field}")
+            };
+            match self.reasoning.budget {
+                Some(ReasoningBudget::Tokens(tokens)) => {
+                    format!("thinking_budget_asked: {tokens}{via} (2xx unconfirmed)")
+                }
+                Some(ReasoningBudget::Unbounded) => {
+                    format!("thinking_budget_asked: unbounded{via} (2xx unconfirmed)")
+                }
+                None => format!("thinking_budget_asked: probed{via} (2xx unconfirmed)"),
+            }
         })
     }
 
@@ -1220,9 +1229,7 @@ mod tests {
         let by_default = settled_of(Some(EffortField::ReasoningBudget), None).unwrap();
         assert_eq!(
             by_default.default_line().as_deref(),
-            Some(
-                "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it"
-            )
+            Some("budget 4096 (medium, unconfirmed; --effort max lifts it)")
         );
         let table = Budgets::with(&[
             (ReasoningEffort::Medium, ReasoningBudget::Tokens(6000)),
@@ -1237,9 +1244,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             own.default_line().as_deref(),
-            Some(
-                "asked for a budget of 6000 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max raises it"
-            )
+            Some("budget 6000 (medium, unconfirmed; --effort max raises it)")
         );
         let strata = settle(&Resolved {
             budget_field: Some(BudgetField::new("reasoning_budget_tokens").unwrap()),
@@ -1248,9 +1253,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             strata.default_line().as_deref(),
-            Some(
-                "asked for a budget of 4096 via reasoning_budget_tokens (effort medium; the server's answer gives no sign it was read); --effort max lifts it"
-            )
+            Some("budget 4096 via reasoning_budget_tokens (medium, unconfirmed)")
         );
         assert_eq!(
             strata.reasoning.budget_field_name(),
@@ -1280,9 +1283,7 @@ mod tests {
         assert_eq!(by_default.reasoning, capped(4096), "no effort set: medium");
         assert_eq!(
             by_default.default_line().as_deref(),
-            Some(
-                "asked for a budget of 4096 via reasoning_budget (effort medium; this engine's saved facts say /props declared it; the server's answer gives no sign it was read); --effort max lifts it"
-            ),
+            Some("budget 4096 (medium, saved; --effort max lifts it)"),
             "the line says the engine takes a budget by its facts, which the entry did not say"
         );
         let by_entry = ask_of(Some(EffortField::ReasoningBudget), None)
@@ -1290,9 +1291,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             by_entry.default_line().as_deref(),
-            Some(
-                "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it"
-            ),
+            Some("budget 4096 (medium, unconfirmed; --effort max lifts it)"),
             "an entry that declares the field says no more than it did before there were facts"
         );
 
@@ -1478,9 +1477,7 @@ mod tests {
         assert_eq!(by_default.reasoning, capped(4096), "no effort set: medium");
         assert_eq!(
             by_default.default_line().as_deref(),
-            Some(
-                "asked for a budget of 4096 via reasoning_budget (effort medium; this server's /props declares it; the server's answer gives no sign it was read); --effort max lifts it"
-            )
+            Some("budget 4096 (medium, /props; --effort max lifts it)")
         );
         assert!(
             by_default.unlearned_line().is_none(),
@@ -1503,27 +1500,16 @@ mod tests {
             .unwrap();
         assert_eq!(now.reasoning, capped(4096));
         let row = now.budget_row().unwrap();
-        assert!(
-            row.starts_with(
-                "thinking_budget_asked: asked for a budget of 4096 via reasoning_budget"
-            ) && row.contains("one probe got 2xx, which gives no sign it was read")
-                && row.contains("kept for this engine")
-                && row.contains("budget_field")
-                && row.ends_with("--effort max lifts it")
-                && !row.contains("capped")
-                && !row.contains("is sent with each request"),
+        assert_eq!(
+            row, "thinking_budget_asked: 4096 (medium, 2xx unconfirmed)",
             "{row}"
         );
         let before = ask_of(None, None)
             .settle(Learned::Takes(Source::AskedBefore))
             .unwrap();
         let row = before.budget_row().unwrap();
-        assert!(
-            row.starts_with("asked for a budget of 4096 via reasoning_budget (effort medium)")
-                && row.contains("saved facts say a probe got 2xx, which gives no sign it was read")
-                && !row.contains("capped")
-                && !row.contains("thinking_budget_asked")
-                && !row.contains("is sent with each request"),
+        assert_eq!(
+            row, "budget 4096 (medium, 2xx unconfirmed; --effort max lifts it)",
             "{row}"
         );
     }
@@ -1689,11 +1675,13 @@ mod tests {
         ] {
             let row = settled.budget_row().expect("a default budget row");
             assert!(
-                row.contains("asked for a budget of 4096 via reasoning_budget")
-                    && row.contains("gives no sign it was read")
+                row.contains("4096")
+                    && row.contains("unconfirmed")
+                    && row.chars().count() <= 66
                     && !row.contains("thinking capped")
                     && !row.contains("is sent with each request"),
-                "{label}: {row}"
+                "{label} ({} cols): {row}",
+                row.chars().count()
             );
         }
     }

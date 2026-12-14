@@ -922,7 +922,7 @@ async fn a_saved_session_asks_what_the_entry_of_the_engine_it_runs_on_declares_n
     Ok(())
 }
 
-const DEFAULT_SAID: &str = "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it";
+const DEFAULT_SAID: &str = "budget 4096 (medium, unconfirmed; --effort max lifts it)";
 
 fn budget_config(rig: &Rig, url: &str, extra: &str, top: &str) -> Res<String> {
     let path = rig.tmp.path().join("c.json");
@@ -971,8 +971,7 @@ async fn a_budget_engine_sends_each_levels_tokens_and_max_as_minus_one_and_nothi
             "{level} asks for {tokens} tokens and no other reasoning field"
         );
         assert!(
-            !ran.stderr.contains("asked for a budget of")
-                && !ran.stderr.contains("thinking capped"),
+            !ran.stderr.contains("budget 4096") && !ran.stderr.contains("thinking capped"),
             "an effort that was asked for is not the default, and says nothing: {}",
             ran.stderr
         );
@@ -1025,7 +1024,7 @@ async fn off_of_a_budget_engine_is_the_first_headers_settings_and_no_budget_at_a
         "and never a budget of 0, which was not measured: {body}"
     );
     assert!(
-        !ran.stderr.contains("asked for a budget of") && !ran.stderr.contains("thinking capped"),
+        !ran.stderr.contains("budget 4096") && !ran.stderr.contains("thinking capped"),
         "{}",
         ran.stderr
     );
@@ -1054,7 +1053,7 @@ async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_
         ran.stderr
     );
     assert!(
-        !ran.stdout.contains("asked for a budget of") && !ran.stdout.contains("thinking capped"),
+        !ran.stdout.contains("budget 4096") && !ran.stdout.contains("thinking capped"),
         "standard output stays the answer's: {}",
         ran.stdout
     );
@@ -1078,7 +1077,7 @@ async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_
     assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
     assert_eq!(budget_sent(&server, 1)?, (Some(4096), false));
     assert!(
-        !ran.stderr.contains("asked for a budget of") && !ran.stderr.contains("thinking capped"),
+        !ran.stderr.contains("budget 4096") && !ran.stderr.contains("thinking capped"),
         "{}",
         ran.stderr
     );
@@ -1098,8 +1097,7 @@ async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_
             "{field}: no effort set, nothing sent"
         );
         assert!(
-            !ran.stderr.contains("asked for a budget of")
-                && !ran.stderr.contains("thinking capped"),
+            !ran.stderr.contains("budget 4096") && !ran.stderr.contains("thinking capped"),
             "{field}: {}",
             ran.stderr
         );
@@ -1121,7 +1119,7 @@ async fn wins_over_the_default(extra: &str, top: &str, flags: &[&str], tokens: i
         "the ask that was set, not the default"
     );
     assert!(
-        !ran.stderr.contains("asked for a budget of") && !ran.stderr.contains("thinking capped"),
+        !ran.stderr.contains("budget 4096") && !ran.stderr.contains("thinking capped"),
         "nothing is said of a default that was not used: {}",
         ran.stderr
     );
@@ -1162,9 +1160,9 @@ async fn an_engines_own_table_is_what_a_level_and_the_default_ask_for_and_a_bad_
     assert_eq!(default.code, Some(OK), "{}", default.stderr);
     assert_eq!(budget_sent(&server, 0)?, (Some(6000), false));
     assert!(
-        default.stderr.contains(
-            "asked for a budget of 6000 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max raises it"
-        ),
+        default
+            .stderr
+            .contains("budget 6000 (medium, unconfirmed; --effort max raises it)"),
         "the line says the entry's number, and that max here raises the cap: {}",
         default.stderr
     );
@@ -1256,7 +1254,7 @@ async fn a_reopened_budget_session_sends_the_bytes_it_sent_and_a_level_of_its_ow
         "the lifted cap stays lifted: the default is under a session's own level"
     );
     assert!(
-        !kept.stderr.contains("asked for a budget of") && !kept.stderr.contains("thinking capped"),
+        !kept.stderr.contains("budget 4096") && !kept.stderr.contains("thinking capped"),
         "and the default is not said of a budget that is not the default: {}",
         kept.stderr
     );
@@ -1296,7 +1294,7 @@ async fn a_session_started_with_thinking_off_goes_on_without_a_budget_and_refuse
         "the header holds the switch: no budget is sent under it, and no default"
     );
     assert!(
-        !kept.stderr.contains("asked for a budget of") && !kept.stderr.contains("thinking capped"),
+        !kept.stderr.contains("budget 4096") && !kept.stderr.contains("thinking capped"),
         "{}",
         kept.stderr
     );
@@ -1374,8 +1372,7 @@ async fn a_configured_budget_field_changes_only_the_field_name_on_the_wire_and_i
     assert!(
         custom_run
             .stderr
-            .contains("asked for a budget of 4096 via reasoning_budget_tokens")
-            && custom_run.stderr.contains("gives no sign it was read")
+            .contains("budget 4096 via reasoning_budget_tokens (medium, unconfirmed)")
             && !custom_run.stderr.contains("thinking capped"),
         "{}",
         custom_run.stderr
@@ -1409,7 +1406,7 @@ async fn budget_field_alone_carries_the_budget_through_levels_off_and_reopen() -
     assert!(
         first
             .stderr
-            .contains("asked for a budget of 4096 via reasoning_budget_tokens"),
+            .contains("budget 4096 via reasoning_budget_tokens (medium, unconfirmed)"),
         "{}",
         first.stderr
     );

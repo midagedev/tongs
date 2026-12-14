@@ -824,7 +824,7 @@ and each is a flag, a config key and a line that says what happened.
   --save` of such a server; the entry's own `effort_field` or `budget_field` always wins over a fact), is the one engine that asks for
   something when no effort is set
   anywhere (no flag, no engine `effort`, no file `effort`): `medium`, 4096 tokens, said once on standard error for `tongs run`
-  (and not with `--quiet`) and as a row at the start of a chat: `asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it`
+  (and not with `--quiet`) and as a row at the start of a chat: `budget 4096 (medium, unconfirmed; --effort max lifts it)`
   (naming the configured `budget_field` when set, and noting `/props` or saved facts where the start learned from them, never claiming the server confirmed it). When the entry declares no field and none of those says it (no `/props` document, no
   `reasoning_budget` in it, or a word tongs does not read, and no kept fact), a start of the chat or of `tongs run PROMPT`
   probes the server once, before its first turn, by one request of one answer token that carries `reasoning_budget` (10 seconds

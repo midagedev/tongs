@@ -5811,7 +5811,7 @@ fn budgets_asked(server: &FakeServer) -> Vec<(Option<i64>, bool)> {
         .collect()
 }
 
-const DEFAULT_ROW: &str = "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it";
+const DEFAULT_ROW: &str = "budget 4096 (medium, unconfirmed; --effort max lifts it)";
 
 fn budget_pair(name: &str, one: Vec<Reply>, two: Vec<Reply>) -> Res<Pair> {
     let pair = Pair::new(name, one, two)?;
@@ -5869,7 +5869,7 @@ fn a_chat_on_a_budget_engine_with_no_effort_says_its_default_at_the_start_and_at
     chat.expect("One says.")?;
     chat.turn_over()?;
     assert!(
-        !one_line(&chat.text()).contains("asked for a budget of")
+        !one_line(&chat.text()).contains("budget 4096")
             && !one_line(&chat.text()).contains("thinking capped"),
         "a set effort says no default:\n{}",
         chat.text()
@@ -5899,7 +5899,7 @@ fn a_move_onto_a_budget_engine_from_a_session_started_with_thinking_off_asks_for
     chat.keys(b"and you?\r")?;
     chat.expect("Two says.")?;
     assert!(
-        !one_line(&chat.text()).contains("asked for a budget of")
+        !one_line(&chat.text()).contains("budget 4096")
             && !one_line(&chat.text()).contains("thinking capped"),
         "a session whose header holds thinking off says no default budget:\n{}",
         chat.text()
@@ -5968,11 +5968,12 @@ fn a_chat_on_an_engine_whose_entry_declares_nothing_takes_the_default_from_the_s
     chat.expect("One says.")?;
     chat.until_turn_over("start › hello")?;
     chat.keys(b"/model second\r")?;
-    chat.until("the move drawn with whose word the default rests on", |text| {
-        one_line(text).contains(
-            "second: asked for a budget of 4096 via reasoning_budget (effort medium; this server's /props declares it; the server's answer gives no sign it was read); --effort max lifts it",
-        )
-    })?;
+    chat.until(
+        "the move drawn with whose word the default rests on",
+        |text| {
+            one_line(text).contains("second: budget 4096 (medium, /props; --effort max lifts it)")
+        },
+    )?;
     chat.keys(b"and you?\r")?;
     chat.expect("Two says.")?;
     chat.turn_over()?;
@@ -5987,9 +5988,7 @@ fn a_chat_on_an_engine_whose_entry_declares_nothing_takes_the_default_from_the_s
 
     let mut chat = pair.chat(&["--engine", "second"])?;
     assert!(
-        one_line(&chat.text()).contains(
-            "asked for a budget of 4096 via reasoning_budget (effort medium; this server's /props declares it; the server's answer gives no sign it was read); --effort max lifts it"
-        ),
+        one_line(&chat.text()).contains("budget 4096 (medium, /props; --effort max lifts it)"),
         "the first screen says what the engine is asked for, and whose word it is:\n{}",
         chat.text()
     );
@@ -6020,9 +6019,7 @@ fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_
     )?;
     let mut chat = pair.chat_asking(&["--engine", "second"])?;
     assert!(
-        one_line(&chat.text()).contains(
-            "thinking_budget_asked: asked for a budget of 4096 via reasoning_budget (effort medium); one probe got 2xx, which gives no sign it was read"
-        ),
+        one_line(&chat.text()).contains("thinking_budget_asked: 4096 (medium, 2xx unconfirmed)"),
         "the first screen says that one request was made, once:\n{}",
         chat.text()
     );
@@ -6041,7 +6038,7 @@ fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_
     let mut chat = pair.chat_asking(&["--engine", "second"])?;
     assert!(
         one_line(&chat.text())
-            .contains("saved facts say a probe got 2xx, which gives no sign it was read")
+            .contains("budget 4096 (medium, 2xx unconfirmed; --effort max lifts it)")
             && !chat.text().contains("thinking_budget_asked"),
         "the second chat says where the budget comes from, and asks nothing:\n{}",
         chat.text()
@@ -6163,9 +6160,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
     chat.until_turn_over("start › hello")?;
     chat.keys(b"/model second\r")?;
     chat.until("the move drawn with where the default comes from", |text| {
-        one_line(text).contains(
-            "second: asked for a budget of 4096 via reasoning_budget (effort medium; this engine's saved facts say /props declared it; the server's answer gives no sign it was read); --effort max lifts it",
-        )
+        one_line(text).contains("second: budget 4096 (medium, saved; --effort max lifts it)")
     })?;
     chat.keys(b"and you?\r")?;
     chat.expect("Two says.")?;
@@ -6194,9 +6189,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
 
     let mut chat = pair.chat(&["--engine", "second"])?;
     assert!(
-        one_line(&chat.text()).contains(
-            "asked for a budget of 4096 via reasoning_budget (effort medium; this engine's saved facts say /props declared it; the server's answer gives no sign it was read); --effort max lifts it"
-        ),
+        one_line(&chat.text()).contains("budget 4096 (medium, saved; --effort max lifts it)"),
         "the first screen says what the engine is asked for, and why:\n{}",
         chat.text()
     );

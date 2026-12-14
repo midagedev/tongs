@@ -629,7 +629,7 @@ async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_
     use tongs_core::wire::Reasoning;
 
     let default = budget_default();
-    let line = "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it";
+    let line = "budget 4096 (medium, unconfirmed; --effort max lifts it)";
 
     let (_alive, bare) = opened_asking("default-bare", Reasoning::default(), false).await;
     assert_eq!(carry(&bare, &default).unwrap(), None);

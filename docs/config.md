@@ -106,7 +106,7 @@ the run's result reports `max_turns`. `timeout` bounds the run too, and the resu
 the time is left, appended after the messages before them (a run with no `timeout` sends what it always did). No `show` key changes a byte of a request either: they decide what is drawn, not what is
 sent. `effort` changes a request only when it is set (the engine's entry declares how it is sent; with none set the
 request is the one it always was), with one exception: an engine whose `effort_field` is `reasoning_budget` (or that sets `budget_field`) asks for
-`medium` when no flag, engine key or file key sets an effort, and tongs says so once (`asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it`; with `budget_field` set, the line names that field instead; for an engine that takes a budget by `/props` or its kept facts and not its entry, the line says whose word it rests on and never claims the server confirmed it). The tokens
+`medium` when no flag, engine key or file key sets an effort, and tongs says so once (`budget 4096 (medium, unconfirmed; --effort max lifts it)`; with `budget_field` set, the line names that field instead; for an engine that takes a budget by `/props` or its kept facts and not its entry, the line says whose word it rests on and never claims the server confirmed it). The tokens
 are the table `low 1024, medium 4096, high 16384, xhigh 32768, max -1` (-1 is no cap), which `engines.NAME.effort_budgets` changes level by level. `shell_env` and `add_dirs` change what the shell is handed and which folders the file
 tools reach: a session records the names and the folders, never a value.
 

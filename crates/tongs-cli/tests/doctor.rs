@@ -1127,14 +1127,14 @@ async fn after_save_a_run_on_an_entry_that_declares_nothing_takes_its_effort_as_
         "off is the first header's switch, as the entry's reasoning_budget takes it"
     );
     assert!(
-        !high.stderr.contains("asked for a budget of") && !high.stderr.contains("thinking capped"),
+        !high.stderr.contains("budget 4096") && !high.stderr.contains("thinking capped"),
         "an effort that was asked for is not the default: {}",
         high.stderr
     );
     assert!(
-        by_default.stderr.contains(
-            "asked for a budget of 4096 via reasoning_budget (effort medium; this engine's saved facts say /props declared it; the server's answer gives no sign it was read); --effort max lifts it"
-        ),
+        by_default
+            .stderr
+            .contains("budget 4096 (medium, saved; --effort max lifts it)"),
         "the default says where it comes from, as an entry's does not need to: {}",
         by_default.stderr
     );
@@ -1177,15 +1177,15 @@ async fn a_start_by_an_endpoint_alone_sends_the_budget_the_server_declares_and_a
         "off is the template's switch, as the entry's reasoning_budget takes it"
     );
     assert!(
-        by_default.stderr.contains(
-            "asked for a budget of 4096 via reasoning_budget (effort medium; this server's /props declares it; the server's answer gives no sign it was read); --effort max lifts it"
-        ),
+        by_default
+            .stderr
+            .contains("budget 4096 (medium, /props; --effort max lifts it)"),
         "the default says whose word it rests on: {}",
         by_default.stderr
     );
     assert!(
         !by_default.stderr.contains("thinking_budget_unknown")
-            && !high.stderr.contains("asked for a budget of")
+            && !high.stderr.contains("budget 4096")
             && !high.stderr.contains("thinking capped"),
         "{} / {}",
         by_default.stderr,
@@ -1273,9 +1273,7 @@ async fn a_start_by_an_endpoint_alone_asks_once_whether_the_field_is_refused_kee
         return Err(format!("the first start says once that it asked: {rows:?}").into());
     };
     assert!(
-        row.contains("asked for a budget of 4096 via reasoning_budget (effort medium)")
-            && row.contains("one probe got 2xx, which gives no sign it was read")
-            && row.contains("budget_field"),
+        row.contains("thinking_budget_asked: 4096 (medium, 2xx unconfirmed)"),
         "{row}"
     );
     let kept = fact_file(&state)?.ok_or("the answer is kept for the engine")?;
@@ -1294,9 +1292,9 @@ async fn a_start_by_an_endpoint_alone_asks_once_whether_the_field_is_refused_kee
     assert_eq!(budgets_of(&server)?[2], Some(4_096));
     assert!(
         !second.stderr.contains("thinking_budget_asked")
-            && second.stderr.contains(
-                "asked for a budget of 4096 via reasoning_budget (effort medium); saved facts say a probe got 2xx, which gives no sign it was read"
-            ),
+            && second
+                .stderr
+                .contains("budget 4096 (medium, 2xx unconfirmed; --effort max lifts it)"),
         "the second start says where the budget comes from and that nothing was asked: {}",
         second.stderr
     );
@@ -1781,7 +1779,7 @@ async fn a_p_run_and_a_script_send_the_bytes_they_always_sent_whatever_the_serve
         bodies(&server)?[0]
     );
     assert!(
-        !ran.stderr.contains("asked for a budget of")
+        !ran.stderr.contains("budget 4096")
             && !ran.stderr.contains("thinking capped")
             && !ran.stderr.contains("thinking_budget_unknown"),
         "and it says nothing of a budget it does not send: {}",
@@ -1843,8 +1841,7 @@ async fn an_entry_that_declares_a_field_keeps_it_whatever_the_kept_fact_says() -
     )
     .await?;
     assert!(
-        !plain.stderr.contains("asked for a budget of")
-            && !plain.stderr.contains("thinking capped"),
+        !plain.stderr.contains("budget 4096") && !plain.stderr.contains("thinking capped"),
         "the entry's field takes no default budget: {}",
         plain.stderr
     );

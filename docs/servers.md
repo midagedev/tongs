@@ -68,7 +68,7 @@ says; tongs does not start or stop one.
   later start probes again:
   - **2xx:** the server did not refuse the field, which gives no sign it read it (a server may accept and ignore an unknown
     field). Each request asks for the budget via that field from then on, and the start states only what tongs did and that
-    the 2xx gave no sign it was read (`thinking_budget_asked: asked for a budget of 4096 via reasoning_budget …`). Set
+    the 2xx gave no sign it was read (`thinking_budget_asked: 4096 (medium, 2xx unconfirmed)`). Set
     `budget_field` in the engine's entry if the server reads another name.
   - **400 or 422:** the server refused the field. Nothing is sent, the refusal is kept as the fact `refused`, and the start
     says so once (`thinking_budget_refused: …`). An `--effort low|medium|…` is then refused naming why. `tongs doctor

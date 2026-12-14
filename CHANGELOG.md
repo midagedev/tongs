@@ -30,6 +30,10 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
     updates the baseline when a person approves a frozen `write`/`edit`/`move` one-shot in `tongs chat`, and halts the
     run loudly with `frozen_restore_failed` and exit 82 (`frozen_restore`) if a frozen path cannot be put back.
 
+### Chat display (issue #32)
+
+- **One-row thinking-budget start note:** shortened the default budget notice to fit one row at 66 columns (`budget 4096 (medium, unconfirmed; --effort max lifts it)`).
+
 ## 0.1.3 — 2026-12-14
 
 ### Hooks

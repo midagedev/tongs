@@ -190,8 +190,7 @@ template's own switch, `enable_thinking: false` in the session's first header, a
 started without it is refused `session_effort_in_header`, and a new session gets it.
 
 For such an engine, with no effort set by a flag, the engine's entry or the file, tongs asks for `medium` and says so once,
-as a row at the start of a chat and a line on standard error for `tongs run`: `asked for a budget of 4096 via
-reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it` (naming the
+as a row at the start of a chat and a line on standard error for `tongs run`: `budget 4096 (medium, unconfirmed; --effort max lifts it)` (naming the
 engine's `budget_field` when set, e.g. `reasoning_budget_tokens` for Strata, and noting `/props` or saved facts when
 learned from them). A session you reopen keeps the budget it had, and any effort you set,
 even `medium`, is yours and the line is not said. The 4096 comes from one saved agent request replayed 8 times for each setting on a 35B model that bloomery-serve ran
