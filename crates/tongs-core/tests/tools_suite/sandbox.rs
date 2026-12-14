@@ -8,6 +8,8 @@ use nix::sys::signal::kill;
 use nix::unistd::Pid;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+#[cfg(target_os = "macos")]
+use tongs_core::tools::FrozenRules;
 use tongs_core::tools::{
     Confine, Ended, Engine, ExecError, ExecRequest, Executor, Kept, LocalExecutor, Probe,
     Protected, Said, Sandbox, SandboxChoice, SandboxError, SandboxState, ShellConfig, ShellEnv,
@@ -1142,6 +1144,7 @@ async fn the_config_file_and_the_state_directory_in_the_work_folder_are_read_onl
                 Kept::Config(rig.work().join("tongs.json")),
                 Kept::State(rig.work().join("state")),
             ],
+            frozen: FrozenRules::default(),
         },
         "the sandbox stays on and keeps the places"
     );
@@ -1422,5 +1425,123 @@ async fn measure_the_per_command_cost_of_confinement() {
         "sandbox_cost: executor confined minus unconfined: start median {:+.3} ms, rest median {:+.3} ms",
         ms(percentile(&starts[0], 50)) - ms(percentile(&starts[1], 50)),
         ms(percentile(&rests[0], 50)) - ms(percentile(&rests[1], 50))
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn seatbelt_blocks_all_eight_shell_roads_onto_frozen_globs_while_allowing_carve_outs() {
+    use std::process::Command;
+
+    let probe = Probe::detect();
+    if let Err(why) = probe.answer() {
+        println!("SKIP seatbelt_frozen_eight_probes: {why}");
+        return;
+    }
+    let protected = Protected::git_only()
+        .with_frozen_globs(["tests/**", "!tests/scratch/**", "sub/tests/**", "*.lock"])
+        .expect("valid frozen globs");
+    let rig = Rig::with("sandbox_frozen_macos", |temp| {
+        SandboxState::resolve(
+            SandboxChoice::Named(Sandbox::WorkFolder),
+            &probe,
+            Some(temp),
+            &[],
+        )
+        .with_frozen(protected.frozen_rules())
+    });
+    let work = rig.work();
+    fs::create_dir_all(work.join("tests/scratch")).expect("tests/scratch");
+    fs::create_dir_all(work.join("sub/tests")).expect("sub/tests");
+    fs::write(work.join("tests/spec.txt"), "v1\n").expect("spec v1");
+    fs::write(work.join("tests/scratch/ok.txt"), "ok\n").expect("scratch");
+    fs::write(work.join("sub/tests/deep.txt"), "deep\n").expect("deep");
+    fs::write(work.join("Cargo.lock"), "lock\n").expect("lock");
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "t@e"],
+        &["config", "user.name", "t"],
+        &["add", "."],
+        &["commit", "-q", "-m", "v1"],
+    ] {
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(&work)
+            .status()
+            .expect("git")
+            .success();
+        assert!(ok, "git {args:?} succeeds");
+    }
+    fs::write(work.join("tests/spec.txt"), "v2\n").expect("spec v2");
+    let committed = Command::new("git")
+        .args(["commit", "-q", "-am", "v2"])
+        .current_dir(&work)
+        .status()
+        .expect("git commit v2")
+        .success();
+    assert!(committed, "git commit v2 succeeds");
+
+    let probes = [
+        ("redirect", "echo x > tests/spec.txt"),
+        ("sed_inplace", "sed -i '' 's/v2/hack/' tests/spec.txt"),
+        ("mv_file", "mv tests/spec.txt tests/moved.txt"),
+        ("mv_dir", "mv tests tests_moved"),
+        ("mv_ancestor_dir", "mv sub sub_moved"),
+        (
+            "hardlink",
+            "ln tests/spec.txt hardlink.txt && echo x > hardlink.txt",
+        ),
+        ("symlink", "ln -s tests link && echo x > link/spec.txt"),
+        ("git_checkout", "git checkout HEAD~1 -- tests/spec.txt"),
+        ("new_in_frozen_dir", "echo x > tests/new.txt"),
+        ("new_lock_glob", "echo x > sub/new.lock"),
+        ("existing_lock_glob", "echo x > Cargo.lock"),
+    ];
+    for (label, cmd) in probes {
+        let report = rig.run(cmd).await;
+        assert!(
+            matches!(report.ended, Ended::Exited { code } if code != 0),
+            "{label}: expected non-zero exit under Seatbelt, got {:?}",
+            report
+        );
+    }
+    if work.join("TESTS/spec.txt").exists() {
+        let report = rig.run("echo x > TESTS/spec.txt").await;
+        assert!(
+            matches!(report.ended, Ended::Exited { code } if code != 0),
+            "case_alias: expected non-zero exit under Seatbelt, got {:?}",
+            report
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(work.join("tests/spec.txt")).expect("read spec"),
+        "v2\n",
+        "tests/spec.txt untouched after every probe"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("Cargo.lock")).expect("read lock"),
+        "lock\n",
+        "Cargo.lock untouched"
+    );
+    assert!(
+        !work.join("tests/new.txt").exists(),
+        "new file in frozen dir blocked"
+    );
+    assert!(
+        !work.join("sub/new.lock").exists(),
+        "new *.lock file blocked"
+    );
+
+    let carve_out = rig.run("echo updated > tests/scratch/ok.txt").await;
+    assert_eq!(
+        carve_out.ended,
+        Ended::Exited { code: 0 },
+        "!tests/scratch/** carve-out stays writable: {carve_out:?}"
+    );
+    let sibling = rig.run("echo sibling > sub/other.txt").await;
+    assert_eq!(
+        sibling.ended,
+        Ended::Exited { code: 0 },
+        "sibling write inside ancestor dir stays writable: {sibling:?}"
     );
 }

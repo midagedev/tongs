@@ -31,12 +31,14 @@ impl Held {
         if no_tools {
             return Ok(Self::of(SandboxState::Off, None));
         }
-        Self::with(
+        let mut held = Self::with(
             settings.sandbox_choice()?,
             &Probe::detect(),
             env,
             &Kept::of(protected),
-        )
+        )?;
+        held.state = held.state.with_frozen(protected.frozen_rules());
+        Ok(held)
     }
 
     fn with(

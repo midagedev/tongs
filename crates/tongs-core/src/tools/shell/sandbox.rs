@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::tools::Protected;
+use crate::tools::{FrozenRules, Protected};
 
 pub use error::{SandboxError, Unavailable};
 pub use probe::{Engine, Probe};
@@ -411,6 +411,7 @@ pub enum SandboxState {
         engine: Engine,
         temp: Option<PathBuf>,
         kept: Vec<Kept>,
+        frozen: FrozenRules,
     },
     NoSandbox(Unavailable),
     Refused(Unavailable),
@@ -446,6 +447,7 @@ impl SandboxState {
                     engine,
                     temp,
                     kept: kept.to_vec(),
+                    frozen: FrozenRules::default(),
                 }
             }
             (SandboxChoice::Default, Err(why)) => Self::NoSandbox(why),
@@ -453,14 +455,34 @@ impl SandboxState {
         }
     }
 
+    #[must_use]
+    pub fn with_frozen(self, frozen: FrozenRules) -> Self {
+        match self {
+            Self::Enforced {
+                engine, temp, kept, ..
+            } => Self::Enforced {
+                engine,
+                temp,
+                kept,
+                frozen,
+            },
+            other @ (Self::Off | Self::NoSandbox(_) | Self::Refused(_)) => other,
+        }
+    }
     pub fn confine(&self, roots: &[String]) -> Result<Confine, SandboxError> {
         match self {
             Self::Off | Self::NoSandbox(_) => Ok(Confine::Unconfined),
-            Self::Enforced { engine, temp, kept } => Ok(Confine::Work(Arc::new(WorkConfinement {
+            Self::Enforced {
+                engine,
+                temp,
+                kept,
+                frozen,
+            } => Ok(Confine::Work(Arc::new(WorkConfinement {
                 engine: engine.clone(),
                 roots: roots.iter().map(PathBuf::from).collect(),
                 temp: temp.clone(),
                 kept: kept.clone(),
+                frozen: frozen.clone(),
                 devices: Vec::new(),
             }))),
             Self::Refused(why) => Err(SandboxError::Refused(why.clone())),
@@ -556,6 +578,7 @@ pub struct WorkConfinement {
     roots: Vec<PathBuf>,
     temp: Option<PathBuf>,
     kept: Vec<Kept>,
+    frozen: FrozenRules,
     devices: Vec<PathBuf>,
 }
 
@@ -580,6 +603,10 @@ impl WorkConfinement {
         &self.kept
     }
 
+    #[must_use]
+    pub fn frozen(&self) -> &FrozenRules {
+        &self.frozen
+    }
     #[must_use]
     pub fn devices(&self) -> &[PathBuf] {
         &self.devices
@@ -609,6 +636,7 @@ impl WorkConfinement {
             roots: Vec::new(),
             temp: Some(folder),
             kept: Vec::new(),
+            frozen: FrozenRules::default(),
             devices: Vec::new(),
         }
     }

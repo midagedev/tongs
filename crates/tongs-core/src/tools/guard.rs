@@ -1,6 +1,7 @@
 use std::fmt;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 use super::glob::{GlobErrorKind, GlobOverride, Match, SubtreeMatch};
 use super::plan::Effect;
@@ -110,6 +111,20 @@ impl PathKind {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrozenRules(Arc<[GlobOverride]>);
+
+impl FrozenRules {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn as_slice(&self) -> &[GlobOverride] {
+        &self.0
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Protected {
     config: Option<WorkPath>,
     state: Option<WorkPath>,
@@ -160,6 +175,10 @@ impl Protected {
         !self.frozen.is_empty()
     }
 
+    #[must_use]
+    pub fn frozen_rules(&self) -> FrozenRules {
+        FrozenRules(Arc::from(self.frozen.as_slice()))
+    }
     #[must_use]
     pub fn config(&self) -> Option<&WorkPath> {
         self.config.as_ref()

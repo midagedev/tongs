@@ -46,7 +46,7 @@ pub(super) fn wrap(work: &WorkConfinement, argv: &[String]) -> Result<Vec<String
             has_git: std::fs::symlink_metadata(path.join(".git")).is_ok_and(|m| m.is_dir()),
         })
         .collect();
-    let profile = seatbelt::profile(&roots, temp.as_deref(), work.kept())?;
+    let profile = seatbelt::profile(&roots, temp.as_deref(), work.kept(), work.frozen())?;
     let mut line = vec![
         SANDBOX_EXEC.to_owned(),
         "-p".to_owned(),

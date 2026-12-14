@@ -2,6 +2,8 @@ use std::io;
 use std::path::Path;
 
 use super::{Kept, SandboxError};
+use crate::tools::FrozenRules;
+use crate::tools::glob::SeatbeltRule;
 
 // PIN(2026-12-11): measured on macOS 26 with `sandbox-exec`: each line is one the probe battery needed
 // or one the design's appendix B names; the Mach names are the two that user lookups and TLS trust evaluation asked for
@@ -34,6 +36,7 @@ pub(super) fn profile(
     roots: &[Root<'_>],
     temp: Option<&Path>,
     kept: &[Kept],
+    frozen: &FrozenRules,
 ) -> Result<String, SandboxError> {
     let mut text = String::from(HEAD);
     for folder in roots.iter().map(|root| root.path).chain(temp) {
@@ -42,6 +45,37 @@ pub(super) fn profile(
         text.push_str("))\n");
     }
     text.push_str(DEVICES);
+    if !frozen.is_empty() {
+        let mut rules = Vec::new();
+        for root in roots {
+            let root_str = root.path.to_str().ok_or(SandboxError::Apply {
+                op: "write a path that is not UTF-8 into the profile",
+                kind: io::ErrorKind::InvalidData,
+            })?;
+            rules.clear();
+            for glob in frozen.as_slice() {
+                glob.seatbelt_rules(root_str, &mut rules);
+            }
+            for rule in &rules {
+                let (verb, kind, value) = match rule {
+                    SeatbeltRule::DenySubpath(p) => ("deny file-write*", "subpath", p.as_str()),
+                    SeatbeltRule::AllowSubpath(p) => ("allow file-write*", "subpath", p.as_str()),
+                    SeatbeltRule::DenyRegex(r) => ("deny file-write*", "regex", r.as_str()),
+                    SeatbeltRule::AllowRegex(r) => ("allow file-write*", "regex", r.as_str()),
+                    SeatbeltRule::DenyAncestorUnlink(p) => {
+                        ("deny file-write-unlink", "literal", p.as_str())
+                    }
+                };
+                text.push('(');
+                text.push_str(verb);
+                text.push_str(" (");
+                text.push_str(kind);
+                text.push(' ');
+                text.push_str(&quote_str(value)?);
+                text.push_str("))\n");
+            }
+        }
+    }
     for root in roots.iter().filter(|root| root.has_git) {
         let git = root.path.join(".git");
         text.push_str("(deny file-write* (subpath ");
@@ -65,13 +99,18 @@ pub(super) fn profile(
 }
 
 pub(super) fn quote(path: &Path) -> Result<String, SandboxError> {
+    let text = path.to_str().ok_or(SandboxError::Apply {
+        op: "write a path that is not UTF-8 into the profile",
+        kind: io::ErrorKind::InvalidData,
+    })?;
+    quote_str(text)
+}
+
+fn quote_str(text: &str) -> Result<String, SandboxError> {
     let refused = |op| SandboxError::Apply {
         op,
         kind: io::ErrorKind::InvalidData,
     };
-    let text = path
-        .to_str()
-        .ok_or_else(|| refused("write a path that is not UTF-8 into the profile"))?;
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {
@@ -154,7 +193,7 @@ mod tests {
     #[test]
     fn a_path_that_ends_its_literal_stays_inside_it() {
         let evil = "/w\")) (allow file-write* (subpath \"/private/tmp";
-        let text = profile(&[plain(evil)], None, &[]).unwrap_or_default();
+        let text = profile(&[plain(evil)], None, &[], &FrozenRules::default()).unwrap_or_default();
         let rules = text
             .lines()
             .filter(|line| line.starts_with("(allow file-write* "))
@@ -181,8 +220,13 @@ mod tests {
 
     #[test]
     fn the_profile_denies_by_default_and_writes_only_in_the_folders_and_devices() {
-        let text =
-            profile(&[plain("/a"), plain("/b")], Some(Path::new("/t")), &[]).unwrap_or_default();
+        let text = profile(
+            &[plain("/a"), plain("/b")],
+            Some(Path::new("/t")),
+            &[],
+            &FrozenRules::default(),
+        )
+        .unwrap_or_default();
         assert!(text.starts_with("(version 1)\n(deny default)\n"), "{text}");
         let writes: Vec<&str> = text
             .lines()
@@ -211,8 +255,13 @@ mod tests {
             path: Path::new("/a b"),
             has_git: true,
         };
-        let text =
-            profile(&[with_git, plain("/c")], Some(Path::new("/t")), &[]).unwrap_or_default();
+        let text = profile(
+            &[with_git, plain("/c")],
+            Some(Path::new("/t")),
+            &[],
+            &FrozenRules::default(),
+        )
+        .unwrap_or_default();
         let writes: Vec<&str> = text
             .lines()
             .filter(|line| line.contains("file-write"))
@@ -242,7 +291,13 @@ mod tests {
             Kept::Config(PathBuf::from("/a/tongs \"one\".json")),
             Kept::State(PathBuf::from("/a/.tongs")),
         ];
-        let text = profile(&[plain("/a")], Some(Path::new("/t")), &kept).unwrap_or_default();
+        let text = profile(
+            &[plain("/a")],
+            Some(Path::new("/t")),
+            &kept,
+            &FrozenRules::default(),
+        )
+        .unwrap_or_default();
         let writes: Vec<&str> = text
             .lines()
             .filter(|line| line.contains("file-write"))
@@ -285,9 +340,89 @@ mod tests {
             Kept::Config(PathBuf::from("/a b/c/tongs.json")),
             Kept::State(PathBuf::from("/a b/c/state")),
         ];
-        let text = profile(&[with_git], Some(Path::new("/t")), &kept).unwrap_or_default();
+        let text = profile(
+            &[with_git],
+            Some(Path::new("/t")),
+            &kept,
+            &FrozenRules::default(),
+        )
+        .unwrap_or_default();
         let open = text.matches('(').count();
         let close = text.matches(')').count();
         assert_eq!(open, close, "{text}");
+    }
+
+    #[test]
+    fn frozen_globs_emit_before_git_and_kept_denials_so_carve_outs_cannot_weaken_them() {
+        use crate::tools::Protected;
+
+        let protected = Protected::git_only()
+            .with_frozen_globs([
+                "tests/**",
+                "!tests/scratch/**",
+                "sub/tests/**",
+                "*.lock",
+                "!**",
+            ])
+            .expect("valid frozen globs");
+        let with_git = Root {
+            path: Path::new("/a b"),
+            has_git: true,
+        };
+        let kept = [Kept::Config(PathBuf::from("/a b/tongs.json"))];
+        let text = profile(
+            &[with_git],
+            Some(Path::new("/t")),
+            &kept,
+            &protected.frozen_rules(),
+        )
+        .expect("profile builds");
+        let writes: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("file-write"))
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                "(allow file-write* (subpath \"/a b\"))",
+                "(allow file-write* (subpath \"/t\"))",
+                "(allow file-write-data (require-all (path \"/dev/null\") (vnode-type CHARACTER-DEVICE)))",
+                "(allow file-write-data (regex #\"^/dev/fd/[0-9]+$\"))",
+                "(deny file-write* (subpath \"/a b/tests\"))",
+                "(allow file-write* (subpath \"/a b/tests/scratch\"))",
+                "(deny file-write-unlink (literal \"/a b/sub\"))",
+                "(deny file-write* (subpath \"/a b/sub/tests\"))",
+                "(deny file-write* (regex \"^/a b/(.*/)?[^/]*\\\\.lock$\"))",
+                "(allow file-write* (subpath \"/a b\"))",
+                "(deny file-write* (subpath \"/a b/.git/hooks\"))",
+                "(deny file-write* (literal \"/a b/.git/config\"))",
+                "(deny file-write* (literal \"/a b/tongs.json\"))",
+            ],
+            "frozen rules preserve order and .git/kept stay last:\n{text}"
+        );
+    }
+
+    #[test]
+    fn hostile_root_path_in_frozen_regex_stays_inside_its_literal() {
+        use crate::tools::Protected;
+
+        let protected = Protected::git_only()
+            .with_frozen_globs(["*.lock"])
+            .expect("valid glob");
+        let evil = "/w\")) (allow file-write* (subpath \"/private/tmp";
+        let text = profile(&[plain(evil)], None, &[], &protected.frozen_rules())
+            .expect("profile escapes hostile root");
+        let allows = text
+            .lines()
+            .filter(|line| line.starts_with("(allow file-write* "))
+            .count();
+        assert_eq!(
+            allows, 1,
+            "hostile root cannot inject a new allow rule:\n{text}"
+        );
+        assert!(
+            text.contains("(deny file-write* (regex "),
+            "regex rule is emitted through quoted string literal:\n{text}"
+        );
     }
 }

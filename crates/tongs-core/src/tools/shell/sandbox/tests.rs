@@ -42,6 +42,7 @@ fn nothing_asked_and_an_engine_confines() {
             engine: Engine::Landlock { abi: 3 },
             temp: Some(session_temp()),
             kept: Vec::new(),
+            frozen: FrozenRules::default(),
         }
     );
 }
@@ -394,6 +395,7 @@ fn the_default_state_is_whatever_the_machine_probe_says() {
                 engine: engine.clone(),
                 temp: None,
                 kept: Vec::new(),
+                frozen: FrozenRules::default(),
             }
         ),
         Err(why) => assert_eq!(state, SandboxState::NoSandbox(why.clone())),
@@ -516,6 +518,7 @@ fn a_state_that_confines_hands_its_kept_places_to_the_confinement_and_says_them_
             engine: Engine::Seatbelt,
             temp: Some(session_temp()),
             kept: kept.clone(),
+            frozen: FrozenRules::default(),
         }
     );
     let Ok(Confine::Work(work)) = state.confine(&["/work".to_owned()]) else {
@@ -717,6 +720,7 @@ fn a_kept_place_is_carved_out_and_the_sandbox_stays_enforced() {
             engine: Engine::Seatbelt,
             temp: Some(session_temp()),
             kept: kept.clone(),
+            frozen: FrozenRules::default(),
         }
     );
     let Ok(Confine::Work(work)) = state.confine(&[placed.work().display().to_string()]) else {
@@ -814,6 +818,7 @@ fn a_device_node_the_confinement_names_opens_for_writing_and_no_other_does() {
         engine,
         temp: Some(base.clone()),
         kept: Vec::new(),
+        frozen: FrozenRules::default(),
     })
     .confine(&[]) else {
         panic!("an enforced state confines");
@@ -885,6 +890,7 @@ fn the_parts_of_the_cost_of_confinement() {
         engine,
         temp: Some(temp),
         kept: Vec::new(),
+        frozen: FrozenRules::default(),
     }
     .confine(&[work.display().to_string()])
     .expect("confines");

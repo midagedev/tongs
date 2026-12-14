@@ -197,6 +197,16 @@ pub(super) struct GlobOverride {
     rules: Vec<Rule>,
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SeatbeltRule {
+    AllowSubpath(String),
+    DenySubpath(String),
+    AllowRegex(String),
+    DenyRegex(String),
+    DenyAncestorUnlink(String),
+}
+
 impl GlobOverride {
     pub(super) fn parse(pattern: &str) -> Result<Self, GlobError> {
         let trimmed = pattern.trim_end_matches('\r');
@@ -250,6 +260,215 @@ impl GlobOverride {
         }
         effect
     }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn seatbelt_rules(&self, root: &str, out: &mut Vec<SeatbeltRule>) {
+        let base = root.trim_end_matches('/');
+        for rule in &self.rules {
+            push_seatbelt_rule(base, rule, out);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn literal_segment(seg: &Segment) -> Option<String> {
+    let Segment::Pattern(tokens) = seg else {
+        return None;
+    };
+    let mut out = String::with_capacity(tokens.len());
+    for token in tokens {
+        let Token::Literal(ch) = *token else {
+            return None;
+        };
+        out.push(ch);
+    }
+    Some(out)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn join_root(base: &str, parts: &[String]) -> String {
+    let mut path = String::from(base);
+    for part in parts {
+        path.push('/');
+        path.push_str(part);
+    }
+    path
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn push_ancestors(base: &str, parts: &[String], out: &mut Vec<SeatbeltRule>) {
+    let mut path = String::from(base);
+    for part in parts {
+        path.push('/');
+        path.push_str(part);
+        out.push(SeatbeltRule::DenyAncestorUnlink(path.clone()));
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn push_seatbelt_rule(base: &str, rule: &Rule, out: &mut Vec<SeatbeltRule>) {
+    let mut lit_prefix = Vec::new();
+    for seg in &rule.segments {
+        let Some(lit) = literal_segment(seg) else {
+            break;
+        };
+        lit_prefix.push(lit);
+    }
+    let subpath_rule = |path: String| {
+        if rule.negated {
+            SeatbeltRule::AllowSubpath(path)
+        } else {
+            SeatbeltRule::DenySubpath(path)
+        }
+    };
+    if matches!(rule.segments.as_slice(), [Segment::DoubleStar]) {
+        let target = if base.is_empty() { "/" } else { base };
+        out.push(subpath_rule(target.to_owned()));
+        return;
+    }
+    if rule.anchored {
+        if lit_prefix.len() == rule.segments.len() {
+            if !rule.negated
+                && let Some(ancestors) = lit_prefix.get(..lit_prefix.len().saturating_sub(1))
+                && !ancestors.is_empty()
+            {
+                push_ancestors(base, ancestors, out);
+            }
+            out.push(subpath_rule(join_root(base, &lit_prefix)));
+            return;
+        }
+        if lit_prefix.len() + 1 == rule.segments.len()
+            && matches!(rule.segments.last(), Some(Segment::DoubleStar))
+        {
+            if !rule.negated
+                && let Some(ancestors) = lit_prefix.get(..lit_prefix.len().saturating_sub(1))
+                && !ancestors.is_empty()
+            {
+                push_ancestors(base, ancestors, out);
+            }
+            out.push(subpath_rule(join_root(base, &lit_prefix)));
+            return;
+        }
+        if !rule.negated && !lit_prefix.is_empty() {
+            push_ancestors(base, &lit_prefix, out);
+        }
+    }
+    let mut ere = String::from("^");
+    ere_escape_str(base, &mut ere);
+    ere.push('/');
+    if !rule.anchored {
+        ere.push_str("(.*/)?");
+    }
+    segments_to_ere(&rule.segments, &mut ere);
+    if rule.dir_only && !matches!(rule.segments.last(), Some(Segment::DoubleStar)) {
+        ere.push_str("(/.*)?");
+    }
+    ere.push('$');
+    out.push(if rule.negated {
+        SeatbeltRule::AllowRegex(ere)
+    } else {
+        SeatbeltRule::DenyRegex(ere)
+    });
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn ere_escape_char(ch: char, out: &mut String) {
+    if matches!(
+        ch,
+        '\\' | '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+    ) {
+        out.push('\\');
+    }
+    out.push(ch);
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn ere_escape_str(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        ere_escape_char(ch, out);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn segments_to_ere(segments: &[Segment], out: &mut String) {
+    for (i, seg) in segments.iter().enumerate() {
+        let is_last = i + 1 == segments.len();
+        match seg {
+            Segment::DoubleStar => {
+                if is_last {
+                    if i == 0 {
+                        out.push_str(".*");
+                    } else {
+                        if out.ends_with('/') {
+                            out.pop();
+                        }
+                        out.push_str("(/.*)?");
+                    }
+                } else {
+                    out.push_str("(.*/)?");
+                }
+            }
+            Segment::Pattern(tokens) => {
+                tokens_to_ere(tokens, out);
+                if !is_last {
+                    out.push('/');
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn tokens_to_ere(tokens: &[Token], out: &mut String) {
+    for token in tokens {
+        match token {
+            Token::Literal(ch) => ere_escape_char(*ch, out),
+            Token::AnyChar => out.push_str("[^/]"),
+            Token::AnyRun => out.push_str("[^/]*"),
+            Token::Class { negated, items } => class_to_ere(*negated, items, out),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn class_to_ere(negated: bool, items: &[ClassItem], out: &mut String) {
+    if !negated && items == [ClassItem::Single('^')] {
+        out.push_str("\\^");
+        return;
+    }
+    out.push('[');
+    if negated {
+        out.push('^');
+    }
+    let has_rbracket = items.contains(&ClassItem::Single(']'));
+    let has_dash = items.contains(&ClassItem::Single('-'));
+    if has_rbracket {
+        out.push(']');
+    }
+    if negated {
+        out.push('/');
+    }
+    let mut deferred_caret = false;
+    for item in items {
+        match *item {
+            ClassItem::Single(']' | '-') => {}
+            ClassItem::Single('/') if !negated => {}
+            ClassItem::Single('^') if !negated => deferred_caret = true,
+            ClassItem::Single(ch) => out.push(ch),
+            ClassItem::Range(lo, hi) => {
+                out.push(lo);
+                out.push('-');
+                out.push(hi);
+            }
+        }
+    }
+    if deferred_caret {
+        out.push('^');
+    }
+    if has_dash {
+        out.push('-');
+    }
+    out.push(']');
 }
 
 fn parse_gitignore_line(raw: &str) -> Option<Vec<Rule>> {
@@ -754,5 +973,65 @@ mod tests {
             GlobOverride::parse("{[}],a}.txt").expect("valid brace with } in class");
         assert_eq!(close_in_brace.matched_rel("}.txt", false), Match::Whitelist);
         assert_eq!(close_in_brace.matched_rel("a.txt", false), Match::Whitelist);
+    }
+
+    #[test]
+    fn seatbelt_rules_translate_subtrees_ancestors_negations_and_wildcards() {
+        let rules_of = |pat: &str, root: &str| {
+            let mut out = Vec::new();
+            GlobOverride::parse(pat)
+                .expect("valid glob")
+                .seatbelt_rules(root, &mut out);
+            out
+        };
+        assert_eq!(
+            rules_of("tests/**", "/work"),
+            [SeatbeltRule::DenySubpath("/work/tests".to_owned())],
+            "anchored subtree becomes subpath deny"
+        );
+        assert_eq!(
+            rules_of("!tests/scratch/**", "/work"),
+            [SeatbeltRule::AllowSubpath("/work/tests/scratch".to_owned())],
+            "negated subtree becomes subpath allow"
+        );
+        assert_eq!(
+            rules_of("crates/foo/tests/**", "/work"),
+            [
+                SeatbeltRule::DenyAncestorUnlink("/work/crates".to_owned()),
+                SeatbeltRule::DenyAncestorUnlink("/work/crates/foo".to_owned()),
+                SeatbeltRule::DenySubpath("/work/crates/foo/tests".to_owned()),
+            ],
+            "nested anchored subtree denies ancestor directory unlinks"
+        );
+        assert_eq!(
+            rules_of("*.lock", "/work (1).v2"),
+            [SeatbeltRule::DenyRegex(
+                "^/work \\(1\\)\\.v2/(.*/)?[^/]*\\.lock$".to_owned()
+            )],
+            "unanchored file glob becomes ERE regex with escaped root"
+        );
+        assert_eq!(
+            rules_of("tests/*.txt", "/work"),
+            [
+                SeatbeltRule::DenyAncestorUnlink("/work/tests".to_owned()),
+                SeatbeltRule::DenyRegex("^/work/tests/[^/]*\\.txt$".to_owned()),
+            ],
+            "anchored wildcard denies literal ancestor unlink and matches children"
+        );
+        assert_eq!(
+            rules_of("crates/*/tests/**", "/work"),
+            [
+                SeatbeltRule::DenyAncestorUnlink("/work/crates".to_owned()),
+                SeatbeltRule::DenyRegex("^/work/crates/[^/]*/tests(/.*)?$".to_owned()),
+            ],
+            "wildcard subtree covers directory and descendants"
+        );
+        assert_eq!(
+            rules_of("**/*_test.rs", "/work"),
+            [SeatbeltRule::DenyRegex(
+                "^/work/(.*/)?[^/]*_test\\.rs$".to_owned()
+            )],
+            "double-star prefix matches root and nested directories"
+        );
     }
 }
