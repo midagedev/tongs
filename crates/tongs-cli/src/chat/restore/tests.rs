@@ -5,13 +5,19 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tongs_core::compaction::Kept;
-use tongs_core::engine::{CallId, CancellationToken};
+use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
+use tongs_core::engine::{CallId, CancellationToken, Engine as _};
 use tongs_core::entry::{Ended, Entry, EntryBody, HeadName, NoteEntry, NoteKind, Why};
 use tongs_core::events::{Event, EventStream};
-use tongs_core::ids::SessionId;
+use tongs_core::facts::EngineFacts;
+#[cfg(unix)]
+use tongs_core::hooks::{CommandHooks, DEFAULT_TIMEOUT, HookEvent, HookSpec};
+use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::Journal;
-use tongs_core::run::{Harness, SessionSpec, UserInput};
+use tongs_core::run::{Harness, HarnessConfig, SessionSpec, UserInput};
 use tongs_core::store::{DirStore, Holder, Store as _};
+#[cfg(unix)]
+use tongs_core::tools::ShellEnv;
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
 use tongs_tui::{
@@ -2132,11 +2138,7 @@ fn render_hook_rows(events: &[UiEvent]) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn live_and_reopened_hook_rows_match_for_context_sent_back_denied_filtered_and_rewritten() {
     use std::sync::atomic::AtomicU32;
-    use tongs_core::engine::Engine as _;
-    use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
-    use tongs_core::facts::EngineFacts;
-    use tongs_core::ids::RandomIds;
-    use tongs_core::run::{HarnessConfig, Toolset};
+    use tongs_core::run::Toolset;
     use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
     use tongs_fake::Answer as FakeAnswer;
 
@@ -2255,5 +2257,111 @@ async fn live_and_reopened_hook_rows_match_for_context_sent_back_denied_filtered
     assert_eq!(
         reopened_rows, live_rows,
         "reopened hook rows must equal live hook rows exactly"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_stdout_user_prompt_renders_identical_cleaned_row_to_json_context() {
+    let run_case = |label: &'static str, script: &'static str| async move {
+        let dir = Dir::new(label);
+        let work_dir = dir.0.join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let fake = FakeServer::builder(Profile::Slot)
+            .replies([Reply::text("ack")])
+            .start()
+            .await
+            .unwrap();
+        let store = Arc::new(DirStore::new(dir.0.join("sessions"), Holder::fixed(1)));
+        let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&fake.url()).unwrap()))
+            .await
+            .unwrap();
+        let engine_id = engine.id().clone();
+        let spec = HookSpec::new(
+            "ctx".into(),
+            HookEvent::UserPrompt,
+            None,
+            vec!["sh".into(), "-c".into(), script.into()],
+            DEFAULT_TIMEOUT,
+            Vec::new(),
+        )
+        .unwrap();
+        let hooks =
+            CommandHooks::new(vec![spec], ShellEnv::new([("PATH", "/usr/bin:/bin")])).unwrap();
+        let harness = Harness::new(
+            HarnessConfig::new(Arc::clone(&store) as _, Arc::new(RandomIds::new().unwrap()))
+                .engine(Arc::new(engine))
+                .facts(engine_id, EngineFacts::from_flags(None, None).unwrap())
+                .hooks(Arc::new(hooks)),
+        )
+        .unwrap();
+        let session = harness
+            .new_session(SessionSpec::new().work(WorkFolder::new([work_dir]).unwrap()))
+            .await
+            .unwrap();
+        let mut stream = session.events();
+        session
+            .prompt(UserInput::typed("hello"), CancellationToken::new())
+            .await
+            .unwrap();
+        let mut mapper = crate::chat::map::Mapper::new(None);
+        let now = Now {
+            mono: Mono(10_000),
+            unix: 1_000_000,
+        };
+        let mut live_events = Vec::new();
+        while let Some(event) = stream.try_next() {
+            mapper.map(&event, Running::Turns, now, &mut live_events);
+        }
+        let id = session.id();
+        drop(session);
+        drop(harness);
+        fake.shutdown().await.unwrap();
+        let tree = Journal::view(store.as_ref(), id).await.unwrap();
+        (
+            render_hook_rows(&live_events),
+            render_hook_rows(&events_of(&tree)),
+        )
+    };
+
+    // Both hooks emit the exact same payload containing ANSI ESC, BEL, and U+202E bidi override:
+    // one as plain non-JSON stdout, the other wrapped in JSON `{"context": "..."}`.
+    let (plain_live, plain_reopened) = run_case(
+        "plain-stdout-row",
+        "printf 'branch\\033[31m\\007\\342\\200\\256main\\nsecond line\\n'",
+    )
+    .await;
+    let (json_live, json_reopened) = run_case(
+        "json-stdout-row",
+        r#"printf '%s' '{"context":"branch\u001b[31m\u0007\u202emain\nsecond line"}'"#,
+    )
+    .await;
+
+    assert_eq!(
+        plain_live.len(),
+        1,
+        "expected one screen row: {plain_live:#?}"
+    );
+    assert!(
+        plain_live[0].starts_with("· hook ctx added context: "),
+        "plain stdout must render the exact added-context row: {}",
+        plain_live[0]
+    );
+    assert!(
+        !plain_live[0].chars().any(tongs_tui::is_terminal_hazard),
+        "plain stdout screen row must carry zero terminal hazards: {:?}",
+        plain_live[0]
+    );
+    assert_eq!(
+        plain_live, json_live,
+        "plain stdout and JSON stdout must render the exact same cleaned screen row live"
+    );
+    assert_eq!(
+        plain_reopened, plain_live,
+        "reopened plain stdout row must equal live row"
+    );
+    assert_eq!(
+        plain_reopened, json_reopened,
+        "reopened plain stdout and JSON stdout rows must match identically"
     );
 }

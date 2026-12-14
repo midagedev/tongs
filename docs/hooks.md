@@ -196,6 +196,11 @@ Event-specific fields:
 
 - **Exit 0, empty or whitespace-only stdout:** `pass` (draws nothing, emits no event). On `notify`, stdout is ignored
   entirely on exit 0.
+- **Exit 0, plain non-JSON stdout on `session_start` and `user_prompt`:** trimmed UTF-8 text whose first non-whitespace
+  character is not `{` is treated as added context, bounded to the 4 KiB UTF-8 head and journaled as a `hook` entry
+  just like `{"context": "..."}`. Text starting with `{` is always parsed strictly as a JSON object (broken JSON never
+  falls back silently to plain text). All other events (`pre_tool`, `post_tool`, `stop`, `pre_compact`, `session_end`)
+  still require empty stdout or a JSON object.
 - **Exit 0, JSON object on stdout:** structured verdict. Unknown keys are rejected by name (`hook_bad_output`) so
   typos and unsupported fields are never silently ignored. Optional boolean `suppressOutput` is accepted on all events.
   - Native tongs fields:
@@ -240,6 +245,7 @@ Event-specific fields:
 |---|---|
 | `hook_event_name`, `cwd`, `session_id`, `tool_name`, `tool_input`, `tool_use_id`, `tool_response` (`text`, `text_head`, `bytes`, `truncated`, `exit`, `is_error`, `error_name`), `stop_hook_active`, `last_assistant_message`, `notification_type`, `message` on stdin | **Supported** |
 | Exit 0 empty stdout = pass; exit 2 + stderr = block / deny / continue / post-tool feedback | **Supported** |
+| Exit 0 plain non-JSON stdout on `session_start` / `user_prompt` = added context | **Supported** (trimmed UTF-8 not starting with `{`, bounded to 4 KiB; text starting with `{` parses strictly as JSON; a script that prints a JSON array or a quoted string is plain text under this rule, by design) |
 | Exit 0 JSON with `decision: "block"`, `reason`, `additionalContext`, `suppressOutput`, `hookSpecificOutput.permissionDecision` (`"deny"` / `"ask"`), `permissionDecisionReason`, `hookSpecificOutput.additionalContext` | **Supported** |
 | `permissionDecision: "allow"` (or `decision: "allow"`) on `pre_tool` | **Downgraded to `pass`** (accepted so existing scripts do not error, but never widens admission past the approval gate, `plan` mode, or `permissions.deny`) |
 | `updatedInput` / `hookSpecificOutput.updatedInput` on `pre_tool` | **Supported (re-planned safely)** — re-planned through the tool's schema and normal permission path; at most one rewrite per call; never skips approval, sandbox, `permissions.deny`, or work-folder rules; invalid arguments fail as `hook_bad_rewrite` and deny the call |

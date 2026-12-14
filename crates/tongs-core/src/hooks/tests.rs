@@ -401,6 +401,184 @@ fn protocol_decodes_post_stop_compact_end_and_rejects_bad_output() {
 }
 
 #[test]
+fn plain_non_json_stdout_is_context_on_session_start_and_user_prompt_only() {
+    // Plain text on session_start and user_prompt (exit 0) is accepted as bounded context.
+    assert_eq!(
+        decode_session_start(&raw(0, "  branch=main\nstatus=clean  \n", "")),
+        Ok(SingleSessionStart::Add("branch=main\nstatus=clean".into())),
+        "plain stdout on session_start becomes trimmed context"
+    );
+    assert_eq!(
+        decode_user_prompt("p", &raw(0, "ticket=42\n", "")),
+        Ok(SingleUserPrompt::Add("ticket=42".into())),
+        "plain stdout on user_prompt becomes trimmed context"
+    );
+
+    // Bounded to CONTEXT_MAX_BYTES (4 KiB) UTF-8 head, including when truncated mid-codepoint at stdout_limit.
+    let long_plain = "가".repeat(2000);
+    let Ok(SingleSessionStart::Add(bounded)) = decode_session_start(&raw(0, &long_plain, ""))
+    else {
+        panic!("expected SingleSessionStart::Add for long plain stdout");
+    };
+    assert!(
+        bounded.len() <= CONTEXT_MAX_BYTES && bounded.len() > CONTEXT_MAX_BYTES - 4,
+        "plain stdout context must be bounded to the 4 KiB UTF-8 head (got {} bytes)",
+        bounded.len()
+    );
+
+    let mut cut_utf8 = "가".repeat(2000).into_bytes();
+    cut_utf8.push(0xEA); // incomplete leading UTF-8 byte at truncation boundary
+    let truncated_plain = RawOutput {
+        code: 0,
+        stdout: cut_utf8,
+        stdout_truncated: true,
+        stdout_limit: OUTPUT_MAX_BYTES,
+        stderr: Vec::new(),
+    };
+    let Ok(SingleUserPrompt::Add(truncated_head)) = decode_user_prompt("p", &truncated_plain)
+    else {
+        panic!("expected SingleUserPrompt::Add for truncated plain stdout");
+    };
+    assert!(
+        truncated_head.len() <= CONTEXT_MAX_BYTES && truncated_head.len() > CONTEXT_MAX_BYTES - 4,
+        "truncated plain stdout still yields bounded 4 KiB UTF-8 head"
+    );
+
+    // Malformed or unknown-key JSON starting with `{` NEVER falls back silently to plain text (R4).
+    assert_eq!(
+        decode_session_start(&raw(0, "  {\"context\": \"unclosed", ""))
+            .unwrap_err()
+            .kind,
+        HookFailureKind::BadOutput,
+        "broken JSON starting with '{{' on session_start must fail loudly"
+    );
+    assert_eq!(
+        decode_user_prompt("p", &raw(0, "{not valid json}", ""))
+            .unwrap_err()
+            .kind,
+        HookFailureKind::BadOutput,
+        "broken JSON starting with '{{' on user_prompt must fail loudly"
+    );
+    assert_eq!(
+        decode_session_start(&raw(0, r#"{"bogus":1}"#, ""))
+            .unwrap_err()
+            .kind,
+        HookFailureKind::BadOutput,
+        "unknown JSON keys on session_start still fail loudly"
+    );
+    let truncated_json = RawOutput {
+        code: 0,
+        stdout: b"{\"context\":\"abc\"}".to_vec(),
+        stdout_truncated: true,
+        stdout_limit: OUTPUT_MAX_BYTES,
+        stderr: Vec::new(),
+    };
+    assert_eq!(
+        decode_session_start(&truncated_json).unwrap_err().kind,
+        HookFailureKind::BadOutput,
+        "truncated JSON starting with '{{' must still fail as BadOutput"
+    );
+
+    // Invalid UTF-8 bytes in plain stdout still fail loudly.
+    let bad_utf8 = RawOutput {
+        code: 0,
+        stdout: vec![b'o', b'k', 0xFF, b'\n'],
+        stdout_truncated: false,
+        stdout_limit: OUTPUT_MAX_BYTES,
+        stderr: Vec::new(),
+    };
+    assert_eq!(
+        decode_session_start(&bad_utf8).unwrap_err().kind,
+        HookFailureKind::BadOutput,
+        "non-UTF-8 plain stdout must fail as BadOutput"
+    );
+
+    // All other events still reject plain non-JSON stdout.
+    assert_eq!(
+        decode_pre_tool("g", &raw(0, "plain text", ""))
+            .unwrap_err()
+            .kind,
+        HookFailureKind::BadOutput,
+        "pre_tool must reject plain text stdout"
+    );
+    assert_eq!(
+        decode_post_tool(&raw(0, "plain text", ""))
+            .unwrap_err()
+            .kind,
+        HookFailureKind::BadOutput,
+        "post_tool must reject plain text stdout"
+    );
+    assert_eq!(
+        decode_stop("s", &raw(0, "plain text", ""))
+            .unwrap_err()
+            .kind,
+        HookFailureKind::BadOutput,
+        "stop must reject plain text stdout"
+    );
+    assert_eq!(
+        decode_pre_compact(&raw(0, "plain text", ""))
+            .unwrap_err()
+            .kind,
+        HookFailureKind::BadOutput,
+        "pre_compact must reject plain text stdout"
+    );
+    assert_eq!(
+        decode_session_end(&raw(0, "plain text", ""))
+            .unwrap_err()
+            .kind,
+        HookFailureKind::BadOutput,
+        "session_end must reject plain text stdout"
+    );
+}
+
+#[test]
+fn plain_stdout_matches_json_control_cleaning_and_treats_non_object_json_as_plain_text() {
+    // JSON arrays and quoted strings do not start with `{`, so they are plain text under this rule by design.
+    assert_eq!(
+        decode_session_start(&raw(0, "[1, 2, 3]\n", "")),
+        Ok(SingleSessionStart::Add("[1, 2, 3]".into())),
+        "a JSON array on session_start does not start with '{{' and is plain text by design"
+    );
+    assert_eq!(
+        decode_user_prompt("p", &raw(0, "\"hello\"\n", "")),
+        Ok(SingleUserPrompt::Add("\"hello\"".into())),
+        "a quoted JSON string on user_prompt does not start with '{{' and is plain text by design"
+    );
+
+    // Control characters, ANSI escapes, and bidi overrides decode identically to JSON `{"context": ...}`
+    // and produce the exact same cleaned `head_line`.
+    let hostile = "branch\x1b[31m\x07\r\u{9b}\u{202e}main\nsecond line";
+    let hostile_json = serde_json::json!({ "context": hostile }).to_string();
+    let plain_start = decode_session_start(&raw(0, hostile, "")).unwrap();
+    let json_start = decode_session_start(&raw(0, &hostile_json, "")).unwrap();
+    assert_eq!(
+        plain_start, json_start,
+        "session_start plain stdout must decode identically to JSON context"
+    );
+    let plain_prompt = decode_user_prompt("p", &raw(0, hostile, "")).unwrap();
+    let json_prompt = decode_user_prompt("p", &raw(0, &hostile_json, "")).unwrap();
+    assert_eq!(
+        plain_prompt, json_prompt,
+        "user_prompt plain stdout must decode identically to JSON context"
+    );
+    let SingleUserPrompt::Add(plain_text) = plain_prompt else {
+        panic!("expected Add");
+    };
+    let SingleUserPrompt::Add(json_text) = json_prompt else {
+        panic!("expected Add");
+    };
+    assert_eq!(
+        head_line(&plain_text),
+        head_line(&json_text),
+        "head_line for plain stdout must match head_line for JSON context"
+    );
+    assert!(
+        !head_line(&plain_text).chars().any(char::is_control),
+        "head_line must clean every control character identically"
+    );
+}
+
+#[test]
 fn pre_tool_verdict_can_never_widen_approval_gate() {
     let (_tmp, folder) = work_dir();
     let rules = Rules::parse(

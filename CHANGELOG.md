@@ -14,6 +14,14 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## 0.1.3 — unreleased
 
+### Hooks
+
+- **Plain non-JSON stdout on `session_start` and `user_prompt`:** exit 0 UTF-8 stdout whose first non-whitespace
+  character is not `{` is now accepted as added context (bounded to the 4 KiB UTF-8 head, journaled as a `hook` entry,
+  and cleaned identically to `{"context": "..."}`), matching existing `SessionStart` and `UserPromptSubmit` hook
+  scripts. Text starting with `{` still parses strictly as a JSON object (broken JSON never falls back silently), and
+  all other hook events stay strict JSON-only (`docs/hooks.md`).
+
 ### Fixes
 
 - **Frozen paths (`--freeze`, `permissions.frozen`) enforced in every mode, including `all`:** 0.1.2 let mode `all`

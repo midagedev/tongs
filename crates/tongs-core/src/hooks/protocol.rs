@@ -192,6 +192,65 @@ pub(super) fn encode_notify(input: &NotifyInput) -> Vec<u8> {
     Value::Object(map).to_string().into_bytes()
 }
 
+/// Exit-0 stdout decoded for events that accept plain-text context (`session_start`, `user_prompt`).
+enum ContextStdout {
+    Empty,
+    Json(Map<String, Value>),
+    PlainText(String),
+}
+
+/// Parses stdout on exit 0 for `session_start` and `user_prompt`:
+/// - Empty or whitespace-only stdout is [`ContextStdout::Empty`] (`pass`).
+/// - Trimmed text starting with `{` is parsed strictly as a JSON object (broken JSON or truncated JSON fails loudly as
+///   [`HookFailureKind::BadOutput`], never falling back to plain text — R4).
+/// - Any other valid UTF-8 text is treated as plain-text context bounded by the [`CONTEXT_MAX_BYTES`] (4 KiB) head,
+///   matching other harnesses' `SessionStart` / `UserPromptSubmit` hook conventions.
+fn parse_context_stdout(raw: &RawOutput) -> Result<ContextStdout, HookFailure> {
+    let text = match std::str::from_utf8(&raw.stdout) {
+        Ok(text) => text,
+        // When pipe capture cut a multi-byte UTF-8 character at `stdout_limit`, keep the valid prefix so plain-text
+        // hooks that emit > 64 KiB still yield their 4 KiB head (JSON objects still fail the truncation check below).
+        Err(error) if raw.stdout_truncated && error.error_len().is_none() => {
+            let prefix = raw.stdout.get(..error.valid_up_to()).unwrap_or_default();
+            std::str::from_utf8(prefix).map_err(|_| {
+                HookFailure::new(HookFailureKind::BadOutput, "stdout is not valid UTF-8")
+            })?
+        }
+        Err(_) => {
+            return Err(HookFailure::new(
+                HookFailureKind::BadOutput,
+                "stdout is not valid UTF-8",
+            ));
+        }
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(ContextStdout::Empty);
+    }
+    if trimmed.starts_with('{') {
+        if raw.stdout_truncated {
+            return Err(HookFailure::new(
+                HookFailureKind::BadOutput,
+                format!("stdout exceeded {} bytes", raw.stdout_limit),
+            ));
+        }
+        return match serde_json::from_str::<Value>(trimmed) {
+            Ok(Value::Object(map)) => Ok(ContextStdout::Json(map)),
+            Ok(_) => Err(HookFailure::new(
+                HookFailureKind::BadOutput,
+                "stdout must be empty or a JSON object",
+            )),
+            Err(error) => Err(HookFailure::new(
+                HookFailureKind::BadOutput,
+                format!("stdout is not valid JSON: {error}"),
+            )),
+        };
+    }
+    Ok(ContextStdout::PlainText(
+        truncate_utf8(trimmed, CONTEXT_MAX_BYTES).0,
+    ))
+}
+
 /// Parses stdout on exit 0 into an optional JSON object (returning `Ok(None)` for empty/whitespace stdout).
 fn parse_stdout_object(raw: &RawOutput) -> Result<Option<Map<String, Value>>, HookFailure> {
     if raw.stdout_truncated {
@@ -326,8 +385,10 @@ pub(super) fn decode_session_start(raw: &RawOutput) -> Result<SingleSessionStart
     if raw.code != 0 {
         return Err(exit_failure(raw));
     }
-    let Some(map) = parse_stdout_object(raw)? else {
-        return Ok(SingleSessionStart::Pass);
+    let map = match parse_context_stdout(raw)? {
+        ContextStdout::Empty => return Ok(SingleSessionStart::Pass),
+        ContextStdout::PlainText(text) => return Ok(SingleSessionStart::Add(text)),
+        ContextStdout::Json(map) => map,
     };
     check_keys(
         &map,
@@ -375,8 +436,10 @@ pub(super) fn decode_user_prompt(
     if raw.code != 0 {
         return Err(exit_failure(raw));
     }
-    let Some(map) = parse_stdout_object(raw)? else {
-        return Ok(SingleUserPrompt::Pass);
+    let map = match parse_context_stdout(raw)? {
+        ContextStdout::Empty => return Ok(SingleUserPrompt::Pass),
+        ContextStdout::PlainText(text) => return Ok(SingleUserPrompt::Add(text)),
+        ContextStdout::Json(map) => map,
     };
     check_keys(
         &map,

@@ -2043,3 +2043,86 @@ async fn permissions_frozen_from_config_blocks_hook_rewrite_and_combined_allow_r
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn plain_non_json_stdout_adds_journaled_context_on_session_start_and_user_prompt() -> Res<()>
+{
+    let tmp = Tmp::new()?;
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&work)?;
+
+    let start_plain = write_script(
+        &tmp.path().join("start-plain.sh"),
+        "#!/bin/sh\nprintf 'repo=tongs\\nbranch=main\\n'\n",
+    )?;
+    let prompt_plain = write_script(
+        &tmp.path().join("prompt-plain.sh"),
+        "#!/bin/sh\nprintf 'ticket=ISSUE-99\\n'\n",
+    )?;
+    let cfg = tmp.path().join("cfg-plain.json");
+    fs::write(
+        &cfg,
+        json!({
+            "hooks": {
+                "session_start": [{ "name": "env-plain", "command": [&start_plain] }],
+                "user_prompt": [{ "name": "ticket-plain", "command": [&prompt_plain] }]
+            }
+        })
+        .to_string(),
+    )?;
+
+    let fake = FakeServer::start([Reply::text("ack plain context")]).await?;
+    let state = tmp.path().join("state").display().to_string();
+    let res = run_rewrite_case(
+        &work,
+        &cfg,
+        &fake.url(),
+        &state,
+        &["--json"],
+        "check plain context",
+    )
+    .await?;
+    assert_eq!(
+        res.code,
+        Some(0),
+        "plain stdout hooks on session_start/user_prompt must succeed:\n{}",
+        res.stderr
+    );
+    assert!(
+        !res.stderr.contains("returned invalid output"),
+        "plain stdout on session_start/user_prompt must not emit an invalid-output failure:\n{}",
+        res.stderr
+    );
+
+    let bodies = chat_bodies(&fake);
+    assert_eq!(bodies.len(), 1, "one model request sent");
+    let body_text = &bodies[0];
+    assert!(
+        body_text.contains("repo=tongs\\nbranch=main") && body_text.contains("ticket=ISSUE-99"),
+        "model request must carry both plain-stdout contexts:\n{body_text}"
+    );
+
+    // Both additions were journaled as `hook` entries just like JSON context.
+    let mut hook_lines = Vec::new();
+    for entry in fs::read_dir(tmp.path().join("state/sessions"))? {
+        let journal = entry?.path().join("journal.jsonl");
+        if journal.is_file() {
+            for line in fs::read_to_string(journal)?.lines() {
+                if line.contains(r#""kind":"hook""#) {
+                    hook_lines.push(line.to_owned());
+                }
+            }
+        }
+    }
+    assert_eq!(
+        hook_lines.len(),
+        2,
+        "expected two journaled hook context entries (session_start + user_prompt): {hook_lines:?}"
+    );
+    assert!(
+        hook_lines.iter().any(|l| l.contains("repo=tongs"))
+            && hook_lines.iter().any(|l| l.contains("ticket=ISSUE-99")),
+        "journaled hook entries must store both plain-stdout texts: {hook_lines:?}"
+    );
+    Ok(())
+}
