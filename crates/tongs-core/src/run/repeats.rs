@@ -44,26 +44,55 @@ impl Last {
 enum Streak {
     None,
     Going(Last),
-    Blocked(Last),
+    Blocked { last: Last, model_read_block: bool },
 }
 
 impl Streak {
     fn check(self, call: &Call, limit: u32) -> (Self, Check) {
         match self {
-            Self::Going(last) if limit > 0 && last.count >= limit && last.is(call) => {
-                (Self::Blocked(last), Check::Block)
+            Self::Going(last) if limit > 0 && last.count >= limit && last.is(call) => (
+                Self::Blocked {
+                    last,
+                    model_read_block: false,
+                },
+                Check::Block,
+            ),
+            Self::Blocked {
+                last,
+                model_read_block,
+            } if last.is(call) => {
+                let check = if model_read_block {
+                    Check::Stop
+                } else {
+                    Check::Block
+                };
+                (
+                    Self::Blocked {
+                        last,
+                        model_read_block,
+                    },
+                    check,
+                )
             }
-            Self::Blocked(last) if last.is(call) => (Self::Blocked(last), Check::Stop),
             Self::None => (Self::None, Check::Run),
-            Self::Going(last) => (Self::Going(last), Check::Run),
-            Self::Blocked(last) => (Self::Blocked(last), Check::Run),
+            Self::Going(_) | Self::Blocked { .. } => (self, Check::Run),
+        }
+    }
+
+    fn model_turn(self) -> Self {
+        match self {
+            Self::Blocked { last, .. } => Self::Blocked {
+                last,
+                model_read_block: true,
+            },
+            Self::None | Self::Going(_) => self,
         }
     }
 
     fn record(self, call: &Call, result: &ToolResult) -> Self {
         match self {
             Self::Going(last) if last.goes_on(call, result) => Self::Going(last.again()),
-            Self::None | Self::Going(_) | Self::Blocked(_) => {
+            Self::None | Self::Going(_) | Self::Blocked { .. } => {
                 Self::Going(Last::first(call, result))
             }
         }
@@ -92,6 +121,11 @@ impl Repeats {
             std::mem::replace(&mut self.streak, Streak::None).check(call, self.limit);
         self.streak = streak;
         check
+    }
+
+    // WHY: the calls of one model turn were written before any of their results, so a block is a warning only to the turn after it.
+    pub(crate) fn model_turn(&mut self) {
+        self.streak = std::mem::replace(&mut self.streak, Streak::None).model_turn();
     }
 
     pub(crate) fn record(&mut self, call: &Call, result: &ToolResult) {
@@ -131,8 +165,41 @@ mod tests {
         );
         assert_eq!(
             rule.check(&read),
+            Check::Block,
+            "a call of the same model turn was written before the block could be read"
+        );
+        rule.model_turn();
+        assert_eq!(
+            rule.check(&read),
             Check::Stop,
-            "the block is given once: the model was told, and the same call ends the run"
+            "the model read the block, and the same call ends the run"
+        );
+    }
+
+    #[test]
+    fn a_turn_of_many_identical_calls_is_blocked_and_not_stopped() {
+        let mut rule = Repeats::new(2);
+        let read = call("read", r#"{"path":"a"}"#);
+        rule.model_turn();
+        let checks: Vec<Check> = (0..5)
+            .map(|_| {
+                let check = rule.check(&read);
+                if check == Check::Run {
+                    rule.record(&read, &output("x"));
+                }
+                check
+            })
+            .collect();
+        assert_eq!(
+            checks,
+            [
+                Check::Run,
+                Check::Run,
+                Check::Block,
+                Check::Block,
+                Check::Block
+            ],
+            "five copies in one turn run twice and are blocked three times"
         );
     }
 
@@ -215,6 +282,7 @@ mod tests {
             Check::Run,
             "another call may run while one is blocked"
         );
+        rule.model_turn();
         assert_eq!(
             rule.check(&read),
             Check::Stop,

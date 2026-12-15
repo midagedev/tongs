@@ -246,6 +246,7 @@ impl Run<'_, '_> {
         repeats: &mut Repeats,
     ) -> Result<Called, RunError> {
         let TurnCalls { first, rest } = calls;
+        repeats.model_turn();
         let start = Answering::Open(Open::Slipping);
         let mut post_additions: Vec<(ToolName, HookText)> = Vec::new();
         let (mut last, mut came) = self
