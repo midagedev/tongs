@@ -14,6 +14,7 @@
 #   TB_MODEL     -m, provider/model                 default local/qwen4
 #   TB_PORT_TONGS TB_PORT_PI TB_PORT_OPENCODE       the arm's proxy port, default 18201 18202 18203 (the same names in proxies.sh)
 #   TB_PI_VERSION TB_OPENCODE_VERSION               default 1.9.1 and 1.19.6
+#   TB_ATTEMPTS  -k, attempts per task              default 1
 #   CAP_MARGIN   tongs --timeout = the trial's agent cap minus this many seconds, default 20
 set -u
 if [ $# -lt 4 ]; then echo 'usage: launch.sh BATCH ARM NC "task task ..." [BUILD] [extra harbor args...]' >&2; exit 64; fi
@@ -34,7 +35,7 @@ INC=(); for t in $TASKS; do INC+=(-i "$t"); done
 if [ ${#INC[@]} -eq 0 ]; then echo "launch.sh: the task list is empty; refusing (harbor would run every task of the dataset)" >&2; exit 64; fi
 NCARGS=(); if [ -n "${NCA:-}" ]; then NCARGS=(--n-concurrent-agents "$NCA"); fi
 CMD=(env "HOME=$ROOT/home" HARBOR_TELEMETRY=0 LOCAL_KEY=sk-local "PYTHONPATH=$HERE"
-     "$HARBOR" run -p "$DS" -k 1 -n "$NC" --max-retries 0 --timeout-multiplier 1.0 --agent-setup-timeout-multiplier 2 -y
+     "$HARBOR" run -p "$DS" -k "${TB_ATTEMPTS:-1}" -n "$NC" --max-retries 0 --timeout-multiplier 1.0 --agent-setup-timeout-multiplier 2 -y
      --api-key-name LOCAL_KEY --api-format openai_chat_completions
      --extra-docker-compose "$HERE/overlay-integrity.yaml"
      "${NCARGS[@]}"
