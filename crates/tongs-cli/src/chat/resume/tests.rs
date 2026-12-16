@@ -446,3 +446,53 @@ fn a_dashed_value_with_a_space_is_one_word_with_its_flag_and_is_never_cut_inside
         }
     }
 }
+
+// WHY: a value wider than the terminal has no place to be cut (a path has none, and a quoted one must not be), so it is
+// a row of its own, whole, and the terminal wraps it, which a person's copy joins again.
+#[test]
+fn a_value_wider_than_the_terminal_is_a_row_of_its_own_whole_and_the_rows_read_back_as_the_command()
+{
+    let long = format!(
+        "/private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/{}",
+        "x".repeat(40)
+    );
+    let placement = Placement::new(Some(long.clone()), None, Some(Path::new("/var/tongs")));
+    for (shell, mark) in [(Shell::Posix, '\\'), (Shell::PowerShell, '`')] {
+        for cols in 30..=80u16 {
+            let rows = rows_of(&placement, Placing::OnlyHere, shell, cols);
+            let holding: Vec<&String> =
+                rows[1..].iter().filter(|row| row.contains(&long)).collect();
+            assert_eq!(
+                holding.len(),
+                1,
+                "{shell:?}, {cols} columns: the path is whole in one row: {rows:?}"
+            );
+            assert_eq!(
+                holding[0]
+                    .trim_start()
+                    .strip_suffix(mark)
+                    .map(str::trim_end),
+                Some(long.as_str()),
+                "{shell:?}, {cols} columns: nothing shares its row but the indent and the continuation: {rows:?}"
+            );
+            let joined: Vec<OsString> = rows[1..]
+                .iter()
+                .flat_map(|row| row.split_whitespace())
+                .filter(|word| *word != mark.to_string())
+                .skip(1)
+                .map(OsString::from)
+                .collect();
+            let Ok(Command::Chat(args)) = parse(&joined, Attached::Elsewhere) else {
+                panic!("{shell:?}, {cols} columns: {rows:?} is not a chat the parser reads");
+            };
+            assert_eq!(
+                (args.work, args.state_dir),
+                (
+                    Some(PathBuf::from(&long)),
+                    Some(PathBuf::from("/var/tongs"))
+                ),
+                "{shell:?}, {cols} columns: the rows are the same command"
+            );
+        }
+    }
+}

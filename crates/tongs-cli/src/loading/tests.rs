@@ -179,13 +179,16 @@ fn a_wait_that_timeout_ended_is_timed_out_and_every_other_end_is_the_connects_ow
 #[cfg(unix)]
 mod ctrl_d {
     use std::fs::{File, OpenOptions};
+    use std::io;
     use std::os::fd::OwnedFd;
     use std::path::PathBuf;
     use std::time::Duration;
 
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::ioctl_fionread;
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
-    use crate::loading::eof::{Seen, look};
+    use crate::loading::eof::{MARK, Seen, look, only_the_mark};
 
     const WAIT: Duration = Duration::from_millis(30);
 
@@ -234,6 +237,70 @@ mod ctrl_d {
             look(&slave, WAIT).expect("a look"),
             Seen::Quiet,
             "the mark was flushed"
+        );
+    }
+
+    // WHY: macOS counts the end mark among the queued bytes (xnu `ttnread`), so there it is 1 byte, as an Enter is, and
+    // Ctrl-D on an empty line read as typing; `only_the_mark` decides, and the third test reads this machine's kernel.
+    #[test]
+    fn where_the_mark_is_counted_a_single_queued_byte_is_the_mark_only_when_reading_it_gives_nothing()
+     {
+        let never = || -> io::Result<usize> { panic!("a count over the mark is typing: no read") };
+        assert!(
+            only_the_mark(1, 1, || Ok(0)).expect("a read"),
+            "one byte that reads as the end: the mark alone"
+        );
+        assert!(
+            !only_the_mark(1, 1, || Ok(1)).expect("a read"),
+            "one byte that reads as a byte: an Enter alone is a line typed"
+        );
+        for queued in [2, 3, 100] {
+            assert!(
+                !only_the_mark(queued, 1, never).expect("no read"),
+                "{queued} bytes hold typing, whatever the last is"
+            );
+        }
+        assert!(
+            only_the_mark(0, 1, never).expect("no read"),
+            "readable with nothing queued is the end, as it was"
+        );
+    }
+
+    #[test]
+    fn where_the_mark_is_not_counted_a_count_of_zero_is_the_mark_and_nothing_is_read() {
+        let never = || -> io::Result<usize> { panic!("the count says it all: no read") };
+        assert!(only_the_mark(0, 0, never).expect("no read"));
+        for queued in [1, 2, 100] {
+            assert!(
+                !only_the_mark(queued, 0, never).expect("no read"),
+                "{queued} bytes are typing"
+            );
+        }
+        let failed = only_the_mark(1, 1, || Err(io::Error::from(io::ErrorKind::InvalidInput)));
+        assert_eq!(
+            failed
+                .expect_err("a read that failed is not a guess")
+                .kind(),
+            io::ErrorKind::InvalidInput,
+            "the read's error is the look's"
+        );
+    }
+
+    #[test]
+    fn the_count_this_kernel_reports_for_the_mark_alone_is_the_one_the_decision_is_given() {
+        let (master, slave) = terminal();
+        type_in(&master, b"\x04");
+        let wait = Timespec::try_from(Duration::from_secs(1)).expect("a timespec");
+        let mut fds = [PollFd::new(&slave, PollFlags::IN)];
+        assert_eq!(
+            poll(&mut fds, Some(&wait)).expect("a poll"),
+            1,
+            "the mark is readable"
+        );
+        assert_eq!(
+            ioctl_fionread(&slave).expect("the count"),
+            MARK,
+            "the bytes this platform's terminal reports for the mark alone"
         );
     }
 
