@@ -87,6 +87,7 @@ fn seen<'a>(id: &'a EngineId, declared: Option<&'a Declaration>, found: &'a Find
         budget_field: "reasoning_budget",
         budget_tokens: ReasoningBudget::Tokens(4096),
         entry_budget: EntryBudget::Allowed,
+        extra_body: None,
         hosted_cache: None,
     }
 }
@@ -189,6 +190,54 @@ fn a_server_that_answered_no_props_says_so_and_names_no_software() {
         ),
         "the header of an engine that declares nothing: {text}"
     );
+}
+
+#[test]
+fn the_fields_an_entry_adds_to_every_request_are_named_under_the_header_and_whole_in_the_json() {
+    use tongs_core::wire::ExtraField;
+
+    let found = passing();
+    let engine = id();
+    let plain = seen(&engine, None, &found);
+    let mut fields = ExtraFields::new();
+    fields.insert(
+        ExtraField::new("provider").unwrap(),
+        serde_json::json!({"only": ["one/fp8"], "allow_fallbacks": false}),
+    );
+    fields.insert(ExtraField::new("cache").unwrap(), Value::Bool(true));
+    let pinned = Seen {
+        extra_body: Some(&fields),
+        ..seen(&engine, None, &found)
+    };
+    let said = text(&pinned, &NOT_ASKED);
+    let line = "every request also carries `cache`, `provider` (the entry's `extra_body`)\n";
+    assert_eq!(
+        said.replacen(line, "", 1),
+        text(&plain, &NOT_ASKED),
+        "one line more than the report of an entry that names none: {said}"
+    );
+    assert!(
+        said.lines().nth(2) == Some(line.trim_end()),
+        "under the header: {said}"
+    );
+    assert_eq!(
+        parsed(&json(&pinned, &NOT_ASKED))["extra_body"],
+        serde_json::json!({"cache": true, "provider": {"only": ["one/fp8"], "allow_fallbacks": false}})
+    );
+    let empty = ExtraFields::new();
+    for none in [None, Some(&empty)] {
+        let unpinned = Seen {
+            extra_body: none,
+            ..seen(&engine, None, &found)
+        };
+        assert_eq!(text(&unpinned, &NOT_ASKED), text(&plain, &NOT_ASKED));
+        assert!(
+            parsed(&json(&unpinned, &NOT_ASKED))
+                .get("extra_body")
+                .is_none(),
+            "an entry that names none adds no key to the object"
+        );
+    }
 }
 
 #[test]

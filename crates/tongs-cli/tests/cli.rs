@@ -1259,6 +1259,7 @@ effort_field -
 effort_levels -
 effort_budgets -
 budget_field -
+extra_body -
 ask_budget on
 ask_budget_source -
 add_dirs -

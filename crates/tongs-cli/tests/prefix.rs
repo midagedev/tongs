@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use serde_json::value::RawValue;
 use tongs_core::wire::{PREFIX_MOVES, WireVersion};
-use tongs_fake::{ReuseModel, Tokens};
+use tongs_fake::{CountsMode, Echo, FakeServer, Profile, ReuseModel, Tokens};
 
-use common::Res;
-use m0_fixture::{CHAT, play};
+use common::{DEADLINE, Res, Tmp, script, tongs};
+use m0_fixture::{CHAT, MODEL, SCRIPT, play, replies};
 
 const VERSION_FILE: &str = "wire_version";
 
@@ -263,6 +263,98 @@ async fn the_bodies_sent_are_the_recorded_goldens() -> Res<()> {
                     "{name}: the bytes the binary sent moved. A change to the wire bumps WireVersion, adds a PREFIX_MOVES entry and re-records (TONGS_RECORD=1 cargo test -p tongs-cli --test prefix)"
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+const PIN: &str = r#"{"provider":{"only":["one/fp8"],"allow_fallbacks":false}}"#;
+const PIN_SENT: &str = r#","provider":{"allow_fallbacks":false,"only":["one/fp8"]}"#;
+const STREAM: &str = r#","stream":true,"#;
+
+async fn sent_by_an_entry(engine_keys: &str) -> Res<Vec<String>> {
+    let server = FakeServer::builder(Profile::Bloomery)
+        .reuse(ReuseModel::LiveAppend {
+            slack: Tokens::new(1),
+        })
+        .counts(CountsMode::UsageAndTimings)
+        .echo(Echo::default())
+        .models([MODEL])
+        .replies(replies())
+        .start()
+        .await?;
+    let tmp = Tmp::new()?;
+    let config = tmp.path().join("config.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"default":"e","engines":{{"e":{{"endpoint":"{}"{engine_keys}}}}}}}"#,
+            server.url()
+        ),
+    )?;
+    let (script_path, state) = (script(SCRIPT), tmp.path().join("state"));
+    let line = [
+        "run".as_ref(),
+        "--config".as_ref(),
+        config.as_os_str(),
+        "--script".as_ref(),
+        script_path.as_os_str(),
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+    ];
+    let ran = tongs(DEADLINE, &line, &[]).await?;
+    assert_eq!(ran.code, Some(0), "the script runs clean: {}", ran.stderr);
+    let bodies = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "POST" && request.path == CHAT)
+        .map(|request| request.body)
+        .collect();
+    server.shutdown().await?;
+    Ok(bodies)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_without_extra_body_sends_the_goldens_and_one_with_it_sends_each_with_its_fields_before_stream()
+-> Res<()> {
+    let m0 = golden_dir();
+    let plain = sent_by_an_entry("").await?;
+    let pinned = sent_by_an_entry(&format!(r#","extra_body":{PIN}"#)).await?;
+    let want: Vec<String> = (0..plain.len()).map(golden_name).collect();
+    assert_eq!(plain.len(), 5, "the script's five requests");
+    assert_eq!(pinned.len(), plain.len());
+    let dir = m0.with_file_name("extra_body");
+    let recording = mode(flag("TONGS_RECORD"), flag("CI"))? == Mode::Record;
+    if recording {
+        fs::create_dir_all(&dir)?;
+    } else {
+        let mut have: Vec<String> = fs::read_dir(&dir)?
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<_, _>>()?;
+        have.sort();
+        assert_eq!(have, want, "one golden a request, and no other file");
+    }
+    for ((name, plain), pinned) in want.iter().zip(&plain).zip(&pinned) {
+        let golden = fs::read_to_string(m0.join(name))?;
+        if !recording {
+            assert_eq!(
+                &golden, plain,
+                "{name}: an entry that names no `extra_body` sends the bytes a start by --endpoint sends"
+            );
+        }
+        assert_eq!(
+            pinned,
+            &plain.replacen(STREAM, &format!("{PIN_SENT}{STREAM}"), 1),
+            "{name}: the fields stand before `stream`, their keys in order, and no other byte moved"
+        );
+        if recording {
+            fs::write(dir.join(name), pinned)?;
+        } else {
+            assert_eq!(
+                &fs::read_to_string(dir.join(name))?,
+                pinned,
+                "{name}: the bytes a request with `extra_body` sends moved (TONGS_RECORD=1 cargo test -p tongs-cli --test prefix)"
+            );
         }
     }
     Ok(())

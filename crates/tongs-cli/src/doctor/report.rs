@@ -12,7 +12,7 @@ use tongs_core::probe::{
 };
 use tongs_core::run::{COUNT_MARGIN, PROBED_READ_MARGIN};
 use tongs_core::units::Tokens;
-use tongs_core::wire::ReasoningBudget;
+use tongs_core::wire::{ExtraFields, ReasoningBudget};
 
 use crate::effort::{Budgets, DEFAULT_LEVEL, asked_budget_words};
 use crate::exit::Exit;
@@ -51,6 +51,7 @@ pub(crate) struct Seen<'a> {
     pub(crate) budget_tokens: ReasoningBudget,
     pub(crate) entry_budget: EntryBudget,
     pub(crate) hosted_cache: Option<&'a GranularResult>,
+    pub(crate) extra_body: Option<&'a ExtraFields>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -891,6 +892,17 @@ pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
     ];
     let mut sheet = Sheet::default();
     header(&mut sheet, seen);
+    if let Some(fields) = seen.extra_body.filter(|fields| !fields.is_empty()) {
+        let names: Vec<String> = fields.keys().map(|name| format!("`{name}`")).collect();
+        sheet.wrapped(
+            "",
+            2,
+            &format!(
+                "every request also carries {} (the entry's `extra_body`)",
+                names.join(", ")
+            ),
+        );
+    }
     for (section, layout) in &sections {
         sheet.blank();
         sheet.section(section, *layout);
@@ -1079,7 +1091,7 @@ fn count_json(path: &str, count: Option<&Counted>) -> Value {
 
 pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
     let found = seen.found;
-    let object = json!({
+    let mut object = json!({
         "connected": true,
         "model": seen.id.served_model.as_str(),
         "declared": declared_json(seen),
@@ -1129,6 +1141,12 @@ pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
         "will": will(seen, kept),
         "kept": kept_json(kept),
     });
+    if let (Some(fields), Some(top)) = (
+        seen.extra_body.filter(|fields| !fields.is_empty()),
+        object.as_object_mut(),
+    ) {
+        top.insert("extra_body".to_owned(), json!(fields));
+    }
     object.to_string()
 }
 

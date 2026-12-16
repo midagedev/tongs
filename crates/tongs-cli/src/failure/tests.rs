@@ -410,7 +410,7 @@ fn session_failures() -> Vec<(Failure, Exit)> {
             Failure::Session(SessionError::Wire(
                 tongs_core::wire::WireError::BadExtraField {
                     given: "custom_budget".to_owned(),
-                    why: "collides with the active budget_field",
+                    why: tongs_core::wire::ExtraFault::BudgetField,
                 },
             )),
             Exit::Config,

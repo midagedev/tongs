@@ -34,8 +34,15 @@ pub(crate) async fn learn(
             not_kept: None,
         });
     }
-    let answer =
-        probe::ask_budget(asker, &TokioTimer, ask.default_budget(), ask.budget_field()).await;
+    let answer = probe::ask_budget(
+        asker,
+        &TokioTimer,
+        ask.default_budget(),
+        ask.budget_field(),
+        ask.extra_body(),
+    )
+    .await
+    .map_err(SessionError::Wire)?;
     let build = asker
         .declared()
         .and_then(|declared| declared.build.as_deref())

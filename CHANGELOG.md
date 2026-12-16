@@ -23,6 +23,33 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   reported as the step's metrics with their sums. It is built from the journal alone, and no server is asked.
   `docs/sessions.md` says where each kind of entry goes and what is left out.
 
+### Engines
+
+- **An engine's entry can add request fields of its own: `extra_body`.** `engines.NAME.extra_body` is an object of
+  fields the server reads and tongs has no key for; each is added as it stands to the top level of every chat request
+  sent to that engine: a session's turns, a compaction's summary, the one request a start may make about a thinking
+  budget, and the requests of `tongs doctor`, which names the fields under its header and has them in `--json`. A router
+  that picks a provider for each request can so be pinned to one (`{"provider":{"only":["NAME"],"allow_fallbacks":false}}`),
+  which is what keeps its prompt cache within reach: on one such route an exact repeat of a prompt of about 10,800
+  tokens reported 0 cached tokens unpinned and 10,752 of 10,801 pinned [r: the operator's requests, 2026-12-16]. The
+  fields are written after the ones tongs writes and before `stream`, in the order of their names, the same bytes in
+  every request; an entry without the key sends the bytes it sent before, so no wire version moves
+  (`tests/golden/extra_body` is `tests/golden/m0` with one field added). A name tongs writes itself (`model`,
+  `messages`, `tools`, `stream`, `stream_options`, `max_tokens`, `temperature`, `tool_choice`, `parallel_tool_calls`,
+  `reasoning_effort`, `thinking`, `reasoning_budget`, `chat_template_kwargs`), or the one the entry's `budget_field` is
+  written in, is refused by name when the file is read, and so is an object over 4096 bytes. A folder's
+  `.tongs/config.json` names no engine, so it sets none, trusted or not. The journal records the fields with each
+  request, `tongs sessions export --format json` and `--format atif` show them with each answer, and a reopened session
+  sends the fields of the entry as it is now. `tongs config set engines.NAME.extra_body '{…}'` writes it.
+- **`budget_field` may be a path into an object.** `"budget_field": "reasoning.max_tokens"` sends the thinking budget
+  as `"reasoning":{"max_tokens":N}`, the form OpenRouter reads, one object a `.`; a plain name writes the bytes it wrote
+  before. `docs/servers.md` has an OpenRouter entry with both keys.
+- **Journal format note: a session that ran with a dotted `budget_field` is not read by an earlier tongs.** The journal
+  records the field's name with each request (`budget_field` in the entry's fields), and a build from before this
+  change takes no `.` in that name, so it reports the line as `malformed` and does not open the session. The journal's
+  `v` stays 1: no line an earlier build wrote changes, this build reads every journal it read before, and a session
+  whose entry names a plain field writes what it wrote.
+
 ### Thinking budget
 
 - **A thought the budget cut is finished once, not sliced over filler calls.** On an engine that takes a budget in

@@ -669,11 +669,11 @@ pub(crate) async fn switch(
     let moved = async {
         session.use_engine(&on, Unrecorded::Record).await?;
         harness.make_default(&id)?;
-        session
-            .set_reasoning(effort.reasoning.clone())
-            .map_err(|_busy| SwitchError::Busy {
+        crate::effort::shape(session, effort.reasoning.clone(), &effort.extra_body).map_err(
+            |_refused| SwitchError::Busy {
                 session: session.id(),
-            })
+            },
+        )
     }
     .await;
     match moved {

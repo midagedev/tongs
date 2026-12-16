@@ -1264,6 +1264,111 @@ async fn an_entry_of_the_config_file_that_declares_no_field_takes_the_servers_de
     Ok(())
 }
 
+fn pinned_config(state: &Tmp, url: &str) -> Res<String> {
+    let config = state.path().join("pinned.json");
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"engines":{{"e":{{"endpoint":"{url}","extra_body":{{"provider":{{"only":["one/fp8"],"allow_fallbacks":false}}}}}}}},"default":"e"}}"#
+        ),
+    )?;
+    Ok(config.display().to_string())
+}
+
+fn every_post_is_pinned(server: &FakeServer) -> Res<usize> {
+    const PINNED: &str =
+        r#","provider":{"allow_fallbacks":false,"only":["one/fp8"]},"stream":true"#;
+    let posts: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "POST")
+        .collect();
+    for post in &posts {
+        if !post.body.contains(PINNED) {
+            return Err(format!(
+                "{} was sent without the entry's field: {}",
+                post.path, post.body
+            )
+            .into());
+        }
+    }
+    Ok(posts.len())
+}
+
+#[tokio::test]
+async fn the_doctor_sends_an_entrys_extra_body_with_every_request_it_makes_and_names_the_fields()
+-> Res<()> {
+    let mut replies = then(two_calls());
+    replies.push(Reply::text("ok"));
+    let server = full(replies).await?;
+    let state = Tmp::new()?;
+    let config = pinned_config(&state, &server.url())?;
+    let ran = doctor_in(
+        &server.url(),
+        &state,
+        &["--config", &config, "--engine", "e"],
+        &[("TONGS_ASK_BUDGET", "on")],
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    fits(&ran.stdout);
+    assert!(
+        ran.stdout
+            .contains("every request also carries `provider` (the entry's `extra_body`)\n"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        every_post_is_pinned(&server)? >= 5,
+        "the checks, the count and the question about a budget: {:?}",
+        server
+            .requests()
+            .iter()
+            .map(|request| request.path.clone())
+            .collect::<Vec<_>>()
+    );
+    server.shutdown().await?;
+
+    let server = full(then(two_calls())).await?;
+    let config = pinned_config(&state, &server.url())?;
+    let ran = doctor_in(
+        &server.url(),
+        &Tmp::new()?,
+        &["--config", &config, "--engine", "e", "--json"],
+        &[],
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let object: Value = serde_json::from_str(&ran.stdout)?;
+    assert_eq!(
+        object["extra_body"]["provider"]["only"],
+        serde_json::json!(["one/fp8"])
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_one_question_a_start_asks_about_a_budget_carries_the_entrys_extra_body_as_the_turn_does()
+-> Res<()> {
+    let server = budgeted(None, (0..2).map(|_| Reply::text("ok")).collect()).await?;
+    let state = Tmp::new()?;
+    let config = pinned_config(&state, &server.url())?;
+    let ran = asking_in(
+        &server.url(),
+        &state,
+        &["--config", &config, "--engine", "e"],
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let sent = bodies(&server)?;
+    assert_eq!(sent.len(), 2, "the question and the turn");
+    assert_eq!(sent[0]["max_tokens"], 1, "the question: {}", sent[0]);
+    assert_eq!(every_post_is_pinned(&server)?, 2);
+    server.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_start_by_an_endpoint_alone_asks_once_whether_the_field_is_refused_keeps_the_answer_and_asks_nothing_the_next_time()
 -> Res<()> {

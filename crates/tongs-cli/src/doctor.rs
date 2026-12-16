@@ -12,10 +12,10 @@ use tongs_core::facts::{EngineFacts, Fact, ThinkingBudget};
 use tongs_core::probe::{
     self, BudgetAsked, Check, Findings, GranularOptions, GranularResult, Measured, Seats, Skipped,
 };
-use tongs_core::run::TokioTimer;
+use tongs_core::run::{SessionError, TokioTimer};
 use tongs_core::store::{DirStore, FactStore, Holder};
 use tongs_core::units::{Tokens, UnixMillis};
-use tongs_core::wire::ReasoningBudget;
+use tongs_core::wire::{ExtraFields, ReasoningBudget, WireError};
 
 use self::report::{EntryBudget, Kept, Seen};
 use crate::app::{self, Env, Process, SESSIONS};
@@ -74,13 +74,14 @@ pub(crate) fn run(
             clock: &SystemClock,
             timer: &TokioTimer,
         };
-        let mut found = probe::run(&engine, &seats, began, settings.reasoning).await;
+        let extra = &settings.extra_body;
+        let mut found = probe::run(&engine, &seats, began, settings.reasoning, extra).await;
         let build = engine
             .declared()
             .and_then(|declared| declared.build.as_deref())
             .unwrap_or(UNKNOWN_BUILD);
         let hosted_cache = if args.hosted_cache {
-            hosted_probe(&engine, &seats, began, &mut found).await
+            hosted_probe(&engine, &seats, began, &mut found, extra).await
         } else {
             None
         };
@@ -89,11 +90,13 @@ pub(crate) fn run(
             measured.reuse = Some(seen.fact(build));
         }
         let (entry_budget, budget_tokens, budget_field, asked) =
-            probe_budget(&engine, &settings, may_ask, build, &mut measured).await;
+            probe_budget(&engine, &settings, may_ask, build, &mut measured, extra)
+                .await
+                .map_err(|error| Failure::Session(SessionError::Wire(error)))?;
         let count = if matches!(found.usage, Check::Failed(probe::Failure::Request(_))) {
             None
         } else {
-            Some(probe::ask_count(&engine, seats.timer).await)
+            Some(probe::ask_count(&engine, seats.timer, extra).await)
         };
         let (reuse, rate, budget) = (
             measured.reuse.as_ref().map(|fact| fact.value),
@@ -130,6 +133,7 @@ pub(crate) fn run(
             budget_tokens,
             entry_budget,
             hosted_cache: hosted_cache.as_ref(),
+            extra_body: Some(extra),
         };
         let text = if args.json {
             format!("{}\n", report::json(&seen, &kept))
@@ -147,7 +151,8 @@ async fn probe_budget<'a>(
     may_ask: bool,
     build: &str,
     measured: &mut Measured,
-) -> (EntryBudget, ReasoningBudget, &'a str, Option<BudgetAsked>) {
+    extra: &ExtraFields,
+) -> Result<(EntryBudget, ReasoningBudget, &'a str, Option<BudgetAsked>), WireError> {
     let budget_ask = Ask::of(settings);
     let budget_tokens = budget_ask.default_budget();
     let budget_field = settings.budget_field_name();
@@ -169,8 +174,9 @@ async fn probe_budget<'a>(
                 &TokioTimer,
                 budget_tokens,
                 budget_ask.budget_field(),
+                extra,
             )
-            .await,
+            .await?,
         )
     } else {
         None
@@ -182,7 +188,7 @@ async fn probe_budget<'a>(
             .filter(|declared| declared.budget_per_request())
             .map(|_| Fact::declared(ThinkingBudget::PerRequest, PROPS)),
     };
-    (entry_budget, budget_tokens, budget_field, asked)
+    Ok((entry_budget, budget_tokens, budget_field, asked))
 }
 
 fn hosted_options(found: &Findings) -> Option<GranularOptions> {
@@ -222,9 +228,10 @@ async fn hosted_probe(
     seats: &Seats<'_>,
     began: UnixMillis,
     found: &mut Findings,
+    extra: &ExtraFields,
 ) -> Option<GranularResult> {
     let options = hosted_options(found)?;
-    let granular = Box::pin(probe::probe_granular(engine, seats, began, options)).await;
+    let granular = Box::pin(probe::probe_granular(engine, seats, began, options, extra)).await;
     found.requests += granular_requests(&granular);
     Some(granular)
 }
