@@ -352,7 +352,9 @@ Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one a
   `--require-complete` makes a partial batch an exit of 1. A field a file does not hold prints as `absent` and is in no
   sum, and each total says how many trials had the field.
 - **A trial folder is a model's output.** Names that reach a table are cut to 80 characters and lose their `|` and line
-  ends; a trajectory is counted, not followed.
+  ends; a trajectory is counted, not followed. `agent/` is a folder the task container wrote in, so a file is read only
+  when it is a regular file of at most 64 MiB `[d]` and no symbolic link, and a trial folder or an `agent/` that is a
+  link is not entered: the trajectory counts say `unreadable: a symbolic link` and the like.
 
 `python3 tools/bench/harbor/report.py --self-test` makes small batches in a temporary folder and checks the counts, the
 pairing, the sign test against known values, that the seed fixes the bootstrap, the partial batch, and that the batch

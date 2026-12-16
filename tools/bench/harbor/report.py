@@ -13,7 +13,9 @@ What is read, and nothing else: the job's `config.json` (`job_name`, `n_samples`
 `reward_valid`, `exception_info.exception_type`, `agent_execution.started_at` and `finished_at`, `agent_info.version`,
 `agent_result.n_input_tokens`, `n_cache_tokens`, `n_output_tokens`, `model_usage`, and the adapter's
 `agent_result.metadata`: `exit`, `atif`); and each trial's `agent/trajectory.json` (`schema_version`, `steps`,
-each step's `step_id` and `llm_call_count`). Nothing is written, nothing is run, and no network is touched. A
+each step's `step_id` and `llm_call_count`). Nothing is written, nothing is run, and no network is touched. A file is read only
+when it is a regular file of at most 64 MiB and no symbolic link, and a trial folder or its `agent/` that is a link is
+not entered: a link or an odd file is reported as unreadable, by what it is. A
 trajectory and every text field are a model's output: they are counted, never followed, and a name that goes into a
 table is cut and has its `|` and line ends replaced.
 
@@ -45,7 +47,9 @@ import datetime
 import io
 import json
 import math
+import os
 import random
+import stat
 import statistics
 import sys
 import tempfile
@@ -57,6 +61,8 @@ HERE = Path(__file__).resolve().parent
 RESAMPLES = 10000
 SEED = 20261216
 CELL_MAX = 80
+# PIN(2026-12-16): design value [d]; the largest trajectory read so far was under 1 MiB [m: nine trials, 2026-12-16].
+READ_MAX = 64 * 1024 * 1024
 METRICS = (("model_calls", "model calls"), ("completion", "completion tokens"), ("agent_s", "agent seconds"))
 
 
@@ -66,16 +72,36 @@ class Misuse(Exception):
 
 # ---- reading -----------------------------------------------------------------------------------------------------------
 
-def load_json(path):
-    """(object, None), or (None, why): `absent`, `unreadable: ...` or `not JSON: ...`."""
+def read_bytes(path, limit):
+    """(bytes, None), or (None, why). The file is opened only when it is a regular file of at most `limit` bytes that is
+    not a symbolic link: a trial folder holds what a task container wrote."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None, "unreadable: a symbolic link" if os.path.islink(path) else "unreadable: not a regular file"
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return None, "absent"
     except OSError as exc:
         return None, f"unreadable: {type(exc).__name__}"
     try:
-        return json.loads(text), None
+        with os.fdopen(fd, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return None, "unreadable: not a regular file"
+            data = file.read(limit + 1)
+    except OSError as exc:
+        return None, f"unreadable: {type(exc).__name__}"
+    if len(data) > limit:
+        return None, f"unreadable: larger than {limit} bytes"
+    return data, None
+
+
+def load_json(path, limit=READ_MAX):
+    """(object, None), or (None, why): `absent`, `unreadable: ...` or `not JSON: ...`."""
+    data, why = read_bytes(path, limit)
+    if why:
+        return None, why
+    try:
+        return json.loads(data.decode("utf-8", errors="replace")), None
     except (ValueError, RecursionError) as exc:
         return None, f"not JSON: {type(exc).__name__}"
 
@@ -156,10 +182,13 @@ def find_job(path, arm):
     raise Misuse(f"{path}: no config.json or result.json here, and no {inner.name}/ (the job of arm {arm!r})")
 
 
-def read_trajectory(path):
-    doc, why = load_json(path)
+def read_trajectory(agent):
+    if agent.is_symlink():
+        return {"state": "unreadable: agent/ is a symbolic link", "schema": None, "llm_calls": None}
+    doc, why = load_json(agent / "trajectory.json")
     if why:
-        return {"state": why if why == "absent" else f"invalid: {why}", "schema": None, "llm_calls": None}
+        state = why if why == "absent" or why.startswith("unreadable") else f"invalid: {why}"
+        return {"state": state, "schema": None, "llm_calls": None}
     schema, steps = get(doc, "schema_version"), get(doc, "steps")
     schema = schema if isinstance(schema, str) else None
     if schema is None or not schema.startswith("ATIF-"):
@@ -221,7 +250,7 @@ def read_trial(folder):
             trial["tokens_source"] = "model_usage"
     trial["prompt"], trial["cached"], trial["completion"] = tokens
 
-    trajectory = read_trajectory(folder / "agent" / "trajectory.json")
+    trajectory = read_trajectory(folder / "agent")
     trial["trajectory"], trial["schema"] = trajectory["state"], trajectory["schema"]
     # WHY: one source for every trial, a cancelled one too; the adapter's `turns` exists only when tongs ended by itself
     trial["model_calls"] = trajectory["llm_calls"]
@@ -239,7 +268,8 @@ def read_batch(path, arm):
         if lists and all(isinstance(names_, list) and all(isinstance(n, str) for n in names_) for names_ in lists):
             names = sorted({n for names_ in lists for n in names_})
     job_name = get(config, "job_name")
-    trials = [read_trial(d) for d in sorted(job.iterdir()) if d.is_dir()]
+    trials = [{"trial": d.name, "state": "a symbolic link, not entered", "task": None} if d.is_symlink() else read_trial(d)
+              for d in sorted(job.iterdir()) if d.is_symlink() or d.is_dir()]
     if not trials and config_why and result_why:
         raise Misuse(f"{job}: no trial folder, config.json {config_why}, result.json {result_why}")
     return {
@@ -782,6 +812,33 @@ def self_test():
             plant_trial(old, "d", f"o{i}", reward, turns=40, completion=4000, agent_s=400, trajectory="{not json" if i == 0 else "valid")
         before = tree_state(root)
         s = summarize(read_batch(root / "old", "tongs"), None, 2000, 7)
+
+        # what a container could leave where the trajectory is read: a link, a folder, a linked agent/, a huge file
+        odd = plant_job(root, "odd", ["l", "m", "n", "o"], 1)
+        for task in ("l", "m", "n", "o"):
+            plant_trial(odd, task, "x", 1, trajectory=None)
+        outside = old / "a__o0" / "agent" / "trajectory.json"
+        links = True
+        try:
+            (odd / "l__x" / "agent" / "trajectory.json").symlink_to(outside)
+            (odd / "n__x" / "agent").rmdir()
+            (odd / "n__x" / "agent").symlink_to(outside.parent, target_is_directory=True)
+            (odd / "elsewhere__x").symlink_to(old / "a__o0", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            links = False
+        (odd / "m__x" / "agent" / "trajectory.json").mkdir()
+        (odd / "o__x" / "agent" / "trajectory.json").write_text(outside.read_text())
+        o = summarize(read_batch(root / "odd", "tongs"), None, 50, 7)
+        if links:
+            check("a linked trajectory, folder and trial are not followed", (o["trajectories"], o["trials_finished"]),
+                  ({"unreadable: a symbolic link": 1, "unreadable: agent/ is a symbolic link": 1, "unreadable: not a regular file": 1, "valid": 1}, 4))
+            check("the linked trial folder is named", (o["trial_folders_without_a_usable_result"], o["complete"]),
+                  ([{"trial": "elsewhere__x", "state": "a symbolic link, not entered"}], False))
+            check("only the real trajectory is counted", o["totals"]["model_calls"], {"sum": 10, "trials_with_field": 1})
+        else:
+            print("report self-test: no symbolic links on this system; the link cases did not run", file=sys.stderr)
+        check("a file over the limit is not parsed", load_json(outside, 20), (None, "unreadable: larger than 20 bytes"))
+        check("a file at the limit is", load_json(outside, outside.stat().st_size)[1], None)
         check("old complete", s["complete"], True)
         check("old finished", s["trials_finished"], 12)
         check("old expected", s["trials_expected"], 12)
@@ -912,8 +969,8 @@ def self_test():
         check("a bad reference", run_main([str(root / "old"), "--reference", f"{root / 'ref.json'}:bad"])[0], 2)
         check("a missing key", run_main([str(root / "old"), "--tasks", f"@{root / 'ref.json'}:nope"])[0], 2)
         check("no folder", run_main([])[0], 2)
-        hostile_after = [e for e in tree_state(root) if not e[0].startswith("hostile") and e[0] != "ref.json"]
-        check("nothing was written to the batches", hostile_after, [e for e in before if not e[0].startswith("hostile") and e[0] != "ref.json"])
+        hostile_after = [e for e in tree_state(root) if not e[0].startswith(("hostile", "odd")) and e[0] != "ref.json"]
+        check("nothing was written to the batches", hostile_after, [e for e in before if not e[0].startswith(("hostile", "odd")) and e[0] != "ref.json"])
 
     if failures:
         for line in failures:
