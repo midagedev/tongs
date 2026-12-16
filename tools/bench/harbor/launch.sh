@@ -31,6 +31,7 @@ case $ARM in
   *) echo "unknown arm $ARM"; exit 64;;
 esac
 INC=(); for t in $TASKS; do INC+=(-i "$t"); done
+if [ ${#INC[@]} -eq 0 ]; then echo "launch.sh: the task list is empty; refusing (harbor would run every task of the dataset)" >&2; exit 64; fi
 NCARGS=(); if [ -n "${NCA:-}" ]; then NCARGS=(--n-concurrent-agents "$NCA"); fi
 CMD=(env "HOME=$ROOT/home" HARBOR_TELEMETRY=0 LOCAL_KEY=sk-local "PYTHONPATH=$HERE"
      "$HARBOR" run -p "$DS" -k 1 -n "$NC" --max-retries 0 --timeout-multiplier 1.0 --agent-setup-timeout-multiplier 2 -y
