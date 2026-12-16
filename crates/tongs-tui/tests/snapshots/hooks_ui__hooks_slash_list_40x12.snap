@@ -21,6 +21,6 @@ expression: text
   ↑ 2 lines above
 ────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline         qwen3.8-27b
+  / commands  ^D quit        qwen3.8-27b
 --
 cursor (2, 10)

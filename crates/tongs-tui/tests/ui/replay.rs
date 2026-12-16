@@ -353,8 +353,13 @@ fn after_the_demo_control_c_quits() {
     }
     assert_eq!(
         ui.apply(Msg::Key(tongs_tui::Key::ctrl('c'))),
+        [],
+        "the demo leaves the composer empty: the first control-c asks for a second"
+    );
+    assert_eq!(
+        ui.apply(Msg::Key(tongs_tui::Key::ctrl('c'))),
         [Effect::Quit],
-        "the demo leaves the composer empty, so control-c leaves"
+        "and the second leaves"
     );
 }
 

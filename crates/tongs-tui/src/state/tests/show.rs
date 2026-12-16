@@ -86,26 +86,26 @@ fn the_default_live_thinking_row_counts_seconds_and_estimated_tokens_as_the_thou
     at(&mut s, 600);
     assert_eq!(
         row_starting(&s, "· thinking"),
-        "· thinking… · ~8 tokens",
+        "· thinking · ~8 tokens",
         "under a second no clock is drawn; the tokens are an estimate and say so"
     );
     at(&mut s, 12_000);
     assert_eq!(
         row_starting(&s, "· thinking"),
-        "· thinking… (12s) · ~8 tokens",
+        "· thinking 12s · ~8 tokens",
         "twelve seconds in, the same estimate"
     );
     thought(&mut s, &THOUGHT_LINE.repeat(33));
     at(&mut s, 75_000);
     assert_eq!(
         row_starting(&s, "· thinking"),
-        "· thinking… (1m15s) · ~272 tokens",
-        "the clock is the one every live row reads, and the estimate grows with the text"
+        "· thinking 1m15s · ~272 tokens  ^E all",
+        "the clock is the one every live row reads, the estimate grows with the text, and the key that opens it all is named"
     );
     event(&mut s, delta("Answer."));
     assert_eq!(
         committed(&mut s)[0],
-        "· thought for 1m15s · ~272 tokens (+24 earlier lines)",
+        "· thought for 1m15s · ~272 tokens: Look at the failing test first. (+33 more)",
         "the finished row keeps the figure the live row last showed"
     );
     ended(&mut s, Stop::Done);
@@ -126,10 +126,10 @@ fn the_live_thinking_row_gives_the_estimate_way_before_the_clock_and_the_clock_b
             Show::default(),
             "· thinking",
             [
-                (100, "thinking… (12s) · ~8 tokens"),
-                (29, "thinking… (12s) · ~8 tokens"),
-                (28, "thinking… (12s)"),
-                (16, "thinking…"),
+                (100, "thinking 12s · ~8 tokens"),
+                (26, "thinking 12s · ~8 tokens"),
+                (25, "thinking 12s"),
+                (13, "thinking"),
             ],
         ),
         (
@@ -169,7 +169,7 @@ fn a_thought_with_no_text_yet_shows_the_clock_alone() {
     at(&mut s, 12_000);
     assert_eq!(
         row_starting(&s, "· thinking"),
-        "· thinking… (12s)",
+        "· thinking 12s",
         "no text, no token figure: never a number nothing measured"
     );
 }
@@ -179,25 +179,25 @@ fn every_finished_form_of_a_thought_carries_the_same_estimate_and_the_colon_come
     let long = THOUGHT_LINE.repeat(34);
     for (what, show, took, text, wanted) in [
         (
-            "whole, with rows under it",
+            "whole, folded to the summary row",
             Show::default(),
             12_000,
             "Look at the failing test first.\nIt calls parse with an empty string.",
-            "· thought for 12s · ~17 tokens",
+            "· thought for 12s · ~17 tokens: Look at the failing test first. (+1 more)",
         ),
         (
-            "whole, under a second",
+            "whole, folded, under a second",
             Show::default(),
             400,
             "Look at the failing test first.\nIt calls parse with an empty string.",
-            "· thought · ~17 tokens",
+            "· thought · ~17 tokens: Look at the failing test first. (+1 more)",
         ),
         (
-            "whole, the earlier rows left out",
+            "whole, a long thought, folded",
             Show::default(),
             12_000,
             long.as_str(),
-            "· thought for 12s · ~272 tokens (+24 earlier lines)",
+            "· thought for 12s · ~272 tokens: Look at the failing test first. (+33 more)",
         ),
         (
             "one row, a preview and what is folded",
@@ -233,10 +233,14 @@ fn every_finished_form_of_a_thought_carries_the_same_estimate_and_the_colon_come
 fn a_finished_thought_gives_the_estimate_way_before_the_time_and_never_cuts_a_figure() {
     let long = THOUGHT_LINE.repeat(34);
     for (cols, wanted) in [
-        (100, "· thought for 12s · ~272 tokens (+24 earlier lines)"),
-        (40, "· thought for 12s · ~272 tokens (+24 ea…"),
+        (
+            100,
+            "· thought for 12s · ~272 tokens: Look at the failing test first. (+33 more)",
+        ),
+        (40, "· thought for 12s · ~272 tokens: Look a…"),
+        (34, "· thought for 12s · ~272 tokens: …"),
         (32, "· thought for 12s · ~272 tokens…"),
-        (31, "· thought for 12s (+58 earlier…"),
+        (31, "· thought for 12s: Look at the…"),
         (17, "· thought for 12…"),
     ] {
         let mut s = thinking_turn(cols, 30, Show::default());
@@ -263,11 +267,11 @@ fn a_reopened_session_estimates_a_thought_from_its_text_as_the_live_chat_did() {
     event(&mut reopened, delta("Answer."));
     let reopened = committed(&mut reopened)[0].clone();
     assert_eq!(
-        live, "· thought for 12s · ~272 tokens (+24 earlier lines)",
+        live, "· thought for 12s · ~272 tokens: Look at the failing test first. (+33 more)",
         "the live row"
     );
     assert_eq!(
-        reopened, "· thought · ~272 tokens (+24 earlier lines)",
+        reopened, "· thought · ~272 tokens: Look at the failing test first. (+33 more)",
         "the journal keeps no clock, as before; the estimate is the live one's"
     );
 }

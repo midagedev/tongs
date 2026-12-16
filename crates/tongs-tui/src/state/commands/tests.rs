@@ -5,7 +5,8 @@ use crate::msg::{Effect, Key, KeyCode, Msg};
 use crate::state::tests::{
     committed, delta, enter, event, screen, state, tree_with_prompts, type_text,
 };
-use crate::state::{State, reduce};
+use crate::state::{State, commit, reduce};
+use crate::text::Line;
 
 fn opened_state(cols: u16, rows: u16) -> State {
     let mut s = state(cols, rows);
@@ -28,14 +29,15 @@ fn run_line(s: &mut State, line: &str) -> Vec<Effect> {
 }
 
 #[test]
-fn a_command_line_is_run_and_never_sent_to_the_model_or_echoed_as_a_prompt() {
+fn a_command_line_is_run_and_never_sent_to_the_model_and_is_echoed_as_typed_in_the_dim_tone() {
     let mut s = opened_state(100, 24);
     assert_eq!(
         run_line(&mut s, "/help"),
         [],
         "/help asks nothing of the chat: no prompt is sent"
     );
-    let rows = committed(&mut s);
+    let lines = commit(&mut s);
+    let rows: Vec<String> = lines.iter().map(Line::plain).collect();
     for name in crate::slash::Name::ALL {
         assert!(
             rows.iter().any(|row| row.contains(&name.usage())),
@@ -43,9 +45,25 @@ fn a_command_line_is_run_and_never_sent_to_the_model_or_echoed_as_a_prompt() {
             name.usage()
         );
     }
+    assert_eq!(
+        rows.first().map(String::as_str),
+        Some("› /help"),
+        "the command is echoed as typed above its card: {rows:?}"
+    );
+    assert_eq!(
+        rows.iter().filter(|row| row.starts_with('›')).count(),
+        1,
+        "and nowhere else: {rows:?}"
+    );
+    let dim = s.palette.style(crate::style::Role::Dim);
     assert!(
-        !rows.iter().any(|row| row.starts_with('›')),
-        "a command is not echoed as the person's prompt: {rows:?}"
+        lines.first().is_some_and(|echo| {
+            echo.spans()
+                .iter()
+                .any(|span| span.text() == "/help" && span.style() == dim)
+        }),
+        "the echo is dim, not the tinted row a message gets: {:?}",
+        lines.first()
     );
     assert!(!s.is_running(), "no turn started");
     assert!(s.composer.is_empty(), "the line was taken");
@@ -195,9 +213,10 @@ fn new_asks_the_chat_for_a_new_session_when_idle() {
         [Effect::NewSession],
         "an idle chat is asked for a new session"
     );
-    assert!(
-        committed(&mut s).is_empty(),
-        "and the UI says nothing: the opening draws the new session"
+    assert_eq!(
+        committed(&mut s),
+        ["new session · the old one stays in /sessions", ""],
+        "and the UI says in one dim row that a new session began and the old one is kept"
     );
 }
 
@@ -249,13 +268,12 @@ fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several(
             chosen: None,
         },
     );
-    run_line(&mut s, "/model");
-    press(&mut s, KeyCode::Esc);
     assert!(
-        committed(&mut s)
-            .iter()
-            .any(|row| row
-                == "  model qwen-27b · engine bloomery · engines in the config: fast, local"),
+        names_the_engines(
+            &model_answer(&mut s),
+            "  model qwen-27b · engine bloomery",
+            &["fast", "local"]
+        ),
         "several engines are named"
     );
 }
@@ -318,12 +336,13 @@ fn model_with_the_name_of_an_engine_of_the_config_asks_the_host_to_switch_and_th
         rows.contains("now on fast · qwen-7b on llama-server"),
         "one row says where the chat stands: {rows:?}"
     );
-    run_line(&mut s, "/model");
-    press(&mut s, KeyCode::Esc);
-    let rows = committed(&mut s);
+    let rows = model_answer(&mut s);
     assert!(
-        rows.iter().any(|row| row
-            == "  model qwen-7b · engine llama-server (config: fast) · engines in the config: fast, local"),
+        names_the_engines(
+            &rows,
+            "  model qwen-7b · engine llama-server (config: fast)",
+            &["fast", "local"]
+        ),
         "`/model` names the new model and engine, and the engine of the config it is on: {rows:?}"
     );
 }
@@ -634,10 +653,8 @@ fn one_name_the_letters_start_is_named_with_its_help_and_the_tab_that_writes_it(
     type_text(&mut s, "/ses");
     let row = hint_row(&s);
     assert!(
-        row.starts_with(
-            "  /sessions the saved sessions of this folder; Enter opens one (Ctrl-O)  tab complete"
-        ),
-        "the name, what it does and Tab: {row:?}"
+        row.starts_with("  tab complete  ⏎ run  esc close"),
+        "the popup shows the name and what it does, so the row names its keys: Tab, Enter and Esc: {row:?}"
     );
     assert!(
         !row.contains("send"),
@@ -651,7 +668,7 @@ fn one_name_the_letters_start_is_named_with_its_help_and_the_tab_that_writes_it(
     );
     let row = hint_row(&s);
     assert!(
-        row.starts_with("  /sessions the saved sessions") && !row.contains("tab complete"),
+        row.starts_with("  ⏎ run  esc close") && !row.contains("tab complete"),
         "once it is written out Tab has nothing left to do, and the row stops offering it: {row:?}"
     );
 }
@@ -686,11 +703,13 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     // the model name at its right end. The check itself is unchanged.
     // RE-PIN(2026-12-14): 206 columns, was 196, for `/server`: the twenty-one names are 159 columns, and the row keeps
     // the model name at its right end. The check itself is unchanged.
-    let mut s = opened_state(206, 24);
+    // PIN(2026-12-16): 12 rows, was 24: from 14 rows the popup lists the names and the row names the popup's keys; the list
+    // in the row is what a screen too short for the popup shows. `/quit` moved to second place in the table.
+    let mut s = opened_state(206, 12);
     type_text(&mut s, "/");
     assert!(
         hint_row(&s).starts_with(
-            "  /help  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /todo  /skills  /hooks  /stats  /server  /config  /set  /theme  /thinking  /inspect  /quit"
+            "  /help  /quit  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /todo  /skills  /hooks  /stats  /server  /config  /set  /theme  /thinking  /inspect"
         ),
         "every command, in the table's order: {:?}",
         hint_row(&s)
@@ -719,7 +738,7 @@ fn the_names_are_cut_whole_with_an_ellipsis_inside_a_narrow_row() {
     // two-cell gap must fit beside it, so 34 + 2 + 8 = 44 > 40 refuses the four names and 28 + 2 + 8 = 38 <= 40 takes
     // three and the `…`. The names are still cut whole from the end, never mid-word.
     assert!(
-        row.starts_with("  /help  /sessions  /tree  …") && row.trim_end().ends_with("qwen-27b"),
+        row.starts_with("  /help  /quit  /sessions  …") && row.trim_end().ends_with("qwen-27b"),
         "names are cut whole from the end, never mid-word, and the model name stays: {row:?}"
     );
     let mut s = opened_state(40, 12);
@@ -809,8 +828,8 @@ fn the_status_line_stays_beside_the_hint_where_both_fit() {
     type_text(&mut s, "/ses");
     let row = hint_row(&s);
     assert!(
-        row.starts_with("  /sessions  tab complete") && row.contains("44k/131k ctx"),
-        "where the name's help and the gauge do not both fit, the help goes and the gauge stays: {row:?}"
+        row.starts_with("  tab complete  ⏎ run  esc close") && row.contains("44k/131k ctx"),
+        "the popup's keys on the left and the gauge on the right: {row:?}"
     );
 }
 
@@ -820,7 +839,7 @@ fn a_command_beside_a_running_turn_is_offered_too() {
     run_line(&mut s, "go");
     type_text(&mut s, "/qu");
     assert!(
-        hint_row(&s).starts_with("  /quit leave the chat (Ctrl-D)  tab complete"),
+        hint_row(&s).starts_with("  tab complete  ⏎ run  esc close"),
         "the composer is typed in while a turn runs: {:?}",
         hint_row(&s)
     );
@@ -1160,8 +1179,25 @@ fn an_edit_a_turn_ends_leaves_a_text_that_needed_no_escape_as_it_is() {
 
 fn model_answer(s: &mut State) -> Vec<String> {
     run_line(s, "/model");
+    if s.menu.is_none() {
+        return committed(s);
+    }
+    let open = screen(s).0;
     press(s, KeyCode::Esc);
-    committed(s)
+    assert_eq!(
+        committed(s),
+        Vec::<String>::new(),
+        "a dismissed menu leaves nothing in the transcript"
+    );
+    open
+}
+
+fn names_the_engines(rows: &[String], title: &str, engines: &[&str]) -> bool {
+    rows.iter().any(|row| row == title)
+        && engines.iter().all(|name| {
+            rows.iter()
+                .any(|row| row.trim_start_matches([' ', '▸', '✓']).trim() == *name)
+        })
 }
 
 #[test]
@@ -1175,9 +1211,12 @@ fn model_names_the_engine_of_the_config_the_chat_was_started_on_and_nothing_more
         },
     );
     assert!(
-        model_answer(&mut s).iter().any(|row| row
-            == "  model qwen-27b · engine bloomery (config: local) · engines in the config: fast, local"),
-        "the engine of the file the chat is on is named beside the engine in use, before the list"
+        names_the_engines(
+            &model_answer(&mut s),
+            "  model qwen-27b · engine bloomery (config: local)",
+            &["fast", "local"]
+        ),
+        "the engine of the file the chat is on is named beside the engine in use, above the list the menu is"
     );
     event(
         &mut s,
@@ -1200,10 +1239,11 @@ fn model_names_the_engine_of_the_config_the_chat_was_started_on_and_nothing_more
         },
     );
     assert!(
-        model_answer(&mut s)
-            .iter()
-            .any(|row| row
-                == "  model qwen-27b · engine bloomery · engines in the config: fast, local"),
+        names_the_engines(
+            &model_answer(&mut s),
+            "  model qwen-27b · engine bloomery",
+            &["fast", "local"]
+        ),
         "a chat started with an address alone names no engine of the file: nothing is said of one"
     );
 }

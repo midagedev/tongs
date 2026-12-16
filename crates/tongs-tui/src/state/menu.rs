@@ -2,7 +2,7 @@ use super::{Compose, Last, Mode, Overlay, State, Tail, ThemePulse};
 use crate::composer::{KeyUse, key_use};
 use crate::menu::{Choice, Kind, OpenMenu, Rows};
 use crate::msg::{Effect, Key, KeyCode};
-use crate::permission::{ApprovalMode, ModeShown, mode_index, mode_menu, mode_rows};
+use crate::permission::{ApprovalMode, ModeShown, mode_index, mode_menu, mode_rows, offered_modes};
 use crate::slash::rows::{engine_menu, model_rows, theme_menu, theme_rows};
 use crate::style::{Palette, Scheme, Theme};
 use crate::text::Line;
@@ -19,10 +19,18 @@ impl State {
         self.served().is_some() && self.engines.len() > 1
     }
 
+    pub(crate) fn offered_modes(&self) -> Vec<ApprovalMode> {
+        let shown = match self.shown_mode {
+            ModeShown::Is(mode) => mode,
+            ModeShown::Hidden => ApprovalMode::Ask,
+        };
+        offered_modes(self.all_allowed, shown)
+    }
+
     pub(crate) fn menu_len(&self) -> usize {
         match self.menu.map(|open| open.kind) {
             Some(Kind::Mode) => match self.shown_mode {
-                ModeShown::Is(_) => ApprovalMode::MODES.len(),
+                ModeShown::Is(_) => self.offered_modes().len(),
                 ModeShown::Hidden => 0,
             },
             Some(Kind::Engine) => {
@@ -57,7 +65,13 @@ impl State {
         let open = self.menu?;
         match open.kind {
             Kind::Mode => match self.shown_mode {
-                ModeShown::Is(mode) => Some(mode_menu(mode, open.cursor, self.cols, self.palette)),
+                ModeShown::Is(mode) => Some(mode_menu(
+                    mode,
+                    &self.offered_modes(),
+                    open.cursor,
+                    self.cols,
+                    self.palette,
+                )),
                 ModeShown::Hidden => None,
             },
             Kind::Engine => {
@@ -77,7 +91,12 @@ impl State {
     fn menu_transcript(&self, kind: Kind) -> Option<Vec<Line>> {
         match kind {
             Kind::Mode => match self.shown_mode {
-                ModeShown::Is(mode) => Some(mode_rows(mode, self.cols, self.palette)),
+                ModeShown::Is(mode) => Some(mode_rows(
+                    mode,
+                    &self.offered_modes(),
+                    self.cols,
+                    self.palette,
+                )),
                 ModeShown::Hidden => None,
             },
             Kind::Engine => {
@@ -99,6 +118,7 @@ impl State {
         self.flush_menu();
         let lead_blank = self.last == Last::Prose && self.ends_with_text();
         self.commit_settle();
+        self.before_menu = Some((self.last, self.tail));
         self.tail = Tail::Blank;
         if self.last == Last::Card {
             self.last = Last::Spaced;
@@ -125,8 +145,9 @@ impl State {
         }
     }
 
-    pub(super) fn mode_is(&mut self, mode: ApprovalMode) {
+    pub(super) fn mode_is(&mut self, mode: ApprovalMode, all_allowed: bool) {
         self.shown_mode = ModeShown::Is(mode);
+        self.all_allowed = all_allowed;
         if let Some(open) = self.menu.as_mut()
             && open.kind == Kind::Mode
         {
@@ -203,28 +224,24 @@ impl State {
     }
 
     pub(super) fn dismiss_menu(&mut self) -> bool {
-        match self.menu {
-            Some(OpenMenu {
-                kind: Kind::Theme { saved },
-                ..
-            }) => {
-                self.palette = saved;
-                self.menu = None;
-                true
-            }
-            Some(_) => {
-                self.flush_menu();
-                true
-            }
-            None => false,
+        let Some(open) = self.menu.take() else {
+            return false;
+        };
+        if let Kind::Theme { saved } = open.kind {
+            self.palette = saved;
         }
+        if let Some((last, tail)) = self.before_menu.take() {
+            self.last = last;
+            self.tail = tail;
+        }
+        true
     }
 
     pub(super) fn menu_choice(&self) -> Option<Choice> {
         let open = self.menu?;
         let at = open.cursor.min(self.menu_len().checked_sub(1)?);
         match open.kind {
-            Kind::Mode => ApprovalMode::MODES.get(at).map(|mode| Choice::Mode(*mode)),
+            Kind::Mode => self.offered_modes().get(at).map(|mode| Choice::Mode(*mode)),
             Kind::Engine => self
                 .engines
                 .get(at)

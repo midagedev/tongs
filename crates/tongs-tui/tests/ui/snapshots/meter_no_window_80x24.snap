@@ -24,7 +24,7 @@ Updated the docs to say so.
 
 ────────────────────────────────────────────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions   qwen3.8-27b q4 · 44k ctx · 99% warm
+  / commands  ^D quit  ⏎ send  ⇧⏎ newline    qwen3.8-27b q4 · 44k ctx · 99% warm
 --
 cursor (2, 22)
 
@@ -40,7 +40,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
 21: [0..80) faint
 22: [0..2) accent+bold
-23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [45..59) ash [59..62) faint [65..69) ash [69..72) faint [72..75) accent [75..80) ash
+23: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [45..59) ash [59..62) faint [65..69) ash [69..72) faint [72..75) accent [75..80) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -54,4 +54,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
 21: [0..80) faint
 22: [0..2) accent+bold
-23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [45..59) ash [59..62) faint [65..69) ash [69..72) faint [72..75) accent [75..80) ash
+23: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [45..59) ash [59..62) faint [65..69) ash [69..72) faint [72..75) accent [75..80) ash

@@ -1,10 +1,8 @@
 use crate::art::Art;
-use crate::event::{
-    Cost, Held, KeptTurn, Mono, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage,
-};
+use crate::event::{Cost, Held, KeptTurn, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage};
 use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::meter::{at_most, format_tokens, push_estimate};
-use crate::status::{Motion, elapsed, ember};
+use crate::status::elapsed;
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width, truncate_boundary, wrap_words};
@@ -1403,35 +1401,6 @@ pub(crate) fn thought_rows(text: &str, width: u16, palette: Palette) -> Vec<Line
         .collect()
 }
 
-pub(crate) fn thinking_head(
-    thought_ms: u64,
-    estimate: Option<Tokens>,
-    now: Mono,
-    motion: Motion,
-    width: u16,
-    palette: Palette,
-) -> Line {
-    let (_, ember) = ember(now, motion, palette);
-    let dim = palette.style(Role::Dim);
-    let mut line = Line::styled("· ", palette.style(Role::Faint));
-    line.push_text("thinking", dim);
-    line.push_text("…", ember);
-    let timed = if thought_ms < 1_000 {
-        true
-    } else {
-        let clock = format!(" ({})", elapsed(thought_ms));
-        let fits = display_width(&clock) <= width.saturating_sub(line.width());
-        if fits {
-            line.push_text(&clock, dim);
-        }
-        fits
-    };
-    if timed {
-        push_estimate(&mut line, estimate, width, dim, palette);
-    }
-    line.truncated(width)
-}
-
 pub(crate) fn thought_head(
     took_ms: u64,
     earlier: usize,
@@ -2129,10 +2098,10 @@ mod tests {
         glyph.width() == Some(1) && glyph.width_cjk() == Some(1)
     }
 
-    const STILL_AMBIGUOUS: [(&str, &str); 21] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 22] = [
         ("title.rs", "·●"),
         ("approval.rs", "·…↑↓─│╭╰"),
-        ("cards.rs", "·×–─┬┴╰○◐…"),
+        ("cards.rs", "·×–─┬┴╰○◐"),
         ("command.rs", "·…"),
         ("esc.rs", "⇧"),
         ("inspect.rs", "→"),
@@ -2145,6 +2114,7 @@ mod tests {
         ("sessions.rs", "·↑↓○●"),
         ("shell.rs", "·…"),
         ("slash/rows.rs", "·—…"),
+        ("state/commands.rs", "·"),
         ("status.rs", "·—•…─●"),
         ("todo.rs", "·●—…"),
         ("text.rs", "…"),

@@ -12,7 +12,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline   glm-4.6 · 44k ctx
+  / commands  ^D quit  glm-4.6 · 44k ctx
 --
 cursor (2, 10)
 
@@ -27,7 +27,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [2..5) ash [6..8) ash [13..14) faint [23..25) ash
  9: [0..31) faint [31..34) Rgb(160, 64, 42) [34..36) Rgb(194, 65, 42) [36..37) Rgb(232, 98, 44) [37..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [23..30) ash [30..33) faint [36..40) ash
+11: [4..12) ash [17..21) ash [23..30) ash [30..33) faint [36..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -40,4 +40,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [2..5) ash [6..8) ash [13..14) faint [23..25) ash
  9: [0..31) faint [31..34) Rgb(196, 122, 94) [34..36) Rgb(194, 94, 53) [36..37) Rgb(186, 82, 26) [37..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [23..30) ash [30..33) faint [36..40) ash
+11: [4..12) ash [17..21) ash [23..30) ash [30..33) faint [36..40) ash

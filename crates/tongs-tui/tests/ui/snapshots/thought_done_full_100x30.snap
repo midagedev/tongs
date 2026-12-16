@@ -3,18 +3,18 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › why does the parser test fail?
 
-· thought for 3s · ~261 tokens (+3 earlier lines)
-  So parse("") returns the error the scanner makes of an empty source, Err before the loop starts.
-  Let me check the scanner: it reads the first grapheme and errors when there is none.
-  The fix is an early return for an empty source, before the scanner is asked for anything.
-  I will read the parser, then run the test to see the failure as the test prints it.
-  Then the answer says what the parser returned, what the test expected, and the fix with its code.
-  The docs of the chat also say the test expects Ok for the empty input, so the test is right.
-  Nothing else calls parse with an empty source, so the early return changes no other caller.
-  Let me look at the test file too, to be sure the empty case is the one that fails and not a second
-  one.
-  The second case in the file is a single item, and it passes, so the empty case is the one to fix.
+· thought for 3s · ~261 tokens: Look at the failing test first. (+11 more)
 ✗ shell cargo test parser  exit 101  1s
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -36,18 +36,8 @@ cursor (2, 28)
 
 == styles, dark ==
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 2: [0..2) faint [2..16) ash+italic [16..19) faint [19..30) ash+italic [30..49) ash
- 3: [2..98) ash+italic
- 4: [2..86) ash+italic
- 5: [2..91) ash+italic
- 6: [2..85) ash+italic
- 7: [2..99) ash+italic
- 8: [2..94) ash+italic
- 9: [2..93) ash+italic
-10: [2..100) ash+italic
-11: [2..6) ash+italic
-12: [2..99) ash+italic
-13: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 2: [0..2) faint [2..16) ash+italic [16..19) faint [19..63) ash+italic [63..74) ash
+ 3: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
 27: [0..2) accent [3..4) Rgb(255, 196, 107) [4..5) Rgb(255, 235, 200) [5..6) Rgb(255, 196, 107) [6..10) accent [11..15) ash [16..18) Rgb(232, 98, 44) [18..20) Rgb(194, 65, 42) [20..22) Rgb(160, 64, 42) [22..81) faint [81..84) Rgb(160, 64, 42) [84..86) Rgb(194, 65, 42) [86..88) Rgb(232, 98, 44) [88..90) accent [90..91) Rgb(255, 196, 107) [91..92) Rgb(255, 235, 200) [92..93) accent [93..94) Rgb(194, 65, 42) [94..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash

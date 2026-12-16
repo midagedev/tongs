@@ -30,6 +30,7 @@ fn opened(cols: u16, rows: u16, shown: Option<SandboxShown>) -> State {
         &mut s,
         UiEvent::ModeIs {
             mode: ApprovalMode::Ask,
+            all_allowed: true,
         },
     );
     if let Some(shown) = shown {
@@ -160,6 +161,7 @@ fn a_row_too_narrow_for_both_keeps_the_sandbox_and_drops_the_mode_word() {
         &mut s,
         UiEvent::ModeIs {
             mode: ApprovalMode::Edits,
+            all_allowed: true,
         },
     );
     let rule = rule_row(&s);

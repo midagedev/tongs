@@ -2216,7 +2216,10 @@ pub(crate) fn compaction_stopped() -> Vec<Msg> {
 fn mode_idle(mode: ApprovalMode) -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
-    s.ev(UiEvent::ModeIs { mode });
+    s.ev(UiEvent::ModeIs {
+        mode,
+        all_allowed: true,
+    });
     s.typed("plan the change").wait(160);
     s.msgs
 }
@@ -2226,6 +2229,7 @@ fn mode_running() -> Vec<Msg> {
     opened(&mut s).wait(SETTLED_MS);
     s.ev(UiEvent::ModeIs {
         mode: ApprovalMode::Edits,
+        all_allowed: true,
     });
     s.typed("why does the parser test fail?").enter().wait(160);
     s.think("Look at the failing test first.\nIt calls parse with an empty str")
@@ -2238,6 +2242,7 @@ fn mode_question() -> Vec<Msg> {
     opened(&mut s).wait(SETTLED_MS);
     s.ev(UiEvent::ModeIs {
         mode: ApprovalMode::Ask,
+        all_allowed: true,
     });
     s.typed("clean the build").enter().wait(160);
     s.ev(UiEvent::ApprovalRequested {
@@ -2259,6 +2264,7 @@ fn mode_barred_rows() -> Vec<Msg> {
     opened(&mut s).wait(SETTLED_MS);
     s.ev(UiEvent::ModeIs {
         mode: ApprovalMode::Plan,
+        all_allowed: true,
     });
     s.typed("remove the build output").enter().wait(160);
     tool(&mut s, 1, "shell", "rm -rf target").wait(80);
@@ -2298,6 +2304,7 @@ pub(crate) fn slash_mode() -> Vec<Msg> {
     slash_session(&mut s);
     s.ev(UiEvent::ModeIs {
         mode: ApprovalMode::Edits,
+        all_allowed: true,
     });
     s.typed("/mode").enter().wait(160);
     s.msgs
@@ -2308,6 +2315,7 @@ fn mode_shell_running() -> Vec<Msg> {
     slash_session(&mut s);
     s.ev(UiEvent::ModeIs {
         mode: ApprovalMode::Plan,
+        all_allowed: true,
     });
     s.typed("!cargo build").enter().wait(3_200);
     s.msgs
@@ -2318,6 +2326,7 @@ fn mode_connecting() -> Vec<Msg> {
     model_session(&mut s);
     s.ev(UiEvent::ModeIs {
         mode: ApprovalMode::Edits,
+        all_allowed: true,
     });
     s.typed("/model zai").enter().wait(1_600);
     s.msgs
@@ -2328,6 +2337,7 @@ fn slash_mode_refused() -> Vec<Msg> {
     slash_session(&mut s);
     s.ev(UiEvent::ModeIs {
         mode: ApprovalMode::Ask,
+        all_allowed: true,
     });
     s.typed("/mode all").enter().wait(80);
     s.ev(UiEvent::ModeRefused {

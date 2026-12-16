@@ -24,7 +24,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▸ /sessions  the saved sessions of this folder; Enter opens one (Ctrl-O)
 ────────────────────────────────────────────────────────────────────────────────
 › /ses
-  /sessions  tab complete           qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
+  tab complete  ⏎ run  esc close    qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
 cursor (6, 22)
 
@@ -39,7 +39,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 20: [0..8) accent+bg:selected+bold [8..13) bg:selected+bold [13..15) bg:selected [15..74) ash+bg:selected [74..80) bg:selected
 21: [0..80) faint
 22: [0..6) accent+bold
-23: [16..25) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
+23: [6..14) ash [18..21) ash [27..32) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -52,4 +52,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 20: [0..8) accent+bg:selected+bold [8..13) bg:selected+bold [13..15) bg:selected [15..74) ash+bg:selected [74..80) bg:selected
 21: [0..80) faint
 22: [0..6) accent+bold
-23: [16..25) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
+23: [6..14) ash [18..21) ash [27..32) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash

@@ -1506,7 +1506,13 @@ fn a_turn_that_measured_its_speed_shows_the_eyes_for_the_cooling_and_then_the_wo
 fn on_a_tree(cols: u16, mode: Option<ApprovalMode>) -> State {
     let mut s = state(cols, Motion::Full);
     if let Some(mode) = mode {
-        event(&mut s, UiEvent::ModeIs { mode });
+        event(
+            &mut s,
+            UiEvent::ModeIs {
+                mode,
+                all_allowed: true,
+            },
+        );
     }
     event(
         &mut s,
@@ -1526,6 +1532,7 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
             &mut s,
             UiEvent::ModeIs {
                 mode: ApprovalMode::Edits,
+                all_allowed: true,
             },
         );
         send(&mut s);
@@ -1660,7 +1667,13 @@ fn on_a_row_that_draws_the_eyes_they_are_whole_at_every_width() {
             for sandbox in &sandboxes {
                 for waiting in [false, true] {
                     let mut s = state(cols, Motion::Full);
-                    event(&mut s, UiEvent::ModeIs { mode });
+                    event(
+                        &mut s,
+                        UiEvent::ModeIs {
+                            mode,
+                            all_allowed: true,
+                        },
+                    );
                     if let Some(shown) = sandbox {
                         event(
                             &mut s,
@@ -1831,7 +1844,13 @@ fn whatever_the_rows_and_the_content_the_region_fits_and_draws_the_caret_row_and
             keys: Keys::Disambiguated,
         });
         let mode = ApprovalMode::MODES[dice.below(4)];
-        event(&mut s, UiEvent::ModeIs { mode });
+        event(
+            &mut s,
+            UiEvent::ModeIs {
+                mode,
+                all_allowed: true,
+            },
+        );
         let menu = dice.below(2) == 1;
         if menu {
             for c in "/mode".chars() {

@@ -27,7 +27,13 @@ fn opened(cols: u16, rows: u16, mode: Option<ApprovalMode>) -> State {
         },
     );
     if let Some(mode) = mode {
-        event(&mut s, UiEvent::ModeIs { mode });
+        event(
+            &mut s,
+            UiEvent::ModeIs {
+                mode,
+                all_allowed: true,
+            },
+        );
     }
     committed(&mut s);
     s
@@ -65,6 +71,7 @@ fn shift_tab_asks_the_host_for_the_next_mode_and_the_label_changes_only_when_the
         &mut s,
         UiEvent::ModeIs {
             mode: ApprovalMode::Edits,
+            all_allowed: true,
         },
     );
     assert!(rule_row(&s).contains("mode edits"), "{:?}", rule_row(&s));
@@ -152,6 +159,7 @@ fn shift_tab_works_under_a_waiting_card_without_touching_it() {
         &mut s,
         UiEvent::ModeIs {
             mode: ApprovalMode::Plan,
+            all_allowed: true,
         },
     );
     assert_eq!(
@@ -213,6 +221,7 @@ fn shift_tab_moves_the_mode_under_an_open_at_row_and_an_open_search_and_touches_
         &mut s,
         UiEvent::ModeIs {
             mode: ApprovalMode::Edits,
+            all_allowed: true,
         },
     );
     assert!(rule_row(&s).contains("mode edits"), "{:?}", rule_row(&s));
@@ -264,13 +273,7 @@ fn the_mode_command_asks_the_host_lists_the_modes_and_refuses_what_is_no_mode() 
         Vec::<String>::new(),
         "the menu is open, not written"
     );
-    assert!(
-        screen(&s).0.iter().any(|row| row.contains("▸ edits")),
-        "the menu is on the screen: {:?}",
-        screen(&s).0
-    );
-    press(&mut s, Key::plain(KeyCode::Esc));
-    let rows = committed(&mut s);
+    let rows = screen(&s).0;
     for mode in ApprovalMode::MODES {
         assert!(
             rows.iter().any(|row| row.contains(mode.word())),
@@ -280,7 +283,13 @@ fn the_mode_command_asks_the_host_lists_the_modes_and_refuses_what_is_no_mode() 
     }
     assert!(
         rows.iter().any(|row| row.contains("▸ edits")),
-        "the mode in force is marked: {rows:?}"
+        "the menu is on the screen with the mode in force marked: {rows:?}"
+    );
+    press(&mut s, Key::plain(KeyCode::Esc));
+    assert_eq!(
+        committed(&mut s),
+        Vec::<String>::new(),
+        "a menu closed with Esc leaves nothing in the transcript"
     );
     type_text(&mut s, "/mode yolo");
     assert_eq!(enter(&mut s), [], "an unknown word asks nothing");
@@ -455,6 +464,7 @@ fn the_open_menu_follows_the_mode_in_force_and_keeps_its_option_in_view_on_a_sho
         &mut s,
         UiEvent::ModeIs {
             mode: ApprovalMode::All,
+            all_allowed: true,
         },
     );
     let rows = screen(&s).0;
@@ -468,10 +478,10 @@ fn the_open_menu_follows_the_mode_in_force_and_keeps_its_option_in_view_on_a_sho
         "what is above it is counted: {rows:?}"
     );
     press(&mut s, Key::plain(KeyCode::Esc));
-    let written = committed(&mut s);
-    assert!(
-        written.iter().any(|row| row.contains("▸ all")) && written.len() >= 6,
-        "the transcript has the whole menu: {written:?}"
+    assert_eq!(
+        committed(&mut s),
+        Vec::<String>::new(),
+        "a menu closed with Esc leaves nothing in the transcript"
     );
 }
 
@@ -549,6 +559,12 @@ fn slash_popup_steps_with_down_and_completes_with_tab() {
     press(&mut s, Key::plain(KeyCode::Tab));
     assert_eq!(s.composer.text(), "/");
     press(&mut s, Key::plain(KeyCode::Down));
+    press(&mut s, Key::plain(KeyCode::Down));
+    let rows = screen(&s).0;
+    assert!(
+        rows.iter().any(|row| row.contains("▸ /quit")),
+        "the second name is `/quit`, the way out stands next to `/help`: {rows:?}"
+    );
     press(&mut s, Key::plain(KeyCode::Down));
     let rows = screen(&s).0;
     assert!(

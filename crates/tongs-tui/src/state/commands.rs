@@ -1,7 +1,7 @@
 use std::mem;
 
 use super::{Compose, Last, Mode, Opened, Overlay, Queued, State, ThemePulse};
-use crate::cards::refusal_rows;
+use crate::cards::{info_rows, refusal_rows};
 use crate::composer::{HISTORY_LIMIT, Pushed};
 use crate::layout::above_rows;
 use crate::menu::{Choice, Kind};
@@ -15,8 +15,10 @@ use crate::slash::rows::{
     unknown_theme_refusal,
 };
 use crate::slash::{self, Command, Name, Offer, Word};
+use crate::style::Role;
 use crate::text::Line;
 use crate::view::needed;
+use crate::width::clean;
 
 enum Answered {
     Used(Vec<Effect>),
@@ -33,8 +35,8 @@ impl State {
             Mode::Idle {
                 compose: Compose::Message { .. },
                 ..
-            }
-            | Mode::Running(_) => slash::classify_with(text, &self.skills),
+            } => bare_word(slash::classify_with(text, &self.skills)),
+            Mode::Running(_) => slash::classify_with(text, &self.skills),
         }
     }
 
@@ -53,9 +55,10 @@ impl State {
             }
             | Mode::Running(_) => text.to_owned(),
         };
+        let typed = text.trim_end().to_owned();
         let answered = match self.line_of(text) {
             slash::Line::Message(text) => Answered::Used(self.send(&text).into_iter().collect()),
-            slash::Line::Command(command) => self.run(&command),
+            slash::Line::Command(command) => self.run(&command, &typed),
             slash::Line::Skill { name, text } => {
                 let (prompt, typed) = match text {
                     Some(rest) => (
@@ -109,10 +112,11 @@ impl State {
     }
 
     pub(crate) fn offer(&self) -> Option<Offer> {
-        if self.is_editing() || self.holds_keys() {
+        let text = self.composer.text();
+        if self.is_editing() || self.holds_keys() || self.offer_closed.as_deref() == Some(text) {
             None
         } else {
-            slash::offer(self.composer.text())
+            slash::offer(text)
         }
     }
 
@@ -145,10 +149,15 @@ impl State {
         let Some(Offer::Names(names)) = self.offer() else {
             return None;
         };
+        let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift;
+        if plain && key.code == KeyCode::Esc && matches!(self.mode, Mode::Idle { .. }) {
+            self.slash_pick.reset();
+            self.offer_closed = Some(self.composer.text().to_owned());
+            return Some(Vec::new());
+        }
         if names.len() <= 1 {
             return None;
         }
-        let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift;
         let ctrl = key.mods.ctrl && !key.mods.alt && !key.mods.shift;
         let text = self.composer.text();
         let single_line = !text.contains('\n');
@@ -163,19 +172,15 @@ impl State {
         {
             self.slash_pick.step_prev(text, names.len());
             Some(Vec::new())
-        } else if plain
-            && key.code == KeyCode::Esc
-            && matches!(self.mode, Mode::Idle { .. })
-            && picked
-        {
-            self.slash_pick.reset();
-            Some(Vec::new())
         } else {
             None
         }
     }
 
-    fn run(&mut self, command: &Command) -> Answered {
+    fn run(&mut self, command: &Command, typed: &str) -> Answered {
+        if answers_in_the_transcript(command) {
+            self.echo(typed);
+        }
         match command {
             Command::Help => {
                 let rows = help_rows(self.cols, self.palette);
@@ -191,7 +196,10 @@ impl State {
                     (ModeShown::Is(_), Some(mode)) => {
                         Answered::Used(vec![Effect::SetMode { mode }])
                     }
-                    (ModeShown::Is(_), None) => self.refuse(&unknown_mode_refusal(word.as_str())),
+                    (ModeShown::Is(_), None) => {
+                        let refusal = unknown_mode_refusal(word.as_str(), &self.offered_modes());
+                        self.refuse(&refusal)
+                    }
                 }
             }
             Command::Mcp => Answered::Used(vec![Effect::ListMcp]),
@@ -267,6 +275,8 @@ impl State {
                 if self.is_running() {
                     self.refuse(&busy_refusal(Name::New))
                 } else {
+                    let rows = info_rows(NEW_SESSION, self.cols, self.palette);
+                    self.put_notice(rows);
                     Answered::Used(vec![Effect::NewSession])
                 }
             }
@@ -372,7 +382,7 @@ impl State {
                 if self.mode.run().is_none() {
                     self.open_menu(Kind::Mode);
                 } else {
-                    let rows = mode_rows(mode, self.cols, self.palette);
+                    let rows = mode_rows(mode, &self.offered_modes(), self.cols, self.palette);
                     self.put_notice(rows);
                 }
                 Answered::Used(Vec::new())
@@ -391,16 +401,42 @@ impl State {
         self.put_notice(rows);
     }
 
+    fn echo(&mut self, typed: &str) {
+        self.close_fold();
+        self.settle_stream();
+        let mut lines = Vec::new();
+        if self.last == Last::Prose && self.ends_with_text() {
+            lines.push(Line::new());
+        }
+        let mut row = Line::styled("› ", self.palette.style(Role::Faint));
+        row.push_text(&clean(typed), self.palette.style(Role::Dim));
+        lines.push(row.truncated(self.cols));
+        let written = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        self.push_lines(lines);
+        self.echoed = written;
+        self.last = Last::Card;
+    }
+
+    pub(super) fn key_help(&mut self) -> Vec<Effect> {
+        self.echo("?");
+        let rows = help_rows(self.cols, self.palette);
+        self.put_notice(rows);
+        Vec::new()
+    }
+
     pub(super) fn put_notice(&mut self, rows: Vec<Line>) {
         self.close_fold();
         self.settle_stream();
+        let echoed = mem::take(&mut self.echoed);
         let mut lines = Vec::with_capacity(rows.len() + 2);
         if self.last == Last::Prose && self.ends_with_text() {
             lines.push(Line::new());
         }
         lines.extend(rows);
         lines.push(Line::new());
-        let written = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let written = u16::try_from(lines.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(echoed);
         self.above = 0;
         let room = self.rows.saturating_sub(needed(self).saturating_add(1));
         self.push_lines(lines);
@@ -408,6 +444,46 @@ impl State {
             self.last = Last::Spaced;
         }
         self.above = above_rows(written, room);
+    }
+}
+
+const NEW_SESSION: &str = "new session · the old one stays in /sessions";
+
+fn answers_in_the_transcript(command: &Command) -> bool {
+    match command {
+        Command::Help
+        | Command::Mcp
+        | Command::Memory
+        | Command::Todo(_)
+        | Command::Skills
+        | Command::Hooks(_)
+        | Command::Stats
+        | Command::Server
+        | Command::Config
+        | Command::Set(Some(_))
+        | Command::Thinking => true,
+        Command::Sessions
+        | Command::Tree
+        | Command::New
+        | Command::Edit
+        | Command::Compact
+        | Command::Model(_)
+        | Command::Mode(_)
+        | Command::Set(None)
+        | Command::Theme(_)
+        | Command::Inspect
+        | Command::Quit => false,
+    }
+}
+
+fn bare_word(line: slash::Line) -> slash::Line {
+    let slash::Line::Message(text) = &line else {
+        return line;
+    };
+    match text.trim().to_ascii_lowercase().as_str() {
+        "exit" | "quit" | ":q" => slash::Line::Command(Command::Quit),
+        "help" => slash::Line::Command(Command::Help),
+        _ => line,
     }
 }
 

@@ -159,9 +159,22 @@ pub(crate) fn mode_index(mode: ApprovalMode) -> usize {
         .unwrap_or(0)
 }
 
-fn mode_options(mark: impl Fn(usize) -> Mark, width: u16, palette: Palette) -> Vec<Line> {
+pub(crate) fn offered_modes(all_allowed: bool, shown: ApprovalMode) -> Vec<ApprovalMode> {
     ApprovalMode::MODES
         .into_iter()
+        .filter(|mode| *mode != ApprovalMode::All || all_allowed || shown == ApprovalMode::All)
+        .collect()
+}
+
+fn mode_options(
+    modes: &[ApprovalMode],
+    mark: impl Fn(usize) -> Mark,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    modes
+        .iter()
+        .copied()
         .enumerate()
         .map(|(index, mode)| {
             option_row(
@@ -187,20 +200,37 @@ fn mode_title(shown: ApprovalMode, width: u16, palette: Palette) -> Line {
     title.truncated(width)
 }
 
-pub(crate) fn mode_menu(shown: ApprovalMode, cursor: usize, width: u16, palette: Palette) -> Rows {
+pub(crate) fn mode_menu(
+    shown: ApprovalMode,
+    modes: &[ApprovalMode],
+    cursor: usize,
+    width: u16,
+    palette: Palette,
+) -> Rows {
     let in_force = Some(mode_index(shown));
     Rows {
         title: mode_title(shown, width, palette),
-        options: mode_options(|index| Mark::of(index, cursor, in_force), width, palette),
-        selected: cursor.min(ApprovalMode::MODES.len() - 1),
+        options: mode_options(
+            modes,
+            |index| Mark::of(index, cursor, in_force),
+            width,
+            palette,
+        ),
+        selected: cursor.min(modes.len().saturating_sub(1)),
         footer: None,
     }
 }
 
-pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Vec<Line> {
+pub(crate) fn mode_rows(
+    shown: ApprovalMode,
+    modes: &[ApprovalMode],
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
     let in_force = mode_index(shown);
     let mut rows = vec![mode_title(shown, width, palette)];
     rows.extend(mode_options(
+        modes,
         |index| {
             if index == in_force {
                 Mark::Answered
@@ -214,13 +244,11 @@ pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Ve
     rows
 }
 
-pub(crate) fn unknown_mode_refusal(word: &str) -> (String, String) {
+pub(crate) fn unknown_mode_refusal(word: &str, modes: &[ApprovalMode]) -> (String, String) {
+    let words: Vec<&str> = modes.iter().map(|mode| mode.word()).collect();
     (
         format!("/mode {word}: not a mode"),
-        format!(
-            "the modes are {}",
-            ApprovalMode::MODES.map(ApprovalMode::word).join(", ")
-        ),
+        format!("the modes are {}", words.join(", ")),
     )
 }
 

@@ -603,7 +603,7 @@ fn journals(state: &Path) -> Res<String> {
 
 fn idle_hint(text: &str) -> bool {
     text.lines()
-        .any(|line| line.trim_start().starts_with("⏎ send"))
+        .any(|line| line.trim_start().starts_with("/ commands  ^D quit"))
 }
 
 fn selected(text: &str, said: &str) -> bool {
@@ -3385,7 +3385,10 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
     chat.keys(b"/qu")?;
     chat.until("the name offered with its Tab", |text| {
         text.lines()
-            .any(|line| line.starts_with("  /quit  tab complete"))
+            .any(|line| line.trim_start_matches([' ', '▸']).starts_with("/quit "))
+            && text
+                .lines()
+                .any(|line| line.starts_with("  tab complete  ⏎ run  esc close"))
     })?;
     chat.keys(b"\t")?;
     chat.until("the name written out", |text| {
@@ -3430,9 +3433,8 @@ fn while_the_model_reasons_the_live_row_says_about_how_many_tokens_it_has_writte
     chat.expect("send")?;
     chat.keys(b"why\r")?;
     chat.until("the live thinking row with its estimate", |text| {
-        text.lines().any(|line| {
-            line.starts_with("· thinking") && line.trim_end().ends_with("· ~272 tokens")
-        })
+        text.lines()
+            .any(|line| line.starts_with("· thinking") && line.contains("· ~272 tokens"))
     })?;
     chat.keys(b"\x03")?;
     chat.until("the turn stopped", |text| text.contains("◌ stopped"))?;

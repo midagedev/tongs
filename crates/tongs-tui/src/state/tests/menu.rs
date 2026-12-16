@@ -34,6 +34,7 @@ fn opened(cols: u16, rows: u16) -> State {
         &mut s,
         UiEvent::ModeIs {
             mode: ApprovalMode::Edits,
+            all_allowed: true,
         },
     );
     event(
@@ -139,33 +140,113 @@ fn enter_on_the_engine_in_use_says_so_as_the_typed_line_does() {
 }
 
 #[test]
-fn esc_puts_the_menu_in_the_transcript_whole_as_the_answer_with_the_mode_in_force_marked() {
+fn esc_closes_the_menu_and_leaves_nothing_of_it_in_the_transcript_or_on_the_screen() {
     let mut s = opened(80, 8);
     run_line(&mut s, "/mode");
     press(&mut s, KeyCode::Down);
     press(&mut s, KeyCode::Down);
     assert_eq!(press(&mut s, KeyCode::Esc), []);
     assert!(s.menu.is_none());
-    let written = committed(&mut s);
     assert_eq!(
-        written.iter().filter(|row| row.contains("✓")).count(),
-        0,
-        "the transcript copy marks the mode in force with the cursor's own mark: {written:?}"
+        committed(&mut s),
+        Vec::<String>::new(),
+        "a menu closed with nothing chosen is not an answer: nothing is written"
     );
     assert!(
-        written.iter().any(|row| row.contains("▸ edits")),
-        "the mode in force, not where the cursor had been moved: {written:?}"
+        !has(&s, "▸ edits"),
+        "nor is it on the screen: {:?}",
+        rows(&s)
     );
-    for mode in ["ask", "plan", "all", "mode edits"] {
-        assert!(
-            written.iter().any(|row| row.contains(mode)),
-            "{mode} is in the transcript whole, however few rows the screen had: {written:?}"
-        );
-    }
     assert_eq!(
         press(&mut s, KeyCode::Esc),
         [],
         "a second Esc has no menu to close"
+    );
+}
+
+#[test]
+fn a_menu_opened_and_closed_leaves_the_transcript_as_if_it_had_never_been_opened() {
+    let written = |through_the_menu: bool| {
+        let mut s = opened(80, 24);
+        event(&mut s, UiEvent::TurnStarted);
+        event(&mut s, super::delta("An answer."));
+        event(
+            &mut s,
+            UiEvent::TurnEnded {
+                stop: crate::event::Stop::Done,
+            },
+        );
+        let mut all = committed(&mut s);
+        if through_the_menu {
+            run_line(&mut s, "/mode");
+            press(&mut s, KeyCode::Esc);
+        }
+        run_line(&mut s, "/help");
+        all.extend(committed(&mut s));
+        all
+    };
+    assert_eq!(
+        written(true),
+        written(false),
+        "the rows written, blank rows included, are the same with or without the menu"
+    );
+}
+
+#[test]
+fn the_all_row_is_offered_only_to_a_chat_started_with_allow_all_or_already_in_it() {
+    let has_all = |s: &State| {
+        rows(s).iter().any(|row| {
+            row.trim_start_matches([' ', '▸', '✓'])
+                .trim_start()
+                .starts_with("all")
+        })
+    };
+    let mode = |mode, all_allowed| UiEvent::ModeIs { mode, all_allowed };
+    let mut s = opened(80, 24);
+    event(&mut s, mode(ApprovalMode::Edits, false));
+    run_line(&mut s, "/mode");
+    assert!(
+        has(&s, "▸ edits") && has(&s, "ask") && has(&s, "plan") && !has_all(&s),
+        "without --allow-all the menu lists the three modes a person can reach: {:?}",
+        rows(&s)
+    );
+    for _ in 0..5 {
+        press(&mut s, KeyCode::Down);
+    }
+    assert!(
+        has(&s, "▸ plan") && !has_all(&s),
+        "and the cursor stops on the last of them: {:?}",
+        rows(&s)
+    );
+    press(&mut s, KeyCode::Esc);
+    event(&mut s, mode(ApprovalMode::Edits, true));
+    run_line(&mut s, "/mode");
+    assert!(has_all(&s), "with --allow-all it is there: {:?}", rows(&s));
+    press(&mut s, KeyCode::Esc);
+    event(&mut s, mode(ApprovalMode::All, false));
+    run_line(&mut s, "/mode");
+    assert!(
+        has(&s, "▸ all"),
+        "a chat already in it keeps the row so the mark has somewhere to stand: {:?}",
+        rows(&s)
+    );
+}
+
+#[test]
+fn a_typed_mode_line_names_only_the_modes_it_offers() {
+    let mut s = opened(100, 24);
+    event(
+        &mut s,
+        UiEvent::ModeIs {
+            mode: ApprovalMode::Edits,
+            all_allowed: false,
+        },
+    );
+    run_line(&mut s, "/mode yolo");
+    let shown = committed(&mut s).join(" ");
+    assert!(
+        shown.contains("not a mode") && shown.contains("ask") && !shown.contains("all"),
+        "the refusal lists the modes on offer, not the one that is off: {shown:?}"
     );
 }
 
@@ -238,6 +319,7 @@ fn shift_tab_still_cycles_the_mode_and_the_cursor_follows_the_mode_in_force() {
         &mut s,
         UiEvent::ModeIs {
             mode: ApprovalMode::All,
+            all_allowed: true,
         },
     );
     assert!(
@@ -342,13 +424,8 @@ fn the_hint_row_under_an_open_menu_names_the_keys_of_that_menu() {
     }
     run_line(&mut s, "/theme");
     assert!(
-        has(&s, "↑↓ move  tab dark/light  ⏎ choose  esc cancel"),
-        "/theme: Tab flips dark and light and Esc cancels: {:?}",
-        rows(&s)
-    );
-    assert!(
-        !has(&s, "esc close"),
-        "/theme does not say Esc closes: {:?}",
+        has(&s, "↑↓ move  tab dark/light  ⏎ choose  esc close"),
+        "/theme: Tab flips dark and light and Esc closes, as in every menu: {:?}",
         rows(&s)
     );
     let title = rows(&s)

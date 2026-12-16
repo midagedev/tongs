@@ -4,13 +4,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 › why does the
   parser test fail?
 
-· thought
-  Look at the
-  failing test
-  first.
-  It calls parse
-  with an empty
-  string.
+· thought: Look at …
 ✗ shell  exit 101
 
 The parser fails on

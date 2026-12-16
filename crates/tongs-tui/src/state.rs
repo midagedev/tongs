@@ -13,8 +13,8 @@ use self::todo::Todo;
 use self::window::Window;
 use crate::approval::{Approval, Arm, CardView, transcript_diff_rows};
 use crate::cards::{
-    ForkNote, HookTags, MoveRead, Opening, THOUGHT_ROWS, Took, ToolEnd, apply_read_range,
-    check_rows, compaction_rows, fold_row, fork_rows, header, hook_action_rows, hook_failed_rows,
+    ForkNote, HookTags, MoveRead, Opening, Took, ToolEnd, apply_read_range, check_rows,
+    compaction_rows, fold_row, fork_rows, header, hook_action_rows, hook_failed_rows,
     hook_note_row, info_rows, is_open_ended_read_range, move_read_row, note_row, opening_form,
     prompt_echo, reasoning_done, refusal_rows, resume_card, splash, split_read_range, stopped_line,
     switched_line, thought_head, thought_room, thought_rows, tool_done, tool_done_annotated,
@@ -125,6 +125,8 @@ impl SlashPick {
 }
 
 const COUNTER_MS: u64 = 1_000;
+// PIN(2026-12-16): design value, not a timing, from the screen audit of 0.1.5 [r: audit]: a second Ctrl-C within one second quits.
+pub(crate) const QUIT_WINDOW_MS: u64 = 1_000;
 
 pub(crate) const CRUMB_GLOW_TICKS: u64 = 12;
 
@@ -414,6 +416,11 @@ pub struct State {
     pub(crate) fold: Option<Fold>,
     pending: Vec<Line>,
     tail: Tail,
+    quit_armed: Option<Mono>,
+    before_menu: Option<(Last, Tail)>,
+    offer_closed: Option<String>,
+    echoed: u16,
+    pub(crate) all_allowed: bool,
 }
 
 impl State {
@@ -465,6 +472,11 @@ impl State {
             fold: None,
             pending: Vec::new(),
             tail: Tail::Blank,
+            quit_armed: None,
+            before_menu: None,
+            offer_closed: None,
+            echoed: 0,
+            all_allowed: false,
         }
     }
 
@@ -505,6 +517,11 @@ impl State {
             || self.crumb_heat().is_some()
             || self.mode.cooling()
             || self.theme_pulse.is_active()
+            || self.quit_armed.is_some()
+    }
+
+    pub(crate) fn quit_armed(&self) -> bool {
+        self.quit_armed.is_some()
     }
 
     #[must_use = "the fact says whether a frame is owed: `Msg::Tick` returns it as `Effect::Redraw`"]
@@ -514,6 +531,12 @@ impl State {
         self.crumb = self.crumb.tick(self.now);
         self.theme_pulse = self.theme_pulse.tick(self.now);
         self.mode.tick(self.now);
+        if self
+            .quit_armed
+            .is_some_and(|armed| self.now.since(armed) >= QUIT_WINDOW_MS)
+        {
+            self.quit_armed = None;
+        }
         if self
             .settle
             .as_ref()
@@ -567,10 +590,14 @@ impl State {
         if !moving {
             return None;
         }
-        if self.motion == Motion::Full && self.window.seen() {
-            return Some(TICK_MS);
-        }
-        Some(run.map_or(COUNTER_MS, |run| self.to_next_second(run)))
+        let beat = if self.motion == Motion::Full && self.window.seen() {
+            TICK_MS
+        } else {
+            run.map_or(COUNTER_MS, |run| self.to_next_second(run))
+        };
+        Some(self.quit_armed.map_or(beat, |armed| {
+            beat.min(QUIT_WINDOW_MS.saturating_sub(self.now.since(armed)).max(1))
+        }))
     }
 
     fn to_next_second(&self, run: &Run) -> u64 {
@@ -628,6 +655,7 @@ impl State {
     }
 
     fn write(&mut self, rows: impl IntoIterator<Item = Line>) {
+        self.echoed = 0;
         for row in rows {
             self.tail = Tail::of(&row);
             self.pending.push(row);
@@ -754,26 +782,16 @@ impl State {
         self.inspect
             .push_thought(reasoning.full(), reasoning.lines(), took);
         let lines = match self.show.thinking() {
-            Thinking::Full => {
-                let mut rows = thought_rows(reasoning.full(), self.cols, self.palette);
-                let (earlier, kept) = if expanded {
-                    (reasoning.dropped(), rows)
-                } else {
-                    let cut = rows.len().saturating_sub(THOUGHT_ROWS);
-                    let kept = rows.split_off(cut);
-                    (cut.saturating_add(reasoning.dropped()), kept)
-                };
-                std::iter::once(thought_head(
-                    took,
-                    earlier,
-                    reasoning.estimated_tokens(),
-                    self.cols,
-                    self.palette,
-                ))
-                .chain(kept)
-                .collect()
-            }
-            Thinking::Line => vec![reasoning_done(
+            Thinking::Full if expanded => std::iter::once(thought_head(
+                took,
+                reasoning.dropped(),
+                reasoning.estimated_tokens(),
+                self.cols,
+                self.palette,
+            ))
+            .chain(thought_rows(reasoning.full(), self.cols, self.palette))
+            .collect(),
+            Thinking::Full | Thinking::Line => vec![reasoning_done(
                 reasoning.headline(),
                 reasoning.lines(),
                 took,
@@ -817,7 +835,9 @@ impl State {
         };
         match key.code {
             KeyCode::Char('d') if key.mods.ctrl => empty,
-            KeyCode::Char('c') if key.mods.ctrl => empty && idle,
+            KeyCode::Char('c') if key.mods.ctrl => {
+                empty && idle && self.menu.is_none() && self.quit_armed.is_some()
+            }
             KeyCode::Char(_)
             | KeyCode::Enter
             | KeyCode::Esc
@@ -1645,7 +1665,7 @@ impl State {
                 model,
                 engine,
             } => self.engine_switched(name, model, engine),
-            UiEvent::ModeIs { mode } => self.mode_is(mode),
+            UiEvent::ModeIs { mode, all_allowed } => self.mode_is(mode, all_allowed),
             UiEvent::SandboxIs { shown } => self.shown_sandbox = shown,
             UiEvent::Context {
                 used,
@@ -1783,7 +1803,11 @@ impl State {
                 compose: Compose::Message { .. },
                 ..
             } => {
-                self.composer.clear();
+                if !self.composer.is_empty() {
+                    self.composer.clear();
+                } else if !self.dismiss_menu() {
+                    self.quit_armed = Some(self.now);
+                }
                 Vec::new()
             }
             Mode::Idle {
@@ -1804,6 +1828,17 @@ impl State {
     fn on_key(&mut self, key: Key, at: Mono) -> Vec<Effect> {
         if self.lent.is_out() {
             return Vec::new();
+        }
+        self.now = self.now.max(at);
+        if key != Key::ctrl('c') {
+            self.quit_armed = None;
+        }
+        if self
+            .offer_closed
+            .as_deref()
+            .is_some_and(|closed| closed != self.composer.text())
+        {
+            self.offer_closed = None;
         }
         if opens_editor(key) && self.holds_keys() {
             return self.editor_unavailable();
@@ -1894,6 +1929,21 @@ impl State {
         let ctrl = key.mods.ctrl;
         match key.code {
             KeyCode::Char('c') if ctrl => return self.ctrl_c(),
+            KeyCode::Char('?')
+                if !ctrl
+                    && !key.mods.alt
+                    && self.composer.is_empty()
+                    && self.menu.is_none()
+                    && matches!(
+                        self.mode,
+                        Mode::Idle {
+                            compose: Compose::Message { .. },
+                            ..
+                        }
+                    ) =>
+            {
+                return self.key_help();
+            }
             KeyCode::Char('e') if ctrl && !key.mods.alt && self.composer.is_empty() => {
                 return self.thought_all();
             }
@@ -2670,8 +2720,13 @@ mod tests {
         let mut s = state(40, 12);
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
+            Vec::<Effect>::new(),
+            "control-c with nothing typed and nothing running asks for a second press"
+        );
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [Effect::Quit],
-            "control-c with nothing typed and nothing running leaves"
+            "and the second press within the second leaves"
         );
         type_text(&mut s, "draft");
         assert_eq!(
@@ -3256,7 +3311,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thought_shown_whole_streams_in_rows_and_ends_in_the_scrollback_between_the_tool_rows() {
+    fn a_thought_shown_whole_streams_in_rows_and_folds_to_its_summary_between_the_tool_rows() {
         let mut s = state(40, 30);
         type_text(&mut s, "q");
         enter(&mut s);
@@ -3272,7 +3327,7 @@ mod tests {
         let (rows, _) = screen(&s);
         let head = rows
             .iter()
-            .position(|row| row.contains("· thinking…"))
+            .position(|row| row.contains("· thinking 3s"))
             .unwrap_or(rows.len());
         assert!(head < rows.len(), "the head row is on screen: {rows:?}");
         assert!(
@@ -3295,18 +3350,15 @@ mod tests {
             .position(|row| row.contains("· thought for 3s"))
             .unwrap_or(shown.len());
         assert!(
-            thought + 4 <= shown.len()
-                && shown[thought + 1].starts_with("  Look at the failing test")
-                && shown[thought + 2].starts_with("  It calls parse")
-                && shown[thought + 3].starts_with("  So the parser fails")
-                && !shown[thought + 1].trim_end().is_empty()
-                && !shown[thought + 3].trim_end().is_empty(),
-            "the head, then the whole thought's rows with no blank one: {shown:?}"
+            thought < shown.len()
+                && shown[thought].starts_with("· thought for 3s · ~29 tokens: Look at")
+                && shown.iter().all(|row| !row.starts_with("  It calls parse")),
+            "the thought folds to its one summary row, the rest is in the inspector: {shown:?}"
         );
     }
 
     #[test]
-    fn a_thought_longer_than_its_room_keeps_its_last_rows_and_says_how_many_left() {
+    fn a_thought_longer_than_its_room_shows_the_line_being_written_and_folds_to_its_summary() {
         let mut s = state(60, 30);
         type_text(&mut s, "q");
         enter(&mut s);
@@ -3314,7 +3366,7 @@ mod tests {
         let line = "a line of the thought ";
         let text = line.repeat(40).trim_end().to_owned();
         assert!(
-            thought_rows(&text, 60, s.palette).len() > THOUGHT_ROWS,
+            thought_rows(&text, 60, s.palette).len() > crate::cards::THOUGHT_ROWS,
             "the thought has more rows than its room"
         );
         event(&mut s, UiEvent::ReasoningDelta { text });
@@ -3322,30 +3374,26 @@ mod tests {
         let (rows, _) = screen(&s);
         let head = rows
             .iter()
-            .position(|row| row.contains("· thinking…"))
+            .position(|row| row.contains("· thinking 1s"))
             .unwrap_or(rows.len());
         let text: Vec<&String> = rows
             .iter()
             .skip(head + 1)
             .take_while(|row| row.starts_with("  ") && !row.trim().is_empty())
             .collect();
-        let joined = text
-            .iter()
-            .map(|row| row.trim())
-            .collect::<Vec<_>>()
-            .join(" ");
         assert!(
-            text.len() == 10 && joined.ends_with("the thought"),
-            "ten rows live, the newest (the oldest have left the top): {text:?}"
+            head < rows.len()
+                && rows[head].ends_with("^E all")
+                && text.len() == 1
+                && text[0].trim().ends_with("the thought"),
+            "past its room the thought is one row, the line being written, under a head that names the key: {rows:?}"
         );
         event(&mut s, delta("Answer."));
         let shown = committed(&mut s);
         assert!(
-            shown[0].starts_with("· thought for 1s · ~220 tokens (+")
-                && shown[0].ends_with(" earlier lines)")
-                && shown[1].starts_with("  ")
-                && shown.iter().filter(|row| row.starts_with("  ")).count() == 10,
-            "the last ten rows under a head that says what was left out: {shown:?}"
+            shown[0].starts_with("· thought for 1s · ~220 tokens: a line of the thought")
+                && shown.iter().all(|row| !row.starts_with("  ")),
+            "it folds to its one summary row: {shown:?}"
         );
     }
 
@@ -3387,7 +3435,7 @@ mod tests {
         let text_rows = |rows: &[String]| {
             let head = rows
                 .iter()
-                .position(|row| row.contains("· thinking…"))
+                .position(|row| row.contains("· thinking 1s"))
                 .unwrap_or(rows.len());
             rows.iter()
                 .skip(head + 1)
@@ -3395,10 +3443,17 @@ mod tests {
                 .count()
         };
         let (rows, _) = screen(&s);
-        assert_eq!(text_rows(&rows), 4, "the room at 24 rows, the thought cut");
+        assert_eq!(
+            text_rows(&rows),
+            1,
+            "past the room at 24 rows the thought is the line being written"
+        );
         assert!(
-            rows.last().is_some_and(|row| row.contains("^E all")),
-            "the hint names the key: {rows:?}"
+            rows.last().is_some_and(|row| row.contains("^E all"))
+                && rows
+                    .iter()
+                    .any(|row| row.contains("· thinking 1s") && row.ends_with("^E all")),
+            "the head row and the hint name the key: {rows:?}"
         );
         assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
         let (rows, _) = screen(&s);
@@ -3408,11 +3463,11 @@ mod tests {
         );
         assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
         let (rows, _) = screen(&s);
-        assert_eq!(text_rows(&rows), 4, "folded again");
+        assert_eq!(text_rows(&rows), 1, "folded again");
         type_text(&mut s, "x");
         assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
         let (rows, _) = screen(&s);
-        assert_eq!(text_rows(&rows), 4, "the composer keeps its key");
+        assert_eq!(text_rows(&rows), 1, "the composer keeps its key");
         assert!(
             !rows.last().is_some_and(|row| row.contains("^E")),
             "no hint for a key the composer has: {rows:?}"
@@ -3467,7 +3522,7 @@ mod tests {
         at(&mut s, 300);
         let (rows, _) = screen(&s);
         assert!(
-            !rows.iter().any(|row| row.contains("· thinking…")),
+            !rows.iter().any(|row| row.contains("· thinking")),
             "1-2 row thought under {LIVE_THOUGHT_DELAY_MS} ms must not flash open the live section: {rows:?}",
         );
         event(&mut s, delta("Done."));
@@ -3490,7 +3545,7 @@ mod tests {
         at(&mut slow, LIVE_THOUGHT_DELAY_MS);
         let (rows, _) = screen(&slow);
         assert!(
-            rows.iter().any(|row| row.contains("· thinking…")),
+            rows.iter().any(|row| row.contains("· thinking")),
             "short thought reaching {LIVE_THOUGHT_DELAY_MS} ms opens the live section: {rows:?}",
         );
 
@@ -3507,7 +3562,7 @@ mod tests {
         at(&mut tall, 100);
         let (rows, _) = screen(&tall);
         assert!(
-            rows.iter().any(|row| row.contains("· thinking…")),
+            rows.iter().any(|row| row.contains("· thinking")),
             "thought exceeding {LIVE_THOUGHT_MIN_ROWS} rows opens immediately without delay: {rows:?}",
         );
     }
@@ -4027,10 +4082,13 @@ mod tests {
         let ctrl_d = Key::ctrl('d');
         let ctrl_c = Key::ctrl('c');
         let mut s = state(60, 12);
+        assert!(s.quits(ctrl_d), "an idle, empty composer");
         assert!(
-            s.quits(ctrl_d) && s.quits(ctrl_c),
-            "an idle, empty composer"
+            !s.quits(ctrl_c),
+            "Ctrl-C needs a first press that shows the question"
         );
+        reduce(&mut s, Msg::Key(ctrl_c));
+        assert!(s.quits(ctrl_c), "and quits on the second");
         assert!(!s.quits(Key::char('d')), "a plain d is typing");
         type_text(&mut s, "x");
         assert!(!s.quits(ctrl_d) && !s.quits(ctrl_c), "a composer with text");
@@ -4422,11 +4480,15 @@ mod tests {
                 title: "fix parser".to_owned(),
             },
         );
+        // PIN(2026-12-16): 130 columns, was 100: the idle row names `/ commands  ^D quit` first and its six keys are 63
+        // cells, so the title, which needs every key beside it, needs the wider row. The check itself is unchanged.
+        s.cols = 130;
         assert!(
             hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm · fix parser"),
             "the session's title last: {:?}",
             hint(&s)
         );
+        s.cols = 100;
         event(
             &mut s,
             UiEvent::SessionTitled {
@@ -4611,8 +4673,7 @@ mod tests {
                 "Let me look.",
                 "",
                 "✓ read  12 ms",
-                "· thought · ~3 tokens",
-                "  now run it",
+                "· thought · ~3 tokens: now run it",
                 "✓ shell  12 ms",
                 "",
                 "The parser drops the last token.",
@@ -6072,8 +6133,13 @@ mod tests {
         assert!(s.composer.is_empty(), "and its text went with it");
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
+            Vec::<Effect>::new(),
+            "on the empty composer that is left, the first Ctrl-C asks for a second"
+        );
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [Effect::Quit],
-            "on the empty composer that is left, Ctrl-C quits"
+            "and the second Ctrl-C quits"
         );
     }
 
@@ -6307,4 +6373,5 @@ mod tests {
     mod sandbox;
     mod show;
     mod stats;
+    mod way_out;
 }

@@ -16,7 +16,7 @@ Updated the docs to say so.
 
 ────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline  44k ctx · 99% warm
+  / commands  ^D quit  ⏎ send   99% warm
 --
 cursor (2, 10)
 
@@ -30,7 +30,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  7: [3..10) ash [10..13) faint [16..24) ash
  9: [0..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [32..35) accent [35..40) ash
+11: [4..12) ash [17..21) ash [25..29) ash [32..35) accent [35..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -42,4 +42,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  7: [3..10) ash [10..13) faint [16..24) ash
  9: [0..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [32..35) accent [35..40) ash
+11: [4..12) ash [17..21) ash [25..29) ash [32..35) accent [35..40) ash

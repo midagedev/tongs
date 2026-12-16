@@ -64,6 +64,9 @@ table! {
     Help: "help", Shape::NoArgument,
         "list these commands",
         "nothing: its rows are drawn in the transcript, never journaled and never sent";
+    Quit: "quit", Shape::NoArgument,
+        "leave the chat (Ctrl-D)",
+        "the chat ended, as Ctrl-D on an empty composer ends it";
     Sessions: "sessions", Shape::NoArgument,
         "the saved sessions of this folder; Enter opens one (Ctrl-O)",
         "the saved sessions listed, as Ctrl-O asks it";
@@ -121,9 +124,6 @@ table! {
     Inspect: "inspect", Shape::NoArgument,
         "inspect reasoning and tool activity from this session (Ctrl-X)",
         "nothing: opens the inspector overlay over this session's recorded thoughts and tool runs";
-    Quit: "quit", Shape::NoArgument,
-        "leave the chat (Ctrl-D)",
-        "the chat ended, as Ctrl-D on an empty composer ends it";
 }
 
 impl Name {

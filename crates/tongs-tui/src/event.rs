@@ -551,6 +551,8 @@ pub enum UiEvent {
     },
     ModeIs {
         mode: ApprovalMode,
+        #[serde(default)]
+        all_allowed: bool,
     },
     SandboxIs {
         shown: SandboxShown,

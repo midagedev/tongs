@@ -24,7 +24,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ▐▐ waiting: approval (2s) ──────────────────────────────────────────────────────
 ›
-  ←→ choose  ⏎ confirm
+  ←→ choose  ⏎ confirm  esc reject
 --
 cursor (0, 23) hidden
 

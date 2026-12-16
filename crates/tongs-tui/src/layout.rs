@@ -17,6 +17,18 @@ pub(crate) const RULE_MIN_ROWS: u16 = 3;
 pub(crate) const ANSWER_MIN_ROWS: u16 = 4;
 pub(crate) const POPUP_MIN_ROWS: u16 = 14;
 pub(crate) const POPUP_MAX_ROWS: u16 = 5;
+// PIN(2026-12-16): design value, not a timing, from the screen audit of 0.1.5 [r: audit]: five rows showed four commands
+// and `… 17 more` on a 24-row screen; eight rows show seven commands and the count of the rest.
+pub(crate) const POPUP_TALL_ROWS: u16 = 24;
+pub(crate) const POPUP_MAX_TALL_ROWS: u16 = 8;
+
+pub(crate) const fn popup_max(rows: u16) -> u16 {
+    if rows >= POPUP_TALL_ROWS {
+        POPUP_MAX_TALL_ROWS
+    } else {
+        POPUP_MAX_ROWS
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WindowSlice {
@@ -140,7 +152,7 @@ pub(crate) fn share(wants: &Wants) -> Shares {
     } else {
         shares.hint = take(u16::from(rows >= hint_from));
         if rows >= POPUP_MIN_ROWS && wants.card == 0 && wants.popup > 0 {
-            shares.popup = take(wants.popup.min(POPUP_MAX_ROWS));
+            shares.popup = take(wants.popup.min(popup_max(rows)));
         }
     }
     shares.reasoning = take(wants.reasoning);

@@ -3,17 +3,17 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › why does the parser test fail?
 
-· thinking… (2s) · ~261 tokens
-  So parse("") returns the error the scanner makes of an empty source, Err before the loop starts.
-  Let me check the scanner: it reads the first grapheme and errors when there is none.
-  The fix is an early return for an empty source, before the scanner is asked for anything.
-  I will read the parser, then run the test to see the failure as the test prints it.
-  Then the answer says what the parser returned, what the test expected, and the fix with its code.
-  The docs of the chat also say the test expects Ok for the empty input, so the test is right.
-  Nothing else calls parse with an empty source, so the early return changes no other caller.
-  Let me look at the test file too, to be sure the empty case is the one that fails and not a second
-  one.
+· thinking 2s · ~261 tokens  ^E all
   The second case in the file is a single item, and it passes, so the empty case is the one to fix.
+
+
+
+
+
+
+
+
+
 
 
 
@@ -39,17 +39,8 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 2: [0..2) faint [2..10) ash [10..11) Rgb(194, 65, 42) [11..16) ash [16..19) faint [19..30) ash
- 3: [2..98) ash+italic
- 4: [2..86) ash+italic
- 5: [2..91) ash+italic
- 6: [2..85) ash+italic
- 7: [2..99) ash+italic
- 8: [2..94) ash+italic
- 9: [2..93) ash+italic
-10: [2..100) ash+italic
-11: [2..6) ash+italic
-12: [2..99) ash+italic
+ 2: [0..2) faint [2..3) accent [3..4) Rgb(255, 196, 107) [4..5) Rgb(255, 235, 200) [5..6) Rgb(255, 196, 107) [6..10) accent [10..13) ash [13..16) faint [16..27) ash [32..35) ash
+ 3: [2..99) ash+italic
 27: [0..2) ash [3..5) ash [6..8) Rgb(232, 98, 44) [8..10) Rgb(194, 65, 42) [10..12) Rgb(160, 64, 42) [12..92) faint [92..95) Rgb(160, 64, 42) [95..97) Rgb(194, 65, 42) [97..99) Rgb(232, 98, 44) [99..100) accent
 28: [0..2) faint
 29: [6..10) ash [15..19) ash [24..27) ash
@@ -59,17 +50,8 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 2: [0..2) faint [2..10) ash [10..11) Rgb(194, 94, 53) [11..16) ash [16..19) faint [19..30) ash
- 3: [2..98) ash+italic
- 4: [2..86) ash+italic
- 5: [2..91) ash+italic
- 6: [2..85) ash+italic
- 7: [2..99) ash+italic
- 8: [2..94) ash+italic
- 9: [2..93) ash+italic
-10: [2..100) ash+italic
-11: [2..6) ash+italic
-12: [2..99) ash+italic
+ 2: [0..2) faint [2..3) accent [3..4) Rgb(156, 58, 0) [4..5) hot [5..6) Rgb(156, 58, 0) [6..10) accent [10..13) ash [13..16) faint [16..27) ash [32..35) ash
+ 3: [2..99) ash+italic
 27: [0..2) ash [3..5) ash [6..8) Rgb(186, 82, 26) [8..10) Rgb(194, 94, 53) [10..12) Rgb(196, 122, 94) [12..92) faint [92..95) Rgb(196, 122, 94) [95..97) Rgb(194, 94, 53) [97..99) Rgb(186, 82, 26) [99..100) accent
 28: [0..2) faint
 29: [6..10) ash [15..19) ash [24..27) ash
