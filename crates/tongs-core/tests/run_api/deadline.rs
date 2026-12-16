@@ -4,12 +4,14 @@
     reason = "a test reads the one kind of entry or event it looks for"
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use tongs_core::BoxFuture;
 use tongs_core::clock::Clock;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
 use tongs_core::events::Event;
+use tongs_core::hooks::{HookEvent, HookReport, Hooks, PostToolInput, PostToolVerdict};
 use tongs_core::run::{Deadline, Session, SessionSpec, Stop, UserInput};
 use tongs_core::tools::AllowAll;
 use tongs_core::units::Millis;
@@ -668,5 +670,75 @@ async fn the_stamp_comes_after_a_result_the_output_cap_cut_and_is_never_cut_itse
         ),
         "and the stamp is whole after the tool's own line about the cut: {}",
         &results[0][results[0].len().saturating_sub(300)..]
+    );
+}
+
+#[derive(Default)]
+struct ReadingHooks {
+    read: Mutex<Vec<(bool, String, usize)>>,
+}
+
+impl Hooks for ReadingHooks {
+    fn has_hooks(&self, event: HookEvent) -> bool {
+        event == HookEvent::PostTool
+    }
+
+    fn post_tool<'a>(
+        &'a self,
+        input: &'a PostToolInput,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookReport<PostToolVerdict>> {
+        self.read.lock().unwrap().push((
+            input.is_error,
+            input.result_text.clone(),
+            input.result_bytes,
+        ));
+        Box::pin(std::future::ready(HookReport::default()))
+    }
+}
+
+#[tokio::test]
+async fn a_post_tool_hook_reads_an_output_and_a_refusal_without_the_stamp_the_journal_holds() {
+    let dir = TempDir::new("deadline-stamp-hooks");
+    dir.file("r1.txt", "hello\n");
+    let hooks = Arc::new(ReadingHooks::default());
+    let rig = rig()
+        .tools(Arc::new(AllowAll))
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![
+            reading_for("missing", 540_000),
+            reading_for("r1", 0),
+            Step::reply(&["Done."]),
+        ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session.set_deadline(Some(an_hour(&rig))).unwrap();
+    session
+        .prompt(UserInput::typed("Read it."), CancellationToken::new())
+        .await
+        .unwrap();
+    let results = results(&rig, &session).await;
+    assert!(
+        results.len() == 2 && results.iter().all(|text| text.contains(STAMP_LEAD)),
+        "the journal holds both stamps: {results:?}"
+    );
+    let read = hooks.read.lock().unwrap().clone();
+    assert_eq!(
+        read.iter()
+            .map(|(is_error, ..)| *is_error)
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+    for (is_error, text, bytes) in &read {
+        assert!(
+            !text.contains(STAMP_LEAD) && *bytes == text.len(),
+            "a hook reads what the tool said, a refusal ({is_error}) as an output: {text}"
+        );
+    }
+    assert_eq!(
+        results[0],
+        format!(
+            "not_found: {}\n[tongs: 51 minutes left of this run's 60 minutes]",
+            read[0].1
+        )
     );
 }
