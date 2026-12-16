@@ -407,3 +407,27 @@ fn the_place_note_names_the_folders_beside_the_work_folder_and_which_are_read_on
         "Context from tongs, not from the user: the work folder is /w; the file tools also reach /data/in, /data/ref:ro (`:ro` is read-only: a write there is refused); the system is linux x86_64; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository."
     );
 }
+
+#[test]
+fn the_place_note_is_drawn_as_one_whole_sentence_and_every_other_note_in_its_own_words() {
+    let place = place_text(
+        "/a/long/folder/the/row/would/have/cut",
+        "macos",
+        "aarch64",
+        ymd(2026, 12, 16),
+        Git::Inside,
+        Listing::Tools,
+        &Also::default(),
+    );
+    let row = said(NoteKind::Place, &place);
+    assert_eq!(row, "told the model the folder, system and date");
+    assert!(
+        !row.contains('/') && !row.contains(';'),
+        "no path to cut and no list that a width could cut: {row}"
+    );
+    assert_eq!(
+        said(NoteKind::Unattended, UNATTENDED),
+        UNATTENDED.strip_prefix(NOTE_LEAD).unwrap_or(UNATTENDED),
+        "a note that is already a person's sentence is its own words"
+    );
+}

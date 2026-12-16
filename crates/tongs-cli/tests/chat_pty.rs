@@ -682,7 +682,10 @@ fn gave_back(chat: &Chat) -> Res<()> {
 }
 
 fn reopened(server: &FakeServer, dir: &Path, text: &str) -> Res<()> {
-    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    let at = text
+        .rfind("\ntongs chat --session ")
+        .ok_or("no session line")?
+        + "\ntongs chat --session ".len();
     let id = text
         .get(at..at + 32)
         .ok_or("a short session id")?
@@ -812,7 +815,7 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
             "Wrote note.txt.",
             "› tell me a story",
             "Once upon a time",
-            "\nsession ",
+            "\ntongs chat --session ",
         ],
     )?;
     gave_back(&chat)?;
@@ -941,9 +944,13 @@ fn a_dead_endpoint_is_refused_by_name_before_the_terminal_is_taken() -> Res<()> 
     Ok(())
 }
 
+// RE-PIN(2026-12-16): this was `a_window_the_server_declares_is_said_as_information_on_the_first_row_…`, asserting
+// the three-row sentence `the server declares a context window of 16384 tokens … compacts on its own at 75 % of it`.
+// The maintainer's start-screen audit counted 17 of 30 first-screen rows as notes; this one is on every start where the
+// server declares a window and the file names none, and nothing is wrong there. The meter carries the number.
+// FAIL-first: on the old code the screen holds the sentence and the first assertion fails.
 #[test]
-fn a_window_the_server_declares_is_said_as_information_on_the_first_row_and_not_as_a_refusal()
--> Res<()> {
+fn a_window_the_server_declares_and_the_file_leaves_unnamed_draws_no_start_row() -> Res<()> {
     let dir = Tmp::new("window-info")?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -960,19 +967,62 @@ fn a_window_the_server_declares_is_said_as_information_on_the_first_row_and_not_
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        !screen.contains("refused"),
-        "a fact about the window is not a refusal, and the person asked for nothing that was refused:\n{screen}"
+        !screen.contains("context window") && !screen.contains("refused"),
+        "the usual start has no row about the window:\n{screen}"
     );
-    for wanted in [
-        "the server declares a context window of 16384 tokens",
-        "compacts on its own at 75 % of it",
-        "`context`",
-    ] {
-        assert!(
-            screen.contains(wanted),
-            "the row says `{wanted}`:\n{screen}"
-        );
-    }
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
+#[test]
+fn a_window_in_the_file_that_differs_from_the_servers_is_one_row_with_both_numbers_and_not_a_refusal()
+-> Res<()> {
+    let dir = Tmp::new("window-differ")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Slot)
+            .props(PropsRoute::Sees)
+            .props_window(16_384)
+            .replies([Reply::text("Fine.")])
+            .start(),
+    )?;
+    let config = dir.0.join("config.json");
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"default":"fake","engines":{{"fake":{{"endpoint":"{}","context":8000}}}}}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let how = Start {
+        more: &["--config", &config],
+        addressed: false,
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    let screen = one_line(&chat.text());
+    assert!(
+        !screen.contains("refused"),
+        "a difference is a fact, not a refusal:\n{screen}"
+    );
+    assert_eq!(
+        screen
+            .matches("the config file names a context window of 8000 tokens")
+            .count(),
+        1,
+        "said once:\n{screen}"
+    );
+    assert!(
+        screen.contains("the server declares 16384 tokens (at /props)")
+            && screen.contains("the chat uses the file's 8000 tokens"),
+        "both numbers and which is used:\n{screen}"
+    );
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0));
     Ok(())
@@ -1104,8 +1154,8 @@ fn a_chat_attached_to_a_server_that_is_loading_shows_one_live_line_and_opens_by_
     let bytes = String::from_utf8_lossy(&chat.bytes()).into_owned();
     for wanted in [
         "tongs: http://127.0.0.1:",
-        " is loading the model · 0 s (Ctrl-C stops waiting)",
-        " is loading the model · 1 s (Ctrl-C stops waiting)",
+        " is loading the model · 0 s (^C or ^D quits)",
+        " is loading the model · 1 s (^C or ^D quits)",
     ] {
         assert!(bytes.contains(wanted), "`{wanted}` was drawn:\n{bytes:?}");
     }
@@ -1140,6 +1190,109 @@ fn ctrl_c_while_the_server_loads_ends_the_chat_before_the_terminal_is_taken() ->
         "the terminal was never taken"
     );
     assert!(chat.cooked()?, "and is still cooked");
+    Ok(())
+}
+
+#[test]
+fn the_first_screen_counts_the_skipped_skills_in_the_skills_row_and_draws_no_row_for_each()
+-> Res<()> {
+    let dir = Tmp::new("start-skills")?;
+    let home = dir.0.join("home");
+    let skills = home.join(".agents").join("skills");
+    for name in ["alpha", "beta"] {
+        let folder = skills.join(name);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(
+            folder.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: the {name} skill\n---\nDo {name}.\n"),
+        )?;
+    }
+    std::fs::create_dir_all(skills.join("empty"))?;
+    std::os::unix::fs::symlink(home.join("nowhere"), skills.join("dangling"))?;
+    let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
+    let home = home.display().to_string();
+    let how = Start {
+        env: &[("HOME", &home)],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    let screen = chat.text();
+    let flat = one_line(&screen);
+    assert!(
+        flat.contains("skills: 2 (2 skipped: /skills)"),
+        "one row holds the count and the skipped:\n{screen}"
+    );
+    assert!(
+        !flat.contains("skill_skipped") && !flat.contains("refused"),
+        "no row for a skipped skill, and none is a refusal:\n{screen}"
+    );
+    let notes: Vec<&str> = screen
+        .lines()
+        .map(str::trim_end)
+        .skip_while(|line| !line.starts_with("skills:"))
+        .take_while(|line| !line.starts_with('─') && !line.contains("git:"))
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(
+        notes.len(),
+        1,
+        "the skills row is the only note under the logo:\n{screen}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
+#[test]
+fn ctrl_d_while_the_server_loads_ends_the_chat_like_ctrl_c_before_the_terminal_is_taken() -> Res<()>
+{
+    let dir = Tmp::new("loading-eof")?;
+    let (_runtime, server) = gated(|server| server.loading(1_000))?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.until("the live line", |text| {
+        text.contains("is loading the model")
+    })?;
+    chat.keys(b"\x04")?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(code, Some(0), "a quit:\n{text}");
+    assert!(
+        !text.contains("is loading the model"),
+        "the live line was erased:\n{text}"
+    );
+    assert!(
+        !chat
+            .bytes()
+            .windows(8)
+            .any(|window| window == b"\x1b[?2004h"),
+        "the terminal was never taken"
+    );
+    assert!(chat.cooked()?, "and is still cooked");
+    Ok(())
+}
+
+#[test]
+fn a_line_typed_while_the_server_loads_neither_ends_the_wait_nor_is_lost() -> Res<()> {
+    let dir = Tmp::new("loading-typeahead")?;
+    let (_runtime, server) = gated(|server| server.loading(2).replies([Reply::text("never")]))?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.until("the live line", |text| {
+        text.contains("is loading the model")
+    })?;
+    chat.keys(b"abc\r")?;
+    chat.expect("send")?;
+    chat.until(
+        "the composer holds what was typed during the wait",
+        |text| text.lines().any(|line| line.trim_end() == "› abc"),
+    )?;
+    assert!(
+        chat_requests(&server).is_empty(),
+        "an Enter typed during the wait is not the key that sends"
+    );
+    chat.keys(b"\x03")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }
 
@@ -1757,7 +1910,10 @@ fn a_reuse_fact_recorded_in_the_state_directory_prices_the_tree_without_the_flag
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     let text = chat.text();
-    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    let at = text
+        .rfind("\ntongs chat --session ")
+        .ok_or("no session line")?
+        + "\ntongs chat --session ".len();
     let id = text
         .get(at..at + 32)
         .ok_or("a short session id")?
@@ -1896,7 +2052,10 @@ fn bound(line: &str) -> Option<&str> {
 }
 
 fn last_id(text: &str) -> Res<String> {
-    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    let at = text
+        .rfind("\ntongs chat --session ")
+        .ok_or("no session line")?
+        + "\ntongs chat --session ".len();
     Ok(text
         .get(at..at + 32)
         .ok_or("a short session id")?
@@ -2937,16 +3096,23 @@ fn ctrl_o_in_another_folder_offers_none_of_the_first_folder_s_sessions_and_says_
 }
 
 fn resume_words(text: &str) -> Res<Vec<String>> {
-    let start = text.rfind("\nsession ").ok_or("no session line")? + 1;
-    let mut line = String::new();
+    let start = text
+        .rfind("\ntongs chat --session ")
+        .ok_or("no resume command")?
+        + 1;
+    let mut words = Vec::new();
     for row in text[start..].lines() {
-        line.push_str(row);
-        if row.chars().count() < usize::from(COLS) {
+        let row = row.trim_end();
+        let (row, goes_on) = match row.strip_suffix('\\') {
+            Some(row) => (row, true),
+            None => (row, false),
+        };
+        words.extend(row.split_whitespace().map(str::to_owned));
+        if !goes_on {
             break;
         }
     }
-    let command = line.split('`').nth(1).ok_or("no command in backticks")?;
-    Ok(command.split_whitespace().map(str::to_owned).collect())
+    Ok(words)
 }
 
 fn typed(words: &[String], url: &str, state: &Path, cwd: &Path) -> Res<(Option<i32>, String)> {
@@ -3967,7 +4133,10 @@ fn tail(body: &str) -> String {
 }
 
 fn session_named(text: &str) -> Res<String> {
-    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    let at = text
+        .rfind("\ntongs chat --session ")
+        .ok_or("no session line")?
+        + "\ntongs chat --session ".len();
     Ok(text
         .get(at..at + 32)
         .ok_or("a short session id")?
@@ -5259,7 +5428,10 @@ fn a_shell_line_runs_without_the_model_is_read_by_the_next_request_and_a_reopene
         "the command is a journal entry"
     );
 
-    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    let at = text
+        .rfind("\ntongs chat --session ")
+        .ok_or("no session line")?
+        + "\ntongs chat --session ".len();
     let id = text
         .get(at..at + 32)
         .ok_or("a short session id")?
@@ -5529,7 +5701,10 @@ fn closed_address() -> Res<String> {
 }
 
 fn ended_session(text: &str) -> Res<String> {
-    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    let at = text
+        .rfind("\ntongs chat --session ")
+        .ok_or("no session line")?
+        + "\ntongs chat --session ".len();
     Ok(text
         .get(at..at + 32)
         .ok_or("a short session id")?
@@ -6731,7 +6906,9 @@ fn a_session_comes_back_in_the_mode_it_was_left_in_and_all_comes_back_as_ask_unl
     drop(chat);
     let mut chat = reopened_with(&server, &dir.0, &left, &["--allow-all"])?;
     chat.until("the session in all again, with the restore row", |text| {
-        mode_on_rule(text, "all") && text.contains("mode_restored")
+        mode_on_rule(text, "all")
+            && text.contains("this session was left in mode all and is in it again")
+            && !text.contains("refused: this session")
     })?;
     chat.keys(b"/mode ask\r")?;
     chat.until("the rule says mode ask", |text| mode_on_rule(text, "ask"))?;
@@ -6742,7 +6919,7 @@ fn a_session_comes_back_in_the_mode_it_was_left_in_and_all_comes_back_as_ask_unl
         mode_on_rule(text, "ask")
     })?;
     assert!(
-        !chat.text().contains("mode_downgraded") && !chat.text().contains("mode_restored"),
+        !chat.text().contains("mode_downgraded") && !chat.text().contains("is in it again"),
         "ask is the mode every session starts in: nothing to say:\n{}",
         chat.text()
     );
@@ -8347,8 +8524,11 @@ fn set_draws_a_show_choice_at_once_for_this_chat_alone_and_config_says_where_eac
         .worker_threads(1)
         .enable_all()
         .build()?;
+    // WHY: with no window anywhere the chat says so in a row; this test is of a start with no row at all.
     let server = runtime.block_on(
         FakeServer::builder(Profile::Bloomery)
+            .props(PropsRoute::Sees)
+            .props_window(16_384)
             .spoken(Spoken::Rates {
                 prompt_ms: 500,
                 predicted_ms: 250,

@@ -626,6 +626,7 @@ pub(crate) fn chat(
     let hooks = hook_manager.hooks();
     let hook_start_rows = hook_manager.start_rows();
     let project_hooks_row = hook_manager.invalid_note();
+    let started_cols = look.cols;
     let afloat = Afloat {
         sandbox_row: sandbox.row(),
         folder_rows: settings.folder_rows(),
@@ -671,7 +672,13 @@ pub(crate) fn chat(
         best_effort_line(err, line);
     }
     let resume = Resume::after(id, first, placed, moved.as_deref(), &placement, Shell::HOST);
-    let left = chatted.said.and(writeln!(out, "{resume}"));
+    let cols = term::size().map_or(started_cols, |(cols, _)| cols);
+    let left = chatted.said.and_then(|()| {
+        resume
+            .rows(cols)
+            .iter()
+            .try_for_each(|row| writeln!(out, "{row}"))
+    });
     settled(exit, chatted.shutdown, left)
 }
 
@@ -760,7 +767,6 @@ impl Afloat<'_> {
         let basis = &self.engaged.basis;
         let mut info = info_rows(
             window,
-            basis.settings.compact_at,
             engine
                 .unlisted()
                 .map(|why| (&engine.id().served_model, why)),
@@ -824,7 +830,6 @@ impl Afloat<'_> {
         notes.extend(self.sandbox_row.into_iter().chain(self.folder_rows));
         notes.extend(self.project_hooks_row);
         notes.extend(self.shell_names.row());
-        notes.extend(crate::skills::skipped_rows(&self.skills));
         notes.extend(servers.start_rows());
         if !self.args.no_tools {
             notes.extend(servers.rule_rows(&self.engaged.basis.settings.rules, &names));
@@ -911,18 +916,24 @@ async fn sail(mcp: &Mcp, afloat: Afloat<'_>, out: &mut dyn Write) -> Result<Ran,
     };
     let mut line = loading::Line::new(&mut *out, config.endpoint().to_string(), cols);
     let connected = signals
-        .or_exit(OpenAi::connect_ready(config, &wait, &mut |loading| {
-            line.notice(loading);
-        }))
+        .or_exit(async {
+            let mut notice = |loading| line.notice(loading);
+            tokio::select! {
+                biased;
+                () = loading::ctrl_d() => None,
+                connected = OpenAi::connect_ready(config, &wait, &mut notice) => Some(connected),
+            }
+        })
         .await;
     let line_erased = line.finish();
     let engine = match connected {
-        Ok(connected) => {
+        Ok(Some(connected)) => {
             let engine = connected
                 .map_err(|error| Failure::connect(error, &afloat.engaged.basis.settings))?;
             line_erased.map_err(Failure::Output)?;
             engine
         }
+        Ok(None) => return Ok(Ran::Signalled(Exit::Ok)),
         Err(exit) => return Ok(Ran::Signalled(exit)),
     };
     let Up { started, erased } = started(mcp, cols, &mut signals, out).await?;

@@ -543,6 +543,11 @@ async fn a_command_in_a_journal_replays_as_the_shell_rows_it_was_drawn_as_live()
     }
 }
 
+// RE-PIN(2026-12-16): the place note replayed as its own words, `the work folder is /w.`, which the row cut at the
+// width: `· note: the work folder is /private/tmp/…/work; the…`, a half sentence under every first message (the
+// start-screen audit). The row is now the whole sentence `told the model the folder, system and date`; what the
+// assertion held (a note replays without its lead, as a dim row where the journal holds it, before the message) is
+// asserted of the unattended note, which is a person's sentence, as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it() {
     let dir = Dir::new("note");
@@ -557,36 +562,46 @@ async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it()
         NoteKind::Place,
         "Context from tongs, not from the user: the work folder is /w.",
     );
+    let unattended = NoteEntry::of(
+        NoteKind::Unattended,
+        "Context from tongs, not from the user: this run is unattended.",
+    );
     session
         .prompt(
-            UserInput::typed("hello").noted([place]),
+            UserInput::typed("hello").noted([place, unattended]),
             CancellationToken::new(),
         )
         .await
         .unwrap();
     let tree = Journal::view(&*store, session.id()).await.unwrap();
     let events = events_of(&tree);
-    let note = events
-        .iter()
-        .position(|event| {
-            *event
-                == UiEvent::Noted {
-                    text: "the work folder is /w.".to_owned(),
-                }
-        })
-        .unwrap_or_else(|| panic!("the note is replayed without its lead: {events:?}"));
+    let noted = |text: &str| {
+        events
+            .iter()
+            .position(|event| {
+                *event
+                    == UiEvent::Noted {
+                        text: text.to_owned(),
+                    }
+            })
+            .unwrap_or_else(|| panic!("`{text}` is replayed without its lead: {events:?}"))
+    };
+    let place = noted("told the model the folder, system and date");
+    let unattended = noted("this run is unattended.");
     let asked = events
         .iter()
         .position(|event| matches!(event, UiEvent::UserMessage { .. }))
         .unwrap();
     assert!(
-        note < asked,
+        place < unattended && unattended < asked,
         "in journal order, before the message: {events:?}"
     );
     let text = drawn(&tree);
     assert!(
-        text.contains("· note: the work folder is /w.") && text.contains("› hello"),
-        "drawn as a row and the message:\n{text}"
+        text.contains("· note: told the model the folder, system and date")
+            && text.contains("· note: this run is unattended.")
+            && text.contains("› hello"),
+        "drawn as rows and the message:\n{text}"
     );
 }
 

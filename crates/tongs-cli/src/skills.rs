@@ -88,20 +88,28 @@ pub(crate) fn discover(
 }
 
 pub(crate) fn start_count_row(catalog: &SkillCatalog) -> Option<String> {
-    if catalog.listed.is_empty() {
+    let skipped = catalog
+        .skipped
+        .iter()
+        .filter(|skipped| skipped.kind != SkippedSkillKind::Off)
+        .count();
+    if catalog.listed.is_empty() && skipped == 0 {
         return None;
     }
     let total = catalog.listed.len();
-    let (project, user) = catalog.origin_counts();
+    let (project, _user) = catalog.origin_counts();
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if project > 0 {
         parts.push(format!("{project} project"));
     }
-    if user > 0 {
-        parts.push(format!("{user} yours"));
-    }
     if !catalog.unlisted.is_empty() {
         parts.push(format!("{} not listed", catalog.unlisted.len()));
+    }
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped: /skills"));
+    }
+    if parts.is_empty() {
+        return Some(format!("skills: {total}"));
     }
     Some(format!("skills: {total} ({})", parts.join(", ")))
 }
@@ -241,34 +249,90 @@ mod tests {
         );
     }
 
-    #[test]
-    fn start_count_row_formats_project_and_user_counts() {
-        assert_eq!(
-            start_count_row(&SkillCatalog::default()),
-            None,
-            "zero skills shows nothing"
-        );
-        let make = |name: &str, origin: SkillOrigin| tongs_core::skills::Skill {
+    fn listed(name: &str, origin: SkillOrigin) -> tongs_core::skills::Skill {
+        tongs_core::skills::Skill {
             name: tongs_core::skills::SkillName::new(name).expect("valid name"),
             description: "desc".to_owned(),
             dir: PathBuf::from("/tmp/x"),
             origin,
             source: "src".to_owned(),
-        };
-        let catalog = SkillCatalog {
+        }
+    }
+
+    fn skipped(kind: SkippedSkillKind) -> tongs_core::skills::SkippedSkill {
+        tongs_core::skills::SkippedSkill {
+            name: "dangling".to_owned(),
+            path: PathBuf::from("/home/u/.agents/skills/dangling"),
+            source: "~/.agents/skills".to_owned(),
+            kind,
+            reason: "broken symlink".to_owned(),
+        }
+    }
+
+    // RE-PIN(2026-12-16): the row was `skills: 5 (2 project, 3 yours)` and each skipped skill was a row of its own
+    // (`refused: skill_skipped: …`, three rows and three spacers on a start where 3 of 18 were skipped). Derivation:
+    // the audit counted 17 of 30 start rows as notes; `/skills` already lists every skipped skill with its reason, so
+    // the start says how many and where. `yours` is dropped (it is every skill that is not the project's, so it says
+    // nothing the count does not), `project` stays because a skill the folder brings is the one a person should know of.
+    // FAIL-first: on the old code the three-skill case below was `skills: 5 (2 project, 3 yours)` and no skipped skill
+    // reached the row.
+    #[test]
+    fn start_count_row_names_the_project_skills_and_how_many_were_skipped() {
+        assert_eq!(
+            start_count_row(&SkillCatalog::default()),
+            None,
+            "zero skills, none skipped: shows nothing"
+        );
+        let mut catalog = SkillCatalog {
             listed: vec![
-                make("a", SkillOrigin::Project),
-                make("b", SkillOrigin::Project),
-                make("c", SkillOrigin::User),
-                make("d", SkillOrigin::User),
-                make("e", SkillOrigin::User),
+                listed("a", SkillOrigin::Project),
+                listed("b", SkillOrigin::Project),
+                listed("c", SkillOrigin::User),
+                listed("d", SkillOrigin::User),
+                listed("e", SkillOrigin::User),
             ],
             ..SkillCatalog::default()
         };
         assert_eq!(
             start_count_row(&catalog).as_deref(),
-            Some("skills: 5 (2 project, 3 yours)"),
-            "start count row matches spec format"
+            Some("skills: 5 (2 project)")
+        );
+        catalog.skipped = vec![
+            skipped(SkippedSkillKind::BrokenSymlink),
+            skipped(SkippedSkillKind::Invalid),
+            skipped(SkippedSkillKind::Invalid),
+        ];
+        assert_eq!(
+            start_count_row(&catalog).as_deref(),
+            Some("skills: 5 (2 project, 3 skipped: /skills)"),
+            "one row for all three, not a row each"
+        );
+        catalog
+            .listed
+            .retain(|skill| skill.origin == SkillOrigin::User);
+        catalog.skipped.truncate(1);
+        assert_eq!(
+            start_count_row(&catalog).as_deref(),
+            Some("skills: 3 (1 skipped: /skills)"),
+            "the user's skills are the plain count"
+        );
+    }
+
+    #[test]
+    fn a_skill_the_person_turned_off_is_not_a_skipped_one_and_a_row_can_be_all_skipped() {
+        let catalog = SkillCatalog {
+            skipped: vec![skipped(SkippedSkillKind::Off)],
+            ..SkillCatalog::default()
+        };
+        assert_eq!(start_count_row(&catalog), None, "off by name says nothing");
+        let catalog = SkillCatalog {
+            skipped: vec![skipped(SkippedSkillKind::Invalid)],
+            ..SkillCatalog::default()
+        };
+        assert_eq!(
+            start_count_row(&catalog).as_deref(),
+            Some("skills: 0 (1 skipped: /skills)"),
+            "no skill loaded and one skipped: the row is how the person learns why"
         );
     }
 

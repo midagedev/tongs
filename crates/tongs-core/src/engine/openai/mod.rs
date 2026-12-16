@@ -21,7 +21,7 @@ pub use answer::{
     Answer, Call, Completion, Delta, Figures, Report, Reused, Sink, Timed, TimingsReport,
 };
 pub use endpoint::{Bearer, Endpoint, Reach, SetupError};
-pub use error::{OpenAiError, Overflow, Retry, RetryAfter, ServerError, ServerState};
+pub use error::{LoadProgress, OpenAiError, Overflow, Retry, RetryAfter, ServerError, ServerState};
 pub use identity::IdentityError;
 pub use pages::{
     CacheEntry, CacheFile, CacheFilesView, CacheRam, CacheView, Declaration, Health, Known,

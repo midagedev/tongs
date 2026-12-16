@@ -152,8 +152,12 @@ fn a_session_left_in_plan_comes_back_in_plan_with_a_row_whether_or_not_all_is_pe
         assert_eq!(seat.get(), ApprovalMode::Plan, "{permit:?}");
         assert!(on_rule(&text, "plan"), "{permit:?}:\n{text}");
         assert!(!text.contains("mode_downgraded"), "{permit:?}:\n{text}");
+        // RE-PIN(2026-12-16): the row was `refused: mode_restored: …`; it says what the chat did, not what it
+        // refused, so it is drawn as information without the id. The sentence is the same.
         assert!(
-            text.contains("mode_restored: this session was left in mode plan and is in it again"),
+            text.contains("this session was left in mode plan and is in it again")
+                && !text.contains("refused:")
+                && !text.contains("mode_restored"),
             "{permit:?}: the restore is said, so the person is not surprised by the gate:\n{text}"
         );
     }
@@ -166,7 +170,7 @@ fn a_session_left_in_ask_or_with_no_record_is_restored_with_no_row() {
         let text = rig.draw();
         assert_eq!(seat.get(), ApprovalMode::Ask, "{recorded:?}");
         assert!(
-            !text.contains("mode_restored") && !text.contains("mode_downgraded"),
+            !text.contains("is in it again") && !text.contains("mode_downgraded"),
             "{recorded:?}: nothing to say of the mode every session starts in:\n{text}"
         );
     }
@@ -188,7 +192,8 @@ fn a_session_left_in_all_is_in_ask_with_a_row_where_all_is_withheld_and_in_all_w
     assert!(
         on_rule(&text, "all")
             && !text.contains("mode_downgraded")
-            && text.contains("mode_restored: this session was left in mode all"),
+            && text.contains("this session was left in mode all and is in it again")
+            && !text.contains("refused:"),
         "a chat that permits all keeps it, and says it did:\n{text}"
     );
 }
@@ -432,7 +437,7 @@ fn a_session_opened_inside_the_chat_goes_on_in_the_mode_the_chat_is_in_and_says_
     );
     assert!(on_rule(&text, "edits"), "{text}");
     assert!(
-        !text.contains("mode_restored") && !text.contains("mode_downgraded"),
+        !text.contains("is in it again") && !text.contains("mode_downgraded"),
         "an opening inside the chat restores nothing, so it says nothing:\n{text}"
     );
 }

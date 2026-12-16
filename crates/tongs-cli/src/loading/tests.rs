@@ -8,34 +8,37 @@ use crate::exit::Exit;
 
 const SERVER: &str = "http://127.0.0.1:8080";
 
+// RE-PIN(2026-12-16): the way out was ` (Ctrl-C stops waiting)`; Ctrl-D leaves the wait too (the audit: it did nothing
+// there), so the row names both in the app's own key style (`^D quit` is the idle hint row's), in 17 columns where
+// there were 23, which keeps it on the 80-column row that held the old one.
 #[test]
 fn the_live_line_names_the_server_the_seconds_waited_and_the_way_out() {
     assert_eq!(
-        live(SERVER, Millis::new(48_000), 80),
-        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (Ctrl-C stops waiting)"
+        live(SERVER, Millis::new(48_000), "", 80),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (^C or ^D quits)"
     );
     assert_eq!(
-        live(SERVER, Millis::new(999), 80),
-        "tongs: http://127.0.0.1:8080 is loading the model · 0 s (Ctrl-C stops waiting)",
+        live(SERVER, Millis::new(999), "", 80),
+        "tongs: http://127.0.0.1:8080 is loading the model · 0 s (^C or ^D quits)",
         "whole seconds, rounded down: a wait of 999 ms has lasted 0 s"
     );
     assert_eq!(
-        live(SERVER, Millis::new(61_500), 80),
-        "tongs: http://127.0.0.1:8080 is loading the model · 61 s (Ctrl-C stops waiting)"
+        live(SERVER, Millis::new(61_500), "", 80),
+        "tongs: http://127.0.0.1:8080 is loading the model · 61 s (^C or ^D quits)"
     );
 }
 
 #[test]
 fn a_narrow_terminal_loses_the_way_out_first_then_the_servers_address_and_never_wraps() {
-    let line = live(SERVER, Millis::new(48_000), 60);
+    let line = live(SERVER, Millis::new(48_000), "", 60);
     assert_eq!(
         line,
         "tongs: http://127.0.0.1:8080 is loading the model · 48 s"
     );
-    let cut = live(SERVER, Millis::new(48_000), 50);
+    let cut = live(SERVER, Millis::new(48_000), "", 50);
     assert_eq!(cut, "tongs: http://127.0.… is loading the model · 48 s");
     for cols in 0..=100 {
-        let line = live(SERVER, Millis::new(48_000), cols);
+        let line = live(SERVER, Millis::new(48_000), "", cols);
         assert!(
             line.chars().count() < usize::from(cols).max(1),
             "{cols} columns: `{line}` is {} wide",
@@ -68,6 +71,7 @@ fn loading() -> ConnectError {
             kind: Some("unavailable_error".to_owned()),
             code: None,
         }),
+        progress: None,
     }
 }
 
@@ -128,9 +132,164 @@ fn a_wait_that_timeout_ended_is_timed_out_and_every_other_end_is_the_connects_ow
             kind: Some("unavailable_error".to_owned()),
             code: None,
         }),
+        progress: None,
     };
     assert!(
         matches!(short.ended(busy, own), Failure::Connect { .. }),
         "a server that is busy is not a timeout: it is named"
     );
+}
+
+#[cfg(unix)]
+mod ctrl_d {
+    use std::fs::{File, OpenOptions};
+    use std::os::fd::OwnedFd;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+    use crate::loading::eof::{Seen, look};
+
+    const WAIT: Duration = Duration::from_millis(30);
+
+    fn terminal() -> (OwnedFd, File) {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal");
+        grantpt(&master).expect("grantpt");
+        unlockpt(&master).expect("unlockpt");
+        let name = PathBuf::from(
+            ptsname(&master, Vec::new())
+                .expect("a name")
+                .to_str()
+                .expect("utf-8")
+                .to_owned(),
+        );
+        let slave = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)
+            .expect("the slave side");
+        (master, slave)
+    }
+
+    fn type_in(master: &OwnedFd, bytes: &[u8]) {
+        rustix::io::write(master, bytes).expect("typing");
+    }
+
+    #[test]
+    fn nothing_typed_is_quiet_and_a_half_typed_line_is_quiet_too() {
+        let (master, slave) = terminal();
+        assert_eq!(look(&slave, WAIT).expect("a look"), Seen::Quiet);
+        type_in(&master, b"hel");
+        assert_eq!(
+            look(&slave, WAIT).expect("a look"),
+            Seen::Quiet,
+            "a line in the making is not readable yet"
+        );
+    }
+
+    #[test]
+    fn ctrl_d_on_an_empty_line_is_the_end_and_its_mark_is_flushed_so_that_no_shell_finds_it_after()
+    {
+        let (master, slave) = terminal();
+        type_in(&master, b"\x04");
+        assert_eq!(look(&slave, WAIT).expect("a look"), Seen::Ended);
+        assert_eq!(
+            look(&slave, WAIT).expect("a look"),
+            Seen::Quiet,
+            "the mark was flushed"
+        );
+    }
+
+    #[test]
+    fn a_terminal_that_is_not_in_line_mode_is_the_chats_and_a_key_in_it_is_left_unread() {
+        use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+
+        let (master, slave) = terminal();
+        let mut modes = tcgetattr(&slave).expect("the terminal's modes");
+        modes.local_modes.remove(LocalModes::ICANON);
+        tcsetattr(&slave, OptionalActions::Now, &modes).expect("raw");
+        type_in(&master, b"x");
+        assert_eq!(look(&slave, WAIT).expect("a look"), Seen::Typed);
+        let mut key = [0_u8; 4];
+        let read = rustix::io::read(&slave, &mut key).expect("the key is still there");
+        assert_eq!(
+            &key[..read],
+            b"x",
+            "a watcher that read it would have kept the first key"
+        );
+    }
+
+    #[test]
+    fn a_line_typed_ahead_is_left_unread_for_the_chat_that_opens() {
+        let (master, slave) = terminal();
+        type_in(&master, b"hello\n");
+        assert_eq!(look(&slave, WAIT).expect("a look"), Seen::Typed);
+        let mut line = [0_u8; 16];
+        let read = rustix::io::read(&slave, &mut line).expect("the line is still there");
+        assert_eq!(&line[..read], b"hello\n", "nothing was taken from it");
+    }
+
+    #[test]
+    fn ctrl_d_after_some_typing_hands_the_typing_over_and_is_not_the_end() {
+        let (master, slave) = terminal();
+        type_in(&master, b"hi\x04");
+        assert_eq!(
+            look(&slave, WAIT).expect("a look"),
+            Seen::Typed,
+            "the first Ctrl-D of a line ends the line, not the input"
+        );
+    }
+}
+
+fn told(progress: &LoadProgress, cols: u16) -> String {
+    live(SERVER, Millis::new(48_000), &progress_words(progress), cols)
+}
+
+fn progress(step: Option<&str>, done: Option<u64>, total: Option<u64>) -> LoadProgress {
+    LoadProgress {
+        step: step.map(str::to_owned),
+        bytes_done: done,
+        bytes_total: total,
+    }
+}
+
+#[test]
+fn the_live_line_tells_the_step_and_the_bytes_so_a_large_load_is_not_a_hang() {
+    assert_eq!(
+        told(
+            &progress(Some("load"), Some(12_500_000_000), Some(31_400_000_000)),
+            120
+        ),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · load 12.5 of 31.4 GB (^C or ^D quits)"
+    );
+    assert_eq!(
+        told(&progress(None, Some(1_048_576), Some(4_194_304)), 120),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · 1 of 4 MB (^C or ^D quits)"
+    );
+    assert_eq!(
+        told(&progress(Some("tokenizer"), None, None), 120),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · tokenizer (^C or ^D quits)"
+    );
+}
+
+#[test]
+fn the_way_out_goes_before_the_bytes_and_the_bytes_before_the_seconds_and_the_row_never_wraps() {
+    let load = || progress(Some("load"), Some(12_500_000_000), Some(31_400_000_000));
+    assert_eq!(
+        told(&load(), 80),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · load 12.5 of 31.4 GB"
+    );
+    assert_eq!(
+        told(&load(), 70),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s"
+    );
+    for cols in 0..=140 {
+        let line = told(&load(), cols);
+        assert!(
+            line.chars().count() < usize::from(cols).max(1),
+            "{cols} columns: `{line}` is {} wide",
+            line.chars().count()
+        );
+    }
 }

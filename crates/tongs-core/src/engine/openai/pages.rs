@@ -2,7 +2,7 @@ use std::fmt;
 
 use bytes::Bytes;
 
-use super::error::{RetryAfter, ServerError};
+use super::error::{LoadProgress, RetryAfter, ServerError};
 use super::status::{Bound, Route};
 use super::transport::Transport;
 use super::units::Millis;
@@ -85,6 +85,7 @@ pub(crate) enum PageError {
         status: u16,
         error: Box<ServerError>,
         retry_after: Option<RetryAfter>,
+        progress: Option<LoadProgress>,
     },
     NotOffered {
         status: u16,
