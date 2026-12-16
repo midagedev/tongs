@@ -307,6 +307,12 @@ container and the provider's rate limit. No value was measured, so none is given
   sends one, and each is a way to name another page of the upstream. Anything else is answered 404 by the proxy and
   recorded as `refused`: whoever reaches the proxy spends the key, and a container can reach it. tongs's own probes of
   a local server's pages (`/props`, `/api/ps`) get that 404.
+- The method and the target are judged before the body is read. A refused request is not read past its headers, has
+  no `req-*` file, and its connection is closed. In every mode, with a key or without, a body above 32 MiB
+  (`proxy.py --max-body-bytes`) is answered 413 unread, and one that does not arrive whole within 120 s
+  (`--client-timeout`, also the longest silence between two requests of one connection) is answered 408. Neither
+  number was measured `[u]`: no request was weighed, and 32 MiB is eight times a 1M-token context at 4 bytes a token;
+  120 s is above the 90 s after which the pooled client tongs uses drops an idle connection itself.
 - No header is written anywhere. The key's text is replaced by `[key]` in every row, body file and summary, and in the
   bytes sent back to the container, so an upstream that echoes the header it got does not hand the key over.
 - What is left: the container can still spend the key through the proxy on chat requests of its own for as long as the
@@ -343,7 +349,7 @@ it, `Retry-After` included, so tongs's own waiting acts; the proxy retries nothi
 | `provider` | the response's top-level `provider`; `null` when there is none |
 | `ttfb_s`, `total_s` | seconds from the request's arrival to the first body bytes and to the end |
 | `merged`, `merge_replaced` | the field names merged into the request, and those that replaced one the harness sent |
-| `refused` | why the proxy answered 404 itself |
+| `refused` | why the proxy answered itself (404, 400, 408 or 413) and sent nothing upstream; `declared_bytes` is then the `Content-Length` of a body it did not read |
 
 `summary.json`, written when the proxy is stopped, has the counts by status, the requests by provider, the cost total
 and the prompt and cached token totals. The rows are the record; the summary is lost when the proxy is killed. More

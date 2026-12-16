@@ -10,6 +10,9 @@ descriptor, so it never sits in an environment), --key-env NAME, or --no-key (a 
 header is sent). With a key, only POST /v1/chat/completions and GET /v1/models are forwarded, the request target matched as
 written (no query, no fragment, no parameter, no percent-encoding, no dot segment, no other host): whoever can reach the proxy
 spends the key, and a task container can. Any other request is answered 404 here and recorded as refused.
+The method and the target are judged before the body is read; a body above --max-body-bytes is answered 413, and one that
+does not arrive whole within --client-timeout 408. A request the proxy refuses is not read past its headers, has no body file,
+and its connection is closed.
 --merge-body puts the fields of one JSON object at the top level of every chat request before it goes upstream.
 It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz (as
 the harness sent it, before the merge) and <out>/resp-NNNN.json.gz. Headers are never written anywhere, and the key's text is
@@ -43,6 +46,10 @@ def now_ms():
 MERGE_REFUSED = ("model", "messages", "tools", "stream")
 KEYED_CHAT = ("POST", "/v1/chat/completions")
 KEYED_MODELS = ("GET", "/v1/models")
+# PIN(2026-12-16): no request was weighed [u]; 32 MiB is eight times a 1M-token context at the 4 bytes a token of English text
+MAX_BODY_BYTES = 32 * 1024 * 1024
+# PIN(2026-12-16): not measured [u]; above the 90 s after which hyper-util's client pool drops an idle connection itself
+CLIENT_TIMEOUT_S = 120
 
 
 def parse_upstream(s):
@@ -83,8 +90,10 @@ def parse_merge(text):
 
 
 class State:
-    def __init__(self, out, upstream, key, merge=None, connect_timeout=30, read_timeout=1500):
+    def __init__(self, out, upstream, key, merge=None, connect_timeout=30, read_timeout=1500, max_body=MAX_BODY_BYTES,
+                 client_timeout=CLIENT_TIMEOUT_S):
         self.out = out
+        self.max_body, self.client_timeout = max_body, client_timeout
         self.scheme, self.host, self.port, self.prefix = parse_upstream(upstream)
         self.key = key
         self.merge = merge
@@ -187,6 +196,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # silence default stderr logging
         pass
 
+    def setup(self):
+        # WHY: a client that sends nothing more would otherwise hold its thread, and a half-sent body its memory, for ever
+        self.timeout = self.server.st.client_timeout
+        super().setup()
+
+    def refuse(self, row, status, why):
+        """The proxy's own answer: a row, no body file, nothing upstream, and the connection closed with its body unread."""
+        row.update({"status": status, "refused": why, "t1": now_ms()})
+        self.server.st.emit(row)
+        self.close_connection = True
+        text = json.dumps({"error": {"message": "proxy: " + why, "code": status}}).encode()
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(text)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(text)
+        except OSError:
+            pass
+
     def do_GET(self):
         self.proxy()
 
@@ -200,22 +230,31 @@ class Handler(BaseHTTPRequestHandler):
         st = self.server.st
         rid = st.next()
         t0 = now_ms()
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length) if length else b""
-        row = {"id": rid, "t0": t0, "method": self.command, "path": self.path.split("?")[0], "req_bytes": len(body),
+        row = {"id": rid, "t0": t0, "method": self.command, "path": self.path.split("?")[0], "req_bytes": 0,
                "ua": (self.headers.get("User-Agent") or "")[:80]}
+        declared = (self.headers.get("Content-Length") or "0").strip()
+        if not st.allowed(self.command, self.path):
+            row["declared_bytes"] = declared[:20]
+            return self.refuse(row, 404, "not exactly POST /v1/chat/completions or GET /v1/models, and the proxy holds a key")
+        if not (declared.isascii() and declared.isdigit()):
+            row["declared_bytes"] = declared[:20]
+            return self.refuse(row, 400, "Content-Length is not a count of bytes")
+        length = int(declared[:20])
+        if length > st.max_body:
+            row["declared_bytes"] = declared[:20]
+            return self.refuse(row, 413, "the body is above %d bytes (--max-body-bytes)" % st.max_body)
+        try:
+            body = self.rfile.read(length) if length else b""
+        except OSError as e:
+            return self.refuse(row, 408, "the body did not arrive within %g s (--client-timeout): %s" % (st.client_timeout, repr(e)[:80]))
+        row["req_bytes"] = len(body)
+        if len(body) != length:
+            return self.refuse(row, 400, "the connection ended %d bytes into a body declared as %d" % (len(body), length))
         info, parsed = summarize_request(body) if body else ({}, None)
         row["req"] = info
         if body:
             with gzip.open(os.path.join(st.out, "req-%04d.json.gz" % rid), "wb") as f:
                 f.write(st.scrub(body.decode("utf-8", "replace")).encode() if st.key else body)
-        if not st.allowed(self.command, self.path):
-            row.update({"status": 404, "refused": "not exactly POST /v1/chat/completions or GET /v1/models, and the proxy holds a key", "t1": now_ms()})
-            st.emit(row)
-            self.send_response(404)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
         if st.merge is not None and st.is_chat(self.command, self.path) and isinstance(parsed, dict):
             row["merged"] = sorted(st.merge)
             replaced = sorted(k for k in st.merge if k in parsed)
@@ -412,6 +451,8 @@ def main():
     ap.add_argument("--merge-body", default=None, help="a JSON object, or @FILE, merged at the top level of every chat request body")
     ap.add_argument("--connect-timeout", type=float, default=30, help="seconds to reach the upstream")
     ap.add_argument("--read-timeout", type=float, default=1500, help="seconds the upstream may stay silent")
+    ap.add_argument("--max-body-bytes", type=int, default=MAX_BODY_BYTES, help="a request body above this is answered 413 and not read")
+    ap.add_argument("--client-timeout", type=float, default=CLIENT_TIMEOUT_S, help="seconds a harness may stay silent while its request is read, or between two requests of one connection")
     ap.add_argument("--key-env", default=None, help="read the key from this environment variable")
     ap.add_argument("--key-fd", type=int, default=None, help="read the key (one line) from this inherited descriptor")
     ap.add_argument("--no-key", action="store_true", help="the upstream needs no key: send no Authorization header")
@@ -429,7 +470,7 @@ def main():
         print("proxy: no key (--key-fd or --key-env missing or empty); pass --no-key for a server that needs none", file=sys.stderr)
         sys.exit(64)
     merge = parse_merge(a.merge_body) if a.merge_body is not None else None
-    st = State(a.out, a.upstream, key, merge, a.connect_timeout, a.read_timeout)
+    st = State(a.out, a.upstream, key, merge, a.connect_timeout, a.read_timeout, a.max_body_bytes, a.client_timeout)
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
     srv.st = st
