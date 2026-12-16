@@ -58,16 +58,43 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 
 ## Measurements next
 
-- **Same conditions for every harness.** tongs, Pi and OpenCode on the same local server, the same browser for every
-  arm, more than one run a task. Request counts are reported as a median and a range with the number of runs, because
-  one build gave 3 to 84 requests on the same task. The benchmark figure waits for this run.
-- **Requests against Pi.** At parity on passes, tongs sent more requests. Where the extra requests go is the next
-  efficiency question.
+- **The leaderboard's ruler** (below) replaces the three-harness run that stood here: the public rows are the other
+  arms.
 - **Memory over hours of use.** Hours of turns against a scripted server, the chat with and without new sessions and
   left idle, sampling memory, threads and open files every 10 seconds, with the rule for "leak" written before the run.
   A run on the released 0.1.0 started on 2026-12-13.
 - **The todo list on and off** (`todo`), over the same tasks; and the reminder when a run ends with items left
   (`todo_nudge: once`), the same way.
+
+## The public leaderboard's ruler
+
+The Harness Leaderboard publishes 23 harnesses on the same models, tasks and attempts, with every trajectory
+`[r: docs/records/2026-12-16-harness-leaderboard.md]`. tongs is not on it. Beside it, tongs's passes are inside a band
+of ties and shown by 16 tasks run once; its model work is behind Pi's; and its own footprint, where it leads, is a
+column the board does not have. In order:
+
+1. **Run the board's conditions.** Put the Harbor adapter of the 2026-12-13 run in `tools/bench/`, and add an ATIF
+   export of a session so a run can be read by the board's viewer and by atif-scan. Then Terminal-Bench 2.1, all its
+   tasks, three attempts, and deep-swe, never run by tongs, on Qwen4-35B-A3B at effort high, on the current build. The
+   result is reported as the board asks: tasks every arm attempted, a bootstrap over tasks, ties called ties.
+2. **Requests against Pi.** tongs sent 64 % more requests than Pi over 16 tasks, on a build with no thinking budget
+   `[m: docs/benchmarks.md]`. Step 1 says how much of that the default budget removed. What is left is found by reading
+   Pi's public trajectory and tongs's on the same task, side by side.
+3. **The time limit.** It ended 9.4 % to 24.4 % of attempts across the board's harnesses, and 2 of tongs's 16
+   `[r: the record; m: docs/benchmarks.md]`. Candidates, each off until measured: tell the model the time it has left;
+   keep one last turn for finishing before the limit `[u]`.
+4. **Other harnesses' failures, looked for here.** The board's guide names them: a tool description that misleads the
+   model (its example: a file tool that says images can be seen, on a text-only model), broken retries, compaction that
+   loses the task. Each is a signature to count in the public trajectories and then an audit of tongs's own tool
+   descriptions and capability facts.
+5. **More than one model.** Most harnesses hold no rank across the board's 8 configurations
+   `[r: the record]`. tongs's passes are measured on one model; DeepSeek-V4.1-Flash and GLM-5.3-Flash are next, both on
+   the board.
+6. **A row on the board.** How a harness is added is not documented; its organisation says to open a discussion. After
+   steps 1 to 3.
+
+Steps 3 and 4 of the discovery plan below wait behind steps 1 to 3 here: passes and model work are where tongs has the
+least evidence.
 
 ## Autonomous discovery beyond the evaluation bottleneck (`arXiv:2610.17184`)
 
