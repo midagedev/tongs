@@ -16,8 +16,16 @@ ROOT=${TB_ROOT:?set TB_ROOT to the work root}; BATCH=$2
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 declare -A PORT=([tongs]=${TB_PORT_TONGS:-18201} [pi]=${TB_PORT_PI:-18202} [opencode]=${TB_PORT_OPENCODE:-18203})
 D=$ROOT/proxy/$BATCH; mkdir -p "$D" "$ROOT/home"
+# True when pid $2 is alive and is the proxy this script started for arm $1 of this batch.
+ours() { ps -o args= -p "$2" 2>/dev/null | grep -qF -- "proxy.py --bind" && ps -o args= -p "$2" 2>/dev/null | grep -qF -- "--out $D/$1 --upstream"; }
 case $1 in
  start)
+  if [ -e "$D/pids" ]; then
+    while read -r a _ pid; do
+      if ours "$a" "$pid"; then echo "proxies.sh: $a of $BATCH is already running as pid $pid; stop it first" >&2; exit 73; fi
+    done < "$D/pids"
+    mv "$D/pids" "$D/pids.stale.$(date +%s)"
+  fi
   BIND=${TB_BIND:?set TB_BIND to the docker bridge gateway address}; UP=${UPSTREAM:?set UPSTREAM to the model server, http://host:port}
   for a in tongs pi opencode; do
     mkdir -p "$D/$a"
@@ -25,7 +33,12 @@ case $1 in
     echo "$a ${PORT[$a]} $!" >> "$D/pids"
   done; sleep 1; cat "$D/pids";;
  stop)
-  while read -r a _ pid; do [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null && echo "stopped $a $pid"; done < "$D/pids"; : > "$D/pids.stopped"; mv "$D/pids" "$D/pids.stopped.$(date +%s)";;
+  if [ ! -e "$D/pids" ]; then echo "proxies.sh: no pids file for $BATCH; nothing to stop" >&2; exit 66; fi
+  while read -r a _ pid; do
+    if ours "$a" "$pid"; then kill -TERM "$pid" 2>/dev/null && echo "stopped $a $pid"; else echo "not signalled: $a pid=$pid is not this batch's proxy (gone, or the pid belongs to another process)"; fi
+  done < "$D/pids"; : > "$D/pids.stopped"; mv "$D/pids" "$D/pids.stopped.$(date +%s)";;
  status)
-  while read -r a port pid; do if kill -0 "$pid" 2>/dev/null; then echo "$a $port pid=$pid alive rows=$(wc -l < "$D/$a/proxy.jsonl" 2>/dev/null)"; else echo "$a $port pid=$pid DEAD"; fi; done < "$D/pids";;
+  if [ ! -e "$D/pids" ]; then echo "proxies.sh: no pids file for $BATCH" >&2; exit 66; fi
+  while read -r a port pid; do if ours "$a" "$pid"; then echo "$a $port pid=$pid alive rows=$(wc -l < "$D/$a/proxy.jsonl" 2>/dev/null)"; else echo "$a $port pid=$pid DEAD"; fi; done < "$D/pids";;
+ *) echo "usage: proxies.sh start|stop|status BATCH" >&2; exit 64;;
 esac
