@@ -16,6 +16,7 @@ Agent options (--ak key=value):
   apt_extra=curl,git,build-essential   apt-get install these in the container before the run. Harbor's installers add curl (pi, opencode, mini,
                         aider), git (mini, aider), build-essential (mini) and nodejs/npm (opencode) to the task image; tongs installs nothing, so
                         without this the arms start in different containers. Default: none.
+                        A failed try is repeated from clean lists, three tries inside 660 s (apt_step); the last failure fails the setup.
   atif=true             after the trial's agent phase, on the host, write the session as an ATIF trajectory to <trial>/agent/trajectory.json
                         with the host's own binary of binary_dir (`tongs sessions export --format atif` on the trial's state folder).
                         It runs outside the agent's time limit and for a run Harbor cancelled too. A failed export is named in the
@@ -91,6 +92,31 @@ class TongsOptions(InstalledAgentOptions):
     atif_timeout_sec: int = Field(default=60, ge=1, description="Limit of the ATIF export, in seconds.")
 
 
+# PIN(2026-12-17): three tries inside 660 s, pauses of 10 s and 20 s, and 10 s for `timeout -k`: at most 690 s, under the
+# 720 s Harbor 0.28.0 gives agent setup with launch.sh's default multiplier (DEFAULT_SETUP_TIMEOUT_SEC 360 x 2).
+APT_TRIES = 3
+APT_BUDGET_SEC = 660
+
+
+def apt_step(pkgs: str) -> str:
+    # WHY: a mirror's transient failure (apt-get update exit 100, "Hash Sum mismatch") loses the trial ungraded; a later try
+    # starts from clean lists, and the last try's exit code and output are what Harbor reports.
+    attempt = f"apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y {pkgs}"
+    return (
+        "command -v apt-get >/dev/null && { "
+        f"end=$(($(date +%s)+{APT_BUDGET_SEC})); n=1; "
+        "while :; do "
+        "left=$((end-$(date +%s))); "
+        f'[ "$left" -gt 0 ] || {{ echo "apt setup: no time left of {APT_BUDGET_SEC} s" >&2; rc=124; break; }}; '
+        f'timeout -k 10 "$left" sh -c {shlex.quote(attempt)}; rc=$?; '
+        '[ "$rc" -eq 0 ] && break; '
+        f'echo "apt setup: try $n of {APT_TRIES} failed with exit $rc" >&2; '
+        f'[ "$n" -ge {APT_TRIES} ] && break; '
+        "apt-get clean; rm -rf /var/lib/apt/lists/*; sleep $((n*10)); n=$((n+1)); "
+        'done; (exit "$rc"); }'
+    )
+
+
 class Tongs(BaseInstalledAgent):
     capabilities = AgentCapabilities(base_url=True, reasoning_effort=True, atif=True)
     MODEL_CONNECTION = ModelConnectionSpec(
@@ -148,7 +174,7 @@ class Tongs(BaseInstalledAgent):
         if self.options.apt_extra:
             pkgs = shlex.join(p for p in re.split(r"[,\s]+", self.options.apt_extra) if p)  # comma or space separated
             # named failure, no silent skip: a task image without apt-get cannot give this arm the same tools
-            await self.exec_as_root(environment, f"command -v apt-get >/dev/null && apt-get update && apt-get install -y {pkgs}", env={"DEBIAN_FRONTEND": "noninteractive"})
+            await self.exec_as_root(environment, apt_step(pkgs), env={"DEBIAN_FRONTEND": "noninteractive"})
         tmp = f"/tmp/tongs-upload-{uuid.uuid4().hex}"
         await environment.upload_file(src, tmp)
         # one binary, no apt, no network: the glibc of every TB 2.1 image (debian 11, 13, ubuntu 24.04, python-slim) is >= 2.31
