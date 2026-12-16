@@ -17,6 +17,7 @@
 #   TB_ATTEMPTS  -k, attempts per task              default 1
 #   CAP_MARGIN   tongs --timeout = the trial's agent cap minus this many seconds, default 20
 set -u
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then echo "launch.sh: needs bash 4 or newer (associative arrays); this is ${BASH_VERSION:-not bash}" >&2; exit 64; fi
 if [ $# -lt 4 ]; then echo 'usage: launch.sh BATCH ARM NC "task task ..." [BUILD] [extra harbor args...]' >&2; exit 64; fi
 BATCH=$1 ARM=$2 NC=$3 TASKS=$4 BUILD=${5:-}; shift 5 2>/dev/null || shift $#
 ROOT=${TB_ROOT:?set TB_ROOT to the work root (jobs/, proxy/ and home/ are made under it)}
@@ -38,7 +39,7 @@ CMD=(env "HOME=$ROOT/home" HARBOR_TELEMETRY=0 LOCAL_KEY=sk-local "PYTHONPATH=$HE
      "$HARBOR" run -p "$DS" -k "${TB_ATTEMPTS:-1}" -n "$NC" --max-retries 0 --timeout-multiplier 1.0 --agent-setup-timeout-multiplier 2 -y
      --api-key-name LOCAL_KEY --api-format openai_chat_completions
      --extra-docker-compose "$HERE/overlay-integrity.yaml"
-     "${NCARGS[@]}"
+     ${NCARGS[@]+"${NCARGS[@]}"}
      --jobs-dir "$J" --job-name "$BATCH-$ARM" --base-url "http://host.docker.internal:${PORT[$ARM]}/v1"
      "${AG[@]}" "${INC[@]}" "$@")
 echo "${CMD[*]}" > "$J/$ARM.cmd"

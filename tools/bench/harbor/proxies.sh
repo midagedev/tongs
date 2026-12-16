@@ -10,6 +10,7 @@
 #   TB_PYTHON  the python that runs proxy.py (standard library only), default python3
 #   TB_PORT_TONGS TB_PORT_PI TB_PORT_OPENCODE   default 18201 18202 18203 (the same names in launch.sh)
 set -u
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then echo "proxies.sh: needs bash 4 or newer (associative arrays); this is ${BASH_VERSION:-not bash}" >&2; exit 64; fi
 if [ $# -lt 2 ]; then echo "usage: proxies.sh start|stop|status BATCH" >&2; exit 64; fi
 ROOT=${TB_ROOT:?set TB_ROOT to the work root}; BATCH=$2
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
