@@ -251,7 +251,7 @@ both trials as they ran.
 
 - tongs sends no output cap and no reasoning budget (request fields: `model`, `stream`, `stream_options`, `tools`,
   `messages`), `tongs run --mode all --sandbox off` (the container is the sandbox), its default system text and its
-  default turn cap (100), and its own `--timeout` 20 s before Harbor's limit; 2 of 16 trials ended on that own timeout,
+  default turn cap (100 in that build), and its own `--timeout` 20 s before Harbor's limit; 2 of 16 trials ended on that own timeout,
   and 3 of its 5 failed trials ended on a wrong answer.
 - Pi and OpenCode ran with their adapters' defaults. Pi sends `max_completion_tokens` 16,384 per response and OpenCode
   sends `max_tokens` 32,000. **4 Pi trials and 2 OpenCode trials ended on one response cut at that cap, and all six

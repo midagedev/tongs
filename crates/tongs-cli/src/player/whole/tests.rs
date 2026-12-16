@@ -248,11 +248,11 @@ fn the_turn_limit_line_names_the_default_of_max_turns_as_the_limits_hold_it() {
     );
     assert_eq!(
         Limits::default().turns,
-        100,
-        "the default the line names today (PIN 2026-12-12 in the harness); if this moves, the line moves with it"
+        500,
+        "the default the line names today (PIN 2026-12-16 in the harness); if this moves, the line moves with it"
     );
     assert!(
-        !line.contains("24 unless given"),
-        "the bound from before 2026-12-12 is not said: {line}"
+        !line.contains("100 unless given"),
+        "the bound from before 2026-12-16 is not said: {line}"
     );
 }
