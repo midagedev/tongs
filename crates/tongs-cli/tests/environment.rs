@@ -7,7 +7,9 @@
 mod common;
 
 use std::fs;
+use std::future::Future;
 use std::process::Stdio;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -15,6 +17,17 @@ use tokio::time::timeout;
 use tongs_fake::{Answer, FakeServer, Profile, Reply, ToolCallReply};
 
 use common::{DEADLINE, Res, Tmp};
+
+// WHY: macOS marks a new pipe or socket close-on-exec in a second call, so a child another thread forks between holds
+// it and `tongs` passes it on (the 2026-12-16 CI run: pipes 42 and 43 in a command); one test at a time leaves none.
+fn alone<T: Future<Output = Res<()>>>(test: T) -> Res<()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _held = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(test)
+}
 
 const CONFIG: i32 = 78;
 const INTERNAL: i32 = 70;
@@ -188,200 +201,207 @@ async fn handed_to_every_child() -> Res<String> {
     Ok(String::from_utf8(out.stdout)?)
 }
 
-#[tokio::test]
-async fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_started_with()
--> Res<()> {
-    let rig = Rig::new()?;
-    let (key, canary) = (
-        format!("sk-probe-key-{}", std::process::id()),
-        format!("canary-probe-value-{}", std::process::id()),
-    );
-    let probe = format!("{PROBE}\n{FDS}\n{HANDOVER}");
-    let server = fake(&probe, Some(&key)).await?;
-    let ran = rig
-        .run(
-            &server.url(),
-            &["--key-env", "TONGS_PROBE_KEY"],
-            &[("TONGS_PROBE_KEY", &key), ("TONGS_PROBE_CANARY", &canary)],
-        )
-        .await?;
-    assert_eq!(
-        ran.code,
-        Some(0),
-        "the key still reaches the server (it answers 401 without it): {}",
-        ran.stderr
-    );
-    let seen = tool_result(&server)?;
-    assert!(
-        seen.contains("--end"),
-        "the probe ran to its end, so what it printed is the whole of what it read: {seen}"
-    );
-    for (what, value) in [
-        ("the key", &key),
-        ("a variable of the launching shell", &canary),
-    ] {
-        assert!(
-            !seen.contains(value.as_str()),
-            "{what} is not readable from the process the command's parent is: {seen}"
+#[test]
+fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_started_with() -> Res<()> {
+    alone(async {
+        let rig = Rig::new()?;
+        let (key, canary) = (
+            format!("sk-probe-key-{}", std::process::id()),
+            format!("canary-probe-value-{}", std::process::id()),
         );
-    }
-    let environ = seen
-        .split_once("--environ")
-        .and_then(|(_, rest)| rest.split_once("--fds"))
-        .map(|(environ, _)| environ)
-        .ok_or("the probe's environment section")?;
-    let shown = environ.contains("TONGS_LAUNCH=");
-    let refused =
-        environ.contains("Permission denied") || environ.contains("Operation not permitted");
-    if cfg!(target_os = "linux") {
-        assert!(
-            shown || refused,
-            "the read either shows the small environment or is refused, and was neither: {environ}"
-        );
-        if field(&seen, "uid") != Some("0") {
-            assert!(
-                refused && !shown,
-                "a user who is not root cannot read it, because the process gave up its dump rights: {seen}"
-            );
-            assert_eq!(
-                field(&seen, "owner"),
-                Some("0"),
-                "and its environ file belongs to root, which is what not being dumpable looks like: {seen}"
-            );
-        }
-        assert_eq!(
-            field(&seen, "comm"),
-            Some("tongs"),
-            "the second start keeps the program's name, for `pgrep tongs`: {seen}"
-        );
-    } else {
-        assert!(
-            shown,
-            "`ps eww` showed the second start's environment (the control for the canary being absent): {environ}"
-        );
-    }
-    assert_eq!(
-        field(&seen, "ppid"),
-        Some(ran.pid.to_string().as_str()),
-        "the shell's parent is the pid the binary was started as, so no launcher process stands between: {seen}"
-    );
-    assert_eq!(
-        field(&seen, "grandparent"),
-        Some(std::process::id().to_string().as_str()),
-        "and that process's parent is the one that started it: {seen}"
-    );
-    let handover = section(&seen, "--handover", "--end").ok_or("the probe's hand-over section")?;
-    if cfg!(target_os = "macos") {
-        assert!(
-            field(handover, "handover-marker").is_some_and(|number| number.parse::<u32>().is_ok()),
-            "the second start's marker names the descriptor the environment came on, so it can be looked for: {seen}"
-        );
-    }
-    assert!(
-        !handover.contains("handover-fd="),
-        "the descriptor the environment came on is closed before a command is started: {seen}"
-    );
-    let control = handed_to_every_child().await?;
-    let known: Vec<String> = descriptors(&control)
-        .into_iter()
-        .map(descriptor_key)
-        .collect();
-    let extra: Vec<&str> = section(&seen, "--fds", "--handover")
-        .map(descriptors)
-        .ok_or("the probe's descriptor section")?
-        .into_iter()
-        .filter(|line| !known.contains(&descriptor_key(line)))
-        .collect();
-    assert!(
-        extra.is_empty(),
-        "a command is started with no descriptor of the program's own: {extra:?} (a plain shell of this test has {known:?})"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_variable_named_by_shell_env_still_reaches_the_command_through_the_second_start()
--> Res<()> {
-    let rig = Rig::new()?;
-    let server = fake(
-        r#"echo "named=[$TONGS_PROBE_NAMED] withheld=[$TONGS_PROBE_WITHHELD]""#,
-        None,
-    )
-    .await?;
-    let ran = rig
-        .run(
-            &server.url(),
-            &["--shell-env", "TONGS_PROBE_NAMED"],
-            &[
-                ("TONGS_PROBE_NAMED", "named-value"),
-                ("TONGS_PROBE_WITHHELD", "withheld-value"),
-            ],
-        )
-        .await?;
-    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
-    let seen = tool_result(&server)?;
-    assert!(
-        seen.contains("named=[named-value] withheld=[]"),
-        "the documented contract is unchanged: the named variable is there and the other is not: {seen}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_launch_variable_that_somebody_set_is_refused_by_name_and_nothing_is_read_from_it()
--> Res<()> {
-    let rig = Rig::new()?;
-    let server = fake("true", None).await?;
-    for (value, code, name) in [
-        ("banana", CONFIG, "launch_marker_bad"),
-        ("0", CONFIG, "launch_marker_bad"),
-        ("9", INTERNAL, "launch_receive_failed"),
-    ] {
+        let probe = format!("{PROBE}\n{FDS}\n{HANDOVER}");
+        let server = fake(&probe, Some(&key)).await?;
         let ran = rig
-            .run(&server.url(), &[], &[("TONGS_LAUNCH", value)])
+            .run(
+                &server.url(),
+                &["--key-env", "TONGS_PROBE_KEY"],
+                &[("TONGS_PROBE_KEY", &key), ("TONGS_PROBE_CANARY", &canary)],
+            )
             .await?;
         assert_eq!(
             ran.code,
-            Some(code),
-            "TONGS_LAUNCH={value} is refused with its exit: {}",
+            Some(0),
+            "the key still reaches the server (it answers 401 without it): {}",
             ran.stderr
         );
+        let seen = tool_result(&server)?;
         assert!(
-            ran.stderr.starts_with(&format!("tongs: {name}: "))
-                && ran.stderr.contains("TONGS_LAUNCH")
-                && ran.stderr.contains("unset"),
-            "TONGS_LAUNCH={value} is refused as {name}, and the line says what to do: {}",
-            ran.stderr
+            seen.contains("--end"),
+            "the probe ran to its end, so what it printed is the whole of what it read: {seen}"
         );
-    }
-    assert!(
-        server.requests().is_empty(),
-        "a refused start sends nothing to the engine"
-    );
-    Ok(())
+        for (what, value) in [
+            ("the key", &key),
+            ("a variable of the launching shell", &canary),
+        ] {
+            assert!(
+                !seen.contains(value.as_str()),
+                "{what} is not readable from the process the command's parent is: {seen}"
+            );
+        }
+        let environ = seen
+            .split_once("--environ")
+            .and_then(|(_, rest)| rest.split_once("--fds"))
+            .map(|(environ, _)| environ)
+            .ok_or("the probe's environment section")?;
+        let shown = environ.contains("TONGS_LAUNCH=");
+        let refused =
+            environ.contains("Permission denied") || environ.contains("Operation not permitted");
+        if cfg!(target_os = "linux") {
+            assert!(
+                shown || refused,
+                "the read either shows the small environment or is refused, and was neither: {environ}"
+            );
+            if field(&seen, "uid") != Some("0") {
+                assert!(
+                    refused && !shown,
+                    "a user who is not root cannot read it, because the process gave up its dump rights: {seen}"
+                );
+                assert_eq!(
+                    field(&seen, "owner"),
+                    Some("0"),
+                    "and its environ file belongs to root, which is what not being dumpable looks like: {seen}"
+                );
+            }
+            assert_eq!(
+                field(&seen, "comm"),
+                Some("tongs"),
+                "the second start keeps the program's name, for `pgrep tongs`: {seen}"
+            );
+        } else {
+            assert!(
+                shown,
+                "`ps eww` showed the second start's environment (the control for the canary being absent): {environ}"
+            );
+        }
+        assert_eq!(
+            field(&seen, "ppid"),
+            Some(ran.pid.to_string().as_str()),
+            "the shell's parent is the pid the binary was started as, so no launcher process stands between: {seen}"
+        );
+        assert_eq!(
+            field(&seen, "grandparent"),
+            Some(std::process::id().to_string().as_str()),
+            "and that process's parent is the one that started it: {seen}"
+        );
+        let handover =
+            section(&seen, "--handover", "--end").ok_or("the probe's hand-over section")?;
+        if cfg!(target_os = "macos") {
+            assert!(
+                field(handover, "handover-marker")
+                    .is_some_and(|number| number.parse::<u32>().is_ok()),
+                "the second start's marker names the descriptor the environment came on, so it can be looked for: {seen}"
+            );
+        }
+        assert!(
+            !handover.contains("handover-fd="),
+            "the descriptor the environment came on is closed before a command is started: {seen}"
+        );
+        let control = handed_to_every_child().await?;
+        let known: Vec<String> = descriptors(&control)
+            .into_iter()
+            .map(descriptor_key)
+            .collect();
+        let extra: Vec<&str> = section(&seen, "--fds", "--handover")
+            .map(descriptors)
+            .ok_or("the probe's descriptor section")?
+            .into_iter()
+            .filter(|line| !known.contains(&descriptor_key(line)))
+            .collect();
+        assert!(
+            extra.is_empty(),
+            "a command is started with no descriptor of the program's own: {extra:?} (a plain shell of this test has {known:?})"
+        );
+        Ok(())
+    })
 }
 
-#[tokio::test]
-async fn a_large_environment_is_handed_over_whole_on_both_systems() -> Res<()> {
-    let rig = Rig::new()?;
-    let server = fake(r#"echo "len=${#TONGS_PROBE_LAST}""#, None).await?;
-    let big = "x".repeat(100_000);
-    let ran = rig
-        .run(
-            &server.url(),
-            &["--shell-env", "TONGS_PROBE_LAST"],
-            &[
-                ("TONGS_PROBE_A", &big),
-                ("TONGS_PROBE_B", &big),
-                ("TONGS_PROBE_C", &big),
-                ("TONGS_PROBE_LAST", &big),
-            ],
+#[test]
+fn a_variable_named_by_shell_env_still_reaches_the_command_through_the_second_start() -> Res<()> {
+    alone(async {
+        let rig = Rig::new()?;
+        let server = fake(
+            r#"echo "named=[$TONGS_PROBE_NAMED] withheld=[$TONGS_PROBE_WITHHELD]""#,
+            None,
         )
         .await?;
-    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
-    assert!(
-        tool_result(&server)?.contains("len=100000"),
-        "400,000 bytes of environment, over what a pipe takes (65,536 on macOS, and the default on Linux), arrive whole"
-    );
-    Ok(())
+        let ran = rig
+            .run(
+                &server.url(),
+                &["--shell-env", "TONGS_PROBE_NAMED"],
+                &[
+                    ("TONGS_PROBE_NAMED", "named-value"),
+                    ("TONGS_PROBE_WITHHELD", "withheld-value"),
+                ],
+            )
+            .await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        let seen = tool_result(&server)?;
+        assert!(
+            seen.contains("named=[named-value] withheld=[]"),
+            "the documented contract is unchanged: the named variable is there and the other is not: {seen}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn a_launch_variable_that_somebody_set_is_refused_by_name_and_nothing_is_read_from_it() -> Res<()> {
+    alone(async {
+        let rig = Rig::new()?;
+        let server = fake("true", None).await?;
+        for (value, code, name) in [
+            ("banana", CONFIG, "launch_marker_bad"),
+            ("0", CONFIG, "launch_marker_bad"),
+            ("9", INTERNAL, "launch_receive_failed"),
+        ] {
+            let ran = rig
+                .run(&server.url(), &[], &[("TONGS_LAUNCH", value)])
+                .await?;
+            assert_eq!(
+                ran.code,
+                Some(code),
+                "TONGS_LAUNCH={value} is refused with its exit: {}",
+                ran.stderr
+            );
+            assert!(
+                ran.stderr.starts_with(&format!("tongs: {name}: "))
+                    && ran.stderr.contains("TONGS_LAUNCH")
+                    && ran.stderr.contains("unset"),
+                "TONGS_LAUNCH={value} is refused as {name}, and the line says what to do: {}",
+                ran.stderr
+            );
+        }
+        assert!(
+            server.requests().is_empty(),
+            "a refused start sends nothing to the engine"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn a_large_environment_is_handed_over_whole_on_both_systems() -> Res<()> {
+    alone(async {
+        let rig = Rig::new()?;
+        let server = fake(r#"echo "len=${#TONGS_PROBE_LAST}""#, None).await?;
+        let big = "x".repeat(100_000);
+        let ran = rig
+            .run(
+                &server.url(),
+                &["--shell-env", "TONGS_PROBE_LAST"],
+                &[
+                    ("TONGS_PROBE_A", &big),
+                    ("TONGS_PROBE_B", &big),
+                    ("TONGS_PROBE_C", &big),
+                    ("TONGS_PROBE_LAST", &big),
+                ],
+            )
+            .await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        assert!(
+            tool_result(&server)?.contains("len=100000"),
+            "400,000 bytes of environment, over what a pipe takes (65,536 on macOS, and the default on Linux), arrive whole"
+        );
+        Ok(())
+    })
 }
