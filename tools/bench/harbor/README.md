@@ -229,7 +229,7 @@ sampling field set. The tongs arm under those conditions, 261 trials `[d]`:
     export TB_ROOT=/srv/tb TB_BIND=<bridge gateway> UPSTREAM=http://<server>:<port> TB_MIN_FREE_GB=<GiB>
     tools/bench/harbor/preflight.sh <build>
     TB_ARMS=tongs tools/bench/harbor/proxies.sh start board87-<build>
-    TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=1 tools/bench/harbor/launch.sh board87-<build> tongs 2 @board87.json:board87 <build>
+    TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=4 tools/bench/harbor/launch.sh board87-<build> tongs 6 @board87.json:board87 <build>
     # ended when $TB_ROOT/jobs/board87-<build>/tongs.rc exists
     tools/bench/harbor/proxies.sh stop board87-<build>
 
@@ -242,7 +242,10 @@ sampling field set. The tongs arm under those conditions, 261 trials `[d]`:
   `--effort` `[m: the requests a local stand-in server recorded, 2026-12-16]`; what it sends to the run's server was not
   read. Build `b32c9e1` of the 2026-12-13 run sent no budget, so an unset `TB_EFFORT` is not that run's condition on a
   newer build.
-- `-n 2` and `NCA=1` are the 2026-12-13 run's, not the board's: the board's concurrency is not known here `[u]`.
+- `-n 6` and `NCA=4` are what the batch of the 87 started on 2026-12-16 runs with `[m: that job's config.json,
+  n_concurrent_trials 6 and the agent's n_concurrent 4, 2026-12-16]`. They are not the board's, whose concurrency is
+  not known here `[u]`, and not the 2026-12-13 run's, which was `-n 2` and `NCA=1` ("The conditions of the 2026-12-13
+  run" below; `launch.sh`'s defaults are unchanged).
 
 What such a run on the 2026-12-13 rig still does not share with the board:
 
@@ -259,8 +262,9 @@ json` `[r: read from the leaderboard's trial configs, 2026-12-16; not run here]`
 
 What stays manual: a server with the board's model build; fetching and pinning the dataset and pulling the 87 task images; choosing `TB_MIN_FREE_GB`; freeing the GPU; stopping
 or resuming a batch that ends part-way (`launch.sh` starts a job once); the other arms' effort; the atif-scan run; and a
-row on the board. `report.py` reads the results ("Reading a batch"). No run under these conditions has been made with
-these files.
+row on the board. `report.py` reads the results ("Reading a batch"). One batch under these conditions was started on
+2026-12-16 and had not ended when this was written: 9 of its 261 trials had a result `[m: its trial folders,
+2026-12-16]`.
 
 `<arm>.pid` holds the pid of the detached wrapper shell, which leads its own process group with `harbor` under it. Stop
 a job with a signal to the group, `kill -- -"$(cat <arm>.pid)"`. A signal to the pid alone ends the wrapper and leaves
@@ -281,7 +285,7 @@ agent seconds under `board`, a key the launcher does not read.
     export TB_ROOT=/srv/tb TB_BIND=<bridge gateway> UPSTREAM=http://<server>:<port> TB_MIN_FREE_GB=<GiB>
     tools/bench/harbor/preflight.sh <build>
     TB_ARMS=tongs tools/bench/harbor/proxies.sh start dev25-<build>
-    TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=1 tools/bench/harbor/launch.sh dev25-<build> tongs 2 @dev25.json:dev25 <build>
+    TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=4 tools/bench/harbor/launch.sh dev25-<build> tongs 6 @dev25.json:dev25 <build>
     # ended when $TB_ROOT/jobs/dev25-<build>/tongs.rc exists
     tools/bench/harbor/proxies.sh stop dev25-<build>
 
@@ -401,7 +405,7 @@ jobs' recorded command files show:
   `tongs.rc`): its trajectory holds the two answers and three tool calls made before the cancel, and its metadata says
   `"atif": "written"`. That trial ran the launcher's command with the agent class replaced by a test subclass that put
   tongs's own `--timeout` past Harbor's limit, since the adapter otherwise ends tongs first. The failed exports
-  (`no_binary`, `exit N`, `no_session`) have run only against a local stand-in, and no batch of the 87 has run.
+  (`no_binary`, `exit N`, `no_session`) have run only against a local stand-in, and no batch of the 87 has ended.
 - The adapter takes the agent limit from the task and the multipliers. Harbor also has `agent.max_timeout_sec`, which
   the adapter does not read: with it set, tongs's own `--timeout` can lie past Harbor's limit.
 - `launch.sh` passes `--max-retries 0` whatever `TB_ATTEMPTS` is.
