@@ -1,5 +1,5 @@
 use super::adapter::{ConnectError, OpenAi, OpenAiConfig};
-use super::error::ServerState;
+use super::error::{LoadProgress, ServerState};
 use crate::clock::Clock;
 use crate::run::Timer;
 use crate::units::Millis;
@@ -23,9 +23,10 @@ impl std::fmt::Debug for Wait<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loading {
     pub elapsed: Millis,
+    pub progress: Option<LoadProgress>,
 }
 
 impl OpenAi {
@@ -48,7 +49,10 @@ impl OpenAi {
             else {
                 return Err(error);
             };
-            notice(Loading { elapsed });
+            notice(Loading {
+                elapsed,
+                progress: error.progress().cloned(),
+            });
             wait.timer.sleep(left.min(POLL)).await;
         }
     }

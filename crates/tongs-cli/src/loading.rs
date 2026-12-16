@@ -1,7 +1,10 @@
+#[cfg(unix)]
+mod eof;
+
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 
-use tongs_core::engine::openai::{ConnectError, Loading, OpenAiConfig, ServerState};
+use tongs_core::engine::openai::{ConnectError, LoadProgress, Loading, OpenAiConfig, ServerState};
 use tongs_core::units::Millis;
 
 use crate::failure::Failure;
@@ -10,11 +13,65 @@ pub(crate) const ERASED: &str = "\r\x1b[K";
 
 const HEAD: &str = "tongs: ";
 
-const WAY_OUT: &str = " (Ctrl-C stops waiting)";
+const WAY_OUT: &str = " (^C or ^D quits)";
 
-pub(crate) fn live(server: &str, waited: Millis, cols: u16) -> String {
+#[cfg(unix)]
+pub(crate) use self::eof::ctrl_d;
+
+#[cfg(not(unix))]
+pub(crate) async fn ctrl_d() {
+    std::future::pending::<()>().await;
+}
+
+fn size_of(done: Option<u64>, total: Option<u64>) -> Option<String> {
+    let unit = total.or(done)?;
+    let (divisor, name, tenths) = if unit >= 1_000_000_000 {
+        (1_000_000_000, "GB", true)
+    } else if unit >= 1_000_000 {
+        (1_000_000, "MB", false)
+    } else if unit >= 1_000 {
+        (1_000, "KB", false)
+    } else {
+        (1, "B", false)
+    };
+    let part = |bytes: u64| {
+        let whole = bytes / divisor;
+        if tenths {
+            format!("{whole}.{}", bytes % divisor * 10 / divisor)
+        } else {
+            whole.to_string()
+        }
+    };
+    Some(match (done, total) {
+        (Some(done), Some(total)) => format!("{} of {} {name}", part(done), part(total)),
+        (Some(only), None) | (None, Some(only)) => format!("{} {name}", part(only)),
+        (None, None) => return None,
+    })
+}
+
+pub(crate) fn progress_words(progress: &LoadProgress) -> String {
+    let size = size_of(progress.bytes_done, progress.bytes_total);
+    match (progress.step.as_deref(), size) {
+        (Some(step), Some(size)) => format!("{step} {size}"),
+        (Some(step), None) => step.to_owned(),
+        (None, Some(size)) => size,
+        (None, None) => String::new(),
+    }
+}
+
+pub(crate) fn live(server: &str, waited: Millis, progress: &str, cols: u16) -> String {
     let width = usize::from(cols).saturating_sub(1);
-    let rest = format!(" is loading the model · {} s", waited.get() / 1_000);
+    let seconds = format!(" is loading the model · {} s", waited.get() / 1_000);
+    let told = if progress.is_empty() {
+        seconds.clone()
+    } else {
+        format!("{seconds} · {progress}")
+    };
+    let rest = if HEAD.chars().count() + told.chars().count() + server.chars().count() <= width {
+        told
+    } else {
+        seconds
+    };
     let fixed = HEAD.chars().count() + rest.chars().count();
     let full = fixed + server.chars().count();
     if full + WAY_OUT.chars().count() <= width {
@@ -101,7 +158,11 @@ impl<'a> Line<'a> {
     }
 
     pub(crate) fn notice(&mut self, loading: Loading) {
-        let text = live(&self.server, loading.elapsed, self.cols);
+        let elapsed = loading.elapsed;
+        let progress = loading
+            .progress
+            .map_or_else(String::new, |progress| progress_words(&progress));
+        let text = live(&self.server, elapsed, &progress, self.cols);
         let written = write!(self.out, "{ERASED}{text}").and_then(|()| self.out.flush());
         self.shown = true;
         if let Err(error) = written {

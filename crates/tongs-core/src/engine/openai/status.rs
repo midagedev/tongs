@@ -110,6 +110,7 @@ impl Trouble {
                 status,
                 error,
                 retry_after,
+                ..
             } => match ServerState::of_refusal(*status, error, *retry_after) {
                 Some(ServerState::Loading) => Self::Loading,
                 Some(ServerState::Busy { .. } | ServerState::Unauthorized) | None => {

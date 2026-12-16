@@ -649,7 +649,6 @@ pub(crate) async fn switch(
     let window = Window::settle(prepared.window, engine.loaded_window());
     let mut info = info_rows(
         window,
-        prepared.compact_at,
         engine.unlisted().map(|why| (&id.served_model, why)),
         Sight::decide(prepared.vision, engine.declared_vision()),
     );

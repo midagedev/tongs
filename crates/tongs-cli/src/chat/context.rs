@@ -59,24 +59,15 @@ impl Window {
         }
     }
 
-    pub(crate) fn note(self, compact: CompactAt) -> Option<String> {
-        let upkeep = match compact {
-            CompactAt::Percent(share) => {
-                format!("compacts on its own at {} % of it", share.get())
-            }
-            CompactAt::Off => {
-                "does not compact on its own (`compact_at` is off in the file)".to_owned()
-            }
-        };
+    pub(crate) fn note(self) -> Option<String> {
         match self {
-            Self::Unnamed | Self::File(_) | Self::Alone(_) | Self::Smaller { .. } => None,
-            Self::Server(loaded) => Some(format!(
-                "the server declares a context window of {} (at {}) and the config file names none, so the meter counts against it and the chat {upkeep} — write `context` in the engine's entry to name another",
-                loaded.tokens,
-                loaded.route.name()
-            )),
+            Self::File(_) | Self::Alone(_) | Self::Smaller { .. } | Self::Server(_) => None,
+            Self::Unnamed => Some(
+                "the context window is unknown, so the chat never compacts on its own — set `context` in the engine's entry"
+                    .to_owned(),
+            ),
             Self::Differ { file, server } => Some(format!(
-                "the config file names a context window of {file} and the server declares {} (at {}): the chat uses the file's {file}, and {upkeep} — fix `context` in the engine's entry, or remove it to use the server's",
+                "the config file names a context window of {file} and the server declares {} (at {}): the chat uses the file's {file} — fix `context` in the engine's entry, or remove it to use the server's",
                 server.tokens,
                 server.route.name()
             )),
@@ -123,14 +114,15 @@ fn smaller_warning(file: Tokens, loaded: Loaded) -> String {
 
 pub(crate) fn info_rows(
     window: Window,
-    compact: CompactAt,
     unlisted: Option<(&ModelName, NoList)>,
     sight: Sight,
 ) -> Vec<String> {
+    // WHY: the row of an unread model list already says that the window is unknown, with the same remedy.
+    let said_by_the_list = unlisted.is_some() && matches!(window, Window::Unnamed);
     window
         .warning()
         .into_iter()
-        .chain(window.note(compact))
+        .chain(window.note().filter(|_| !said_by_the_list))
         .chain(unlisted.map(|(model, why)| unlisted_row(model, why, window, sight)))
         .collect()
 }

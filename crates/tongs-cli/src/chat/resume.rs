@@ -1,4 +1,3 @@
-use std::fmt;
 use std::path::Path;
 
 use tongs_core::ids::SessionId;
@@ -27,25 +26,23 @@ impl Placement {
         }
     }
 
-    pub(crate) fn starts(&self, chooses: &str, placing: Placing, shell: Shell) -> String {
-        let mut command = format!("tongs chat {chooses}");
+    fn atoms(&self, chooses: &str, placing: Placing, shell: Shell) -> Vec<String> {
+        let mut atoms = vec!["tongs chat".to_owned(), chooses.to_owned()];
         for (flag, value) in [
             ("--work", &self.work),
             ("--config", &self.config),
             ("--state-dir", &self.state_dir),
         ] {
             if let Some(value) = value {
-                command.push(' ');
-                command.push_str(flag);
-                command.push(if value.starts_with("--") { '=' } else { ' ' });
-                command.push_str(&argument(value, shell));
+                let joiner = if value.starts_with("--") { '=' } else { ' ' };
+                atoms.push(format!("{flag}{joiner}{}", argument(value, shell)));
             }
         }
         match placing {
-            Placing::HereAnyway => command.push_str(" --here"),
+            Placing::HereAnyway => atoms.push("--here".to_owned()),
             Placing::OnlyHere => {}
         }
-        command
+        atoms
     }
 
     pub(crate) fn engine_flag(name: &str, shell: Shell) -> String {
@@ -86,19 +83,73 @@ impl<'a> Resume<'a> {
     }
 }
 
-impl fmt::Display for Resume<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Resume<'_> {
+    const HEAD: &'static str = "resume this session with:";
+
+    fn chooses(&self) -> String {
         let mut chooses = format!("--session {}", self.session);
         if let Some(name) = self.engine {
             chooses.push(' ');
             chooses.push_str(&Placement::engine_flag(name, self.shell));
         }
-        write!(
-            f,
-            "session {}: resume it with `{}`",
-            self.session,
-            self.placement.starts(&chooses, self.placing, self.shell)
-        )
+        chooses
+    }
+
+    pub(crate) fn rows(&self, cols: u16) -> Vec<String> {
+        let atoms = self
+            .placement
+            .atoms(&self.chooses(), self.placing, self.shell);
+        let mut rows = vec![Self::HEAD.to_owned()];
+        rows.extend(continued(&atoms, usize::from(cols), self.shell));
+        rows
+    }
+}
+
+const fn continuation(shell: Shell) -> char {
+    match shell {
+        Shell::Posix => '\\',
+        Shell::PowerShell => '`',
+    }
+}
+
+// WHY: cut only between arguments, each row but the last ending in the shell's continuation, a copy is the command.
+fn continued(atoms: &[String], cols: usize, shell: Shell) -> Vec<String> {
+    let whole = atoms.join(" ");
+    if cols == 0 || whole.chars().count() <= cols {
+        return vec![whole];
+    }
+    let room = cols.saturating_sub(2);
+    let mut rows: Vec<String> = Vec::new();
+    let mut row = String::new();
+    for piece in atoms
+        .iter()
+        .flat_map(|atom| pieces(atom, room.saturating_sub(2)))
+    {
+        let lead = if rows.is_empty() { 0 } else { 2 };
+        let gap = usize::from(!row.is_empty());
+        if !row.is_empty() && lead + row.chars().count() + gap + piece.chars().count() > room {
+            ended(&mut rows, &mut row, Some(shell));
+        }
+        if !row.is_empty() {
+            row.push(' ');
+        }
+        row.push_str(piece);
+    }
+    ended(&mut rows, &mut row, None);
+    rows
+}
+
+fn ended(rows: &mut Vec<String>, row: &mut String, goes_on: Option<Shell>) {
+    let lead = if rows.is_empty() { "" } else { "  " };
+    let tail = goes_on.map_or_else(String::new, |shell| format!(" {}", continuation(shell)));
+    rows.push(format!("{lead}{row}{tail}"));
+    row.clear();
+}
+
+fn pieces(atom: &str, room: usize) -> Vec<&str> {
+    match atom.split_once(' ') {
+        Some((flag, value)) if atom.chars().count() > room => vec![flag, value],
+        _ => vec![atom],
     }
 }
 

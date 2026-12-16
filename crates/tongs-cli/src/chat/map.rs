@@ -851,10 +851,12 @@ pub(crate) fn mode_refused(error: ModeError) -> UiEvent {
 pub(crate) fn mode_reopened(reopened: Reopened) -> Option<UiEvent> {
     match reopened {
         Reopened::Kept(ApprovalMode::Ask) => None,
-        Reopened::Kept(mode) => Some(refusal_of(&Refusal::of(&format!(
-            "mode_restored: this session was left in mode {} and is in it again — Shift-Tab or /mode changes it",
-            mode.word()
-        )))),
+        Reopened::Kept(mode) => Some(UiEvent::Info {
+            text: format!(
+                "this session was left in mode {} and is in it again — Shift-Tab or /mode changes it",
+                mode.word()
+            ),
+        }),
         Reopened::Downgraded { from } => Some(UiEvent::ModeRefused {
             reason: format!(
                 "mode_downgraded: this session was left in mode {}, which this chat does not allow, so it is in mode ask",
@@ -919,7 +921,7 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
         | NoteKind::Message
         | NoteKind::Length
         | NoteKind::Deadline => vec![UiEvent::Noted {
-            text: note_said(text).to_owned(),
+            text: crate::situation::said(note, text).to_owned(),
         }],
     }
 }

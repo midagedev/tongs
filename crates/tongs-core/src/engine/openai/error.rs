@@ -98,6 +98,34 @@ impl fmt::Display for ServerError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadProgress {
+    pub step: Option<String>,
+    pub bytes_done: Option<u64>,
+    pub bytes_total: Option<u64>,
+}
+
+impl LoadProgress {
+    #[must_use]
+    pub(crate) fn of_body(body: &[u8]) -> Option<Self> {
+        let document: Value = serde_json::from_slice(body).ok()?;
+        let object = document.as_object()?;
+        let step = ["step", "phase"]
+            .iter()
+            .find_map(|key| object.get(*key).and_then(Value::as_str))
+            .filter(|step| !step.is_empty())
+            .map(str::to_owned);
+        let bytes = |key: &str| object.get(key).and_then(Value::as_u64);
+        let progress = Self {
+            step,
+            bytes_done: bytes("bytes_done"),
+            bytes_total: bytes("bytes_total").filter(|total| *total > 0),
+        };
+        (progress.step.is_some() || progress.bytes_done.is_some() || progress.bytes_total.is_some())
+            .then_some(progress)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Overflow {
     pub request: Option<Tokens>,

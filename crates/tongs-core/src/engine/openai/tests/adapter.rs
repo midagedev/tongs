@@ -7,8 +7,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
 use super::super::{
-    Bearer, ConnectError, Endpoint, Loading, Millis, OpenAi, OpenAiConfig, RetryAfter, ServerState,
-    Timeouts, Wait,
+    Bearer, ConnectError, Endpoint, LoadProgress, Loading, Millis, OpenAi, OpenAiConfig,
+    RetryAfter, ServerState, Timeouts, Wait,
 };
 use super::raw::{Conn, RawServer, Request};
 use super::shapes::read;
@@ -830,6 +830,31 @@ async fn a_server_that_is_loading_its_model_is_named_loading_in_both_documented_
             "{who}: a state has its own name, not the status's: {text}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_loading_body_of_bloomery_serve_carries_its_step_and_bytes_and_llama_servers_carries_none()
+-> Res<()> {
+    let (_, bloomery) = refusal_after("503 Service Unavailable", LOADING_BLOOMERY, None).await?;
+    assert_eq!(
+        bloomery.progress(),
+        Some(&LoadProgress {
+            step: Some("load".to_owned()),
+            bytes_done: Some(1_048_576),
+            bytes_total: Some(4_194_304),
+        })
+    );
+    let (_, llama) = refusal_after("503 Service Unavailable", LOADING_LLAMA, None).await?;
+    assert_eq!(llama.progress(), None);
+    let stepped = br#"{"step":"mmap","error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#;
+    let (_, by_step) = refusal_after("503 Service Unavailable", stepped, None).await?;
+    assert_eq!(
+        by_step
+            .progress()
+            .and_then(|progress| progress.step.as_deref()),
+        Some("mmap")
+    );
     Ok(())
 }
 

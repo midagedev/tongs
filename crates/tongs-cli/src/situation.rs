@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tongs_core::clock::{Clock, SystemClock};
-use tongs_core::entry::{NOTE_LEAD, NoteEntry, NoteKind};
+use tongs_core::entry::{NOTE_LEAD, NoteEntry, NoteKind, note_said};
 use tongs_core::memory::{MemoryError, Notebook, Notes, Scope};
 use tongs_core::run::{PathNotes, RunError, Session};
 use tongs_core::workfolder::WorkFolder;
@@ -34,6 +34,27 @@ pub(crate) fn due(told: &PathNotes, attention: Attention, memory: Memory) -> Vec
         (Attention::Attended, Some(_) | None) => {}
     }
     kinds
+}
+
+// WHY: the place note is a list of facts for the model that no row holds whole, so its row says only that it was told.
+pub(crate) const PLACE_SAID: &str = "told the model the folder, system and date";
+
+pub(crate) fn said(kind: NoteKind, text: &str) -> &str {
+    match kind {
+        NoteKind::Place => PLACE_SAID,
+        NoteKind::Memory
+        | NoteKind::Unattended
+        | NoteKind::Attended
+        | NoteKind::Limit
+        | NoteKind::Message
+        | NoteKind::Empty
+        | NoteKind::Length
+        | NoteKind::Deadline
+        | NoteKind::Check
+        | NoteKind::TodoCarried
+        | NoteKind::TodoEdited
+        | NoteKind::TodoNudge => note_said(text),
+    }
 }
 
 pub(crate) const UNATTENDED: &str = "Context from tongs, not from the user: this run is unattended. Nobody can answer a question or approve a step. Do not ask: decide, go on, and state what you assumed in your last message. A call that would need approval is refused; go on without it and say so.";

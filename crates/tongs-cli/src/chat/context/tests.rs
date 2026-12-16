@@ -288,62 +288,110 @@ fn the_window_comes_from_the_file_or_the_server_and_a_difference_is_named_and_no
 
 // RE-PIN(2026-12-12): these rows were `context: N is the server's window…` in the refusal grammar, which the
 // chat drew as `refused: context: …` before the first prompt: a fact about the window read as a refusal (the first-run
-// audit). The facts are the same numbers, now said as sentences that say what they mean for the person (the
-// window the server declares, what the meter counts against, and where compaction is armed), and drawn as information.
+// audit). The facts are the same numbers, now said as sentences that say what they mean for the person, and drawn as
+// information.
+// RE-PIN(2026-12-16): the maintainer's start-screen audit found 17 of 30 rows of notes before the composer, one of them
+// this three-row sentence on every start where the server declares a window and the file names none (the usual case:
+// nothing is wrong, nothing to do). Derivation: the row's only news was the number the meter already shows and the
+// share compaction is armed at; the person acts on a row only when the file and the server disagree or no window is
+// known, so the row is those two and nothing else. FAIL-first: on the old code `Window::Server(..).note(..)` was a
+// sentence and `Window::Unnamed.note(..)` was `None`; the assertions below fail on both.
 #[test]
-fn the_row_says_where_the_window_came_from_only_when_the_file_did_not_say_it_alone() {
+fn a_row_is_drawn_only_when_the_file_and_the_server_disagree_or_no_window_is_known() {
     let tokens = Tokens::new;
     let props = |window| Loaded {
         tokens: tokens(window),
         route: WindowRoute::Props,
     };
-    let armed = CompactAt::DEFAULT;
-    assert_eq!(Window::Unnamed.note(armed), None);
     assert_eq!(
-        Window::File(tokens(8_192)).note(armed),
+        Window::Server(props(16_384)).note(),
+        None,
+        "the server's window is used and the file named none: nothing is wrong and the meter shows the number"
+    );
+    assert_eq!(
+        Window::File(tokens(8_192)).note(),
         None,
         "the person wrote it"
     );
     assert_eq!(
-        Window::Server(props(16_384)).note(armed).as_deref(),
+        Window::Alone(tokens(8_192)).note(),
+        None,
+        "the file's window, a server that declares none: the warning row says it"
+    );
+    assert_eq!(
+        Window::Unnamed.note().as_deref(),
         Some(
-            "the server declares a context window of 16384 tokens (at /props) and the config file names none, so the meter counts against it and the chat compacts on its own at 75 % of it — write `context` in the engine's entry to name another"
-        )
+            "the context window is unknown, so the chat never compacts on its own — set `context` in the engine's entry"
+        ),
+        "no window anywhere: the meter has no count and nothing compacts, and the row says how to set one"
     );
     assert_eq!(
         Window::Differ {
             file: tokens(8_192),
             server: props(16_384)
         }
-        .note(armed)
+        .note()
         .as_deref(),
         Some(
-            "the config file names a context window of 8192 tokens and the server declares 16384 tokens (at /props): the chat uses the file's 8192 tokens, and compacts on its own at 75 % of it — fix `context` in the engine's entry, or remove it to use the server's"
+            "the config file names a context window of 8192 tokens and the server declares 16384 tokens (at /props): the chat uses the file's 8192 tokens — fix `context` in the engine's entry, or remove it to use the server's"
         ),
         "both numbers, and which is used"
     );
 }
 
 #[test]
-fn the_row_says_where_compaction_is_armed_or_that_it_is_off() {
+fn a_server_window_with_no_file_window_draws_no_start_row_at_all() {
     let server = Window::Server(Loaded {
-        tokens: Tokens::new(8_192),
+        tokens: Tokens::new(131_072),
         route: WindowRoute::Props,
     });
-    let row = |compact| server.note(compact).unwrap_or_default();
-    assert!(
-        row(CompactAt::Percent(Percent::DEFAULT)).contains("compacts on its own at 75 % of it"),
-        "the default share"
+    assert_eq!(
+        info_rows(server, None, Sight::decide(Some(true), None)),
+        Vec::<String>::new(),
+        "the usual start: nothing to say about the window"
     );
-    let ninety = Percent::new(90).map_or(CompactAt::Off, CompactAt::Percent);
+}
+
+#[test]
+fn an_unknown_window_is_said_once_whether_the_model_list_was_read_or_not() {
+    let model = ModelName::new("hosted-model");
+    let blind = Sight::decide(Some(true), None);
+    let read = info_rows(Window::Unnamed, None, blind);
+    assert_eq!(read.len(), 1, "{read:?}");
     assert!(
-        row(ninety).contains("compacts on its own at 90 % of it"),
-        "the file's share"
+        read[0].starts_with("the context window is unknown"),
+        "{read:?}"
     );
-    let off = row(CompactAt::Off);
+    let unread = info_rows(
+        Window::Unnamed,
+        Some((&model, NoList::Refused { status: 404 })),
+        blind,
+    );
+    assert_eq!(
+        unread.len(),
+        1,
+        "the unread-list row already names the window as unknown: not twice: {unread:?}"
+    );
     assert!(
-        off.contains("does not compact on its own") && !off.contains(" % "),
-        "{off}"
+        unread[0].contains("The context window is unknown here"),
+        "{unread:?}"
+    );
+}
+
+#[test]
+fn no_row_carries_the_compaction_share() {
+    let tokens = Tokens::new;
+    let differ = Window::Differ {
+        file: tokens(8_192),
+        server: Loaded {
+            tokens: tokens(16_384),
+            route: WindowRoute::Props,
+        },
+    };
+    let said = differ.note().unwrap_or_default();
+    assert!(
+        !said.contains("compact") && !said.contains(" % "),
+        "where compaction is armed is in /config, not a start row: {said}"
     );
 }
 

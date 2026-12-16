@@ -23,7 +23,9 @@ use tower_service::Service;
 
 use super::answer::Answer;
 use super::endpoint::{Bearer, Endpoint, SetupError};
-use super::error::{OpenAiError, Overflow, RetryAfter, ServerError, chain, connect_detail};
+use super::error::{
+    LoadProgress, OpenAiError, Overflow, RetryAfter, ServerError, chain, connect_detail,
+};
 use super::http_date;
 use super::pages::{PageError, Unreachable, Unreadable};
 use super::status::{Bound, MAX_PAGE_BODY, Remembered, Route, ServerStatus, Urls};
@@ -410,13 +412,15 @@ impl Transport {
         };
         if head.status != StatusCode::OK {
             let status = head.status.as_u16();
-            let error = Box::new(ServerError::of_body(&error_body(&mut incoming).await));
+            let body = error_body(&mut incoming).await;
+            let error = Box::new(ServerError::of_body(&body));
             return Err(match status {
                 404 | 501 => PageError::NotOffered { status, error },
                 _ => PageError::Refused {
                     status,
                     error,
                     retry_after: retry_after(&head.headers),
+                    progress: LoadProgress::of_body(&body),
                 },
             });
         }

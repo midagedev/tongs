@@ -6,7 +6,7 @@ use bytes::Bytes;
 use super::answer::{Completion as Sampled, Delta, Sink as WireSink};
 use super::convert;
 use super::endpoint::{Bearer, Endpoint, SetupError};
-use super::error::{OpenAiError, RetryAfter, ServerError, ServerState, refusal_step};
+use super::error::{LoadProgress, OpenAiError, RetryAfter, ServerError, ServerState, refusal_step};
 use super::identity::{IdentityError, identify, identify_unlisted};
 use super::pages::{
     Declaration, InputTokens, Models, PageError, Props, Reading, Unreachable, Unreadable,
@@ -96,6 +96,7 @@ pub enum ConnectError {
         state: ServerState,
         status: u16,
         error: Box<ServerError>,
+        progress: Option<LoadProgress>,
     },
     TimedOut {
         endpoint: String,
@@ -176,6 +177,19 @@ impl ConnectError {
         }
     }
 
+    #[must_use]
+    pub const fn progress(&self) -> Option<&LoadProgress> {
+        match self {
+            Self::Named { progress, .. } => progress.as_ref(),
+            Self::Setup(_)
+            | Self::Unreachable { .. }
+            | Self::Refused { .. }
+            | Self::TimedOut { .. }
+            | Self::NotOpenAi { .. }
+            | Self::Identity(_) => None,
+        }
+    }
+
     fn of_models_page(endpoint: &Endpoint, failure: PageError) -> Self {
         let endpoint = endpoint.to_string();
         match failure {
@@ -193,12 +207,14 @@ impl ConnectError {
                 status,
                 error,
                 retry_after,
+                progress,
             } => match ServerState::of_refusal(status, &error, retry_after) {
                 Some(state) => Self::Named {
                     endpoint,
                     state,
                     status,
                     error,
+                    progress,
                 },
                 None => Self::Refused {
                     endpoint,
@@ -250,6 +266,7 @@ impl fmt::Display for ConnectError {
                 state,
                 status,
                 error,
+                ..
             } => state_line(f, endpoint, *state, *status, error),
             Self::TimedOut { endpoint, waited } => write!(
                 f,
