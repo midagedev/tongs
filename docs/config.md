@@ -58,7 +58,8 @@ request), and **structured** when it holds several values and is edited in the f
 | `engines.NAME.effort_levels` | a list of `low`, `medium`, `high`, `xhigh` and `max`: the `reasoning_effort` values this server takes | session |
 | `engines.NAME.effort_field` | `reasoning_effort`, `thinking`, `template_kwargs` or `reasoning_budget`: how this server takes an effort, declared and never guessed; with none, an engine whose server declares at `/props` that it takes a thinking budget (`reasoning_budget` as `request`, read at each start), or whose kept facts say so (`tongs doctor --save` of such a server), is read as `reasoning_budget`, and a field written here always wins over the fact; where nothing says it, the first start asks the server once (`ask_budget`) and keeps the answer, and where that settles nothing no budget is sent and a start says so once | session |
 | `engines.NAME.effort_budgets` | with `reasoning_budget` or `budget_field`: the tokens each level asks for, an object of `low`, `medium`, `high`, `xhigh` and `max` (a whole number or `-1` for no cap); the defaults are low 1024, medium 4096, high 16384, xhigh 32768, max -1 | session |
-| `engines.NAME.budget_field` | the JSON request field name that carries a thinking budget on the wire (default `reasoning_budget`, e.g. `reasoning_budget_tokens` for Strata); accepted with `effort_field` `reasoning_budget` or omitted | session |
+| `engines.NAME.budget_field` | the JSON request field name that carries a thinking budget on the wire (default `reasoning_budget`, e.g. `reasoning_budget_tokens` for Strata; a `.` nests it, so `reasoning.max_tokens` is sent as `"reasoning":{"max_tokens":N}`); accepted with `effort_field` `reasoning_budget` or omitted | session |
+| `engines.NAME.extra_body` | an object of request fields this server reads and tongs does not write itself, added as they stand to every chat request sent to the engine (e.g. a router's `provider` pin); [extra request fields](#extra-request-fields) | session |
 | `system` | `default`, `none` or the path of a text file: the system text of a new session | session |
 | `language` | the language the model answers in, free text such as `Korean`, `한국어` or `Brazilian Portuguese` (one line, at most 40 characters): a new session's system text says to answer in it | session |
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
@@ -376,7 +377,10 @@ the file changes its digest, and the seven keys wait again. When trusted, they j
 the `sandbox` level are the folder's over yours (a flag still wins), stop checks, MCP servers, allow rules, added
 folders and variables add to yours, and a stop check or an MCP server with the name of one of yours is not applied.
 
-Every other key stays in your file: engines, the look, notifications, memory, hooks. Hooks have a file of their own
+Every other key stays in your file: engines, the look, notifications, memory, hooks. That holds after trust too: an
+engine's `extra_body` adds fields to every request and can change which server a prompt is routed to, and a folder's
+file names no engine, so it sets none of them; `engines` in a folder's file is one of the keys the start names as not
+applied. Hooks have a file of their own
 in a folder, `.tongs/hooks.json`, with the same kind of trust step ([hooks.md](hooks.md)).
 
 **What the start says.** Nothing stops a session: a file somebody else wrote does not decide whether tongs starts.
@@ -516,8 +520,62 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 | `effort` | `off` or one of those levels: what this engine's requests ask for when `--effort` says none; wins over the file's `effort`, and must be a value the engine declares it takes |
 | `effort_field` | `reasoning_effort`, `thinking`, `template_kwargs` or `reasoning_budget`: how this server takes an effort, declared and never guessed from the address; `reasoning_effort` sends that request field for each level in `effort_levels`, `thinking` sends `"thinking":{"type":"disabled"}` for `off`, `template_kwargs` writes `{"enable_thinking":false}` as the session's render settings for `off`, in its first header, so only a session's start can ask for it, and `reasoning_budget` sends `"reasoning_budget":N`, a cap on the thinking in tokens, for every level (`effort_levels` is not read: the number is the level's) and writes the same render settings for `off`; with none declared `--effort` is refused by name (with why nothing says the server takes a budget, and the way out), unless the connected server declares at `/props` that it takes a thinking budget (`reasoning_budget` as `request`), the kept facts of the connected engine say it does (`tongs doctor --save`, or the one request a start made, see `ask_budget`), or that request was just answered without a refusal, which then reads as `reasoning_budget`; an entry that declares a field keeps it |
 | `effort_budgets` | for `effort_field` `reasoning_budget` (or when `budget_field` is set): an object that gives a level its own tokens, a whole number from 0 up or `-1` for no cap (`low`, `medium`, `high`, `xhigh`, `max`; the defaults are low 1024, medium 4096, high 16384, xhigh 32768, max -1); the whole table must rise with the level, and `-1` is allowed only on the last |
-| `budget_field` | the JSON request field name that carries a thinking budget on the wire (1 to 64 ASCII letters, digits, `_` or `-`, not a reserved request key; `reasoning_budget` by default): set per engine for a server that reads another name (for example `"budget_field": "reasoning_budget_tokens"` for Strata); accepted when `effort_field` is `reasoning_budget` or omitted (omitted reads as taking a thinking budget under this field), and refused by name when `effort_field` names another mechanism |
+| `budget_field` | the JSON request field name that carries a thinking budget on the wire (names of ASCII letters, digits, `_` or `-`, 1 to 64 characters in all, the first not a reserved request key; `reasoning_budget` by default): set per engine for a server that reads another name (for example `"budget_field": "reasoning_budget_tokens"` for Strata). A `.` between two names puts the budget inside an object, one object a `.`: `"budget_field": "reasoning.max_tokens"` sends `"reasoning":{"max_tokens":N}`, the form OpenRouter documents. Accepted when `effort_field` is `reasoning_budget` or omitted (omitted reads as taking a thinking budget under this field), and refused by name when `effort_field` names another mechanism |
+| `extra_body` | an object of request fields this server reads and tongs does not write itself, added as they stand to the top level of every chat request sent to this engine, in the same bytes each time and recorded in the journal; a name tongs writes itself, or the one `budget_field` is written in, is refused by name; at most 4096 bytes; [extra request fields](#extra-request-fields) |
 | `vision` | `true` or `false`: whether the engine takes images; `false` is final, `true` is believed unless the server declares it takes none (`/props` `modalities.vision`), and with none written the server's declaration decides |
+
+### Extra request fields
+
+Some servers read a request field that is not part of the chat protocol and that tongs has no key for: a router that
+picks one of several providers for each request reads which ones it may pick. `extra_body` in an engine's entry is an
+object of such fields, and tongs adds each of them, as it stands, to the top level of every chat request it sends to that
+engine:
+
+```json
+{
+  "engines": {
+    "router": {
+      "endpoint": "https://router.example.com/api/v1",
+      "model": "MODEL-NAME",
+      "key_env": "ROUTER_API_KEY",
+      "extra_body": { "provider": { "only": ["PROVIDER-NAME"], "allow_fallbacks": false } }
+    }
+  }
+}
+```
+
+- **Why a pin matters to tongs.** A server reuses the prompt it has read only where the next request reaches the same
+  cache. A router that sends each request to another provider gives every request a cold one, and each request reads the
+  whole conversation again. `docs/servers.md`, "A router in front of several providers", has the numbers of one such
+  route.
+- **Which requests.** Every one that goes to the engine: the turns of `tongs chat` and `tongs run` (a script too), a
+  compaction's summary, the one request a start may make about a thinking budget (`ask_budget`), and the requests of
+  `tongs doctor`, which names the fields under its header (``every request also carries `provider` (the entry's `extra_body`)``; `--json` has
+  them whole as `extra_body`), so that its `cached` and `reuse` rows measure the route a session uses. An engine named by `--endpoint` alone has no entry and so none.
+- **Where in the request, and the bytes.** After the fields tongs writes (`model`, `max_tokens`, `temperature`,
+  `tool_choice`, `parallel_tool_calls`, the effort or budget field) and before `stream`, in the order of their names,
+  each object inside with its keys in order too, with no space: the same bytes in every request, whatever order the file
+  has them in. An entry without `extra_body` sends the bytes it sent before the key existed, and no message moves either
+  way, so the key is no change to the prefix (`tests/golden/extra_body` is the M0 script's requests with a pin, each one
+  the golden of `tests/golden/m0` with that one field added).
+- **What it may not name.** A field tongs writes itself is refused when the file is read, by its name: `model`,
+  `messages`, `tools`, `stream`, `stream_options`, `max_tokens`, `temperature`, `tool_choice`, `parallel_tool_calls`,
+  `reasoning_effort`, `thinking`, `reasoning_budget` and `chat_template_kwargs`. So is the field the entry's
+  `budget_field` is written in (`reasoning`, for `reasoning.max_tokens`): a request has one field of a name. `extra_body`
+  adds and never replaces; the entry's other keys and the flags say those. A name is 1 to 64 ASCII letters, digits, `_`
+  or `-`, a value is any JSON, and the whole object is at most 4096 bytes.
+- **The journal.** Each request's entry records the fields with the rest of what the request asked for
+  (`request.fields.extra`), and `tongs sessions export ID --format json` and `--format atif` have them with each answer
+  (`extra_body`, in ATIF the step's `extra.extra_body`), so a session says what was sent. Write no key or other
+  secret here: it would be in every journal and in `tongs config`'s output.
+- **A reopened session** sends the fields of the entry it is opened on, not the ones its last request had: an entry
+  whose pin you changed or took out is what the next request follows, and a `/model` move to another engine leaves this
+  engine's fields behind and takes that one's.
+- **A thinking budget is not written here.** It changes with `--effort`, and a compaction lowers it, so it has its own
+  key: `budget_field`, whose name may be a path into an object (`reasoning.max_tokens`).
+
+`tongs config set engines.NAME.extra_body '{"provider":{"only":["PROVIDER-NAME"]}}'` writes the object, and `tongs config`
+prints the one in force as `extra_body`.
 
 ### Keys of an MCP server
 

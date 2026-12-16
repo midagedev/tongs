@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tongs_core::skills::SkillName;
 use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice, StopChecks};
-use tongs_core::wire::{BudgetField, ReasoningEffort, ReasoningRule};
+use tongs_core::wire::{BudgetField, ExtraFields, ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
 
 use super::ask_budget::AskBudget;
@@ -376,6 +376,7 @@ pub(crate) struct Resolved {
     pub(crate) effort_levels: Vec<ReasoningEffort>,
     pub(crate) effort_budgets: Budgets,
     pub(crate) budget_field: Option<BudgetField>,
+    pub(crate) extra_body: ExtraFields,
     pub(crate) add_dirs: Vec<AddDir>,
     pub(crate) frozen: Vec<String>,
     pub(crate) keyboard_probe: KeyboardProbe,
@@ -1054,6 +1055,14 @@ fn hooks_of(loaded: &Loaded, flags: &Flags<'_>) -> HooksConfig {
         .map_or(HooksConfig::Absent, |(_, file)| file.hooks.clone())
 }
 
+fn extra_body_of(loaded: &Loaded, engine: Option<&Chosen>) -> ExtraFields {
+    engine
+        .zip(loaded.found())
+        .and_then(|(chosen, (_, file))| file.engines.get(&chosen.name))
+        .map(|entry| entry.extra_body.clone())
+        .unwrap_or_default()
+}
+
 fn trusted_folder_configs_of(loaded: &Loaded) -> BTreeMap<String, TrustedProjectHook> {
     loaded.found().map_or_else(BTreeMap::new, |(_, file)| {
         file.trusted_folder_configs.clone()
@@ -1082,6 +1091,7 @@ fn endpoint_from_env(flags: &Flags<'_>, env: Env<'_>) -> Result<(Option<String>,
 pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Result<Resolved, Error> {
     let mut got = resolve_user(loaded, flags, env)?;
     got.trusted_folder_configs = trusted_folder_configs_of(loaded);
+    got.extra_body = extra_body_of(loaded, got.engine.as_ref());
     Ok(with_folder(got, loaded, flags))
 }
 

@@ -441,7 +441,9 @@ pub(crate) async fn new_session(
     if let Some(system) = system {
         spec = spec.system(system);
     }
-    spec = spec.reasoning(effort.reasoning.clone());
+    spec = spec
+        .reasoning(effort.reasoning.clone())
+        .extra_fields(effort.extra_body.clone());
     if let Some(settings) = effort.settings()? {
         spec = spec.settings(settings);
     }

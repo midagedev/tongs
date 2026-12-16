@@ -2841,6 +2841,113 @@ async fn after_a_whole_answer_the_policy_compacts_as_the_chat_does_and_one_turn_
     Ok(())
 }
 
+fn extra_body_config(
+    rig: &Rig,
+    url: &str,
+    extra_body: Option<Value>,
+    compacts: bool,
+) -> Res<PathBuf> {
+    let mut entry = json!({"endpoint": url, "budget_field": "reasoning.max_tokens"});
+    if let Some(entry) = entry.as_object_mut() {
+        if let Some(extra_body) = extra_body {
+            entry.insert("extra_body".to_owned(), extra_body);
+        }
+        if compacts {
+            entry.insert("context".to_owned(), json!(1000));
+            entry.insert("compact_at".to_owned(), json!(1));
+        }
+    }
+    let path = rig.tmp.path().join("extra.json");
+    fs::write(
+        &path,
+        json!({"default": "r", "engines": {"r": entry}}).to_string(),
+    )?;
+    Ok(path)
+}
+
+const EXTRA_SENT: &str =
+    r#","cache":true,"provider":{"allow_fallbacks":false,"only":["one/fp8"]},"stream":true,"#;
+
+#[tokio::test]
+async fn an_entrys_extra_body_is_in_every_request_of_a_session_and_in_its_journal_and_a_reopened_one_takes_the_entrys()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("A summary of the talk: two turns were answered and nothing is open."),
+        Reply::text("Third."),
+        Reply::text("Fourth."),
+    ])
+    .await?;
+    let pin = json!({"provider": {"only": ["one/fp8"], "allow_fallbacks": false}, "cache": true});
+    let config = extra_body_config(&rig, &server.url(), Some(pin), true)?;
+    let first = rig.run_engine(&config, &["--json"], "one").await?;
+    assert_eq!(first.code, Some(OK), "stderr: {}", first.stderr);
+    let id = objects(&first.stdout)?[0]["session"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned();
+    let second = rig.run_engine(&config, &["--json", "-c"], "two").await?;
+    assert_eq!(second.code, Some(OK), "stderr: {}", second.stderr);
+    let sent = chats(&server);
+    assert_eq!(sent.len(), 3, "two turns and the summary of a compaction");
+    for (at, budget) in [(0, 4096), (1, 4096), (2, 1024)] {
+        let want = format!(r#","reasoning":{{"max_tokens":{budget}}}{EXTRA_SENT}"#);
+        assert!(
+            sent[at].body.contains(&want),
+            "request {at} has the nested budget, then the entry's fields in the order of their names, then `stream`: {}",
+            sent[at].body
+        );
+    }
+
+    let journal = fs::read_to_string(
+        rig.tmp
+            .path()
+            .join("state")
+            .join("sessions")
+            .join(&id)
+            .join("journal.jsonl"),
+    )?;
+    assert_eq!(
+        journal
+            .matches(
+                r#""extra":{"cache":true,"provider":{"allow_fallbacks":false,"only":["one/fp8"]}}"#
+            )
+            .count(),
+        2,
+        "each answer's entry records the fields its request had: {journal}"
+    );
+    let moved = json!({"provider": {"only": ["two/fp8"]}});
+    let config = extra_body_config(&rig, &server.url(), Some(moved), false)?;
+    let third = rig
+        .run_engine(&config, &["--session", &id], "three")
+        .await?;
+    assert_eq!(third.code, Some(OK), "stderr: {}", third.stderr);
+    let config = extra_body_config(&rig, &server.url(), None, false)?;
+    let fourth = rig.run_engine(&config, &["--session", &id], "four").await?;
+    assert_eq!(fourth.code, Some(OK), "stderr: {}", fourth.stderr);
+    let later: Vec<Value> = chats(&server)
+        .iter()
+        .skip(3)
+        .map(|chat| serde_json::from_str(&chat.body))
+        .collect::<Result<_, _>>()?;
+    let [third, fourth] = later.as_slice() else {
+        return Err(format!("two more turns, not {}", later.len()).into());
+    };
+    assert_eq!(
+        (&third["provider"], &third["cache"]),
+        (&json!({"only": ["two/fp8"]}), &Value::Null),
+        "a reopened session sends the fields of the entry as it is now, not the ones its last request had"
+    );
+    assert_eq!(
+        (&fourth["provider"], &fourth["reasoning"]["max_tokens"]),
+        (&Value::Null, &json!(4096)),
+        "and none where the entry names none any more"
+    );
+    Ok(())
+}
+
 fn fake_mcp() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/mcp/fake-server.sh")

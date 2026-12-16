@@ -9,7 +9,7 @@ use tongs_tui::ShowKey;
 
 use super::edit::{self, Op, Target};
 use super::error::{EditRefused, Error};
-use super::file::{Engine, File, budget_pairs};
+use super::file::{Engine, File, budget_pairs, extra_body_text};
 use super::keys::{Listed, listed};
 use super::load::{self, Loaded};
 use super::path::{self, Named, Place};
@@ -298,6 +298,10 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
     (
         "budget_field",
         "the JSON request field name that carries a thinking budget where the engine takes one (`reasoning_budget` by default, or the engine's `budget_field`, such as `reasoning_budget_tokens` for Strata); - when the engine's entry declares no budget",
+    ),
+    (
+        "extra_body",
+        "the request fields the engine's `extra_body` adds to every chat request sent to it, as compact JSON in the order they are sent; - when the entry names none, and for an engine named by --endpoint alone",
     ),
     (
         "ask_budget",
@@ -1239,6 +1243,11 @@ fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
         out,
         "budget_field",
         takes_budget.then(|| resolved.budget_field_name()),
+    );
+    optional(
+        out,
+        "extra_body",
+        extra_body_text(&resolved.extra_body).as_deref(),
     );
     pair_lines(out, rows, "ask_budget");
     let dirs = resolved

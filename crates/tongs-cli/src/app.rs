@@ -406,10 +406,13 @@ fn run(
             ..tongs_core::run::Limits::default()
         });
         let harness = Harness::new(config).map_err(Failure::Config)?;
-        let mut spec = SessionSpec::new().engine(id).wire(WireProfile {
-            reasoning: settings.reasoning,
-            ..WireProfile::default()
-        });
+        let mut spec = SessionSpec::new()
+            .engine(id)
+            .wire(WireProfile {
+                reasoning: settings.reasoning,
+                ..WireProfile::default()
+            })
+            .extra_fields(settings.extra_body.clone());
         if let Some(work) = work {
             spec = spec.work(work);
         }
