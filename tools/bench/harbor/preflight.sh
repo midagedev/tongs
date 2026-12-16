@@ -1,11 +1,11 @@
 #!/bin/bash
 # preflight.sh BUILD : what a batch needs, checked before anything is started. It changes nothing and starts no job, proxy or server:
-#   it pulls nothing and writes no file. What it runs: `harbor --version` (with the HOME and HARBOR_TELEMETRY=0 launch.sh gives a
+#   it pulls nothing and writes no file but, with TB_ENGINE_ENTRY, one config file in a temporary folder it removes. What it runs: `harbor --version` (with the HOME and HARBOR_TELEMETRY=0 launch.sh gives a
 #   job), `tongs --version`, `docker info`, `containerd config dump`, `df`, `objdump` or `readelf`, two GETs to the model server and, where present, two
 #   `nvidia-smi` queries. Each check prints one line, `ok NAME: ...` or `FAIL NAME: ...`; every check runs, and the exit is 1 when any failed
 #   (64 for a usage error). The port check binds each proxy port for an instant and lets it go, so run it before `proxies.sh start`.
 #   BUILD names the tongs build, as in launch.sh.
-# Checks: bash, tools, harbor, docker, platform, disk, disk-containerd, dataset, tongs, glibc, server, ports. Then, when `nvidia-smi` is on this host, the card's
+# Checks: bash, tools, harbor, docker, platform, disk, disk-containerd, dataset, tongs, glibc, engine-entry, server, ports. Then, when `nvidia-smi` is on this host, the card's
 #   memory and processes are printed for a person to read: nothing is judged from them.
 # Environment (README.md has the table; the first four are launch.sh's and proxies.sh's):
 #   TB_ROOT TB_BIND UPSTREAM         required
@@ -19,6 +19,9 @@
 #                    binaries (docs/install.md; tools/release/package.sh refuses above it). The host's glibc says nothing of a task image's
 #   TB_KEY_ENV       the NAME of the variable holding a hosted endpoint's key. When set, the server check is GET UPSTREAM/models
 #                    with that key, which must list the model (TB_WIRE_MODEL, or TB_MODEL after its first slash), and no GPU is printed
+#   TB_ENGINE_ENTRY  the tongs arm's engine entry, as in launch.sh. When set, tongs_command.py reads it and the build's own
+#                    `tongs config` reads the config file a trial would be given; a binary that cannot run here fails the
+#                    check, where launch.sh only says so. Unset, the check says so
 #   TB_ARMS          the arms whose proxy ports are checked, default "tongs pi opencode" (the same name in proxies.sh)
 set -u
 FAILED=0
@@ -138,6 +141,22 @@ else
     elif [ "$(printf '%s\n%s\n' "$NEED" "$MAX_GLIBC" | sort -V | tail -n 1)" = "$MAX_GLIBC" ]; then ok glibc "the binary needs glibc $NEED, limit $MAX_GLIBC ($SYM_TOOL)"
     else fail glibc "the binary needs glibc $NEED, above $MAX_GLIBC (TB_MAX_GLIBC): a task image with an older glibc cannot start it; build it as the release does (README.md)"; fi
   fi
+fi
+
+if [ -z "${TB_ENGINE_ENTRY:-}" ]; then
+  ok engine-entry "none (TB_ENGINE_ENTRY is unset): tongs is started with --endpoint, --model and --key-env and learns what the engine takes from the server alone"
+elif ! command -v python3 > /dev/null 2>&1; then
+  fail engine-entry "not read: no python3"
+else
+  HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  HOLDS=(); if [[ ${TB_KEY_ENV:-} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then HOLDS=(--key-env "$TB_KEY_ENV"); fi
+  if EE=$(PYTHONDONTWRITEBYTECODE=1 limited python3 "$HERE/tongs_command.py" --check "$TB_ENGINE_ENTRY" --tongs "$TONGS" ${HOLDS[@]+"${HOLDS[@]}"} 2>&1); then
+    # WHY: launch.sh goes on past an entry tongs could not read here; this check is where that is a failure
+    case $EE in
+      *engine_entry_unchecked*) fail engine-entry "$(echo "$EE" | head -n 1)";;
+      *) ok engine-entry "$EE (read by $TONGS config)";;
+    esac
+  else fail engine-entry "$(echo "$EE" | tail -n 1)"; fi
 fi
 
 if [ -z "$UP" ]; then
