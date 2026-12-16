@@ -476,10 +476,10 @@ fn cut_goldens() -> Vec<(Entry, &'static str)> {
                 Some(7),
                 EntryBody::Note(NoteEntry::of(
                     NoteKind::Deadline,
-                    "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end.",
+                    "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC. After each turn's tool calls, the last result ends with the time left; go by that, not by a guess. Have a usable result in place before the end.",
                 )),
             ),
-            r#"{"v":1,"id":"0000000000000000000000000000000a","parent":"00000000000000000000000000000007","at":1765000000000,"kind":"note","note":"deadline","text":"Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end."}"#,
+            r#"{"v":1,"id":"0000000000000000000000000000000a","parent":"00000000000000000000000000000007","at":1765000000000,"kind":"note","note":"deadline","text":"Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC. After each turn's tool calls, the last result ends with the time left; go by that, not by a guess. Have a usable result in place before the end."}"#,
         ),
     ]
 }

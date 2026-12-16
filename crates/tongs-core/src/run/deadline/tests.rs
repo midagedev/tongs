@@ -48,13 +48,12 @@ fn the_deadline_is_counted_from_a_reading_and_read_against_later_ones() {
 }
 
 #[test]
-fn half_or_less_is_half_used_a_quarter_or_less_is_short_and_more_than_half_is_ample() {
+fn a_quarter_or_less_is_short_and_more_than_a_quarter_is_not() {
     let total = Millis::new(600_000);
     for (left, want) in [
         (600_000, Stand::Ample),
-        (300_001, Stand::Ample),
-        (300_000, Stand::HalfUsed),
-        (150_001, Stand::HalfUsed),
+        (300_000, Stand::Ample),
+        (150_001, Stand::Ample),
         (150_000, Stand::Short),
         (1, Stand::Short),
         (0, Stand::Short),
@@ -74,20 +73,14 @@ fn half_or_less_is_half_used_a_quarter_or_less_is_short_and_more_than_half_is_am
 
 #[test]
 fn what_was_told_moves_forward_by_the_table_and_never_back() {
-    use Stand::{Ample, HalfUsed, Short};
-    use Told::{Half, Nothing, Short as ToldShort, Start};
+    use Stand::{Ample, Short};
+    use Told::{Nothing, Short as ToldShort, Start};
     let table = [
         (Nothing, Ample, Start, Some(Say::Start)),
-        (Nothing, HalfUsed, Half, Some(Say::StartPastHalf)),
         (Nothing, Short, ToldShort, Some(Say::StartShort)),
         (Start, Ample, Start, None),
-        (Start, HalfUsed, Half, Some(Say::Half)),
         (Start, Short, ToldShort, Some(Say::Short)),
-        (Half, Ample, Half, None),
-        (Half, HalfUsed, Half, None),
-        (Half, Short, ToldShort, Some(Say::Short)),
         (ToldShort, Ample, ToldShort, None),
-        (ToldShort, HalfUsed, ToldShort, None),
         (ToldShort, Short, ToldShort, None),
     ];
     for (told, stand, after, say) in table {
@@ -113,30 +106,20 @@ fn a_session_without_a_limit_is_owed_nothing_at_any_time() {
 }
 
 #[test]
-fn a_limit_tells_the_start_the_half_and_the_short_once_each_and_nothing_else() {
+fn a_limit_tells_the_start_once_the_short_once_and_nothing_else() {
     let mut timing = Timing::of(Some(limit(600)));
     let (next, note) = timing.owes(at(0));
     assert_eq!(
         text_of(note),
-        "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end."
+        "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC. After each turn's tool calls, the last result ends with the time left; go by that, not by a guess. Have a usable result in place before the end."
     );
     timing = next;
-    for now in [1_000, 60_000, 299_999] {
-        let (same, note) = timing.owes(at(now));
-        assert_eq!((same, note), (timing, None), "nothing at {now} ms");
-    }
-    let (next, note) = timing.owes(at(300_000));
-    assert_eq!(
-        text_of(note),
-        "Context from tongs, not from the user: half of this run's time is used: 5 minutes left of its 10 minutes."
-    );
-    timing = next;
-    for now in [300_001, 400_000, 449_999] {
+    for now in [1_000, 60_000, 300_000, 449_999] {
         let (same, note) = timing.owes(at(now));
         assert_eq!(
             (same, note),
             (timing, None),
-            "nothing at {now} ms: the half was said"
+            "nothing at {now} ms: half used is not a note"
         );
     }
     let (next, note) = timing.owes(at(450_000));
@@ -150,52 +133,25 @@ fn a_limit_tells_the_start_the_half_and_the_short_once_each_and_nothing_else() {
         assert_eq!(
             (same, note),
             (timing, None),
-            "nothing at {now} ms: the three were said"
+            "nothing at {now} ms: the two were said"
         );
     }
 }
 
 #[test]
-fn a_first_later_reading_already_short_skips_the_half_note_for_good() {
-    let (after_start, _) = Timing::of(Some(limit(600))).owes(at(0));
-    let (after_short, note) = after_start.owes(at(460_000));
+fn a_run_that_starts_with_more_than_a_quarter_left_is_told_the_start_as_it_always_is() {
+    let (after_start, first) = Timing::of(Some(limit(600))).owes(at(350_000));
     assert!(
-        text_of(note)
-            .contains("a quarter of this run's time is left: 2 minutes of its 10 minutes."),
-        "the short note, and no half note before it or with it"
-    );
-    for now in [460_000, 470_000, 900_000] {
-        assert_eq!(
-            after_short.owes(at(now)),
-            (after_short, None),
-            "nothing at {now} ms: a half note never follows the short one"
-        );
-    }
-}
-
-#[test]
-fn a_run_that_starts_past_half_is_told_what_is_left_in_one_note_and_then_only_the_short_note() {
-    let timing = Timing::of(Some(limit(600)));
-    let (after_start, first) = timing.owes(at(350_000));
-    assert_eq!(
-        text_of(first),
-        "Context from tongs, not from the user: this run has 4 minutes left of its 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). You will be told when a quarter of the time is left; until you are told, more than a quarter is left. Have a usable result in place before the end."
-    );
-    for now in [350_000, 400_000, 449_999] {
-        assert_eq!(
-            after_start.owes(at(now)),
-            (after_start, None),
-            "nothing at {now} ms: the start said that half is used"
-        );
-    }
-    let (after_short, second) = after_start.owes(at(450_000));
-    assert!(
-        text_of(second).starts_with(
-            "Context from tongs, not from the user: a quarter of this run's time is left: 2 minutes of its 10 minutes."
+        text_of(first).contains(
+            "this run has 10 minutes, and ends at 05:56:40 UTC. After each turn's tool calls"
         ),
+        "the start states the whole limit and its end: the result's line says what is left"
+    );
+    assert_eq!(after_start.owes(at(400_000)), (after_start, None));
+    assert!(
+        text_of(after_start.owes(at(450_000)).1).contains("a quarter of this run's time is left"),
         "the short note comes in its time"
     );
-    assert_eq!(after_short.owes(at(500_000)), (after_short, None));
 }
 
 #[test]
@@ -204,7 +160,7 @@ fn a_run_that_starts_short_is_told_what_is_left_and_the_rule_in_one_note_and_not
     let (after_start, first) = timing.owes(at(500_000));
     assert_eq!(
         text_of(first),
-        "Context from tongs, not from the user: this run has 100 seconds left of its 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). That is a quarter of its time or less, and you will not be told again. Start nothing that cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is not."
+        "Context from tongs, not from the user: this run has 100 seconds left of its 10 minutes, and ends at 05:56:40 UTC: a quarter of its time or less. After each turn's tool calls, the last result ends with the time left; go by that, not by a guess. Start nothing that cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is not."
     );
     for now in [500_000, 550_000, 900_000] {
         assert_eq!(
@@ -233,9 +189,7 @@ fn the_end_is_the_utc_time_of_day_of_the_deadline_s_instant_on_whichever_day_it_
         Millis::new(600_000),
     );
     assert!(
-        start_note(late).contains(
-            "this run has 10 minutes, and ends at 00:05:00 UTC (`date -u`, where you can run it, shows the time now)."
-        ),
+        start_note(late).contains("this run has 10 minutes, and ends at 00:05:00 UTC. "),
         "a run that crosses midnight ends at a time of the next day"
     );
 }
