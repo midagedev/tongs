@@ -314,27 +314,46 @@ impl Chat {
         }
     }
 
-    fn text(&mut self) -> String {
+    fn rows(&mut self) -> Vec<(String, bool)> {
         let back = self.parser.screen().scrollback_len();
-        let mut lines = Vec::new();
+        let mut rows = Vec::new();
         for up in (1..=back).rev() {
             self.parser.screen_mut().set_scrollback(up);
-            let row = self
-                .parser
-                .screen()
-                .rows(0, COLS)
-                .next()
-                .unwrap_or_default();
-            lines.push(row.trim_end().to_owned());
+            let screen = self.parser.screen();
+            let row = screen.rows(0, COLS).next().unwrap_or_default();
+            rows.push((row, screen.row_wrapped(0)));
         }
         self.parser.screen_mut().set_scrollback(0);
-        lines.extend(
-            self.parser
-                .screen()
-                .rows(0, self.cols)
-                .map(|row| row.trim_end().to_owned()),
-        );
-        lines.join("\n")
+        let screen = self.parser.screen();
+        for (at, row) in (0..).zip(screen.rows(0, self.cols)) {
+            rows.push((row, screen.row_wrapped(at)));
+        }
+        rows
+    }
+
+    fn text(&mut self) -> String {
+        let rows: Vec<String> = self
+            .rows()
+            .into_iter()
+            .map(|(row, _)| row.trim_end().to_owned())
+            .collect();
+        rows.join("\n")
+    }
+
+    // WHY: what a person's selection copies from the screen: a row the terminal wrapped goes on in the next with no
+    // newline between, and a word wider than a row (a path) is whole in it.
+    fn copied(&mut self) -> String {
+        let mut text = String::new();
+        for (row, wrapped) in self.rows() {
+            if wrapped {
+                text.push_str(&row);
+            } else {
+                text.push_str(row.trim_end());
+                text.push('\n');
+            }
+        }
+        text.truncate(text.trim_end_matches('\n').len());
+        text
     }
 
     fn screen(&mut self) -> Vec<String> {
@@ -3102,6 +3121,10 @@ fn ctrl_o_in_another_folder_offers_none_of_the_first_folder_s_sessions_and_says_
     Ok(())
 }
 
+// RE-PIN(2026-12-16): the words were read from the screen's rows one at a time, so a path wider than a row, which the
+// terminal wraps into two (macOS temporary folders, `/private/var/folders/..`, are), lost its tail and all after it.
+// The bar is what a person gets by copying the printed lines into a shell: the rows joined where the terminal wrapped
+// (`Chat::copied`), and the words of that are the whole command, `--work` and `--state-dir` in it.
 fn resume_words(text: &str) -> Res<Vec<String>> {
     let start = text
         .rfind("\ntongs chat --session ")
@@ -3158,7 +3181,7 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     let id = last_id(&chat.text())?;
-    let words = resume_words(&chat.text())?;
+    let words = resume_words(&chat.copied())?;
     let state_dir = state.to_str().ok_or("a temporary path that is not UTF-8")?;
     assert_eq!(
         words,
@@ -3226,7 +3249,7 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
     chat.expect("resumed · 1 turn")?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
-    let words = resume_words(&chat.text())?;
+    let words = resume_words(&chat.copied())?;
     assert_eq!(
         words,
         [
@@ -3409,7 +3432,7 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
     );
     let ended = chat.text();
     let id = last_id(&ended)?;
-    let words = resume_words(&ended)?;
+    let words = resume_words(&chat.copied())?;
     assert_eq!(
         words.get(..4),
         Some(
@@ -3578,7 +3601,7 @@ fn new_starts_an_empty_session_in_place_and_the_one_it_leaves_stays_saved_whole(
         new.0,
         "the line the chat ends with names the new session, the one open at the end"
     );
-    let words = resume_words(&chat.text())?;
+    let words = resume_words(&chat.copied())?;
     assert!(
         !words.iter().any(|word| word == "--here"),
         "a session made here belongs to the folder, so its line carries no `--here`: {words:?}"
