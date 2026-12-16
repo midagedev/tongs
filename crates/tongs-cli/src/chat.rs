@@ -524,6 +524,7 @@ impl Prepared {
         engaged.basis.pay()?;
         let skills = Arc::new(crate::skills::discover(
             engaged.basis.settings.skills,
+            &engaged.basis.settings.skills_off,
             args.no_tools,
             Path::new(&root),
             args.project,

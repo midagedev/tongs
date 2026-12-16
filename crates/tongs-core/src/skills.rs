@@ -27,6 +27,7 @@ pub const DESCRIPTION_MAX_CHARS: usize = 240;
 // unbounded reads during startup discovery or `skill` tool execution.
 pub const SKILL_FILE_LIMIT: u64 = 256 * 1024;
 
+pub const OFF_REASON: &str = "off: `skills_off` in the config file names it";
 const SKILLS_TAIL: &str = "Before doing a task that matches a skill's description, call the `skill` tool with that skill's name to load its instructions.";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,6 +105,7 @@ pub struct Skill {
 pub enum SkippedSkillKind {
     BrokenSymlink,
     Invalid,
+    Off,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,6 +142,11 @@ pub struct SkillCatalog {
 impl SkillCatalog {
     #[must_use]
     pub fn discover(roots: &[SkillRoot]) -> Self {
+        Self::discover_without(roots, &[])
+    }
+
+    #[must_use]
+    pub fn discover_without(roots: &[SkillRoot], off: &[SkillName]) -> Self {
         let mut seen_roots: BTreeSet<PathBuf> = BTreeSet::new();
         let mut winning: Vec<Skill> = Vec::new();
         let mut skipped: Vec<SkippedSkill> = Vec::new();
@@ -155,6 +162,16 @@ impl SkillCatalog {
             );
         }
 
+        let (turned_off, mut winning): (Vec<Skill>, Vec<Skill>) = winning
+            .into_iter()
+            .partition(|skill| off.contains(&skill.name));
+        skipped.extend(turned_off.into_iter().map(|skill| SkippedSkill {
+            name: skill.name.as_str().to_owned(),
+            path: skill.dir,
+            source: skill.source,
+            kind: SkippedSkillKind::Off,
+            reason: OFF_REASON.to_owned(),
+        }));
         crate::sort::by(&mut winning, |a, b| a.name.cmp(&b.name));
         let mut unlisted = Vec::new();
         if winning.len() > MAX_LISTED_SKILLS {
@@ -909,6 +926,55 @@ Before doing a task that matches a skill's description, call the `skill` tool wi
             catalog.known_names(),
             vec!["whole"],
             "the skill beside it still loads"
+        );
+
+        fs::remove_dir_all(base).expect("clean temp dir");
+    }
+
+    #[test]
+    fn a_skill_named_off_is_not_listed_is_said_as_off_and_frees_its_place_under_the_cap() {
+        let base = scratch("off");
+        let root = base.join("skills");
+        fs::create_dir_all(&root).expect("mkdir");
+        for i in 0..=MAX_LISTED_SKILLS {
+            let name = format!("skill-{i:02}");
+            write_skill(
+                &root,
+                &name,
+                &format!("---\nname: {name}\ndescription: Skill number {i}.\n---\nBody {i}\n"),
+            );
+        }
+        let off = [SkillName::new("skill-03").expect("a skill name")];
+        let catalog = SkillCatalog::discover_without(
+            &[SkillRoot {
+                origin: SkillOrigin::User,
+                label: "~/skills".to_owned(),
+                path: root,
+                boundary: Some(base.clone()),
+            }],
+            &off,
+        );
+        assert!(
+            catalog.get("skill-03").is_none(),
+            "an off skill is not loaded"
+        );
+        assert_eq!(catalog.listed.len(), MAX_LISTED_SKILLS);
+        assert!(
+            catalog.unlisted.is_empty(),
+            "the off skill's place went to the last one"
+        );
+        let said: Vec<(&str, SkippedSkillKind, &str)> = catalog
+            .skipped
+            .iter()
+            .map(|skipped| (skipped.name.as_str(), skipped.kind, skipped.reason.as_str()))
+            .collect();
+        assert_eq!(said, [("skill-03", SkippedSkillKind::Off, OFF_REASON)]);
+        assert!(
+            !catalog
+                .system_block()
+                .expect("a block for the listed skills")
+                .contains("skill-03"),
+            "the model is not told of it"
         );
 
         fs::remove_dir_all(base).expect("clean temp dir");

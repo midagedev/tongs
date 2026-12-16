@@ -1242,6 +1242,7 @@ show.surfaces true
 show.surfaces_source -
 show.title true
 show.title_source -
+skills_off -
 shell_env -
 checks -
 stop_checks -
@@ -1305,6 +1306,8 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
     .await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(ran.stderr, "");
+    // RE-PIN(2026-12-16): `skills_off` joins the golden before `shell_env` (new key, no line moved). FAIL-first,
+    // observed: red with the line written and the golden not yet edited.
     // RE-PIN(2026-12-16): the `browser*` lines left the report with the page tool. FAIL-first, observed: red on the
     // missing `browser_found` line before this edit.
     let machine = ["sandbox_state ", "sandbox_machine "];
@@ -1354,6 +1357,55 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
         !zai.stdout.contains("sk-never-printed") && !zai.stdout.contains("value"),
         "no secret is printed: {}",
         zai.stdout
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn init_does_not_write_a_starter_skill_the_config_turned_off_and_config_prints_the_list()
+-> Res<()> {
+    let tmp = Tmp::new()?;
+    let home = tmp.path().display().to_string();
+    let vars = [("HOME", home.as_str())];
+    let folder = tmp.path().join(".config").join("tongs");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(
+        folder.join("config.json"),
+        r#"{ "skills_off": ["browser-check"] }"#,
+    )?;
+    let init = tongs(
+        DEADLINE,
+        &[OsStr::new("config"), OsStr::new("--init")],
+        &vars,
+    )
+    .await?;
+    assert_ne!(
+        init.code,
+        Some(0),
+        "nothing was written, so the file that is there is the answer: {}",
+        init.stdout
+    );
+    assert!(
+        !folder.join("skills").join("browser-check").exists(),
+        "a skill that is off is not written"
+    );
+    let shown = tongs(DEADLINE, &[OsStr::new("config")], &vars).await?;
+    assert_eq!(shown.code, Some(0), "{}", shown.stderr);
+    assert!(
+        shown.stdout.contains("\nskills_off browser-check\n"),
+        "{}",
+        shown.stdout
+    );
+    std::fs::write(
+        folder.join("config.json"),
+        r#"{ "skills_off": ["Bad Name"] }"#,
+    )?;
+    let refused = tongs(DEADLINE, &[OsStr::new("config")], &vars).await?;
+    assert_eq!(refused.code, Some(78), "{}", refused.stdout);
+    assert!(
+        refused.stderr.contains("skills_off[0]") && refused.stderr.contains("is not a skill name"),
+        "{}",
+        refused.stderr
     );
     Ok(())
 }

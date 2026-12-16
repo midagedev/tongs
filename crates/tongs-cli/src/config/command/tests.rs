@@ -99,6 +99,10 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // until the flag or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and the goldens not
 // yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set`, `the_example_of_the_design_is_shown_line_by_line`
 // and tests/cli.rs `tongs_config_prints_the_resolved_settings_as_key_value_lines` were red.
+// RE-PIN(2026-12-16): `skills_off` joins the goldens before `shell_env`: the key is new, `-` when the file names no
+// skill, no line moved. FAIL-first, observed: this test and `a_file_with_nothing_in_it_shows_what_is_not_set` were red
+// with the line written and the goldens not yet edited (and tests/cli.rs
+// `tongs_config_prints_the_resolved_settings_as_key_value_lines`).
 // RE-PIN(2026-12-16): the eight lines `page_check` to `browser_gpu_source` left every golden of this file with the keys:
 // tongs opens no page itself. No other line moved. FAIL-first, observed: with the lines not written and the goldens not yet
 // edited, the report tests of this module were red.
@@ -202,6 +206,7 @@ show.surfaces true
 show.surfaces_source -
 show.title true
 show.title_source -
+skills_off -
 shell_env -
 checks -
 stop_checks -
@@ -542,6 +547,7 @@ show.surfaces true
 show.surfaces_source -
 show.title true
 show.title_source -
+skills_off -
 shell_env -
 checks -
 stop_checks -

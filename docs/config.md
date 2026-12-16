@@ -62,6 +62,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `language` | the language the model answers in, free text such as `Korean`, `한국어` or `Brazilian Portuguese` (one line, at most 40 characters): a new session's system text says to answer in it | session |
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
 | `skills` | `on` or `off`: whether Agent Skills are discovered and offered to new sessions | session |
+| `skills_off` | a list of skill names a new session is not offered | structured |
 | `overview` | `on` or `off`: whether a new session with tools is shown the work folder's top level in its first note | session |
 | `todo` | `on` or `off`: whether a new session with tools lists the `todo` tool, the model's checklist (`docs/chat.md`) | session |
 | `todo_nudge` | `off` or `once`: whether a run the model ends with todo items left asks it once more | session |
@@ -402,6 +403,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
 | `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
 | `skills` | `on` (the default) or `off`: whether Agent Skills are discovered from project and user skill folders, listed in `# Skills` and loaded through the `skill` tool (`tongs chat` and `tongs run PROMPT`; `--no-skills` wins) |
+| `skills_off` | a list of skill names, each 1 to 64 of the lowercase letters, the digits and `-`: the Agent Skills a new session is not offered, whichever folder holds them; `tongs config --init` does not write a starter skill named here (`docs/model-context.md`, "Agent Skills") |
 | `overview` | `on` (the default) or `off`: whether the first context note of a new session with tools shows the work folder's top level (`tongs chat` and `tongs run PROMPT`; no flag) |
 | `todo` | `on` (the default) or `off`: whether a new session with tools lists the `todo` tool, the model's checklist (`docs/chat.md`); `off` leaves its definition out of every request, so the bytes are those of a session without it, and the chat draws no part of the list (`tongs chat` and `tongs run PROMPT`; no flag; a session lists the tools it was made with) |
 | `todo_nudge` | `off` (the default) or `once`: whether a run the model ends with no tool call while todo items are left is asked once more to go on or to say why the task stops; never twice in a run. Off until the nudge is measured (`tongs chat` and `tongs run PROMPT`; no flag) |
@@ -516,6 +518,10 @@ Each key maps to an array of at most 16 hook objects, run sequentially in config
   no `# Skills` block is added to a new session's system text, and no `skill` tool is registered. Another word is
   refused by key path. `tongs config` prints the value as `skills` and `skills_source`. See `docs/model-context.md`,
   "Agent Skills".
+- **`skills_off`** is a list of skill names. A skill of a name in the list is not offered to a new session: it is in no
+  `# Skills` block and the `skill` tool does not load it, in whichever folder it lies (yours or a project's). `/skills`
+  lists it as off. A name that no skill has is kept and does nothing; a name that is not a skill name is refused by key
+  path. `tongs config` prints the list as `skills_off` (`-` when it is empty).
 - **`notify`** is `bell` (the default), `osc9` or `off`: how `tongs chat` calls you back to a window you left. `osc9`
   writes `ESC ] 9 ; <text> BEL` with the fixed text `tongs: turn ended` or `tongs: approval needed`, for terminals
   that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.

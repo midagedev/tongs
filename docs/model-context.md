@@ -118,7 +118,16 @@ Reusable instruction packages following the Agent Skills format (`<name>/SKILL.m
   clash.
 - **Turning them off.** `--no-skills` (or `"skills": "off"` in the config file) disables all discovery, omits `# Skills`
   and does not register `skill`. `--no-project-file` drops the three project skill roots (along with `AGENTS.md` and
-  `CLAUDE.md`) while keeping your user skills.
+  `CLAUDE.md`) while keeping your user skills. One skill is turned off by name: `"skills_off": ["browser-check"]` in
+  the config file keeps a skill of that name out of `# Skills` and out of the `skill` tool's reach, whichever folder
+  holds it; `/skills` lists it under `skipped:` as off, and no start row names it. Remove the name to turn it on again.
+  It holds for sessions started from then on: a session's skill list is part of its header.
+- **The skill `tongs config --init` writes.** `tongs config --init` writes `browser-check` into your skills folder
+  beside the config file (`skill browser-check created`), and for a config file that is already there it writes only
+  what is missing. A folder that is there is never written over, so your edits stay; a skill named in `skills_off` is
+  not written (`skill browser-check off`). The skill opens a page in a headless Chromium-family browser through `shell`
+  and reports errors, failed requests, each canvas and what a click does; it needs Node 22 or later and no package.
+  The text is in the binary (`skills/browser-check/` in the repository); nothing is fetched.
 - **Starter `tongs` skill.** The repository ships an opt-in starter skill at `skills/tongs/SKILL.md` for inspecting and
   updating `tongs` settings with `tongs config` (copy `skills/tongs` into `~/.config/tongs/skills/tongs` to enable it;
   it is not auto-loaded so sessions with no installed skills stay byte-for-byte unchanged).

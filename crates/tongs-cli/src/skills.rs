@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use tongs_core::skills::{SkillCatalog, SkillOrigin, SkillRoot, SkippedSkillKind};
+use tongs_core::skills::{SkillCatalog, SkillName, SkillOrigin, SkillRoot, SkippedSkillKind};
 use tongs_tui::{
     ShadowedSkillRow, SkillCommand, SkillListing, SkillRow, SkippedSkillRow, UnlistedSkillRow,
     slash_words,
@@ -74,6 +74,7 @@ fn home_dir(os: Os, env: Env<'_>) -> Option<PathBuf> {
 
 pub(crate) fn discover(
     setting: Skills,
+    off: &[SkillName],
     no_tools: bool,
     work_root: &Path,
     project: ProjectFile,
@@ -83,7 +84,7 @@ pub(crate) fn discover(
     if setting == Skills::Off || no_tools {
         return SkillCatalog::default();
     }
-    SkillCatalog::discover(&roots(work_root, project, os, env))
+    SkillCatalog::discover_without(&roots(work_root, project, os, env), off)
 }
 
 pub(crate) fn start_count_row(catalog: &SkillCatalog) -> Option<String> {
@@ -177,15 +178,16 @@ pub(crate) fn skipped_rows(catalog: &SkillCatalog) -> Vec<String> {
     catalog
         .skipped
         .iter()
-        .map(|skipped| {
+        .filter_map(|skipped| {
             let fix = match skipped.kind {
                 SkippedSkillKind::BrokenSymlink => "remove or fix the broken symlink",
                 SkippedSkillKind::Invalid => "fix its SKILL.md or remove the folder",
+                SkippedSkillKind::Off => return None,
             };
-            format!(
+            Some(format!(
                 "skill_skipped: {}/{}: {} — {fix}",
                 skipped.source, skipped.name, skipped.reason
-            )
+            ))
         })
         .collect()
 }

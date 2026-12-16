@@ -3,6 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
+use tongs_core::skills::SkillName;
 use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice, StopChecks};
 use tongs_core::wire::{BudgetField, ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
@@ -363,6 +364,7 @@ pub(crate) struct Resolved {
     pub(crate) origins: Origins,
     pub(crate) mcp_servers: Vec<McpServer>,
     pub(crate) rules: Rules,
+    pub(crate) skills_off: Vec<SkillName>,
     pub(crate) endpoint_var_ignored: bool,
     pub(crate) engines: Vec<String>,
     pub(crate) config_path: Option<PathBuf>,
@@ -782,6 +784,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, motion));
     let mut mcp_servers = Vec::new();
     let mut rules = Rules::none();
+    let mut skills_off = Vec::new();
     let mut engines = Vec::new();
     let mut engine = None;
     let mut notify = Notify::default();
@@ -829,6 +832,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         effort = effort.or_else(|| file_effort(file, &place.path, effective_field, &effort_levels));
         mcp_servers.clone_from(&file.mcp_servers);
         rules.clone_from(&file.rules);
+        skills_off.clone_from(&file.skills_off);
         engines = file.engines.keys().map(ToString::to_string).collect();
     }
     let (shell_env, add_dirs, checks) = listed(loaded, flags);
@@ -881,6 +885,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         origins,
         mcp_servers,
         rules,
+        skills_off,
         endpoint_var_ignored,
         engines,
         config_path: loaded.place().map(|place| place.path.clone()),

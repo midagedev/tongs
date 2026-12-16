@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 
+use tongs_core::skills::SkillName;
 use tongs_core::tools::{Kept, Probe, Protected, Rules, SandboxState, Sense};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::ShowKey;
@@ -233,6 +234,10 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
 ];
 
 const LINES_AFTER_SHOW: &[(&str, &str)] = &[
+    (
+        "skills_off",
+        "the names, comma-separated, of the Agent Skills the file's `skills_off` keeps from a new session; - when it names none",
+    ),
     (
         "shell_env",
         "the names, comma-separated and never the values, of the variables of tongs's own environment the file's `shell_env` (and --shell-env) hands the shell and the MCP servers besides the default ones, for tongs chat and tongs run PROMPT; - when none",
@@ -528,9 +533,17 @@ fn initialized(args: &ConfigArgs, env: Env<'_>, os: Os) -> Result<String, Failur
         Err(Error::Exists { path }) => (path.clone(), Wrote::Kept, Some(Error::Exists { path })),
         Err(error) => return Err(Failure::ConfigFile(error)),
     };
+    let off = match &exists {
+        Some(_) => load::load(os, args.config.as_deref(), env)
+            .map_err(Failure::ConfigFile)?
+            .found()
+            .map(|(_, file)| file.skills_off.clone())
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
     let root = path::dir(os, env).map(|dir| dir.join("skills"));
     let skills = match &root {
-        Some(root) => starter_skills::write(root).map_err(|not| {
+        Some(root) => starter_skills::write(root, &off).map_err(|not| {
             Failure::ConfigFile(Error::Write {
                 path: not.path,
                 error: not.error,
@@ -539,7 +552,7 @@ fn initialized(args: &ConfigArgs, env: Env<'_>, os: Os) -> Result<String, Failur
         None => Vec::new(),
     };
     if let Some(exists) = exists
-        && skills.iter().all(|(_, wrote)| *wrote == Wrote::Kept)
+        && skills.iter().all(|(_, wrote)| *wrote != Wrote::Created)
     {
         return Err(Failure::ConfigFile(exists));
     }
@@ -581,6 +594,7 @@ fn show_system(
     let project = Project::read(ProjectFile::Read, &folder).map_err(Failure::ProjectFile)?;
     let catalog = crate::skills::discover(
         resolved.skills,
+        &resolved.skills_off,
         args.no_tools,
         &folder,
         ProjectFile::Read,
@@ -924,6 +938,13 @@ fn report(
     for choice in ShowKey::ALL {
         pair_lines(&mut out, &rows, show_key(choice));
     }
+    let skills_off: Vec<&str> = resolved.skills_off.iter().map(SkillName::as_str).collect();
+    let skills_off = skills_off.join(",");
+    optional(
+        &mut out,
+        "skills_off",
+        (!skills_off.is_empty()).then_some(skills_off.as_str()),
+    );
     let shell_env = resolved.shell_env.join(",");
     optional(
         &mut out,

@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use tongs_core::entry::EnvName;
 use tongs_core::hooks::{HookConfigError, HookEvent, HookSpec, MAX_HOOKS_PER_EVENT, MAX_TIMEOUT};
+use tongs_core::skills::SkillName;
 use tongs_core::tools::{
     BUILTIN, CheckTable, HOOK_TOOLS, Protected, Rules, Sandbox, ShellConfig, StopCheckError,
     StopChecks, TableError, ToolMatcher,
@@ -106,6 +107,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "memory",
             "on (the default) or off, for tongs chat and tongs run PROMPT: on tells a new session the notes earlier sessions saved (plain text files you can read and edit, `tongs memory` lists them) and lists the remember and forget tools; off writes no note into the session, lists no tool, and reads and writes no notes file; --no-memory turns it off for one command",
+        ),
+        (
+            "skills_off",
+            "an array of skill names: the Agent Skills a new session is not offered, whichever folder holds them (a skill `tongs config --init` wrote, one of your own, one of a project); a named skill is in no `# Skills` block and the `skill` tool does not load it, `/skills` lists it as off, and `tongs config --init` does not write it again",
         ),
         (
             "skills",
@@ -609,6 +614,7 @@ pub(crate) struct File {
     pub(crate) idle_timeout: Option<NonZeroU64>,
     pub(crate) show: Vec<(ShowKey, String)>,
     pub(crate) shell_env: Vec<String>,
+    pub(crate) skills_off: Vec<SkillName>,
     pub(crate) effort: Option<Effort>,
     pub(crate) add_dirs: Vec<AddDir>,
     pub(crate) checks: CheckTable,
@@ -880,6 +886,10 @@ impl Reader<'_> {
             Some(value) => self.env_names(value, &root_key.child("shell_env"))?,
             None => Vec::new(),
         };
+        let skills_off = match map.get("skills_off") {
+            Some(value) => self.skill_names(value, &root_key.child("skills_off"))?,
+            None => Vec::new(),
+        };
         let effort = map
             .get("effort")
             .map(|value| self.effort(value, &root_key.child("effort")))
@@ -917,6 +927,7 @@ impl Reader<'_> {
             idle_timeout,
             show,
             shell_env,
+            skills_off,
             effort,
             add_dirs,
             checks,
@@ -1634,6 +1645,25 @@ impl Reader<'_> {
                     ));
                 }
                 Ok(name)
+            })
+            .collect()
+    }
+
+    fn skill_names(&self, value: &Value, key: &Key) -> Result<Vec<SkillName>, Error> {
+        let Value::Array(items) = value else {
+            return Err(self.wrong(key, "an array", value));
+        };
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let at = key.item(index);
+                SkillName::new(self.argument(item, &at)?).map_err(|_| {
+                    self.bad(
+                        &at,
+                        "is not a skill name: 1 to 64 of the lowercase letters a to z, the digits and `-`",
+                    )
+                })
             })
             .collect()
     }

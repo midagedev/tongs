@@ -36,6 +36,7 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("effort", Kind::Session),
     ("ask_budget", Kind::Session),
     ("shell_env", Kind::Structured),
+    ("skills_off", Kind::Structured),
     ("add_dirs", Kind::Structured),
     ("checks", Kind::Structured),
     ("stop_checks", Kind::Structured),

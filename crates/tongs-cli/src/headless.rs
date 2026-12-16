@@ -190,7 +190,7 @@ pub(crate) fn run(
         return Err(Failure::SessionEngine(unplaced));
     }
     basis.pay()?;
-    let skills = discover_skills(basis.settings.skills, args, Path::new(&root), os, env);
+    let skills = discover_skills(&basis.settings, args, Path::new(&root), os, env);
     let start = start.with_skills(&skills);
     let (tools, mcp, sandbox, shell_names) = chat::tools_of(
         permit_for(args.mode),
@@ -356,14 +356,15 @@ fn resolve_hooks(
 }
 
 fn discover_skills(
-    setting: crate::config::Skills,
+    settings: &Resolved,
     args: &Agent,
     work_root: &Path,
     os: crate::state_dir::Os,
     env: Env<'_>,
 ) -> Arc<tongs_core::skills::SkillCatalog> {
     Arc::new(crate::skills::discover(
-        setting,
+        settings.skills,
+        &settings.skills_off,
         args.tooling.no_tools(),
         work_root,
         args.project,
