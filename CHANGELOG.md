@@ -14,6 +14,20 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+### Model context
+
+- **Break: the system text of a new session changes (its "Care" section); a session made earlier keeps the text in its
+  header.** "Install software" leaves the list of what is never done unasked, and one line is added: `If the task, or
+  checking it, needs a program or a package that is missing, install it, and say in the last message what you
+  installed.` Why: the old rule collided with "Only running the real thing is a check" and won. In the failed trials of
+  one run the model cited it and did not install the interpreter or library its own work needed, in images that had
+  none: 8 of 23 short failed trials were files never run once for want of an interpreter
+  `[m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 87 tasks x 3, 2026-12-16]`. What keeps an
+  unwanted install from running is the approval layer, as before: the default mode asks for the command, and `all` is
+  the person's own choice. The built-in text grows from 2,986 to 3,105 bytes as sent, and its ceiling from 3,000 to
+  3,200; no wire version moves (the text is the header's, not the wire function's), and
+  `tests/golden/tools/01.request.json` is re-recorded.
+
 ### Run
 
 - **`tongs run` takes 500 model turns by default; it was 100.** `--max-turns` and the config file's `max_turns` work
