@@ -17,8 +17,10 @@ Agent options (--ak key=value):
                         budget_field, extra_body, effort_field ... (docs/config.md, the engines.NAME rows). With it the adapter writes
                         <trial>/agent/tongs-config.json, one engine `bench` whose endpoint, model and key_env are what the command
                         line carried, and runs `tongs run - --config FILE --engine bench` without --endpoint, --model and --key-env.
-                        An entry that sets endpoint, model, key_env or key, that is not an object, or that holds what is shaped like a
-                        credential is refused by name when the options are read. Default: none, and the command is as it was.
+                        An entry that sets endpoint, model, key_env or key, that is not one JSON object, that writes a key twice, or
+                        that is too large or too deep is refused by name when the options are read (tongs_command.py). The entry is
+                        kept with the results, so nothing secret belongs in it. A relative FILE is beside this script.
+                        Default: none, and the command is as it was.
   apt_extra=curl,git,build-essential   apt-get install these in the container before the run. Harbor's installers add curl (pi, opencode, mini,
                         aider), git (mini, aider), build-essential (mini) and nodejs/npm (opencode) to the task image; tongs installs nothing, so
                         without this the arms start in different containers. Default: none.
