@@ -1,16 +1,18 @@
 #!/bin/bash
 # preflight.sh BUILD : what a batch needs, checked before anything is started. It changes nothing and starts no job, proxy or server:
 #   it pulls nothing and writes no file. What it runs: `harbor --version` (with the HOME and HARBOR_TELEMETRY=0 launch.sh gives a
-#   job), `tongs --version`, `docker info`, `df`, `objdump` or `readelf`, two GETs to the model server and, where present, two
+#   job), `tongs --version`, `docker info`, `containerd config dump`, `df`, `objdump` or `readelf`, two GETs to the model server and, where present, two
 #   `nvidia-smi` queries. Each check prints one line, `ok NAME: ...` or `FAIL NAME: ...`; every check runs, and the exit is 1 when any failed
 #   (64 for a usage error). The port check binds each proxy port for an instant and lets it go, so run it before `proxies.sh start`.
 #   BUILD names the tongs build, as in launch.sh.
-# Checks: bash, tools, harbor, docker, platform, disk, dataset, tongs, glibc, server, ports. Then, when `nvidia-smi` is on this host, the card's
+# Checks: bash, tools, harbor, docker, platform, disk, disk-containerd, dataset, tongs, glibc, server, ports. Then, when `nvidia-smi` is on this host, the card's
 #   memory and processes are printed for a person to read: nothing is judged from them.
 # Environment (README.md has the table; the first four are launch.sh's and proxies.sh's):
 #   TB_ROOT TB_BIND UPSTREAM         required
 #   TB_DATASET TB_HARBOR TB_BIN TB_PYTHON TB_PORT_TONGS TB_PORT_PI TB_PORT_OPENCODE   as in launch.sh and proxies.sh
-#   TB_MIN_FREE_GB   required: free space the Docker data root must have, in GiB. No default: nothing here measured what a batch takes
+#   TB_MIN_FREE_GB   required: free space, in GiB, that Docker's root dir must have, and containerd's root too when the containerd
+#                    snapshotter is the storage driver. No default: nothing here measured what a batch takes
+#   TB_CONTAINERD_ROOT  containerd's root, when it cannot be read from `containerd config dump` or /etc/containerd/config.toml
 #   TB_HARBOR_VERSION  the version `harbor --version` must print, default 0.28.0 (the one tongs_harbor.py was written for)
 #   TB_PLATFORM      the Docker server's platform, default linux/amd64 (the platform the task images were pulled as)
 #   TB_MAX_GLIBC     the newest glibc version the tongs binary's symbols may ask for, default 2.28: the floor of the released Linux
@@ -59,19 +61,47 @@ else
   if [ "$DP" = "$WANT_PLATFORM" ]; then ok platform "$DP"; else fail platform "the Docker server is $DP, not $WANT_PLATFORM (TB_PLATFORM)"; fi
 fi
 
+# One volume's free space against the threshold: $1 the check's name, $2 the path, $3 what the path is.
+free_at() {
+  local kb
+  if [ ! -d "$2" ]; then fail "$1" "$3, $2, is not a directory on this host (a remote Docker server?)"; return; fi
+  kb=$(df -Pk "$2" 2> /dev/null | awk 'NR==2 {print $4}')
+  if ! [[ $kb =~ ^[0-9]+$ ]]; then fail "$1" "df gave no free space for $2 ($3)"
+  elif [ $((kb / 1048576)) -ge "$TB_MIN_FREE_GB" ]; then ok "$1" "$((kb / 1048576)) GiB free at $2 ($3), $TB_MIN_FREE_GB asked"
+  else fail "$1" "$((kb / 1048576)) GiB free at $2 ($3), below the $TB_MIN_FREE_GB asked (TB_MIN_FREE_GB)"; fi
+}
+# WHY: with the containerd snapshotter the images and the containers' write layers are in containerd's root, not in Docker's
 if [ -z "${TB_MIN_FREE_GB:-}" ]; then
-  fail disk "TB_MIN_FREE_GB is not set: give the free space, in GiB, the Docker data root must have"
+  fail disk "TB_MIN_FREE_GB is not set: give the free space, in GiB, each volume Docker fills must have"
 elif ! [[ $TB_MIN_FREE_GB =~ ^[0-9]+$ ]]; then
   fail disk "TB_MIN_FREE_GB='$TB_MIN_FREE_GB' is not a whole number of GiB"
 elif [ -z "$DOCKER_ROOT" ]; then
   fail disk "not read: the Docker data root is unknown"
-elif [ ! -d "$DOCKER_ROOT" ]; then
-  fail disk "the Docker data root $DOCKER_ROOT is not a directory on this host (a remote Docker server?)"
 else
-  FREE_KB=$(df -Pk "$DOCKER_ROOT" 2> /dev/null | awk 'NR==2 {print $4}')
-  if ! [[ $FREE_KB =~ ^[0-9]+$ ]]; then fail disk "df gave no free space for $DOCKER_ROOT"
-  elif [ $((FREE_KB / 1048576)) -ge "$TB_MIN_FREE_GB" ]; then ok disk "$((FREE_KB / 1048576)) GiB free at $DOCKER_ROOT, $TB_MIN_FREE_GB asked"
-  else fail disk "$((FREE_KB / 1048576)) GiB free at $DOCKER_ROOT, below the $TB_MIN_FREE_GB asked (TB_MIN_FREE_GB)"; fi
+  free_at disk "$DOCKER_ROOT" "Docker's root dir"
+  if ! DS_JSON=$(limited docker info --format '{{.Driver}} {{json .DriverStatus}} {{json .Containerd}}' 2>&1); then
+    fail disk-containerd "not read: docker info gave no storage driver, so whether containerd's root fills is unknown: $(echo "$DS_JSON" | tail -n 1)"
+  elif [[ $DS_JSON != *io.containerd.snapshotter* ]]; then
+    ok disk-containerd "not checked: storage driver ${DS_JSON%% *}, no containerd snapshotter, so images and layers are under Docker's root dir"
+  else
+    CROOT=""; CFROM=""
+    if [ -n "${TB_CONTAINERD_ROOT:-}" ]; then CROOT=$TB_CONTAINERD_ROOT; CFROM="TB_CONTAINERD_ROOT"
+    elif [[ $DS_JSON == *'/docker/containerd/'* ]]; then CROOT=$DOCKER_ROOT/containerd/daemon; CFROM="dockerd's own containerd, under Docker's root dir"
+    else
+      if command -v containerd > /dev/null 2>&1; then
+        CROOT=$(limited containerd config dump 2> /dev/null | sed -n 's/^root *= *"\(.*\)" *$/\1/p' | head -n 1); CFROM="containerd config dump"
+      fi
+      if [ -z "$CROOT" ] && [ -r /etc/containerd/config.toml ]; then
+        CROOT=$(sed -n 's/^root *= *"\(.*\)" *$/\1/p' /etc/containerd/config.toml | head -n 1); CFROM="/etc/containerd/config.toml"
+      fi
+      if [ -z "$CROOT" ] && [ -d /var/lib/containerd ]; then CROOT=/var/lib/containerd; CFROM="containerd's default, no root read from its config"; fi
+    fi
+    if [ -z "$CROOT" ]; then
+      fail disk-containerd "the containerd snapshotter is in use and containerd's root cannot be determined (no config dump, no root in /etc/containerd/config.toml, no /var/lib/containerd): set TB_CONTAINERD_ROOT"
+    else
+      free_at disk-containerd "$CROOT" "containerd's root, where the snapshotter keeps images and layers; from $CFROM"
+    fi
+  fi
 fi
 
 if [ -d "$DS" ]; then ok dataset "$DS"; else fail dataset "no directory $DS (TB_DATASET)"; fi
