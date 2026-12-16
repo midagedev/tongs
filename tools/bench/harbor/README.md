@@ -137,7 +137,7 @@ printed its version in those three images, where the host-built one of the same 
 | `TB_PYTHON` | the python that runs `proxy.py` | `python3` |
 | `TB_MODEL` | Harbor's `-m`; the part after its first slash is sent as the model | `local/qwen4` |
 | `TB_WIRE_MODEL` | tongs arm: the model id sent in requests, as written (`--ak wire_model=`) | not passed: `TB_MODEL` after its first slash |
-| `TB_KEY_ENV` | the NAME of the variable that holds a hosted endpoint's key; never its value | unset: the proxies send no key |
+| `TB_KEY_ENV` | the NAME of the variable that holds a hosted endpoint's key; never its value. With it the proxies also pin the model to `TB_WIRE_MODEL` (else `TB_MODEL` after its first slash) | unset: the proxies send no key and pin no model |
 | `TB_MERGE_BODY` | a JSON object, or `@FILE`, the proxies merge into every chat request | unset: requests go on as sent |
 | `TB_PORT_TONGS`, `TB_PORT_PI`, `TB_PORT_OPENCODE` | each arm's proxy port | `18201`, `18202`, `18203` |
 | `TB_PI_VERSION`, `TB_OPENCODE_VERSION` | the versions Harbor installs | `1.9.1`, `1.19.6` |
@@ -315,8 +315,17 @@ container and the provider's rate limit. No value was measured, so none is given
   120 s is above the 90 s after which the pooled client tongs uses drops an idle connection itself.
 - No header is written anywhere. The key's text is replaced by `[key]` in every row, body file and summary, and in the
   bytes sent back to the container, so an upstream that echoes the header it got does not hand the key over.
-- What is left: the container can still spend the key through the proxy on chat requests of its own for as long as the
-  proxy runs, and the proxy listens on `TB_BIND` without a key. Keep that address off any network you do not own, give
+- With a key the proxies pin the model: `proxies.sh` passes `proxy.py --pin-model` the id `preflight.sh` looks for
+  (`TB_WIRE_MODEL`, else `TB_MODEL` after its first slash), and a chat request that names another model, or none, is
+  answered 400 and recorded as `refused`. A chat request that carries `models`, `plugins`, `transforms` or `route` is
+  refused the same way unless `TB_MERGE_BODY` sets that field: each moves the request to another model or adds a paid
+  step, and no harness here sends one. An arm whose harness sends another id than the pinned one gets only 400s; what
+  Pi and OpenCode send for a hosted id was not looked at `[u]`. A chat body goes upstream written again from the
+  object the proxy read (the same fields in the same order; a repeated field keeps its last value, a number may be
+  spelled differently), so the upstream reads no second `model` the proxy did not.
+- What is left: the container still chooses every other field of a request (`max_tokens`, `n`, `tools`, a field not
+  named here that the upstream bills for), and can spend the key through the proxy on chat requests of its own for the
+  pinned model for as long as the proxy runs, and the proxy listens on `TB_BIND` without a key. Keep that address off any network you do not own, give
   the key a spending limit, and stop the proxies when the job ends.
 
 **Fields the proxy adds.** `TB_MERGE_BODY` is one JSON object whose fields are put at the top level of every chat

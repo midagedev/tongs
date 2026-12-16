@@ -12,6 +12,9 @@
 #   TB_KEY_ENV the NAME of the environment variable that holds the upstream's key (a hosted endpoint). The proxy reads it on the
 #              host and puts it in place of the placeholder key the containers send; its value is never an argument and never
 #              recorded. Default: unset, the proxy sends no key (--no-key)
+#   TB_WIRE_MODEL TB_MODEL  with TB_KEY_ENV only: the proxies answer 400 to a chat request whose model is not TB_WIRE_MODEL (when
+#              unset, the part of TB_MODEL, default local/qwen4, after its first slash): the id preflight.sh looks for and the
+#              tongs arm sends. Without TB_KEY_ENV no model is pinned and neither variable is read here
 #   TB_MERGE_BODY  a JSON object, or @FILE, the proxy merges into every chat request (a provider pin, a reasoning setting).
 #              Default: unset, requests go on as sent
 #   TB_ARMS    the arms start makes a proxy for, default "tongs pi opencode"; stop and status go by what start recorded
@@ -39,7 +42,8 @@ case $1 in
   if [ -n "${TB_KEY_ENV:-}" ]; then
     if ! [[ $TB_KEY_ENV =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then echo "proxies.sh: TB_KEY_ENV must be the NAME of a variable, not its value" >&2; exit 64; fi
     if [ -z "${!TB_KEY_ENV:-}" ]; then echo "proxies.sh: TB_KEY_ENV names $TB_KEY_ENV, which is unset or empty here" >&2; exit 64; fi
-    KEYARGS=(--key-env "$TB_KEY_ENV")
+    PIN=${TB_WIRE_MODEL:-}; if [ -z "$PIN" ]; then M=${TB_MODEL:-local/qwen4}; PIN=${M#*/}; fi
+    KEYARGS=(--key-env "$TB_KEY_ENV" --pin-model "$PIN")
   fi
   MERGEARGS=(); if [ -n "${TB_MERGE_BODY:-}" ]; then MERGEARGS=(--merge-body "$TB_MERGE_BODY"); fi
   for a in $ARMS; do

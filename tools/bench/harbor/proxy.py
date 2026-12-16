@@ -16,6 +16,10 @@ and its connection is closed.
 --merge-body puts the fields of one JSON object at the top level of every chat request before it goes upstream. With a key
 or a merge, a chat request whose body is not one JSON object (bytes that are not UTF-8, a number too long to read, an array,
 no body) is answered 400 here and nothing goes upstream: a body the proxy cannot read is one it cannot merge into.
+--pin-model ID answers 400 to a chat request whose `model` is not ID. With a key, a chat request that carries `models`,
+`plugins`, `transforms` or `route` is answered 400 unless the merge sets that field: each moves the request to another model
+or adds a paid step. A chat body the proxy judged this way goes upstream written again from what it read, so the upstream
+cannot read a second `model` the proxy did not.
 It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz (as
 the harness sent it, before the merge) and <out>/resp-NNNN.json.gz. Headers are never written anywhere, and the key's text is
 replaced by [key] in everything written. A 429 or a 5xx goes back to the harness as the upstream gave it.
@@ -46,6 +50,7 @@ def now_ms():
 
 
 MERGE_REFUSED = ("model", "messages", "tools", "stream")
+ROUTING_FIELDS = ("models", "plugins", "transforms", "route")
 KEYED_CHAT = ("POST", "/v1/chat/completions")
 KEYED_MODELS = ("GET", "/v1/models")
 # PIN(2026-12-16): no request was weighed [u]; 32 MiB is eight times a 1M-token context at the 4 bytes a token of English text
@@ -93,8 +98,9 @@ def parse_merge(text):
 
 class State:
     def __init__(self, out, upstream, key, merge=None, connect_timeout=30, read_timeout=1500, max_body=MAX_BODY_BYTES,
-                 client_timeout=CLIENT_TIMEOUT_S):
+                 client_timeout=CLIENT_TIMEOUT_S, pin_model=None):
         self.out = out
+        self.pin_model = pin_model
         self.max_body, self.client_timeout = max_body, client_timeout
         self.scheme, self.host, self.port, self.prefix = parse_upstream(upstream)
         self.key = key
@@ -259,20 +265,29 @@ class Handler(BaseHTTPRequestHandler):
         parsed = parse_body(body) if body else None
         chat = st.is_chat(self.command, self.path)
         # WHY: forwarding what cannot be read would let the sender leave the merged fields out, a provider pin among them
-        if chat and (st.key or st.merge is not None) and not isinstance(parsed, dict):
-            return self.refuse(row, 400, "the body of a chat request is not one JSON object, and the proxy holds a key or merges fields")
+        judged = chat and bool(st.key or st.merge is not None or st.pin_model is not None)
+        if judged and not isinstance(parsed, dict):
+            return self.refuse(row, 400, "the body of a chat request is not one JSON object, and the proxy holds a key, merges fields or pins the model")
         row["req"] = summarize_request(parsed) if isinstance(parsed, dict) else {}
+        if chat and st.pin_model is not None and parsed.get("model") != st.pin_model:
+            return self.refuse(row, 400, "the request's model is not the pinned one (--pin-model)")
+        if chat and st.key:
+            routing = sorted(k for k in ROUTING_FIELDS if k in parsed and k not in (st.merge or {}))
+            if routing:
+                return self.refuse(row, 400, "the request carries %s, which the proxy does not forward with a key" % ", ".join(routing))
         sent = body
-        if st.merge is not None and chat:
-            row["merged"] = sorted(st.merge)
-            replaced = sorted(k for k in st.merge if k in parsed)
-            if replaced:
-                row["merge_replaced"] = replaced
-            parsed.update(st.merge)
+        if judged:
+            if st.merge is not None:
+                row["merged"] = sorted(st.merge)
+                replaced = sorted(k for k in st.merge if k in parsed)
+                if replaced:
+                    row["merge_replaced"] = replaced
+                parsed.update(st.merge)
+            # WHY: the upstream must read the object the proxy judged; of two `model` fields in the bytes it might take the other
             try:
                 body = json.dumps(parsed, separators=(",", ":")).encode()
             except Exception as e:
-                return self.refuse(row, 400, "the body could not be written again with the merged fields: " + repr(e)[:80])
+                return self.refuse(row, 400, "the body could not be written again: " + repr(e)[:80])
         if sent:
             with gzip.open(os.path.join(st.out, "req-%04d.json.gz" % rid), "wb") as f:
                 f.write(st.scrub(sent.decode("utf-8", "replace")).encode() if st.key else sent)
@@ -465,6 +480,7 @@ def main():
     ap.add_argument("--merge-body", default=None, help="a JSON object, or @FILE, merged at the top level of every chat request body")
     ap.add_argument("--connect-timeout", type=float, default=30, help="seconds to reach the upstream")
     ap.add_argument("--read-timeout", type=float, default=1500, help="seconds the upstream may stay silent")
+    ap.add_argument("--pin-model", default=None, help="a chat request whose model is not this id is answered 400")
     ap.add_argument("--max-body-bytes", type=int, default=MAX_BODY_BYTES, help="a request body above this is answered 413 and not read")
     ap.add_argument("--client-timeout", type=float, default=CLIENT_TIMEOUT_S, help="seconds a harness may stay silent while its request is read, or between two requests of one connection")
     ap.add_argument("--key-env", default=None, help="read the key from this environment variable")
@@ -484,7 +500,7 @@ def main():
         print("proxy: no key (--key-fd or --key-env missing or empty); pass --no-key for a server that needs none", file=sys.stderr)
         sys.exit(64)
     merge = parse_merge(a.merge_body) if a.merge_body is not None else None
-    st = State(a.out, a.upstream, key, merge, a.connect_timeout, a.read_timeout, a.max_body_bytes, a.client_timeout)
+    st = State(a.out, a.upstream, key, merge, a.connect_timeout, a.read_timeout, a.max_body_bytes, a.client_timeout, a.pin_model)
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
     srv.st = st
@@ -494,8 +510,9 @@ def main():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    print("proxy up %d -> %s://%s:%d%s key=%s merge=%s" % (a.port, st.scheme, st.host, st.port, st.prefix, "replaced" if key else "none",
-                                                          ",".join(sorted(merge)) if merge else "none"), flush=True)
+    print("proxy up %d -> %s://%s:%d%s key=%s merge=%s%s" % (a.port, st.scheme, st.host, st.port, st.prefix, "replaced" if key else "none",
+                                                            ",".join(sorted(merge)) if merge else "none",
+                                                            " model=" + a.pin_model if a.pin_model is not None else ""), flush=True)
     try:
         srv.serve_forever()
     finally:
