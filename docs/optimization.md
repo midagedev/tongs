@@ -59,7 +59,7 @@ Switching `[profile.release]` to `panic = "abort"` saves about 1.0 MB of `.eh_fr
 `[m: docs/size.md]`, but it is **not taken** (`docs/size.md`, `docs/mcp.md`):
 
 - Under `panic = "abort"`, `Drop` guards do not run on panic. That skips `killpg` cleanup on running `shell`
-  (`tools/shell/local.rs`) and `page` (`tools/page/wire.rs`) process groups, leaves sandbox temp folders
+  (`tools/shell/local.rs`) process groups, leaves sandbox temp folders
   (`chat/sandbox.rs`) and editor lock/scratch files (`chat/editor.rs`) behind, turns `tokio::spawn` task panics from an
   orderly `ChatError::Task` into `SIGABRT`, and risks deadlocking a panic hook if a panic occurs while a cleanup mutex
   is held.
@@ -249,7 +249,7 @@ compacted session stays under 2 MiB total accounted heap (`1.21 MiB`, `0.62 KiB/
 | Add a new `Option<T>` or `bool` to `Tree::Slot` | Pack into `Slot::flags` or a sparse side `Vec<(u32, T)>` | Keeps `Tree::slot_size() <= 80 B` and per-turn heap bounded |
 | Add a new `PolicyEvent` or side entry | Check whether shed slots need a flag in `Tree::Slot` to reload it | Prevents silent data loss after entry shedding |
 | Add a new crate dependency | Audit size (`cargo bloat`), PIE relocations, `cargo tree -d`, `cargo deny`, and consider a small internal module | Keeps release binaries well under 10,000,000 B (R43) |
-| Consider `panic = "abort"` in `[profile.release]` | Keep `panic = "unwind"` | Drop guards must end `shell`/`page`/MCP process groups, delete temp folders/locks, and keep `ChatError::Task` live |
+| Consider `panic = "abort"` in `[profile.release]` | Keep `panic = "unwind"` | Drop guards must end `shell`/MCP process groups, delete temp folders/locks, and keep `ChatError::Task` live |
 | Tune `[profile.release]` | Keep `tongs-core` and `tongs-tui` at `3` (cold deps at `"s"`, `tongs-cli` at `"z"` with `strip = "symbols"`) | `"s"` on `tongs-core`/`tongs-tui` slows tree +13 % and TUI +10 %; `"z"` on `tongs-tui` slows frames 3×–4×; missing `strip` adds ~2 MB `[m: docs/size.md]` |
 | Touch `grep`, `edit`, `journal`, or `tree` | Re-run `ab.py`, `tree_overhead`, `memory_bound`, `diet_contracts`, and `check-size.sh` | Catches regressions before merge |
 

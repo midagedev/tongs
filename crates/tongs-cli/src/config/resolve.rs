@@ -3,12 +3,11 @@ use std::ffi::{OsStr, OsString};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
-use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice, Search, StopChecks};
+use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice, StopChecks};
 use tongs_core::wire::{BudgetField, ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
 
 use super::ask_budget::AskBudget;
-use super::browser_gpu::BrowserGpu;
 use super::error::Error;
 use super::file::{CompactAt, Engine, File, HooksConfig, McpServer, Name, TrustedProjectHook};
 use super::history::History;
@@ -16,7 +15,6 @@ use super::keyboard_probe::KeyboardProbe;
 use super::load::Loaded;
 use super::memory::Memory;
 use super::overview::Overview;
-use super::page_check::PageCheck;
 use super::path::Place;
 use super::skills::Skills;
 use super::todo::{TodoListing, TodoNudge};
@@ -30,15 +28,11 @@ use crate::system;
 
 pub(crate) const ENDPOINT_VAR: &str = "TONGS_ENDPOINT";
 
-pub(crate) const BROWSER_VAR: &str = "TONGS_BROWSER";
-
 pub(crate) const REDUCED_MOTION_VAR: &str = "TONGS_REDUCED_MOTION";
 
 pub(crate) const ASK_BUDGET_VAR: &str = "TONGS_ASK_BUDGET";
 
 pub(crate) const KEYBOARD_PROBE_VAR: &str = "TONGS_KEYBOARD_PROBE";
-
-pub(crate) const BROWSER_GPU_VAR: &str = "TONGS_BROWSER_GPU";
 
 const ON_WORDS: [&str; 4] = ["1", "true", "on", "yes"];
 
@@ -75,10 +69,8 @@ impl Wish {
 pub(crate) enum Var {
     Endpoint,
     ReducedMotion,
-    Browser,
     AskBudget,
     KeyboardProbe,
-    BrowserGpu,
 }
 
 impl Var {
@@ -86,10 +78,8 @@ impl Var {
         match self {
             Self::Endpoint => ENDPOINT_VAR,
             Self::ReducedMotion => REDUCED_MOTION_VAR,
-            Self::Browser => BROWSER_VAR,
             Self::AskBudget => ASK_BUDGET_VAR,
             Self::KeyboardProbe => KEYBOARD_PROBE_VAR,
-            Self::BrowserGpu => BROWSER_GPU_VAR,
         }
     }
 }
@@ -110,7 +100,6 @@ pub(crate) struct Flags<'a> {
     pub(crate) shell_env: &'a [String],
     pub(crate) no_memory: bool,
     pub(crate) skills: Option<Skills>,
-    pub(crate) page_check: Option<PageCheck>,
     pub(crate) hooks: HooksUse,
     pub(crate) max_turns: Option<NonZeroU32>,
     pub(crate) timeout: Option<NonZeroU64>,
@@ -180,7 +169,6 @@ impl Origins {
             ("exclusive", flags.exclusive),
             ("memory", flags.no_memory),
             ("skills", flags.skills.is_some()),
-            ("page_check", flags.page_check.is_some()),
             ("hooks", flags.hooks.is_off()),
             ("max_turns", flags.max_turns.is_some()),
             ("timeout", flags.timeout.is_some()),
@@ -193,20 +181,12 @@ impl Origins {
         origins
     }
 
-    fn of_env(
-        mut self,
-        asking: Option<AskBudget>,
-        probing: Option<KeyboardProbe>,
-        card: Option<BrowserGpu>,
-    ) -> Self {
+    fn of_env(mut self, asking: Option<AskBudget>, probing: Option<KeyboardProbe>) -> Self {
         if asking.is_some() {
             self.set("ask_budget", Origin::Env(Var::AskBudget));
         }
         if probing.is_some() {
             self.set("keyboard_probe", Origin::Env(Var::KeyboardProbe));
-        }
-        if card.is_some() {
-            self.set("browser_gpu", Origin::Env(Var::BrowserGpu));
         }
         self
     }
@@ -221,10 +201,8 @@ impl Origins {
             ("overview", file.overview.is_some()),
             ("todo", file.todo.is_some()),
             ("todo_nudge", file.todo_nudge.is_some()),
-            ("page_check", file.page_check.is_some()),
             ("hooks", !matches!(file.hooks, HooksConfig::Absent)),
             ("ask_budget", file.ask_budget.is_some()),
-            ("browser_gpu", file.browser_gpu.is_some()),
             ("max_turns", file.max_turns.is_some()),
             ("timeout", file.timeout.is_some()),
             ("idle_timeout", file.idle_timeout.is_some()),
@@ -377,10 +355,7 @@ pub(crate) struct Resolved {
     pub(crate) overview: Overview,
     pub(crate) todo: TodoListing,
     pub(crate) todo_nudge: TodoNudge,
-    pub(crate) page_check: PageCheck,
     pub(crate) ask_budget: AskBudget,
-    pub(crate) browser_gpu: BrowserGpu,
-    pub(crate) browser: Option<Given<PathBuf>>,
     pub(crate) show: Show,
     pub(crate) max_turns: Option<Given<NonZeroU32>>,
     pub(crate) timeout: Option<Given<NonZeroU64>>,
@@ -394,15 +369,6 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
-    pub(crate) fn browser_search(&self, env: Env<'_>) -> Search {
-        Search {
-            named: self.browser.as_ref().map(|given| given.value.clone()),
-            path: env("PATH"),
-            home: env("HOME").map(PathBuf::from),
-            bundles: cfg!(target_os = "macos"),
-        }
-    }
-
     pub(crate) fn address(&self) -> Option<Address> {
         let setting = self.endpoint.as_ref()?;
         match &setting.origin {
@@ -605,23 +571,6 @@ fn ask_budget_var(env: Env<'_>) -> Result<Option<AskBudget>, Error> {
     }
 }
 
-fn browser_gpu_var(env: Env<'_>) -> Result<Option<BrowserGpu>, Error> {
-    let Some(value) = env(BROWSER_GPU_VAR) else {
-        return Ok(None);
-    };
-    match Wish::read(&value) {
-        Some(Wish::NotGiven) => Ok(None),
-        Some(Wish::On) => Ok(Some(BrowserGpu::On)),
-        Some(Wish::Off) => Ok(Some(BrowserGpu::Off)),
-        None => Err(Error::BadBrowserGpu { value }),
-    }
-}
-
-fn browser_gpu_of(loaded: &Loaded, card: Option<BrowserGpu>) -> BrowserGpu {
-    card.or_else(|| loaded.found().and_then(|(_, file)| file.browser_gpu))
-        .unwrap_or_default()
-}
-
 fn ask_budget_of(loaded: &Loaded, asking: Option<AskBudget>) -> AskBudget {
     asking
         .or_else(|| loaded.found().and_then(|(_, file)| file.ask_budget))
@@ -650,7 +599,6 @@ fn keyboard_probe_of(loaded: &Loaded, probing: Option<KeyboardProbe>) -> Keyboar
 struct SettingVars {
     asking: Option<AskBudget>,
     probing: Option<KeyboardProbe>,
-    card: Option<BrowserGpu>,
 }
 
 impl SettingVars {
@@ -658,7 +606,6 @@ impl SettingVars {
         Ok(Self {
             asking: ask_budget_var(env)?,
             probing: keyboard_probe_var(env)?,
-            card: browser_gpu_var(env)?,
         })
     }
 }
@@ -798,27 +745,6 @@ fn skills_of(loaded: &Loaded, flags: &Flags<'_>) -> Skills {
         .unwrap_or_default()
 }
 
-fn page_check_of(loaded: &Loaded, flags: &Flags<'_>) -> PageCheck {
-    flags
-        .page_check
-        .or_else(|| loaded.found().and_then(|(_, file)| file.page_check))
-        .unwrap_or_default()
-}
-
-fn browser_of(loaded: &Loaded, env: Env<'_>) -> Option<Given<PathBuf>> {
-    let exported = env(BROWSER_VAR).filter(|value| !value.is_empty());
-    if let Some(value) = exported {
-        return Some(Given {
-            value: PathBuf::from(value),
-            origin: Origin::Env(Var::Browser),
-        });
-    }
-    let (place, file) = loaded.found()?;
-    Given::of(file.browser.as_ref().map(PathBuf::from), || {
-        Origin::file(&place.path, "browser".to_owned())
-    })
-}
-
 fn hooks_of(loaded: &Loaded, flags: &Flags<'_>) -> HooksConfig {
     if flags.hooks.is_off() {
         return HooksConfig::Off;
@@ -870,7 +796,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut budget_field = None;
     let mut history = History::default();
     let mut show = Show::default();
-    let mut origins = Origins::of_flags(flags).of_env(vars.asking, vars.probing, vars.card);
+    let mut origins = Origins::of_flags(flags).of_env(vars.asking, vars.probing);
     let bounds = Bounds::of(flags, loaded.found());
     if let Some((place, file)) = loaded.found() {
         notify = file.notify.unwrap_or_default();
@@ -947,10 +873,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         overview: overview_of(loaded),
         todo: todo_of(loaded),
         todo_nudge: todo_nudge_of(loaded),
-        page_check: page_check_of(loaded, flags),
         ask_budget: ask_budget_of(loaded, vars.asking),
-        browser_gpu: browser_gpu_of(loaded, vars.card),
-        browser: browser_of(loaded, env),
         show,
         max_turns: bounds.max_turns,
         timeout: bounds.timeout,

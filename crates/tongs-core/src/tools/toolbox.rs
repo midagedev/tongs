@@ -7,9 +7,8 @@ use super::approval::{Allowance, ApprovalError, ApprovalGate};
 use super::check::CheckTable;
 use super::cx::{CallSite, ToolCx};
 use super::error::ToolError;
-use super::files::{EditTool, GrepTool, ListTool, MoveTool, ReadTool, WriteTool};
+use super::files::{EditTool, GrepTool, ListTool, ReadTool, WriteTool};
 use super::output::ToolOutput;
-use super::page::PageTool;
 use super::plan::Plan;
 use super::registry::{Registry, Tool};
 use super::schema::SchemaSubset;
@@ -106,9 +105,7 @@ impl Toolbox {
         registry.register(Arc::new(GrepTool::new()?))?;
         registry.register(Arc::new(WriteTool::with_checks(checks.clone())?))?;
         registry.register(Arc::new(EditTool::with_checks(checks.clone())?))?;
-        registry.register(Arc::new(MoveTool::new()?))?;
         registry.register(Arc::new(ShellTool::for_model()?))?;
-        registry.register(Arc::new(PageTool::new()?))?;
         Ok(registry)
     }
 

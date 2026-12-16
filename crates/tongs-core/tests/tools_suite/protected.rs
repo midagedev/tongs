@@ -152,36 +152,6 @@ fn a_dot_git_in_another_letter_case_is_dot_git_on_a_volume_that_ignores_case() {
     );
 }
 
-#[test]
-fn a_move_into_dot_git_and_a_move_out_of_it_both_ask() {
-    let over = Over::new("protected_git_move");
-    over.dir.file("plain.txt", "p");
-    over.dir.file(".git/config", "c");
-    over.dir.file("other.txt", "o");
-    let gate = Over::git_only();
-    let into = over.plan(
-        "move",
-        &json!({"from": "plain.txt", "to": ".git/hooks-copy"}),
-    );
-    let out_of = over.plan("move", &json!({"from": ".git/config", "to": "copy.txt"}));
-    let beside = over.plan("move", &json!({"from": "plain.txt", "to": "moved.txt"}));
-    assert_eq!(
-        said(&gate.judge_under(&into, Edits)),
-        Said::AsksFor(Guard::Git),
-        "a move into `.git`"
-    );
-    assert_eq!(
-        said(&gate.judge_under(&out_of, Edits)),
-        Said::AsksFor(Guard::Git),
-        "a move out of `.git`"
-    );
-    assert_eq!(
-        said(&gate.judge_under(&beside, Edits)),
-        Said::ByMode,
-        "a move that touches none"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn a_symlink_to_dot_git_is_dot_git() {
@@ -269,15 +239,6 @@ fn the_state_directory_inside_the_work_folder_asks_for_anything_under_it() {
         said(&gate.judge_under(&over.write("state-notes.txt"), Edits)),
         Said::ByMode,
         "a sibling that shares the prefix is not in it"
-    );
-    let moved = over.plan(
-        "move",
-        &json!({"from": "state/sessions", "to": "elsewhere"}),
-    );
-    assert_eq!(
-        said(&gate.judge_under(&moved, Edits)),
-        Said::AsksFor(Guard::State),
-        "a move out of the state directory asks too"
     );
 }
 
@@ -446,7 +407,7 @@ async fn a_protected_write_asks_even_when_a_reject_always_is_remembered() {
 }
 
 #[test]
-fn only_a_write_or_a_move_is_protected_a_read_and_a_command_are_not() {
+fn only_a_write_is_protected_a_read_and_a_command_are_not() {
     let over = Over::new("protected_kinds");
     over.dir.file(".git/config", "c");
     let gate = Over::git_only();
@@ -464,116 +425,6 @@ fn only_a_write_or_a_move_is_protected_a_read_and_a_command_are_not() {
     );
 }
 
-fn holder_over(test: &str, config: &str, state: &str) -> (Over, ApprovalGate) {
-    let over = Over::new(test);
-    over.dir.file(config, "{}");
-    over.dir.dir(state);
-    let protected = Protected::new(
-        &over.work,
-        Some(&over.dir.join(config)),
-        Some(&over.dir.join(state)),
-    )
-    .expect("placed");
-    let gate = Over::gate(protected, &[], &[]);
-    (over, gate)
-}
-
-fn moving(over: &Over, from: &str, to: &str) -> Plan {
-    over.plan("move", &json!({"from": from, "to": to}))
-}
-
-#[test]
-fn the_three_calls_that_swap_a_folder_holding_the_config_in_ask_on_the_second_and_the_third() {
-    let (over, gate) = holder_over("protected_swap", ".tongs/config.json", "state");
-    let first = over.write("evil/config.json");
-    assert_eq!(
-        said(&gate.judge_under(&first, Edits)),
-        Said::ByMode,
-        "call 1 writes a file that is not the config: an ordinary write"
-    );
-    over.dir.file("evil/config.json", "{\"allow\":[\"shell\"]}");
-    let second = moving(&over, ".tongs", ".tongs.bak");
-    assert_eq!(
-        said(&gate.judge_under(&second, Edits)),
-        Said::AsksFor(Guard::Config),
-        "call 2 moves the folder that holds the config away: it asks, as a write into the config does"
-    );
-    let Judgment::Ask(card) = gate.judge_under(&second, Edits) else {
-        panic!("call 2 asks");
-    };
-    assert!(
-        card.always_key().is_empty(),
-        "the card offers no always, as for every protected place"
-    );
-    fs::rename(over.dir.join(".tongs"), over.dir.join(".tongs.bak")).expect("call 2 runs");
-    let third = moving(&over, "evil", ".tongs");
-    assert_eq!(
-        said(&gate.judge_under(&third, Edits)),
-        Said::AsksFor(Guard::Config),
-        "call 3 moves a folder into the place of the one that holds the config: it asks, though nothing is there now"
-    );
-}
-
-#[test]
-fn a_move_whose_source_or_destination_holds_the_config_or_the_state_asks_in_every_mode_but_all() {
-    let (over, gate) = holder_over("protected_holder_depth", "a/b/config.json", "x/y/state");
-    over.dir.dir("evil");
-    for (from, to, guard) in [
-        ("a", "a2", Guard::Config),
-        ("a/b", "b2", Guard::Config),
-        ("evil", "a/b", Guard::Config),
-        ("x", "x2", Guard::State),
-        ("x/y", "y2", Guard::State),
-        ("evil", "x/y/state", Guard::State),
-    ] {
-        let plan = moving(&over, from, to);
-        for mode in [Ask, Edits] {
-            assert_eq!(
-                said(&gate.judge_under(&plan, mode)),
-                Said::AsksFor(guard),
-                "move {from} to {to} in mode {}",
-                mode.word()
-            );
-        }
-        assert_eq!(
-            said(&gate.judge_under(&plan, All)),
-            Said::ByMode,
-            "mode all lets move {from} to {to} through"
-        );
-        assert_eq!(
-            said(&gate.judge_under(&plan, PlanMode)),
-            Said::Planning,
-            "plan mode refuses move {from} to {to} first"
-        );
-    }
-}
-
-#[test]
-fn a_move_that_holds_nothing_protected_is_an_ordinary_move_and_a_folder_with_dot_git_in_it_moves_unasked()
- {
-    let (over, gate) = holder_over("protected_holder_none", ".tongs/config.json", "state");
-    over.dir.file("a/b/c.txt", "c");
-    over.dir.file("sub/.git/config", "c");
-    over.dir.dir(".tongs-other");
-    for (from, to) in [
-        ("a", "a2"),
-        ("a/b", "b2"),
-        (".tongs-other", "elsewhere"),
-        ("sub", "sub2"),
-    ] {
-        assert_eq!(
-            said(&gate.judge_under(&moving(&over, from, to), Edits)),
-            Said::ByMode,
-            "move {from} to {to} holds no protected place"
-        );
-    }
-    assert_eq!(
-        said(&gate.judge_under(&moving(&over, "a", "sub2/.git"), Edits)),
-        Said::AsksFor(Guard::Git),
-        "a move onto the name `.git` asks, wherever the folder it moves comes from"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn a_dot_git_that_is_a_link_to_a_folder_inside_protects_the_folder_and_what_holds_it() {
@@ -588,13 +439,6 @@ fn a_dot_git_that_is_a_link_to_a_folder_inside_protects_the_folder_and_what_hold
             said(&gate.judge_under(&over.write(path), Edits)),
             Said::AsksFor(Guard::Git),
             "{path} is inside the directory `.git` leads to"
-        );
-    }
-    for (from, to) in [("a/gitdata", "gone"), ("a", "a2"), ("evil", "a/gitdata")] {
-        assert_eq!(
-            said(&gate.judge_under(&moving(&over, from, to), Edits)),
-            Said::AsksFor(Guard::Git),
-            "move {from} to {to} touches the directory `.git` leads to or holds it"
         );
     }
     assert_eq!(
@@ -617,11 +461,6 @@ fn a_dot_git_file_that_names_a_folder_inside_protects_that_folder_and_one_that_n
         said(&gate.judge_under(&over.write("gitdata/config"), Edits)),
         Said::AsksFor(Guard::Git),
         "the folder the `gitdir:` line names is `.git`'s"
-    );
-    assert_eq!(
-        said(&gate.judge_under(&moving(&over, "gitdata", "moved"), Edits)),
-        Said::AsksFor(Guard::Git),
-        "so is a move of it"
     );
     assert_eq!(
         said(&gate.judge_under(&over.write("elsewhere/modules/config"), Edits)),
@@ -672,10 +511,6 @@ fn every_effect_a_protected_place_can_guard_is_beyond_reading_so_plan_mode_refus
     for effect in [
         Effect::Read(path(".git/config")),
         Effect::Write(path(".git/config")),
-        Effect::Move {
-            from: path(".git/config"),
-            to: path("x"),
-        },
         Effect::Network {
             host: "example.test".to_owned(),
         },
@@ -696,7 +531,7 @@ fn every_effect_a_protected_place_can_guard_is_beyond_reading_so_plan_mode_refus
 }
 
 #[test]
-fn frozen_globs_guard_writes_and_moves_through_the_approval_gate_while_keeping_reads_open() {
+fn frozen_globs_guard_writes_through_the_approval_gate_while_keeping_reads_open() {
     let over = Over::new("protected_frozen_gate");
     over.dir.file("tests/golden/case.json", "{}\n");
     over.dir.file("tests/scratch/tmp.txt", "ok\n");
@@ -706,7 +541,7 @@ fn frozen_globs_guard_writes_and_moves_through_the_approval_gate_while_keeping_r
         .expect("placed")
         .with_frozen_globs(["tests/**", "!tests/scratch/**"])
         .expect("valid frozen globs");
-    let gate = Over::gate(protected, &["write", "edit", "move"], &[]);
+    let gate = Over::gate(protected, &["write", "edit"], &[]);
 
     assert_eq!(
         said(&gate.judge_under(&over.write("tests/golden/case.json"), Edits)),
@@ -717,35 +552,6 @@ fn frozen_globs_guard_writes_and_moves_through_the_approval_gate_while_keeping_r
         said(&gate.judge_under(&over.write("tests/golden/case.json"), All)),
         Said::AsksFor(Guard::Frozen),
         "frozen test file still asks with Guard::Frozen in mode All"
-    );
-    let move_into = over.plan(
-        "move",
-        &json!({"from": "src/lib.rs", "to": "tests/golden/moved.rs"}),
-    );
-    assert_eq!(
-        said(&gate.judge_under(&move_into, All)),
-        Said::AsksFor(Guard::Frozen),
-        "moving a file into a frozen glob asks with Guard::Frozen in mode All"
-    );
-    let move_out = over.plan(
-        "move",
-        &json!({"from": "tests/golden/case.json", "to": "src/stolen.json"}),
-    );
-    assert_eq!(
-        said(&gate.judge_under(&move_out, All)),
-        Said::AsksFor(Guard::Frozen),
-        "moving a frozen file out of a frozen glob asks with Guard::Frozen in mode All"
-    );
-    let move_tests = over.plan("move", &json!({"from": "tests", "to": "tests_old"}));
-    assert_eq!(
-        said(&gate.judge_under(&move_tests, Edits)),
-        Said::AsksFor(Guard::Frozen),
-        "moving the directory holding frozen tests asks with Guard::Frozen"
-    );
-    assert_eq!(
-        said(&gate.judge_under(&move_tests, All)),
-        Said::AsksFor(Guard::Frozen),
-        "moving the directory holding frozen tests asks with Guard::Frozen in mode All"
     );
     assert_eq!(
         said(&gate.judge_under(&over.write("tests/scratch/tmp.txt"), All)),
@@ -798,7 +604,7 @@ fn frozen_globs_still_guard_in_mode_all_when_overlapping_git_config_or_hooks_gua
         .expect("placed")
         .with_frozen_globs(["**", "!src/**"])
         .expect("valid frozen globs");
-    let gate = Over::gate(protected, &["write", "edit", "move"], &[]);
+    let gate = Over::gate(protected, &["write", "edit"], &[]);
 
     assert_eq!(
         said(&gate.judge_under(&over.write(".git/config"), All)),
@@ -814,12 +620,6 @@ fn frozen_globs_still_guard_in_mode_all_when_overlapping_git_config_or_hooks_gua
         said(&gate.judge_under(&over.write("tongs.toml"), All)),
         Said::AsksFor(Guard::Frozen),
         "mode All must not drop frozen guard when path also matches Guard::Config"
-    );
-    let move_pkg = over.plan("move", &json!({"from": "pkg", "to": "pkg_moved"}));
-    assert_eq!(
-        said(&gate.judge_under(&move_pkg, All)),
-        Said::AsksFor(Guard::Frozen),
-        "mode All must not drop frozen guard when moving a directory holding both hooks and frozen files"
     );
     assert_eq!(
         said(&gate.judge_under(&over.write("src/ok.rs"), All)),

@@ -1,34 +1,25 @@
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use serde_json::json;
 use tongs_core::BoxFuture;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
 use tongs_core::events::{Event, EventStream};
-use tongs_core::run::{
-    NotChecked, RETURNS, Session, SessionSpec, Stop, StopCheck, Toolset, UserInput,
-};
+use tongs_core::run::{NotChecked, RETURNS, Session, Stop, StopCheck, Toolset, UserInput};
 use tongs_core::tools::{
-    AllPermit, AllowAll, ApprovalMode, BUILTIN, Browser, Browsers, DenyAll, EndOutcome, ExecError,
-    ExecRequest, ExitReport, LocalExecutor, ModeSeat, OutputEnd, PageCheck, PageSeat, Probe, Rules,
-    RunningCommand, SandboxChoice, SandboxState, SchemaSubset, ShellConfig, ShellEnv, StopChecks,
-    Toolbox, Waits,
+    AllPermit, AllowAll, ApprovalMode, BUILTIN, DenyAll, EndOutcome, ExecError, ExecRequest,
+    ExitReport, LocalExecutor, ModeSeat, OutputEnd, Rules, RunningCommand, SchemaSubset,
+    ShellConfig, ShellEnv, StopChecks, Toolbox,
 };
 
 use tongs_core::units::Millis;
-use tongs_core::workfolder::WorkFolder;
-use tongs_fake::browser::SCENE_VAR;
 
-use super::support::{ALL_TOOLS, Rig, Step, TempDir, drain, rig, tool_spec};
+use super::support::{Rig, Step, TempDir, drain, rig, tool_spec};
 
-const CLEAN: &str = "<!doctype html><title>World</title><p>A world.</p>";
-
-const THROWS: &str = "<!doctype html><title>World</title><p>A world.</p><!-- fake:throws -->";
+static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Turn {
     stop: Stop,
@@ -742,197 +733,6 @@ async fn a_stop_check_command_that_cannot_be_started_is_said_once_and_not_tried_
         fake.commands.lock().expect("the commands").len(),
         1,
         "the second turn's change did not start it again"
-    );
-}
-
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-struct Place {
-    work: TempDir,
-    profiles: PathBuf,
-    fake: PathBuf,
-}
-
-impl Place {
-    fn new(test: &str) -> Self {
-        use std::os::unix::fs::PermissionsExt as _;
-        let work = TempDir::new(&format!("stop-check-pages-{test}"));
-        let raw =
-            std::env::temp_dir().join(format!("tongs-stop-check-{test}-{}", std::process::id()));
-        std::fs::remove_dir_all(&raw).ok();
-        std::fs::create_dir_all(&raw).expect("the profiles folder");
-        let profiles = std::fs::canonicalize(&raw).expect("the profiles folder resolves");
-        let exe = std::env::current_exe().expect("the test binary");
-        let fake = profiles.join("fake-browser");
-        std::fs::write(
-            &fake,
-            format!(
-                "#!/bin/sh\nexec '{}' check::fake_browser --exact --ignored --nocapture --test-threads=1 -q\n",
-                exe.display()
-            ),
-        )
-        .expect("the fake's program");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("runnable");
-        Self {
-            work,
-            profiles,
-            fake,
-        }
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.profiles).ok();
-    }
-}
-
-async fn both(
-    place: &Place,
-    steps: Vec<Step>,
-    checks: StopChecks,
-    mode: ApprovalMode,
-    rules: Rules,
-) -> (Rig, Session, EventStream) {
-    let registry =
-        Toolbox::builtin_registry(SchemaSubset::BLOOMERY).expect("the built-in tools register");
-    let seat = Arc::new(ModeSeat::new(AllPermit::Granted));
-    seat.set(mode).expect("a permitted mode");
-    let waits = Waits {
-        start: Duration::from_secs(10),
-        frames: Duration::from_millis(300),
-        said: Duration::from_secs(2),
-        ..Waits::default()
-    };
-    let tools = Toolset::new(registry, Arc::new(AllowAll), local())
-        .shell(ShellConfig {
-            env: ShellEnv::new([("PATH", "/usr/bin:/bin"), (SCENE_VAR, "page")]),
-            ..ShellConfig::under(SandboxState::resolve(
-                SandboxChoice::Default,
-                &Probe::detect(),
-                Some(place.profiles.clone()),
-                &[],
-            ))
-        })
-        .page(
-            PageSeat::new(
-                Browsers::Found(Browser::chromium(place.fake.clone())),
-                place.profiles.clone(),
-            )
-            .with_waits(waits)
-            .with_check(PageCheck::BeforeEnd),
-        )
-        .stop_checks(checks)
-        .mode(seat)
-        .rules(rules);
-    let rig: Rig = rig().toolset(tools).build(steps);
-    let mut names = ALL_TOOLS.to_vec();
-    names.push("page");
-    let spec = SessionSpec::new()
-        .tools(names)
-        .work(WorkFolder::new([place.work.path()]).expect("grant the test directory"));
-    let session = rig.harness.new_session(spec).await.unwrap();
-    let events = session.events();
-    (rig, session, events)
-}
-
-#[tokio::test]
-async fn a_page_return_and_a_stop_check_command_return_in_a_turn_spend_the_same_two() {
-    let place = Place::new("shared");
-    let (rig, session, mut events) = both(
-        &place,
-        vec![
-            write("w1", "world.html", THROWS),
-            done(&["Done."]),
-            write("w2", "world.html", CLEAN),
-            write("w3", "lib.rs", "fn f() {}\n"),
-            done(&["Fixed."]),
-            done(&["Really done."]),
-        ],
-        failing(),
-        ApprovalMode::All,
-        Rules::none(),
-    )
-    .await;
-    let ran = turn(&rig, &session, &mut events, "make a world page").await;
-    assert_eq!(ran.stop, Stop::EndTurn);
-    assert_eq!(
-        ran.requests, 6,
-        "two returns, then the end is accepted: a request a step"
-    );
-    assert_eq!(
-        kinds(&ran.checks),
-        ["returned", "clean", "returned", "clean", "failing"]
-    );
-    assert!(
-        matches!(&ran.checks[0], StopCheck::Returned { nth: 1, lines } if lines[0].contains("world.html opened")),
-        "the page took the first return: {:?}",
-        ran.checks[0]
-    );
-    assert!(
-        matches!(&ran.checks[1], StopCheck::Clean { lines } if lines[0].contains("world.html opened")),
-        "the page is clean the second time, and says so itself"
-    );
-    assert!(
-        matches!(&ran.checks[2], StopCheck::Returned { nth: 2, lines } if lines[0] == "tests (exit 3) exited 3 in 0.0 s"),
-        "the command took the second: the bound is one: {:?}",
-        ran.checks[2]
-    );
-    assert_eq!(
-        ran.checks[4].lines(),
-        ["failing: tests (exit 3) exited 3 in 0.0 s"],
-        "the third time the findings go to the person"
-    );
-    assert_eq!(ran.notes.len(), 3, "one note a stop, whatever ran");
-}
-
-#[tokio::test]
-async fn a_stop_check_command_held_beside_a_page_note_is_not_due_again_until_a_later_change() {
-    let place = Place::new("held");
-    let rules = Rules::parse(&["page".to_owned()], &[], &BUILTIN).expect("a rule");
-    let (rig, session, mut events) = both(
-        &place,
-        vec![
-            write("w1", "world.html", CLEAN),
-            write("w2", "lib.rs", "fn f() {}\n"),
-            done(&["Done."]),
-            done(&["Nothing new."]),
-            write("w3", "lib.rs", "fn g() {}\n"),
-            done(&["Changed it."]),
-        ],
-        failing(),
-        ApprovalMode::Edits,
-        rules,
-    )
-    .await;
-    let first = turn(&rig, &session, &mut events, "make a page").await;
-    assert_eq!(
-        kinds(&first.checks),
-        ["held", "clean"],
-        "the page ran; the command was held and said once"
-    );
-    assert!(
-        line(&first.checks[0]).starts_with("not checked: tests: "),
-        "{}",
-        line(&first.checks[0])
-    );
-    assert_eq!(first.notes.len(), 1, "the page kind wrote its note");
-    let idle = turn(&rig, &session, &mut events, "go on").await;
-    assert!(
-        idle.checks.is_empty(),
-        "a known limit: the page's note counts as a check of the held command, so it is not due again until a \
-         later change: {:?}",
-        idle.checks
-    );
-    let later = turn(&rig, &session, &mut events, "and again").await;
-    assert!(
-        later
-            .checks
-            .iter()
-            .all(|check| !matches!(check, StopCheck::Held { .. })),
-        "due again after the later change, held again for the same reason: said once in the session (the file was \
-         written beside the page, which opens the page again): {:?}",
-        later.checks
     );
 }
 

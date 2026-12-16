@@ -21,7 +21,7 @@ mod told;
 mod tools;
 mod turn;
 
-pub use check::{NotChecked, PAGES, RETURNS, StopCheck};
+pub use check::{NotChecked, RETURNS, StopCheck};
 pub(crate) use counting::count_within;
 pub use counting::{COUNT_LIMIT, Capacity, Size};
 pub use deadline::Deadline;

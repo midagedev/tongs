@@ -51,8 +51,8 @@ there is.
   left and to finish with what works now. Never more than those two, and none without a limit; both are appended, so the
   prefix holds. A session resumed with `-c` is told its new run's limit again. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
   with the kind, the entry and the text. A message read from an `--inbox` is a note of its own kind, `message`, and its
-  event is `received`. The `check` note, after an answer that ended a turn in which the session changed a page: what
-  tongs saw when it opened the page in a headless browser; with findings, the model is asked to fix them or say why
+  event is `received`. The `check` note, after an answer that ended a turn in which a check of `stop_checks` was due: what
+  its command said; with findings, the model is asked to fix them or say why
   they stay (`docs/design.md`, §7.10), and its event is `checked`. A session opened again keeps its header and gets no
   place note it did not have.
   A `tongs` older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name,
@@ -110,7 +110,7 @@ Reusable instruction packages following the Agent Skills format (`<name>/SKILL.m
 - **The `skill` tool.** Calling `skill` with `{"name": "..."}` returns the `SKILL.md` body with its front matter
   removed, lists companion files in the skill folder, and grants read-only access to that skill folder for the rest of
   the session (persisted in the journal as a `grant_dir` policy entry so reopened sessions keep it). `read`, `list` and
-  `grep` work inside the granted folder; `write`, `edit` and `move` are refused (`read_only`). Loading a skill asks no
+  `grep` work inside the granted folder; `write` and `edit` are refused (`read_only`). Loading a skill asks no
   approval in any mode (`ask`, `edits`, `plan`, `all`). An unknown skill name is refused with the list of known names.
 - **In the chat.** The first screen names the count (`skills: 5 (2 project, 3 yours)`) in the dim start rows; nothing
   when none are loaded. `/skills` lists loaded, unlisted, skipped and shadowed skills. Typing `/<name>` or

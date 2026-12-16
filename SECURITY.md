@@ -63,59 +63,16 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   the work-folder check itself does not hold: a hard link, a bind mount, a swap of a folder above the work folder by
   someone who can write there, and the folder a `shell` command starts in. `--work` defaults to the current folder:
   started from your home folder, the model can read everything under it.
-- **A page tongs opens runs its scripts in a real browser.** The `page` tool and the check before a turn ends open a
-  work-folder file, or a `localhost`, `127.0.0.1` or `[::1]` address, in a Chrome-family browser found on your machine,
-  headless. What holds it:
-  - **Its own profile, thrown away.** Each look gets a fresh profile folder, removed afterwards, with extensions, sync
-    and default apps off (`--disable-extensions`, `--disable-sync`, `--disable-default-apps`). The folder is made by
-    the look itself, with mode 0700 and 48 random bits in its name, in your temp folder or, where that is too deep for
-    the socket the browser makes below it (a macOS temp folder is), in `/tmp`; a name that exists there, a link
-    included, is never used or followed, and `/tmp`'s sticky bit keeps other users from moving it. `HOME`, `TMPDIR`,
-    `MAC_CHROMIUM_TMPDIR`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` point at that folder, so your own browser's profile, cookies and saved
-    passwords are not opened, and the system's keychain or keyring is not asked for keys. Downloads are refused.
-  - **What it can write.** On Linux, with the sandbox on, the browser runs under the rules a `shell` command runs
-    under, narrowed to its profile folder: it can write there and to `/dev/null`, and not in the work folder or anywhere
-    else, with one addition that is off by default: with the config key `browser_gpu` set to `on` (or `TONGS_BROWSER_GPU=on`),
-    a look that asks the browser to draw on the machine's graphics card also lets it open the graphics device nodes
-    found at the look's start (`/dev/dri/*` and `/dev/nvidia*`, one node at a time) for writing and truncating, and
-    nothing that creates, removes or renames a file, and no folder. A page's shaders then run in the browser's GPU
-    process against the graphics driver's interface to the device, as in any browser on a machine with a card; the
-    default, `off`, keeps the browser to the profile and `/dev/null`, and it draws in software. `docs/permissions.md`
-    ("The page tool's browser and the graphics card") says what the grant opens and what stays closed. On macOS, or with
-    the sandbox off, tongs does not confine it: its own files go to the profile, and nothing stops it writing elsewhere.
-  - **What it can read.** The browser itself can read every file you can: the sandbox holds writes, not reads, as it
-    does for `shell`. What a page can load from disk is held by tongs: every `file://` request outside the work folder
-    is refused (through the browser's request interception) and listed in the result as refused; a `localhost` page
-    cannot load `file://` at all (Chrome's own rule). Chrome has no switch that holds `file://` to a folder; it has one
-    that widens it (`--allow-file-access-from-files`), which tongs does not pass. A test in the real browser checks the
-    refusal.
-  - **The network is open.** A page's scripts may load from and send to any address, a CDN and your local network
-    included.
-  - **Bounds.** The browser has 30 s to answer and a look then ends 20 s after that answer, and at once when the
-    browser's process ends (with what it wrote to its standard error); the browser runs in its own process
-    group, which is killed at the end. Run as root, tongs starts the browser with `--no-sandbox`, since Chrome's sandbox
-    refuses root, and the result says so.
-  - **The browser's own sandbox stays on.** Chrome keeps a page's scripts in renderer processes that cannot read your
-    files or start programs. Where that sandbox cannot start (on Ubuntu 23.10 and later, AppArmor keeps a program it has
-    no profile for from making user namespaces, and a downloaded Chromium has no setuid helper), the browser ends at
-    start; tongs names it (`browser_no_sandbox`, with the cause and the fix, when the browser's error line reaches
-    it; with nothing on the browser's standard error the look can end as `did not answer in time`, a known gap in
-    0.1.0) and does not start it again with `--no-sandbox`. tongs's own confinement does not replace it: on Linux it
-    holds the browser's writes, not its reads or the network, so a page that broke out of a renderer could read your
-    files and send them. To use `page` there, give the browser an AppArmor profile that allows user namespaces or
-    install its setuid sandbox helper.
-  - **When it asks.** A `page` call asks in the modes `ask` and `edits`, and runs without asking in `all` or under an
-    allow rule `page`. The check before a turn ends opens a page only where a `page` call would run without asking;
-    elsewhere it says `not checked` and how to allow it, and puts no question to you. It asks in `edits` because of the
-    network: a page the model wrote can send what the model has read (in `edits`, any file of the work folder, read
-    without asking) to any address, which no edit can do. `--no-page-check` or `page_check` `off` turns the check off.
-  - **Where it was tested.** The confinement above was tested on Linux, as root and as an unprivileged user (where
-    the browser's sandbox could not start and was named); on macOS nothing here was run.
+- **tongs opens no page itself.** Up to 0.1.4 a `page` tool and a check before a turn ended opened pages in a headless
+  browser. Both are gone. A model that looks at a page now runs a browser through `shell` (the `browser-check` skill
+  does), so what holds that browser is what holds any `shell` command: the sandbox, the mode and your rules. On Linux
+  the sandbox bounds what a command writes, not what it reads or where it connects: a page's scripts run with that
+  reach. On macOS a browser does not start inside the shell sandbox.
 - **`read`, `list` and `grep` inside the work folder do not ask.** A file such as `.env` is not excluded. With a hosted
   engine, whatever the model reads is sent to that engine.
 - **A stop check runs a command you named, as a `shell` call of the model's.** With `stop_checks` in the config file
   (`docs/config.md`, "Stop checks"), tongs runs each row's command before it accepts the end of a model's turn, once a
-  file the row's `when` glob names is written, edited or moved. It runs as the model's `shell` calls do: `sh -c` under
+  file the row's `when` glob names is written or edited. It runs as the model's `shell` calls do: `sh -c` under
   your user, in the work folder, with the sandbox where this machine can enforce it and the shell's environment (never
   your whole one), for the row's `timeout` (120 s unless written, 600 s at most), and only where a `shell` call would run
   without asking: in mode `all`, under an allow rule that names it (for example `shell(cargo test)`), or under an

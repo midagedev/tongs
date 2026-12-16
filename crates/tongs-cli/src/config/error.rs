@@ -9,8 +9,7 @@ use super::file::{Name, Shape};
 use super::keyboard_probe::Bound;
 use super::path::{Named, NoPlace, VARIABLE};
 use super::resolve::{
-    ASK_BUDGET_VAR, BROWSER_GPU_VAR, ENDPOINT_VAR, KEYBOARD_PROBE_VAR, MOTION_WORDS, Pick,
-    REDUCED_MOTION_VAR,
+    ASK_BUDGET_VAR, ENDPOINT_VAR, KEYBOARD_PROBE_VAR, MOTION_WORDS, Pick, REDUCED_MOTION_VAR,
 };
 use crate::effort::NotIncreasing;
 use crate::exit::Exit;
@@ -93,9 +92,6 @@ pub(crate) enum Error {
     BadKeyboardProbe {
         value: OsString,
     },
-    BadBrowserGpu {
-        value: OsString,
-    },
     EditRefused(EditRefused),
 }
 
@@ -151,8 +147,7 @@ impl Error {
             | Self::EditRefused(_)
             | Self::BadReducedMotion { .. }
             | Self::BadAskBudget { .. }
-            | Self::BadKeyboardProbe { .. }
-            | Self::BadBrowserGpu { .. } => Exit::Config,
+            | Self::BadKeyboardProbe { .. } => Exit::Config,
         }
     }
 }
@@ -325,9 +320,6 @@ impl fmt::Display for Error {
             }
             Self::BadAskBudget { value } => not_a_word(f, "bad_ask_budget", ASK_BUDGET_VAR, value),
             Self::BadKeyboardProbe { value } => f.write_str(&bad_keyboard_probe(value)),
-            Self::BadBrowserGpu { value } => {
-                not_a_word(f, "bad_browser_gpu", BROWSER_GPU_VAR, value)
-            }
             Self::EditRefused(refused) => fmt::Display::fmt(refused, f),
         }
     }

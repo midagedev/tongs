@@ -29,9 +29,6 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("overview", Kind::Session),
     ("todo", Kind::Session),
     ("todo_nudge", Kind::Session),
-    ("page_check", Kind::Session),
-    ("browser", Kind::Start),
-    ("browser_gpu", Kind::Start),
     ("sandbox", Kind::Session),
     ("max_turns", Kind::Session),
     ("timeout", Kind::Session),
@@ -136,27 +133,6 @@ pub(crate) fn source_of(origin: &Origin) -> String {
         Origin::Env(var) => format!("${}", var.name()),
         Origin::File(at) => at.key.clone(),
     }
-}
-
-fn page_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 3] {
-    let browser = resolved.browser.as_ref();
-    [
-        (
-            "page_check",
-            resolved.page_check.name().to_owned(),
-            resolved.origins.of("page_check").map(source_of),
-        ),
-        (
-            "browser",
-            browser.map_or_else(|| "-".to_owned(), |given| given.value.display().to_string()),
-            browser.map(|given| source_of(&given.origin)),
-        ),
-        (
-            "browser_gpu",
-            resolved.browser_gpu.name().to_owned(),
-            resolved.origins.of("browser_gpu").map(source_of),
-        ),
-    ]
 }
 
 fn system_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 2] {
@@ -292,9 +268,6 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
     add("todo", resolved.todo.name().to_owned(), set("todo"));
     let nudge = resolved.todo_nudge.name().to_owned();
     add("todo_nudge", nudge, set("todo_nudge"));
-    for (key, value, source) in page_rows(resolved) {
-        add(key, value, source);
-    }
     add(
         "sandbox",
         resolved

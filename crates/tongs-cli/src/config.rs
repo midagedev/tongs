@@ -1,5 +1,4 @@
 mod ask_budget;
-mod browser_gpu;
 mod command;
 mod edit;
 mod error;
@@ -11,7 +10,6 @@ mod keys;
 mod load;
 mod memory;
 mod overview;
-mod page_check;
 mod path;
 mod percent;
 mod resolve;
@@ -23,8 +21,6 @@ use std::path::Path;
 use crate::app::Env;
 use crate::state_dir::Os;
 
-#[cfg(test)]
-pub(crate) use browser_gpu::BrowserGpu;
 pub(crate) use command::{lines, show};
 pub(crate) use edit::save_project_hook_trust;
 pub(crate) use error::Error;
@@ -43,7 +39,6 @@ pub(crate) use keys::every_key;
 pub(crate) use keys::{Listed, chat_text, listed, settable};
 pub(crate) use memory::Memory;
 pub(crate) use overview::Overview;
-pub(crate) use page_check::PageCheck;
 #[cfg(test)]
 pub(crate) use path::Named;
 pub(crate) use path::{Place, dir};

@@ -427,35 +427,6 @@ fn the_shell_gets_the_named_variables_that_are_set_skips_the_others_by_name_and_
 }
 
 #[test]
-fn the_page_tool_is_told_to_ask_for_the_card_only_when_the_setting_is_on() {
-    use tongs_core::tools::Graphics;
-
-    use super::page_seat;
-    use crate::config::Resolved;
-
-    let none = |_: &str| None;
-    let on = Resolved {
-        browser_gpu: crate::config::BrowserGpu::On,
-        ..Resolved::default()
-    };
-    let off = Resolved::default();
-    assert_eq!(
-        page_seat(&on, &none),
-        page_seat(&on, &none).with_graphics(Graphics::Card),
-        "on asks for the card"
-    );
-    assert_ne!(
-        page_seat(&off, &none),
-        page_seat(&off, &none).with_graphics(Graphics::Card),
-        "the default, off, does not"
-    );
-    assert_eq!(
-        page_seat(&off, &none),
-        page_seat(&off, &none).with_graphics(Graphics::Software)
-    );
-}
-
-#[test]
 fn the_home_folder_is_read_by_the_platform_with_userprofile_behind_home_on_windows() {
     use std::ffi::OsString;
 

@@ -34,6 +34,7 @@ mod signals;
 mod situation;
 mod skills;
 mod speed;
+mod starter_skills;
 mod state_dir;
 mod system;
 

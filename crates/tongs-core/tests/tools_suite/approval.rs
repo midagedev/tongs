@@ -86,7 +86,6 @@ async fn by_default_reads_in_a_granted_root_pass_and_everything_else_asks() {
             "edit",
             json!({"path": "a.txt", "old_text": "a", "new_text": "b"}),
         ),
-        ("move", json!({"from": "a.txt", "to": "b.txt"})),
         ("shell", json!({"command": "echo hi"})),
     ] {
         assert_eq!(
@@ -99,8 +98,8 @@ async fn by_default_reads_in_a_granted_root_pass_and_everything_else_asks() {
     }
     assert_eq!(
         approver.asked().len(),
-        4,
-        "write, edit, move and shell each asked once"
+        3,
+        "write, edit and shell each asked once"
     );
 }
 
@@ -133,8 +132,8 @@ async fn the_policy_can_make_reads_ask_too() {
 #[tokio::test]
 async fn the_request_carries_the_arguments_as_sent_and_one_line_per_effect() {
     let (_dir, approver, toolbox) = scripted_box("gate_request", vec![once()]);
-    let args = r#"{ "from" : "a.txt",   "to": "b.txt" }"#;
-    let prepared = toolbox.prepare("move", args).expect("plans");
+    let args = r#"{ "path" : "b.txt",   "content": "x" }"#;
+    let prepared = toolbox.prepare("write", args).expect("plans");
     toolbox
         .admit(prepared, &CancellationToken::new())
         .await
@@ -146,14 +145,14 @@ async fn the_request_carries_the_arguments_as_sent_and_one_line_per_effect() {
         args,
         "the bytes the server sent, spacing included"
     );
-    assert_eq!(request.tool().as_str(), "move", "the tool is named");
+    assert_eq!(request.tool().as_str(), "write", "the tool is named");
     assert_eq!(
         request.describe(),
-        "move a.txt to b.txt",
+        "write b.txt",
         "one line saying exactly what would happen"
     );
     assert!(
-        matches!(request.effects(), [Effect::Move { .. }]),
+        matches!(request.effects(), [Effect::Write(_)]),
         "the effects are the plan's: {:?}",
         request.effects()
     );
@@ -283,85 +282,6 @@ async fn a_second_root_is_not_covered_by_the_first_roots_grant() {
         result,
         Allowance::Once,
         "the grant names its root, so the other root asks"
-    );
-}
-
-#[tokio::test]
-async fn a_grant_for_one_root_does_not_cover_a_move_into_another() {
-    let first = TempDir::new("gate_partial_a");
-    let second = TempDir::new("gate_partial_b");
-    first.file("f.txt", "f");
-    let approver = Arc::new(Scripted::new(vec![Ok(always()), Ok(once())]));
-    let toolbox = toolbox_with(
-        cx_over(&[first.path(), second.path()]),
-        Arc::clone(&approver) as Arc<dyn Approver>,
-    );
-    let into_first = first.join("moved.txt");
-    let from = first.join("f.txt");
-    let into_second = second.join("g.txt");
-    admit(
-        &toolbox,
-        "move",
-        &json!({"from": from.to_str().expect("utf-8"), "to": into_first.to_str().expect("utf-8")}),
-    )
-    .await
-    .expect("always, for moves inside the first root");
-    let across = admit(
-        &toolbox,
-        "move",
-        &json!({"from": from.to_str().expect("utf-8"), "to": into_second.to_str().expect("utf-8")}),
-    )
-    .await
-    .expect("asked");
-    assert_eq!(
-        across,
-        Allowance::Once,
-        "half of the move is covered by the grant and half is not, so it asks"
-    );
-    assert_eq!(
-        approver.asked().len(),
-        2,
-        "the always, then the move across"
-    );
-}
-
-#[tokio::test]
-async fn a_move_across_two_roots_needs_a_grant_for_each() {
-    let first = TempDir::new("gate_move_a");
-    let second = TempDir::new("gate_move_b");
-    first.file("f.txt", "f");
-    let approver = Arc::new(Scripted::new(vec![Ok(always()), Ok(once())]));
-    let toolbox = toolbox_with(
-        cx_over(&[first.path(), second.path()]),
-        Arc::clone(&approver) as Arc<dyn Approver>,
-    );
-    let from = first.join("f.txt");
-    let to = second.join("g.txt");
-    let granted = admit(
-        &toolbox,
-        "move",
-        &json!({"from": from.to_str().expect("utf-8"), "to": to.to_str().expect("utf-8")}),
-    )
-    .await
-    .expect("always");
-    let Allowance::Always(key) = granted else {
-        panic!("expected an always key, got {granted:?}")
-    };
-    assert_eq!(
-        key.parts().count(),
-        2,
-        "a move across roots names both roots in its key"
-    );
-    assert_eq!(
-        admit(
-            &toolbox,
-            "write",
-            &json!({"path": to.to_str().expect("utf-8"), "content": "x"})
-        )
-        .await
-        .expect("asked"),
-        Allowance::Once,
-        "a write is another tool: the move's grant does not cover it"
     );
 }
 
@@ -584,17 +504,15 @@ async fn an_always_key_is_sorted_and_the_same_for_the_same_plan() {
     let second = TempDir::new("gate_key_b");
     first.file("f.txt", "f");
     let toolbox = toolbox_with(cx_over(&[first.path(), second.path()]), Arc::new(AllowAll));
-    let from = first.join("f.txt");
     let to = second.join("g.txt");
-    let args = json!({"from": from.to_str().expect("utf-8"), "to": to.to_str().expect("utf-8")})
-        .to_string();
+    let args = json!({"path": to.to_str().expect("utf-8"), "content": "g"}).to_string();
     let one = toolbox
-        .prepare("move", &args)
+        .prepare("write", &args)
         .expect("plans")
         .plan()
         .always_key();
     let two = toolbox
-        .prepare("move", &args)
+        .prepare("write", &args)
         .expect("plans")
         .plan()
         .always_key();

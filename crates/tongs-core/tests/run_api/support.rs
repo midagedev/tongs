@@ -838,7 +838,7 @@ pub(crate) fn toolset(approver: Arc<dyn Approver>) -> Toolset {
     })
 }
 
-pub(crate) const ALL_TOOLS: [&str; 7] = ["read", "list", "grep", "write", "edit", "move", "shell"];
+pub(crate) const ALL_TOOLS: [&str; 6] = ["read", "list", "grep", "write", "edit", "shell"];
 
 pub(crate) fn tool_spec(dir: &TempDir) -> SessionSpec {
     SessionSpec::new()

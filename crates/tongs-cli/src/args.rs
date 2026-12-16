@@ -10,7 +10,7 @@ use tongs_core::tools::{AllPermit, ApprovalMode, FrozenMode, Protected};
 use crate::adddir::{AddDir, Empty};
 use crate::completions::Shell;
 
-use crate::config::{Flags, PageCheck, Skills, normalize_sha256};
+use crate::config::{Flags, Skills, normalize_sha256};
 use crate::effort::Effort;
 use crate::language::Language;
 use crate::system;
@@ -101,7 +101,7 @@ pub(crate) struct Flag {
     pub(crate) about: &'static str,
 }
 
-pub(crate) const RUN_FLAGS: [Flag; 42] = [
+pub(crate) const RUN_FLAGS: [Flag; 41] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -283,12 +283,6 @@ pub(crate) const RUN_FLAGS: [Flag; 42] = [
         about: "with a PROMPT: do not discover Agent Skills, omit the `# Skills` system block, and do not register the `skill` tool (the config file's `skills` is `off` for the one command)",
     },
     Flag {
-        name: "--no-page-check",
-        short: None,
-        value: None,
-        about: "with a PROMPT: do not open the pages the session wrote or edited in a headless browser before the run ends (the config file's `page_check` is `off` for the one command); the page tool stays",
-    },
-    Flag {
         name: "--no-hooks",
         short: None,
         value: None,
@@ -356,7 +350,7 @@ pub(crate) const RUN_FLAGS: [Flag; 42] = [
     },
 ];
 
-pub(crate) const CHAT_FLAGS: [Flag; 35] = [
+pub(crate) const CHAT_FLAGS: [Flag; 34] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -428,12 +422,6 @@ pub(crate) const CHAT_FLAGS: [Flag; 35] = [
         short: None,
         value: None,
         about: "do not discover Agent Skills, omit the `# Skills` system block, and do not register the `skill` tool (the config file's `skills` is `off` for this chat)",
-    },
-    Flag {
-        name: "--no-page-check",
-        short: None,
-        value: None,
-        about: "do not open the pages a session wrote or edited in a headless browser before a turn ends (the config file's `page_check` is `off` for this chat); the page tool stays",
     },
     Flag {
         name: "--no-hooks",
@@ -949,26 +937,6 @@ impl SkillsUse {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PageCheckUse {
-    Config,
-    Off,
-}
-
-impl PageCheckUse {
-    fn of(given: &Given) -> Self {
-        if given.has("--no-page-check") {
-            Self::Off
-        } else {
-            Self::Config
-        }
-    }
-
-    pub(crate) const fn is_off(self) -> bool {
-        matches!(self, Self::Off)
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum HooksUse {
     #[default]
@@ -1058,7 +1026,6 @@ pub(crate) struct Agent {
     pub(crate) tooling: Tooling,
     pub(crate) memory: MemoryUse,
     pub(crate) skills: SkillsUse,
-    pub(crate) page_check: PageCheckUse,
     pub(crate) hooks: HooksUse,
     pub(crate) trust_project_hooks: Option<String>,
     pub(crate) sandbox: Option<String>,
@@ -1121,7 +1088,6 @@ impl Agent {
             language: self.language.as_ref(),
             no_memory: self.memory.is_off(),
             skills: self.skills.is_off().then_some(Skills::Off),
-            page_check: self.page_check.is_off().then_some(PageCheck::Off),
             hooks: self.hooks,
             max_turns: self.max_turns,
             timeout: self.timeout,
@@ -1158,7 +1124,6 @@ pub(crate) struct ChatArgs {
     pub(crate) mcp: McpUse,
     pub(crate) memory: MemoryUse,
     pub(crate) skills: SkillsUse,
-    pub(crate) page_check: PageCheckUse,
     pub(crate) hooks: HooksUse,
     pub(crate) trust_project_hooks: Option<String>,
     pub(crate) all: AllPermit,
@@ -1200,7 +1165,6 @@ impl ChatArgs {
             shell_env: &self.shell_env,
             no_memory: self.memory.is_off(),
             skills: self.skills.is_off().then_some(Skills::Off),
-            page_check: self.page_check.is_off().then_some(PageCheck::Off),
             hooks: self.hooks,
             effort: self.effort,
             add_dirs: &self.add_dirs,
@@ -1741,7 +1705,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
     Ok(given)
 }
 
-const AGENT_ONLY: [&str; 28] = [
+const AGENT_ONLY: [&str; 27] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1757,7 +1721,6 @@ const AGENT_ONLY: [&str; 28] = [
     "--no-mcp",
     "--no-memory",
     "--no-skills",
-    "--no-page-check",
     "--no-hooks",
     "--trust-project-hooks",
     "--sandbox",
@@ -1949,7 +1912,6 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         tooling,
         memory: MemoryUse::of(given),
         skills: SkillsUse::of(given),
-        page_check: PageCheckUse::of(given),
         hooks: HooksUse::of(given),
         trust_project_hooks: trust_project_hooks_of(given)?,
         sandbox: given.text("--sandbox")?,
@@ -2128,7 +2090,6 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         mcp: McpUse::of(&given),
         memory: MemoryUse::of(&given),
         skills: SkillsUse::of(&given),
-        page_check: PageCheckUse::of(&given),
         hooks: HooksUse::of(&given),
         trust_project_hooks: trust_project_hooks_of(&given)?,
         all,

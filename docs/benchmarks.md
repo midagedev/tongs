@@ -9,6 +9,9 @@ same server. Both were made on 2026-12-13, with Qwen4-35B-A3B on `bloomery-serve
 - **Terminal-Bench 2.1, 16 tasks, once each, three harnesses at the same time** (tongs build `b32c9e1`, before the
   thinking budget was tongs's default).
 
+The tongs of these runs had a `page` tool and a page check before a turn ended. Both left after 0.1.4
+(`docs/records/2026-12-16-tools-and-skills.md`); the rows below are as they were measured, with them.
+
 The tables copy their numbers from the result files of the two runs without change; a number marked `[derived]` was
 computed from them. A newer tongs build and newer versions of the others will differ. Other products are named with the
 version that ran, as of 2026-12-13.

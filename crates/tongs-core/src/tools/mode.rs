@@ -51,14 +51,10 @@ impl ApprovalMode {
             Self::Ask | Self::Plan => true,
             Self::All => false,
             Self::Edits => match effect {
-                Effect::Write(_)
-                | Effect::Move { .. }
-                | Effect::Memory { .. }
-                | Effect::Skill { .. } => false,
+                Effect::Write(_) | Effect::Memory { .. } | Effect::Skill { .. } => false,
                 Effect::Read(_)
                 | Effect::Network { .. }
                 | Effect::Process { .. }
-                | Effect::Browser { .. }
                 | Effect::Host { .. }
                 | Effect::Mcp { .. } => true,
             },

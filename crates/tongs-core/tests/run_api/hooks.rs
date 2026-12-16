@@ -1074,20 +1074,14 @@ fn frozen_hook_verdicts() -> Vec<HookReport<PreToolVerdict>> {
                 Some("confirm rewrite".into()),
             )),
         }),
-        report(PreToolVerdict::Rewrite {
-            hook: "rw-move".into(),
-            origin: HookOrigin::User,
-            arguments: json!({"from": "tests/spec.rs", "to": "src/moved.rs"}).to_string(),
-            ask: None,
-        }),
     ]
 }
 
 fn assert_frozen_hook_requests(asked: &[ApprovalRequest]) {
     assert_eq!(
         asked.len(),
-        5,
-        "frozen guard must ask on Pass, Ask, Rewrite, Rewrite+Ask, and rewritten move"
+        4,
+        "frozen guard must ask on Pass, Ask, Rewrite and Rewrite+Ask"
     );
     for (idx, req) in asked.iter().enumerate() {
         assert_eq!(
@@ -1122,11 +1116,6 @@ fn assert_frozen_hook_requests(asked: &[ApprovalRequest]) {
         Some(("ask-hook", Some("confirm rewrite"))),
         "c6 Rewrite+Ask preserves hook_ask"
     );
-    assert_eq!(
-        asked[4].hook_rewrite(),
-        Some("rw-move"),
-        "c7 rewritten move preserves hook_rewrite alongside Guard::Frozen"
-    );
 }
 
 #[tokio::test]
@@ -1146,12 +1135,7 @@ async fn frozen_globs_win_over_every_pre_tool_hook_answer_including_rewrites() {
     let approver = Arc::new(RejectingApprover::default());
     let mode = Arc::new(ModeSeat::new(AllPermit::Withheld));
     mode.set(ApprovalMode::Edits).unwrap();
-    let rules = Rules::parse(
-        &["write".to_owned(), "edit".to_owned(), "move".to_owned()],
-        &[],
-        &HOOK_TOOLS,
-    )
-    .unwrap();
+    let rules = Rules::parse(&["write".to_owned(), "edit".to_owned()], &[], &HOOK_TOOLS).unwrap();
     let ts = toolset(Arc::clone(&approver) as Arc<dyn Approver>)
         .mode(mode)
         .rules(rules)
@@ -1194,7 +1178,6 @@ async fn frozen_globs_win_over_every_pre_tool_hook_answer_including_rewrites() {
                 "write",
                 &json!({"path": "src/ok.rs", "content": "before rewrite+ask"}),
             ),
-            Step::reply(&[]).call("c7", "move", &json!({"from": "src/a.rs", "to": "src/b.rs"})),
             Step::reply(&["all frozen verdicts checked"]),
         ]);
 
@@ -1266,16 +1249,6 @@ fn mode_all_frozen_steps() -> Vec<Step> {
             &json!({"path": "src/ok.rs", "content": "before"}),
         ),
         Step::reply(&[]).call(
-            "m4",
-            "move",
-            &json!({"from": "src/a.rs", "to": "tests/moved.rs"}),
-        ),
-        Step::reply(&[]).call(
-            "m5",
-            "move",
-            &json!({"from": "tests/spec.rs", "to": "src/stolen.rs"}),
-        ),
-        Step::reply(&[]).call(
             "m6",
             "write",
             &json!({"path": "tests/writable.rs", "content": "// updated in all\n"}),
@@ -1297,7 +1270,7 @@ fn mode_all_frozen_steps() -> Vec<Step> {
 }
 
 #[tokio::test]
-async fn frozen_globs_hold_in_mode_all_for_writes_moves_symlinks_and_hooks() {
+async fn frozen_globs_hold_in_mode_all_for_writes_symlinks_and_hooks() {
     let dir = TempDir::new("hooks-frozen-mode-all");
     std::fs::create_dir_all(dir.path().join("tests")).unwrap();
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -1342,8 +1315,6 @@ async fn frozen_globs_hold_in_mode_all_for_writes_moves_symlinks_and_hooks() {
             ask: None,
         }),
         report(PreToolVerdict::Pass),
-        report(PreToolVerdict::Pass),
-        report(PreToolVerdict::Pass),
         #[cfg(unix)]
         report(PreToolVerdict::Pass),
         report(PreToolVerdict::Deny {
@@ -1380,11 +1351,11 @@ async fn frozen_globs_hold_in_mode_all_for_writes_moves_symlinks_and_hooks() {
     );
 
     let asked = approver.requests.lock().unwrap().clone();
-    let expected_asks = if cfg!(unix) { 6 } else { 5 };
+    let expected_asks = if cfg!(unix) { 4 } else { 3 };
     assert_eq!(
         asked.len(),
         expected_asks,
-        "every frozen write/move/rewrite/symlink asks once in mode all, while carve-out skips asking"
+        "every frozen write/rewrite/symlink asks once in mode all, while carve-out skips asking"
     );
     for (idx, req) in asked.iter().enumerate() {
         assert_eq!(
@@ -1416,10 +1387,6 @@ async fn frozen_globs_hold_in_mode_all_for_writes_moves_symlinks_and_hooks() {
         std::fs::read_to_string(dir.path().join("tests/writable.rs")).unwrap(),
         "// updated in all\n",
         "carved-out file succeeded in mode all"
-    );
-    assert!(
-        dir.path().join("src/a.rs").exists() && !dir.path().join("tests/moved.rs").exists(),
-        "move into frozen was refused"
     );
 }
 

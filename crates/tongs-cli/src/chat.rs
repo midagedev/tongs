@@ -49,8 +49,8 @@ use tongs_core::skills::SkillCatalog;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
     AllPermit, Approver, CheckTable, ForgetTool, FrozenMode, HeldEnv, LocalExecutor, ModeSeat,
-    PageCheck, PageSeat, PersonEnv, Protected, RememberTool, Rules, RunsAs, SchemaSubset,
-    ShellConfig, ShellEnv, SkillTool, StopChecks, TellTool, TodoTool, Toolbox,
+    PersonEnv, Protected, RememberTool, Rules, SchemaSubset, ShellConfig, ShellEnv, SkillTool,
+    StopChecks, TellTool, TodoTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -955,7 +955,6 @@ pub(crate) struct Served {
 pub(crate) struct Tools {
     shell: ShellConfig,
     checks: CheckTable,
-    page: PageSeat,
     stop_checks: StopChecks,
     all: AllPermit,
     rules: Rules,
@@ -1014,7 +1013,6 @@ pub(crate) fn tools_of(
     let tools = Tools {
         shell,
         checks: CheckTable::builtin().overridden_by(&settings.checks),
-        page: page_seat(settings, env),
         stop_checks: settings.stop_checks.clone(),
         all,
         rules: settings.rules.clone(),
@@ -1032,31 +1030,6 @@ pub(crate) fn tools_of(
         sandbox,
         names,
     ))
-}
-
-fn page_seat(settings: &Resolved, env: Env<'_>) -> PageSeat {
-    let check = match settings.page_check {
-        crate::config::PageCheck::On => PageCheck::BeforeEnd,
-        crate::config::PageCheck::Off => PageCheck::Off,
-    };
-    PageSeat::new(settings.browser_search(env).find(), sandbox::base_of(env))
-        .with_check(check)
-        .with_graphics(settings.browser_gpu.graphics())
-        .running_as(runs_as())
-}
-
-#[cfg(unix)]
-fn runs_as() -> RunsAs {
-    if rustix::process::geteuid().is_root() {
-        RunsAs::Root
-    } else {
-        RunsAs::User
-    }
-}
-
-#[cfg(not(unix))]
-const fn runs_as() -> RunsAs {
-    RunsAs::User
 }
 
 type Made = (
@@ -1131,7 +1104,6 @@ pub(crate) fn with_tools(
     let Tools {
         shell,
         checks,
-        page,
         stop_checks,
         all,
         rules,
@@ -1184,7 +1156,6 @@ pub(crate) fn with_tools(
     let seat = Arc::new(ModeSeat::new(all));
     let toolset = Toolset::new(registry, approver, Arc::new(LocalExecutor::default()))
         .shell(shell)
-        .page(page)
         .stop_checks(stop_checks)
         .mode(Arc::clone(&seat))
         .rules(rules)

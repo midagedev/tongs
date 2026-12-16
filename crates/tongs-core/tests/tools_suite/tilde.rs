@@ -56,18 +56,6 @@ async fn every_file_tool_refuses_a_tilde_path_outside_the_work_folder_and_create
             resolved(""),
         ),
         (
-            "move",
-            json!({"from": "~/secret.txt", "to": "moved.txt"}),
-            "~/secret.txt",
-            resolved("/secret.txt"),
-        ),
-        (
-            "move",
-            json!({"from": "proj-new.txt", "to": "~/moved.txt"}),
-            "~/moved.txt",
-            resolved("/moved.txt"),
-        ),
-        (
             "shell",
             json!({"command": "true", "cwd": "~"}),
             "~",
@@ -92,8 +80,6 @@ async fn every_file_tool_refuses_a_tilde_path_outside_the_work_folder_and_create
     }
     assert!(!dir.join("proj/~").exists(), "no folder named `~` was made");
     assert!(!home.join("www").exists(), "nothing was made in the home");
-    assert!(!home.join("moved.txt").exists(), "nor moved into it");
-    assert!(!dir.join("proj/moved.txt").exists(), "nor out of it");
     assert_eq!(
         fs::read_to_string(home.join("secret.txt")).expect("still there"),
         "home text\n",

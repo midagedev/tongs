@@ -51,7 +51,11 @@ const DOCS: [(&str, &str, bool); 21] = [
     ("docs/install.md", INSTALL, true),
 ];
 
-const FOREIGN: [(&str, &str); 23] = [
+const FOREIGN: [(&str, &str); 19] = [
+    (
+        "--no-page-check",
+        "tongs's own up to 0.1.4, gone with the page check: `CHANGELOG.md`'s earlier sections name it",
+    ),
     (
         "--no-reasoning-preserve",
         "llama-server's, in `docs/servers.md`'s section on attaching to it",
@@ -109,25 +113,8 @@ const FOREIGN: [(&str, &str); 23] = [
         "git diff's, in the example of an open allow rule",
     ),
     (
-        "--no-sandbox",
-        "Chrome's, which the `page` tool passes when tongs runs as root",
-    ),
-    (
-        "--disable-extensions",
-        "Chrome's, which the `page` tool passes, in `SECURITY.md`",
-    ),
-    ("--disable-sync", "Chrome's, which the `page` tool passes"),
-    (
-        "--disable-default-apps",
-        "Chrome's, which the `page` tool passes",
-    ),
-    (
         "--metrics",
         "llama-server's, which turns its `/metrics` endpoint on, in `docs/servers.md`",
-    ),
-    (
-        "--allow-file-access-from-files",
-        "Chrome's, which the `page` tool does not pass, in `SECURITY.md`",
     ),
 ];
 
@@ -572,7 +559,6 @@ const FLAGS: &[(&str, Link)] = &[
             "explicitly trusts this repository's hooks file by exact SHA-256 for this command alone",
         ),
     ),
-    ("--no-page-check", Link::Key("page_check")),
     ("--max-turns", Link::Key("max_turns")),
     ("--timeout", Link::Key("timeout")),
     ("--idle-timeout", Link::Key("idle_timeout")),

@@ -660,10 +660,6 @@ fn a_planned_call_lists_each_kind_of_effect_by_name() {
     let effects = vec![
         Effect::Read(work_path("a.txt")),
         Effect::Write(work_path("a.txt")),
-        Effect::Move {
-            from: work_path("a.txt"),
-            to: work_path("b.txt"),
-        },
         Effect::Network {
             host: "example.test".to_owned(),
         },
@@ -687,7 +683,6 @@ fn a_planned_call_lists_each_kind_of_effect_by_name() {
         literal!([
             {"kind": "read", "path": "a.txt"},
             {"kind": "write", "path": "a.txt"},
-            {"kind": "move", "from": "a.txt", "to": "b.txt"},
             {"kind": "network", "host": "example.test"},
             {"kind": "process", "command": "ls -l", "cwd": "."},
             {"kind": "host", "class": "clipboard"},

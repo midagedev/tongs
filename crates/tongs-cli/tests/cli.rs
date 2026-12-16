@@ -1214,12 +1214,6 @@ todo on
 todo_source -
 todo_nudge off
 todo_nudge_source -
-page_check on
-page_check_source -
-browser -
-browser_source -
-browser_gpu off
-browser_gpu_source -
 sandbox -
 sandbox_source -
 max_turns {turns}
@@ -1311,20 +1305,9 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
     .await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(ran.stderr, "");
-    // RE-PIN(2026-12-13): `browser_gpu` and `browser_gpu_source` join the golden after `browser_source` (the machine lines
-    // `browser_found*` sit between them in the report and are set aside): the key is new, off until the file or
-    // `$TONGS_BROWSER_GPU` says otherwise, no line moved. FAIL-first, observed: red with the lines written and the golden
-    // not yet edited.
-    // RE-PIN(2026-12-13): `browser_found` and `browser_found_source`, after `browser_source`, join the machine lines: they
-    // say which browser program this machine has, which no golden can hold (a Chrome in Applications is found on a Mac).
-    // The key is new, no line moved. FAIL-first, observed: this test was red (`left`/`right` of the report differing by the
-    // two lines) with the lines written and the golden not yet edited.
-    let machine = [
-        "sandbox_state ",
-        "sandbox_machine ",
-        "browser_found ",
-        "browser_found_source ",
-    ];
+    // RE-PIN(2026-12-16): the `browser*` lines left the report with the page tool. FAIL-first, observed: red on the
+    // missing `browser_found` line before this edit.
+    let machine = ["sandbox_state ", "sandbox_machine "];
     for key in machine {
         assert_eq!(
             ran.stdout
@@ -1381,6 +1364,7 @@ async fn init_writes_a_starter_the_binary_reads_back_and_never_writes_over_a_fil
     let home = tmp.path().display().to_string();
     let vars = [("HOME", home.as_str())];
     let place = tmp.path().join(".config").join("tongs").join("config.json");
+    let skills = tmp.path().join(".config").join("tongs").join("skills");
     let before = tongs(DEADLINE, &[OsStr::new("config")], &vars).await?;
     assert_eq!(before.code, Some(0), "{}", before.stderr);
     assert!(
@@ -1400,7 +1384,15 @@ async fn init_writes_a_starter_the_binary_reads_back_and_never_writes_over_a_fil
     assert_eq!(init.code, Some(0), "{}", init.stderr);
     assert_eq!(
         init.stdout,
-        format!("config_path {}\nconfig_file created\n", place.display())
+        format!(
+            "config_path {}\nconfig_file created\nskills_path {}\nskill browser-check created\n",
+            place.display(),
+            skills.display()
+        )
+    );
+    assert!(
+        skills.join("browser-check").join("check.mjs").is_file(),
+        "the starter skill is on disk beside the config"
     );
     let after = tongs(DEADLINE, &[OsStr::new("config")], &vars).await?;
     assert_eq!(

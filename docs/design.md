@@ -817,7 +817,7 @@ Built in, all under the work-folder limit: `read` (a file or a range of its line
 linear-time syntax with Unicode case folding `(?i)`, Perl classes `\w`/`\d`/`\s`/`\b`, general categories `\p{L}`, and
 scripts `\p{Hangul}`; `unicode-age`, `unicode-bool`, and `unicode-segment` tables are omitted to save binary size
 (`docs/size.md`), so `\p{Age:…}`, `\p{Emoji}`, and `\p{Grapheme_Cluster_Break:…}` fail by name as `bad_pattern`),
-`write`, `edit` (an exact replacement; 0 or 2+ matches is an error by name), `move`, `shell` (§7.5) and `page` (§7.10). The CLI registers no host tool (a
+`write`, `edit` (an exact replacement; 0 or 2+ matches is an error by name) and `shell` (§7.5). The CLI registers no host tool (a
 `fetch` tool was planned and is not built); web, desktop and app tools stay in the host (§13). Plan, then approve, then
 run. A `Tool` has `spec(&self) ->
 &ToolSpec` (name, description, JSON schema; bytes fixed within a session), `plan(&self, args: &str, cx: &ToolCx) ->
@@ -854,7 +854,7 @@ answered as §6.2's table says. A client's `Cancelled` outcome for a pending req
 `ApprovalError::Cancelled` [r: the review, `src/v1/client.rs:3034-3045`]; `Transport` ends the run
 `ApprovalTransport` and the call is `not_run`. By default `Read` inside a granted root is allowed and every other effect
 asks. An "always" covers `always_key()`: the exact command string for `Process`, never a prefix or a pattern; the tool
-and the granted root for `Write` and `Move`; the tool and the host for `Network`. Each grant is a `policy` entry.
+and the granted root for `Write`; the tool and the host for `Network`. Each grant is a `policy` entry.
 
 The gate's answer is one order, written once in `ApprovalGate::judge_under`: a deny rule (the call is answered
 `denied_by_rule`), then plan mode (a call with an effect beyond `Read` is answered `plan_mode`), then a protected path
@@ -893,7 +893,7 @@ or a VM guest are later executors; none changes a tool's schema, so none moves t
 **The use holds, not the check.** The resolver follows the links inside a root (a link in the work folder that leads to
 another place in it keeps working) and returns the path as a list of link-free names. Every file tool then opens that
 list through one type, `workfolder::beneath::Dir`: a descriptor of the granted root, and below it nothing is followed.
-`read`, `list`, `grep`, `write`, `edit` and `move` take their descriptors, create files and folders, write the temporary
+`read`, `list`, `grep`, `write` and `edit` take their descriptors, create files and folders, write the temporary
 file, rename it over the target, and sync the folders through the `Dir` they hold, so a name is never looked up again by
 path between two steps of one call. A link where the list says a directory or a file is `path_changed` (the resolver
 found no link there, so one was put there since); it is not followed, and not read. On Linux a list is opened in one
@@ -1088,7 +1088,7 @@ enum `NoteKind`, never a free text.
 | `deadline` | by the core, for a run that has a time limit (`tongs run PROMPT --timeout S`, the file's `timeout`; §6.2, "The time limit"): twice at most, never without a limit. The start's, as the run writes its input, before every other note of it, so it is the run's first note; the short note, at a turn boundary before a fresh request once a quarter of the limit or less is left | the start's: `Context from tongs, not from the user: this run has {N minutes}. When time is short you will be told once; have a usable result in place before then.`; the short note: `Context from tongs, not from the user: the time of this run is short, with {N minutes} left of its {M minutes}. Finish with what works now: make sure what is in place is usable, then say what is done and what is not.` A span is `{N} seconds` under two minutes (`1 second` for one) and else whole minutes, rounded down, so a note never says more time than there is. The short note says its own limit too, since a compaction may have summarized the start's away |
 | `limit` | by the core, at the last turn (§6.2) | `Context from tongs, not from the user: this run has reached its limit of {N} turns. Do not call a tool. Say what is done, what is not, and the next step.` |
 | `message` | at a turn boundary of a run given an inbox (§7.8), once for each line read, before the request that needs it | `Context from tongs, not from the user: a message for this run from {sender}, through the inbox that whoever started it named. Read it as their word and go on from what it says.` then a blank line and the text exactly as the sender wrote it. Not drawn as a `noted` event: the run's event is `received` (§7.8), and the chat draws it as `message from {sender}: {text}` |
-| `check` | by the core, when the stop check (§7.10) ran, before the end of the turn is accepted; one note a stop | clean: `Context from tongs, not from the user: before your turn ended, tongs opened the pages you changed in a headless browser: {line}; {line}.` (a line a page, then a line a file whose last syntax check left findings open), or, for commands alone, `Context from tongs, not from the user: before your turn ended, tongs ran the stop check {name} your config names for what you changed: {line}.`; with findings: `Context from tongs, not from the user: you ended your turn, and tongs opened the pages you changed in a headless browser first. Quoted text comes from the page.` then the page reports, or, for commands, `Context from tongs, not from the user: you ended your turn, and before tongs accepts the end tongs ran the stop check {name} your config names for what you changed. Quoted text is the command's own output.` then a report a command (how it ended, the end of its output, at most 8 KiB, the cut said); with pages and commands, one lead names both; then `Fix what this shows, or say in your answer why it stays.` and `When you end your turn, tongs opens them again.` (or `runs it again.`), or, the second time, `This is the last time tongs hands this back: the next time, the findings go to the user as they are.` |
+| `check` | by the core, when the stop check (§7.10) ran, before the end of the turn is accepted; one note a stop | clean: `Context from tongs, not from the user: before your turn ended, tongs ran the stop check {name} your config names for what you changed: {line}.` (a line a command, then a line a file whose last syntax check left findings open); with findings: `Context from tongs, not from the user: you ended your turn, and before tongs accepts the end tongs ran the stop check {name} your config names for what you changed. Quoted text is the command's own output.` then a report a command (how it ended, the end of its output, at most 8 KiB, the cut said); then `Fix what this shows, or say in your answer why it stays.` and `When you end your turn, tongs runs it again.`, or, the second time, `This is the last time tongs hands this back: the next time, the findings go to the user as they are.` |
 
 The todo list's three (§7.11), each at the tail of the message it joins, each once for a change of the list:
 
@@ -1273,88 +1273,18 @@ line to a file the launcher reads.
   and the human output of a run prints `told: …` on stderr. The final answer is still the run's standard output; `tell`
   is not a second channel for it.
 
-### 7.10 The `page` tool and the stop check
+### 7.10 The stop check
 
-A model that builds a page cannot see it: a syntax check passes a script that throws on its first line, and a page that
-draws nothing reads the same as one that draws. tongs opens the page in a real browser, for the model when it asks
-(`page`) and by itself before a turn that changed a page ends (the stop check).
+Before tongs accepts the end of a model's turn, it runs the commands the person named for that (`stop_checks`). Up to
+0.1.4 this section also held a `page` tool and a page kind of the check, which opened the pages a session changed in a
+headless browser. Both left with the browser code: a page is now opened by the `browser-check` skill through `shell`.
+The measurements behind that are in `docs/records/2026-12-16-tools-and-skills.md`.
 
-- **The tool.** `page {"path"}`: a work-folder file, resolved as the file tools resolve a path, or an `http://` or
-  `https://` address of `localhost`, `127.0.0.1` or `[::1]` (a server the model started). Any other address is refused
-  by name. Its effect is `Browser { page }`, more than a read: it asks in `ask` and `edits`, and an allow rule `page`
-  lets it run. The browser is a Chrome, Chromium, Edge or Brave program the host finds once (`$TONGS_BROWSER`, then
-  `browser` in the config file, then the names on `PATH`, then on macOS the `Applications` bundles), driven headless over
-  the DevTools protocol on a pipe (`--remote-debugging-pipe`: no port is opened), in a fresh profile removed afterwards, with extensions off and the system keychain left alone
-  (`--use-mock-keychain`, `--password-store=basic`).
-  None found is a result, `no browser found: looked for …`, never a guess.
-- **What it reports.** The steps have their own bounds (`Waits`): the browser 30 s to answer (a cold start on a hosted
-  CI runner took 7 s in one run and more than 10 s in another), and the look 20 s from that answer; a page slower than
-  that is reported as seen by then. Findings come first: uncaught errors and console errors with `file:line:column`
-  (five, then a count), failed requests (a network error, a status of 400 or more, and a file outside the work folder,
-  which tongs refuses to the page through request interception), a blank screen (one colour over all but under one
-  thousandth of the pixels and no visible text) and WebGL drawn in software (the renderer read in a page of its own).
-  Then the frames drawn in the 4 s after load, counted by a wrapper of `requestAnimationFrame` put in before the page's
-  own scripts, with the longest gap; the title; the length of the visible text; and a 1280×800 screenshot, sent as an
-  image when the engine takes images (§4.2) and otherwise named as not sent.
-- **What a look costs.** A browser with no GPU draws every WebGL frame in software, in its GPU process, with one worker
-  thread for each CPU it can see, and the workers spin. A look on a many-CPU machine therefore cost several times the CPU
-  time of the same look on a few CPUs, for the same frames and findings. On Linux the browser is started on 4 of the CPUs
-  the process may use (`BROWSER_CPUS`): the fastest cores, one thread of each, a row that starts at a different place for
-  each look (`page::cpus`). The thread that starts the browser holds the CPU set, which every process of the browser
-  keeps across `exec`; a machine with no more than 4 CPUs is not held, and a hold the system refuses is a line of the
-  report (`cpus: not held: …`), never a silent run on every CPU. Two steps of a look overlap the end of the 4 s window
-  instead of following it: the picture is asked for a frame's time before the window ends (the longest stretch without a
-  frame so far, at most 2 s; its wait is still `shot` after the window's end), and the title and text are asked for while
-  the picture is on its way. The window, the browser per look (its start, profile and teardown cost no measurable CPU
-  time), the picture's format and the viewport are unchanged: a frame-count end of the window missed errors that come at
-  2.5 s and 3 s, and the viewport is the contract of the picture.
-- **The graphics card.** The look asks the browser, once per run, to draw on the machine's graphics card (Linux; the
-  config key `browser_gpu`, off by default, and `$TONGS_BROWSER_GPU`; on asks, and opens the device nodes to the browser). The request is
-  `--use-angle=gl-egl` (`page::graphics`): ANGLE on the system's EGL, which is the card where the machine has an EGL
-  driver for it. The renderer string the look already reads says what drew. A card is `webgl: <the card>` and the look
-  goes on as it is; a software rasteriser named by the string (SwiftShader, llvmpipe, …) is the software look it was,
-  with the CPU hold, and the run remembers it, so no later look asks. A browser that does not answer with the request,
-  crashes with it, or has no WebGL with it (an EGL driver with no device to draw on) ends the look, which is run again
-  without the request, once, and the run keeps to software; the report says so in a `graphics:` line, so asking and not
-  getting the card is never silent. The one attempt per run is a type (`Found`: untried, card, software) the seat's
-  clones share, not a flag pair. The CPU hold stays for every look, and the `frames:` line of a look drawn in software
-  says in plain words that its count is this machine's speed, not the page's on a person's card. `--use-angle=vulkan`
-  drew on the same card and was faster still, and it is not the request because Three.js reported
-  `Shader Error 1282 - VALIDATE_STATUS false` on every page under it, a finding the software look does not have. Only
-  Linux is asked: nothing was measured on macOS or Windows, so their look is the one it was (the browser's own choice,
-  with no request), and a measurement there comes before a change of it.
-- **Where it runs.** On Linux, under a session that confines its commands, the browser runs under the same Landlock
-  rules narrowed to its profile folder (`WorkConfinement::only`): it writes there and to `/dev/null`, not in the work
-  folder, and, in a look that asks for the graphics card, it may also open the graphics device nodes for writing
-  (`WorkConfinement::with_devices`: the device nodes of `/dev/dri` and the `nvidia*` nodes of `/dev`, read as the look
-  starts and listed one by one, each granted as one file for writing and truncating; no folder, and nothing that makes,
-  removes or renames a file, is granted); without them the browser cannot open its card and draws in software. If the
-  scan finds no node, the browser is not asked for the card at all and the report says so. The run again in software and a
-  look with `browser_gpu` off, the default, get none: `WorkConfinement::write_rules` is the one list the engine builds its
-  rules from, and a test holds that it has no `/dev/dri` or `/dev/nvidia` path unless nodes were named. Why the default is
-  off is in `docs/permissions.md`. Elsewhere the browser is not confined. The profile is a folder the look makes with mode 0700 and a name of
-  `tongs-` and 12 random hex digits, created exclusively (an existing name, a link included, is a new draw), in the
-  host's temp folder, or in `/tmp` where that folder is too deep for the socket the browser makes below its profile
-  (`$TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket`; a Unix socket's path is at most 107 bytes on Linux, 103 on
-  macOS, and a macOS temp folder is 49 to 57 bytes deep): `look::profile_parent`. A profile that still does not fit is
-  the named error `page_profile`. The browser's process is watched beside its pipe: when it ends, the look ends at once
-  with what it wrote (a helper it started, a crash reporter, may hold the pipe open), at start as `browser_no_answer`
-  and during the look as `browser_no_answer` "ended during the look". A browser whose own sandbox cannot start (its
-  fatal line "No usable sandbox!", met where AppArmor restricts user namespaces) is `browser_no_sandbox`, with the
-  cause and the fix; tongs does not start it again without its sandbox (`SECURITY.md`). Reads are not held, as for `shell`; a page's
-  `file://` requests outside the work folder are refused by tongs through the browser's request interception (Chrome has
-  no switch that holds `file://` to a folder). tongs running as root starts the browser with `--no-sandbox`, since
-  Chrome's own sandbox refuses root, and the result says so. The network is open; downloads are refused. A `page` call
-  asks in `ask` and `edits`: a page can send what the model read to any address, which no edit can do (`SECURITY.md`).
 - **The stop check.** When the model ends its turn with an answer and no call, the core looks before it accepts the
-  end (`run::check`). Two kinds of check exist; a third is a variant of `Due`, a rule in `Record` and an arm of
-  `Run::stop_check`. A **page** is due when it ends in `.html` or `.htm`, a `write`, `edit` or `move` of this session
-  changed it, and nothing looked at it since: a look is the model's own `page` call on it, or a `check` note written
-  before the person's last message (a return in this turn is not a look, so a page handed back is opened again). At most
-  three (`PAGES`) are opened, the most recently changed first. A **command** is a row of the config key `stop_checks`
+  end (`run::check`). A check is a row of the config key `stop_checks`
   (`{name, command, when, timeout}`, `docs/config.md`, "Stop checks"): due since the last `check` note before the
   person's last message when either (a) a file its `when` glob names (relative to the folder that holds it) was
-  written, edited or moved, or (b) a `shell` or MCP call ran (its result is an output: refused, cancelled and not-run
+  written or edited, or (b) a `shell` or MCP call ran (its result is an output: refused, cancelled and not-run
   calls do not count), whatever its glob, since what such a call wrote is not known. The person named these commands,
   so one run a working turn is what they asked for: a check that never fires for a model that changes files through
   `shell` is a broken promise, and the cost is that after a `shell` call every named check runs. The row is then run
@@ -1364,32 +1294,24 @@ draws nothing reads the same as one that draws. tongs opens the page in a real b
   may). The gate is asked as it is for the model's call (`ApprovalGate::judge_under` on that plan): an allow rule, mode
   `all` or an "always" answered for the exact command lets it run; `ask` and `edits` without a rule, plan mode and a deny
   rule hold it, and nobody is asked. Exit 0 is clean; any other exit, a signal or the timeout is a finding, and the model
-  reads the end of the command's output (8 KiB, a cut said). The page kind keeps to the file tools' writes: a `shell`
-  call does not open a page (a look costs seconds). Later: a fingerprint of the files a row's `when` matches, taken at
-  the turn's start and compared at the stop, narrows (b).
-  The check opens nothing, writes nothing and says `not checked` (a `checked` event, no note) when `page_check` is
-  `off` or `--no-page-check` was given, when no browser was found, when the session's gate would ask or refuse a `page`
-  call on the page (the mode or a rule; a check never puts a question to the person), or when the browser fails. A row
-  the gate holds is judged again at every stop and said once for its reason in the session; a row the tool refuses before
-  it starts is said once as `could not be started` and not tried again (`tools::stop::Unpaid`). Otherwise a stop writes
-  one `check` note (§7.6) whatever ran and sends a `checked` event for each kind that had something due, and one
-  for each row it could not run (a reason names its own row). A clean check
-  accepts the end (`checked:` lines). Findings with a return left go back to the model, and the run goes on from the
-  note: at most two returns (`RETURNS`) in one turn of the person, one bound for every kind, since a note is written
-  once a stop and the returns are the notes after the person's last message. After the second, at the run's last turn or
-  with no turn left, the end is accepted with the findings shown (`failing:` lines). The most a person waits in one turn
-  is (RETURNS + 1) times the sum of the timeouts of the rows that were due [d]. A cancelled check accepts the end. A
-  check that opens pages also names, after them, each file whose last syntax check (the `check` record of a `write` or
-  `edit` on the path) left findings open: `app.js: 1 finding open at its last syntax check (balance scan)`. That line
-  says what the record says, opens nothing and hands nothing back. A known limit: a note counts as a check of
-  everything that was due, so a row held in a stop where the page kind wrote a note is not due again until a later
-  change.
+  reads the end of the command's output (8 KiB, a cut said). Later: a fingerprint of the files a row's `when` matches,
+  taken at the turn's start and compared at the stop, narrows (b).
+  A row the gate holds is judged again at every stop and said once for its reason in the session; a row the tool refuses
+  before it starts is said once as `could not be started` and not tried again (`tools::stop::Unpaid`). Otherwise a stop
+  writes one `check` note (§7.6) and sends a `checked` event for what ran, and one for each row it could not run (a
+  reason names its own row). A clean check accepts the end (`checked:` lines). Findings with a return left go back to
+  the model, and the run goes on from the note: at most two returns (`RETURNS`) in one turn of the person, since a note
+  is written once a stop and the returns are the notes after the person's last message. After the second, at the run's
+  last turn or with no turn left, the end is accepted with the findings shown (`failing:` lines). The most a person
+  waits in one turn is (RETURNS + 1) times the sum of the timeouts of the rows that were due [d]. A cancelled check
+  accepts the end. A check also names, after its lines, each file whose last syntax check (the `check` record of a
+  `write` or `edit` on the path) left findings open: `app.js: 1 finding open at its last syntax check (balance scan)`.
+  That line says what the record says, opens nothing and hands nothing back.
 - **Where it shows.** The chat draws each line as a note row; `tongs run` prints them on stderr before its summary;
-  `--json` and `--events` carry `checked { entry, check }`, one event a kind that had something due, `check` being
-  `{"kind": "clean" | "returned" | "failing", "lines", "nth"}` (a line a page, or a line a command: its name, its command,
-  how it ended and how long it took), `{"kind": "not_checked", "pages", "why": {"kind": "off" | "no_browser" |
-  "not_permitted" | "failed", "detail"}}` for pages, or `{"kind": "not_checked", "checks", "why"}` for the commands not
-  run; the `result` of `--json` has the last one in its `check` key.
+  `--json` and `--events` carry `checked { entry, check }`, `check` being
+  `{"kind": "clean" | "returned" | "failing", "lines", "nth"}` (a line a command: its name, its command, how it ended
+  and how long it took), or `{"kind": "not_checked", "checks", "why": {"kind": "not_permitted" | "failed", "detail"}}`
+  for the commands not run; the `result` of `--json` has the last one in its `check` key.
 
 ### 7.11 The todo list
 

@@ -122,8 +122,8 @@ at the exact key path (for example `hooks.pre_tool[0].matcher`).
 as `permissions` (`docs/permissions.md`):
 
 - `*` matches every tool.
-- A built-in tool name (`read`, `list`, `grep`, `write`, `edit`, `move`, `shell`, `page`, `remember`, `forget`, `todo`,
-  `tell`, `skill`) matches calls to that tool.
+- A built-in tool name (`read`, `list`, `grep`, `write`, `edit`, `shell`, `remember`, `forget`, `todo`, `tell`,
+  `skill`) matches calls to that tool. `move` and `page`, tools up to 0.1.4, still load in a matcher and match no call.
 - `shell(PROGRAM ARG)` or `shell(PROGRAM ARG *)` or `shell(*)` matches shell commands by word prefix; like a deny rule,
   a compound command (`;`, `&&`, `|`, etc.) matches if any segment matches, so a hook guarding `shell(rm *)` catches
   `echo hi; rm -rf build`.
@@ -268,7 +268,7 @@ Event-specific fields:
 | `pre_compact` instruction addition | 512 B | Keeps summary instructions concise and single-line |
 | `result_head` / `last_assistant_message` on stdin | 4 KiB | Gives hooks enough context without serializing multi-megabyte outputs into every child |
 | Maximum hooks per event | 16 | Supports layered policies while bounding per-call sequential overhead |
-| Maximum `stop` hook returns per run | 2 | Matches `stop_checks` / `page_check` return cap so a rejecting hook cannot loop forever |
+| Maximum `stop` hook returns per run | 2 | Matches the `stop_checks` return cap so a rejecting hook cannot loop forever |
 | Maximum argument rewrites per call (`pre_tool`) | 1 | Prevents rewrite chains and loops while keeping the planned target clear |
 | Result filter output length (`post_tool`) | `<=` original bytes | Filters may cut, summarize, or redact tool output, never inflate context |
 | Repository hooks file size | 256 KiB | Prevents loading oversized repository files into memory before trust |

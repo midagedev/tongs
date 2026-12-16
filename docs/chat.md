@@ -4,8 +4,7 @@ What `tongs chat` and the `tongs run` that shares its tools do, one part at a ti
 slash commands, the editor, the `@` row and the shell line; `docs/features.md` counts what a developer expects and what
 is built.
 
-- **`tongs chat`**: a terminal chat with tools in the work folder (`read`, `list`, `grep`, `edit`, `write`, `move`,
-  `shell`) against any OpenAI-compatible `/v1/chat/completions` server. It draws inline, so the conversation stays in
+- **`tongs chat`**: a terminal chat with tools in the work folder (`read`, `list`, `grep`, `edit`, `write`, `shell`) against any OpenAI-compatible `/v1/chat/completions` server. It draws inline, so the conversation stays in
   your scrollback.
 - **The model sees the picture it reads.** `read` of a `png` or `jpeg` file (within 2048 px a side and about 3.75 MiB) shows
   it to an engine that takes images, so a model that has `shell` write `shot.png` and then reads it sees the shot in its
@@ -105,7 +104,7 @@ is built.
   region while the run is open and committed once when another tool, a failure, a thought, prose, an approval card, a
   notice, or the end of the turn closes it. A single call keeps its own row unchanged, repeated targets are listed once
   while `×N` counts calls, trailing targets drop behind ` +K` on narrow screens, and total time shows from 1 s.
-  Every other tool (`shell`, `edit`, `write`, `move`, `page`, MCP, `todo`, memory) keeps one row per call, `Ctrl-X`
+  Every other tool (`shell`, `edit`, `write`, MCP, `todo`, memory) keeps one row per call, `Ctrl-X`
   inspect keeps one entry per call, and `tongs run` keeps one plain line per call.
 
   A command of several lines (a heredoc, a script) is shown as lines, not as one row with each line break drawn as `␊`.

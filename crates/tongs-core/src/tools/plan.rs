@@ -13,25 +13,16 @@ pub enum MemoryAct {
     Forget,
 }
 
-const BROWSER_CLASS: &str = "browser";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Read(WorkPath),
     Write(WorkPath),
-    Move {
-        from: WorkPath,
-        to: WorkPath,
-    },
     Network {
         host: String,
     },
     Process {
         command: String,
         cwd: WorkPath,
-    },
-    Browser {
-        page: String,
     },
     Host {
         class: String,
@@ -57,12 +48,8 @@ impl Effect {
         match self {
             Self::Read(path) => format!("read {}", path.shown()),
             Self::Write(path) => format!("write {}", path.shown()),
-            Self::Move { from, to } => format!("move {} to {}", from.shown(), to.shown()),
             Self::Network { host } => format!("network access to {host}"),
             Self::Process { command, cwd } => format!("run {command:?} in {}", cwd.shown()),
-            Self::Browser { page } => {
-                format!("open {page} in a headless browser, running its scripts")
-            }
             Self::Host { class } => format!("host action {class}"),
             Self::Mcp { server, tool } => format!("call {tool} on MCP server {server}"),
             Self::Memory {
@@ -86,10 +73,8 @@ impl Effect {
         match self {
             Self::Read(_) | Self::Skill { .. } => false,
             Self::Write(_)
-            | Self::Move { .. }
             | Self::Network { .. }
             | Self::Process { .. }
-            | Self::Browser { .. }
             | Self::Host { .. }
             | Self::Mcp { .. }
             | Self::Memory { .. } => true,
@@ -106,26 +91,12 @@ impl Effect {
                 tool: tool.clone(),
                 root: path.root_path().to_owned(),
             }],
-            Self::Move { from, to } => vec![
-                KeyPart::Write {
-                    tool: tool.clone(),
-                    root: from.root_path().to_owned(),
-                },
-                KeyPart::Write {
-                    tool: tool.clone(),
-                    root: to.root_path().to_owned(),
-                },
-            ],
             Self::Network { host } => vec![KeyPart::Network {
                 tool: tool.clone(),
                 host: host.clone(),
             }],
             Self::Process { command, .. } => vec![KeyPart::Process {
                 command: command.clone(),
-            }],
-            Self::Browser { .. } => vec![KeyPart::Host {
-                tool: tool.clone(),
-                class: BROWSER_CLASS.to_owned(),
             }],
             Self::Host { class } => vec![KeyPart::Host {
                 tool: tool.clone(),

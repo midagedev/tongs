@@ -499,7 +499,7 @@ async fn reopen_sends_identical_system_and_tools_even_after_new_skill_added() ->
     Ok(())
 }
 
-fn end_to_end_replies(dir: &str, checklist: &str, moved_target: &str) -> Vec<Reply> {
+fn end_to_end_replies(dir: &str, checklist: &str) -> Vec<Reply> {
     let call = |id: &str, name: &str, args: Value| {
         Reply::tool_call(ToolCallReply {
             id: id.to_owned(),
@@ -527,11 +527,6 @@ fn end_to_end_replies(dir: &str, checklist: &str, moved_target: &str) -> Vec<Rep
             "edit",
             json!({"path": checklist, "old_text": "check", "new_text": "skip"}),
         ),
-        call(
-            "call_7",
-            "move",
-            json!({"from": checklist, "to": moved_target}),
-        ),
         Reply::text("done"),
         call("call_8", "read", json!({"path": checklist})),
         call(
@@ -544,7 +539,7 @@ fn end_to_end_replies(dir: &str, checklist: &str, moved_target: &str) -> Vec<Rep
 }
 
 fn assert_first_turn_results(results: &[String]) {
-    assert_eq!(results.len(), 8, "eight tool results in first turn");
+    assert_eq!(results.len(), 7, "seven tool results in first turn");
     assert!(
         results[0].contains("unknown_skill") && results[0].contains("review"),
         "unknown skill refusal must list known names: {}",
@@ -572,7 +567,7 @@ fn assert_first_turn_results(results: &[String]) {
         "grep on granted skill folder must succeed: {}",
         results[4]
     );
-    for (idx, tool_name) in [(5, "write"), (6, "edit"), (7, "move")] {
+    for (idx, tool_name) in [(5, "write"), (6, "edit")] {
         assert!(
             results[idx].contains("read_only"),
             "{tool_name} on granted skill folder must be refused as read_only: {}",
@@ -600,10 +595,8 @@ async fn skill_block_and_tool_call_with_read_only_grant_work_end_to_end() -> Res
     let checklist = fs::canonicalize(skill_dir.join("refs/checklist.md"))?;
     let dir_str = canon_dir.display().to_string();
     let checklist_str = checklist.display().to_string();
-    let moved_target = canon_dir.join("refs/moved.md").display().to_string();
 
-    let fake =
-        FakeServer::start(end_to_end_replies(&dir_str, &checklist_str, &moved_target)).await?;
+    let fake = FakeServer::start(end_to_end_replies(&dir_str, &checklist_str)).await?;
 
     let url = fake.url();
     let state = tmp.path().join("state").display().to_string();
@@ -626,8 +619,8 @@ async fn skill_block_and_tool_call_with_read_only_grant_work_end_to_end() -> Res
     let bodies_after_first = chat_bodies(&fake);
     assert_eq!(
         bodies_after_first.len(),
-        9,
-        "9 requests in first turn; stderr:\n{}",
+        8,
+        "8 requests in first turn; stderr:\n{}",
         ran.stderr
     );
     let (system, tools) = request_parts(&bodies_after_first[0])?;
@@ -667,21 +660,21 @@ async fn skill_block_and_tool_call_with_read_only_grant_work_end_to_end() -> Res
     let all_bodies = chat_bodies(&fake);
     assert_eq!(
         all_bodies.len(),
-        12,
+        11,
         "3 more requests in reopened turn; stderr:\n{}",
         reopened.stderr
     );
     let reopen_results = tool_messages(all_bodies.last().expect("last request"))?;
-    assert_eq!(reopen_results.len(), 10);
+    assert_eq!(reopen_results.len(), 9);
     assert!(
-        reopen_results[8].contains("check tests"),
+        reopen_results[7].contains("check tests"),
         "read on granted skill folder must still succeed after reopen: {}",
-        reopen_results[8]
+        reopen_results[7]
     );
     assert!(
-        reopen_results[9].contains("read_only"),
+        reopen_results[8].contains("read_only"),
         "write on granted skill folder must still be refused after reopen: {}",
-        reopen_results[9]
+        reopen_results[8]
     );
 
     assert_eq!(

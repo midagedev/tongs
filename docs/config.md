@@ -63,11 +63,8 @@ request), and **structured** when it holds several values and is edited in the f
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
 | `skills` | `on` or `off`: whether Agent Skills are discovered and offered to new sessions | session |
 | `overview` | `on` or `off`: whether a new session with tools is shown the work folder's top level in its first note | session |
-| `page_check` | `on` or `off`: whether the pages a session changed are opened in a headless browser before a turn ends | session |
 | `todo` | `on` or `off`: whether a new session with tools lists the `todo` tool, the model's checklist (`docs/chat.md`) | session |
 | `todo_nudge` | `off` or `once`: whether a run the model ends with todo items left asks it once more | session |
-| `browser` | the path of the Chrome, Chromium, Edge or Brave program pages open in | read at start |
-| `browser_gpu` | `off` (the default) or `on`: whether the page tool's browser is asked for the machine's graphics card, and given the graphics device nodes to reach it, with software as the fallback (`$TONGS_BROWSER_GPU` wins) | read at start |
 | `sandbox` | `work-folder` or `off`: what holds a command the model runs | session |
 | `max_turns` | the most model turns of `tongs run PROMPT` (the chat has no such bound) | session |
 | `timeout` | the seconds `tongs run PROMPT` may take, counted from its first request | session |
@@ -173,9 +170,8 @@ a line that starts `note: check `. Two readers do it, and neither blocks or undo
 
 ## Stop checks
 
-Before tongs accepts the end of a model's turn it checks the work (the stop check, experimental in 0.1.0: its default may change; `docs/design.md`, §7.10). The pages the
-session changed are opened in a browser (`page_check` above). Each check of `stop_checks` whose `when` glob names a file
-the session wrote, edited or moved since the last check, and every check after a `shell` or MCP call ran since the last
+Before tongs accepts the end of a model's turn it checks the work (the stop check, experimental in 0.1.0: its default may change; `docs/design.md`, §7.10). Each check of `stop_checks` whose `when` glob names a file
+the session wrote or edited since the last check, and every check after a `shell` or MCP call ran since the last
 check (what such a call changed is not known), runs its command, once, before the turn ends:
 
 ```json
@@ -200,9 +196,7 @@ check (what such a call changed is not known), runs its command, once, before th
   check, or when a `shell` command or an MCP call of the model ran: what such a call wrote is not known, so then every
   check is due, whatever its glob (a call that was refused, cancelled or not run does not count, and a turn of reads
   alone runs nothing). The person named these commands, so one run a working turn is what they asked for; the known
-  cost is that after a shell call every named check runs. The page check keeps to what `write`, `edit` and `move`
-  changed. A check that was not run in a turn where the pages were checked is not due again until a later change or
-  call.
+  cost is that after a shell call every named check runs.
 - **It is your rule.** The command runs files the model wrote (tests, build scripts) each time the model edits a file
   the glob names: name a check only with a command you would let the model run, and allow it by a rule that names that
   command (`SECURITY.md`).
@@ -288,7 +282,6 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--no-skills` | `skills` |
 | `--no-hooks` | `hooks` |
 | `--trust-project-hooks` | none |
-| `--no-page-check` | `page_check` |
 | `--max-turns` | `max_turns` |
 | `--timeout` | `timeout` |
 | `--idle-timeout` | `idle_timeout` |
@@ -371,21 +364,15 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   named)` when that happens. Another variable is `$TONGS_REDUCED_MOTION`: `1`, `true`, `on` or `yes` turns
   reduced motion on, `0`, `false`, `off` or `no` turns it off (any case), empty is as unset, and any other value is
   refused by name (exit code 78). The flag wins over it and it wins over the file, whichever engine is named;
-  `tongs config` shows what set it as `reduced_motion_source`. `$TONGS_BROWSER`, the path of a browser program, wins
-  over the file's `browser`; empty is as unset, and `tongs config` shows it as `browser_source`. `tongs config` also says
-  which program the `page` tool would open pages in (`browser_found`, `-` when none) and what found it
-  (`browser_found_source`: `$TONGS_BROWSER`, `browser`, the name on `PATH`, the bundle in Applications, or `not found:
-  looked for …` with the names tried); it only looks at the file system. `$TONGS_ASK_BUDGET`
+  `tongs config` shows what set it as `reduced_motion_source`. `$TONGS_ASK_BUDGET`
   takes the same words as `$TONGS_REDUCED_MOTION` (any other value is refused by name, exit code 78), wins over the file's
   `ask_budget` and is shown as `ask_budget_source`: off makes a start send no request to find out whether its server takes a
   thinking budget. `$TONGS_KEYBOARD_PROBE` is `off` or a whole number of milliseconds from 1 to 10000 (empty is as unset,
   any other value is refused by name, exit code 78), wins over the file's `keyboard_probe` and is shown as
   `keyboard_probe_source`.
-  `$TONGS_BROWSER_GPU` takes the same words as `$TONGS_REDUCED_MOTION`, wins over the file's `browser_gpu` and is shown as `browser_gpu_source`: on
-  asks the page tool's browser for the graphics card and opens the graphics device nodes to it (`docs/permissions.md`,
-  "The page tool's browser and the graphics card"); off, the default, asks nothing and opens nothing, so the browser draws
-  as it did before the key existed (in software on a machine with no card).
-- **The keys are checked strictly.** An unknown key, a wrong type, a repeated key or invalid JSON is refused by its key
+- **The keys are checked strictly.** `page_check`, `browser` and `browser_gpu` were keys up to 0.1.4 and are refused by
+  name with what replaced them (the `browser-check` skill, `docs/model-context.md`). An unknown key, a wrong type, a
+  repeated key or invalid JSON is refused by its key
   path (or line and column) with exit code 78, before the server is asked. The file's shape is checked then, and its
   values when a command uses them.
 
@@ -418,9 +405,6 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `overview` | `on` (the default) or `off`: whether the first context note of a new session with tools shows the work folder's top level (`tongs chat` and `tongs run PROMPT`; no flag) |
 | `todo` | `on` (the default) or `off`: whether a new session with tools lists the `todo` tool, the model's checklist (`docs/chat.md`); `off` leaves its definition out of every request, so the bytes are those of a session without it, and the chat draws no part of the list (`tongs chat` and `tongs run PROMPT`; no flag; a session lists the tools it was made with) |
 | `todo_nudge` | `off` (the default) or `once`: whether a run the model ends with no tool call while todo items are left is asked once more to go on or to say why the task stops; never twice in a run. Off until the nudge is measured (`tongs chat` and `tongs run PROMPT`; no flag) |
-| `page_check` | `on` (the default; experimental in 0.1.0: its default may change) or `off`: whether each page (`.html`, `.htm`) a session wrote or edited is opened in a headless browser before a turn ends, its findings handed back to the model at most twice in your turn (`tongs chat` and `tongs run PROMPT`; `--no-page-check` wins). It runs where opening a page runs without asking: mode `all`, or an allow rule `page` |
-| `browser` | the path of the Chrome, Chromium, Edge or Brave program the `page` tool and the page check open pages in (`$TONGS_BROWSER` wins); without either, tongs looks on `PATH` for `chromium`, `google-chrome`, `microsoft-edge`, `brave-browser` and the like, and on macOS in `Applications` |
-| `browser_gpu` | `off` (the default) or `on`: for the `page` tool and the page check, whether the browser is asked to draw WebGL on the machine's graphics card (on Linux, once per run: the first look asks, and what it finds is kept for the run); under the sandbox `on` lets the browser open the graphics device nodes it finds at the look's start (`/dev/dri/*`, `/dev/nvidia*`: each node as one file, for writing and truncating only, no folder, nothing that creates, removes or renames a file), which is what it needs to reach the card, and nothing else more than before (`docs/permissions.md`, `SECURITY.md`); where the browser draws on a card the report's `webgl:` line names it; where it draws in software anyway, has no WebGL with the request, does not start with it or crashes with it, or no node was found to open, the look runs in software as it did, the report's `graphics:` line says the card was asked for and not used, and later looks of the run do not ask; `off` never asks and opens no node, so the sandbox rules are the ones the browser had before the key (a machine with no card draws in software either way); `$TONGS_BROWSER_GPU` wins; macOS and Windows are not asked either way |
 | `max_turns` | a whole number of 1 or more: the most model turns of `tongs run PROMPT` (`--max-turns` wins); the chat has no such bound |
 | `timeout` | a whole number of seconds, 1 or more: how long `tongs run PROMPT` may take from its first request (`--timeout` wins) |
 | `idle_timeout` | a whole number of seconds, 1 or more: how long a stream that began may say nothing between two pieces before tongs stops the request and sends it again under the retry rule, with a `waiting` row (`--idle-timeout` wins); read by `tongs run PROMPT` only: the chat, `-p` and `--script` stop a silent stream at the default, 300 s. The wait before the first piece is not under it. A server that stays silent ends the run after the five retries (exit 75) |

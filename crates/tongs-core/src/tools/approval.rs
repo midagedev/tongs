@@ -152,10 +152,8 @@ impl ApprovalPolicy {
             Effect::Read(_) => self.reads == ReadPolicy::Ask,
             Effect::Skill { .. } => false,
             Effect::Write(_)
-            | Effect::Move { .. }
             | Effect::Network { .. }
             | Effect::Process { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. } => true,

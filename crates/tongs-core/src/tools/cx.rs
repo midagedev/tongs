@@ -4,7 +4,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::check::Session as Checks;
-use super::page::PageSeat;
 use super::seam::{Bytes, Millis};
 use super::shell::{Executor, NoExecutor, SandboxState};
 use super::stop::{StopChecks, Unpaid};
@@ -166,7 +165,6 @@ pub struct ToolCx {
     executor: Arc<dyn Executor>,
     files: FileLimits,
     shell: ShellConfig,
-    page: PageSeat,
     sight: Sight,
     site: Option<CallSite>,
     stop: StopChecks,
@@ -182,7 +180,6 @@ impl ToolCx {
             executor,
             files: FileLimits::default(),
             shell: ShellConfig::default(),
-            page: PageSeat::default(),
             sight: Sight::Unknown,
             site: None,
             stop: StopChecks::default(),
@@ -229,20 +226,9 @@ impl ToolCx {
     }
 
     #[must_use]
-    pub fn with_page(mut self, page: PageSeat) -> Self {
-        self.page = page;
-        self
-    }
-
-    #[must_use]
     pub fn with_stop_checks(mut self, checks: StopChecks) -> Self {
         self.stop = checks;
         self
-    }
-
-    #[must_use]
-    pub const fn page(&self) -> &PageSeat {
-        &self.page
     }
 
     #[must_use]

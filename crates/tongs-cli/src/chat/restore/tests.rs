@@ -1254,31 +1254,18 @@ fn live_row(
 
 #[test]
 fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers() {
-    use tongs_core::memory::{Day, Notebook, Places};
     use tongs_core::outbox::Outbox;
     use tongs_core::skills::{Skill, SkillCatalog, SkillName, SkillOrigin};
-    use tongs_core::store::HistoryKey;
     use tongs_core::tools::{
-        CheckTable, ForgetTool, LocalExecutor, RememberTool, SchemaSubset, SkillTool, TellTool,
-        ToolCx, Toolbox,
+        CheckTable, LocalExecutor, SchemaSubset, SkillTool, TellTool, ToolCx, Toolbox,
     };
 
     let dir = Dir::new("rows");
     let work = dir.0.join("work");
     std::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
     std::fs::create_dir_all(work.join("sub")).unwrap();
-    let book = Arc::new(Notebook::new(
-        Places::of(&dir.0.join("memory"), &HistoryKey::of_folder("/work/app")),
-        Arc::new(|| Day::new(2026, 12, 13)),
-    ));
     let mut registry =
         Toolbox::builtin_registry_with(SchemaSubset::BLOOMERY, &CheckTable::builtin()).unwrap();
-    registry
-        .register(Arc::new(RememberTool::new(Arc::clone(&book)).unwrap()))
-        .unwrap();
-    registry
-        .register(Arc::new(ForgetTool::new(book).unwrap()))
-        .unwrap();
     let outbox = Outbox::new(&dir.0.join("out.jsonl"), crate::civil::utc_stamp).unwrap();
     registry
         .register(Arc::new(TellTool::new(Arc::new(outbox)).unwrap()))
@@ -1317,21 +1304,10 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
             "edit",
             r#"{"path":"a.txt","old_text":"one","new_text":"1"}"#,
         ),
-        ("move", r#"{"from":"a.txt","to":"c.txt"}"#),
         ("shell", r#"{"command":"cargo test"}"#),
         ("shell", r#"{"command":"ls","cwd":"sub"}"#),
-        (
-            "remember",
-            r#"{"text":"tests run with just test","scope":"folder"}"#,
-        ),
-        (
-            "remember",
-            r#"{"text":"prefers short answers","scope":"user"}"#,
-        ),
-        ("forget", r#"{"text":"tests run with just test"}"#),
         ("tell", r#"{"text":"the build is green"}"#),
         ("skill", r#"{"name":"demo"}"#),
-        ("page", r#"{"path":"http://localhost:8000/"}"#),
     ];
     let mut covered = Vec::new();
     for (name, arguments) in calls {
@@ -1421,12 +1397,6 @@ fn absolute_paths_inside_work_folder_shorten_identically_live_and_reopened() {
         (
             "read",
             serde_json::json!({"path": "./a.txt"}).to_string(),
-            "a.txt",
-        ),
-        (
-            "move",
-            serde_json::json!({"from": &abs_a, "to": format!("{work_canonical}/c.txt")})
-                .to_string(),
             "a.txt",
         ),
     ] {

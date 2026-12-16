@@ -28,8 +28,7 @@ fn read_only(error: &ToolError) -> bool {
 }
 
 #[tokio::test]
-async fn a_read_only_folder_is_read_listed_and_searched_and_a_write_edit_or_move_into_or_out_of_it_is_refused()
- {
+async fn a_read_only_folder_is_read_listed_and_searched_and_a_write_or_edit_into_it_is_refused() {
     let (dir, work) = rig("added_ro");
     let toolbox = toolbox(cx_of(work));
     let doc = dir.join("ref/doc.txt");
@@ -77,26 +76,6 @@ async fn a_read_only_folder_is_read_listed_and_searched_and_a_write_edit_or_move
         fs::read_to_string(doc).expect("still there"),
         "reference text\n",
         "the file is as it was"
-    );
-    fs::write(dir.join("proj/a.txt"), "a").expect("a file to move");
-    for (from, to) in [
-        (dir.join("proj/a.txt"), dir.join("ref/a.txt")),
-        (dir.join("ref/doc.txt"), dir.join("proj/doc.txt")),
-    ] {
-        let error = call(
-            &toolbox,
-            "move",
-            &json!({"from": from.to_str().expect("utf-8"), "to": to.to_str().expect("utf-8")}),
-        )
-        .await
-        .expect_err("a move into or out of a read-only folder");
-        assert!(read_only(&error), "{from:?} -> {to:?}: {error:?}");
-    }
-    assert!(
-        dir.join("proj/a.txt").exists()
-            && dir.join("ref/doc.txt").exists()
-            && !dir.join("ref/a.txt").exists(),
-        "no move happened"
     );
     let extra = dir.join("extra/w.txt");
     call(
@@ -213,8 +192,6 @@ async fn a_path_outside_every_folder_is_refused_by_name_and_both_texts_say_how_a
             "edit",
             json!({"path": outside_str, "old_text": "a", "new_text": "b"}),
         ),
-        ("move", json!({"from": outside_str, "to": "inside.txt"})),
-        ("move", json!({"from": "inside.txt", "to": outside_str})),
     ];
     for (tool, args) in cases {
         let error = call(&toolbox, tool, &args)
@@ -249,7 +226,6 @@ async fn a_write_into_a_read_only_folder_names_both_the_flag_and_the_config_key(
             "edit",
             json!({"path": ro_str, "old_text": "reference", "new_text": "changed"}),
         ),
-        ("move", json!({"from": ro_str, "to": "moved.txt"})),
     ] {
         let error = call(&toolbox, tool, &args)
             .await

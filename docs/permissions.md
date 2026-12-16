@@ -169,9 +169,8 @@ A rule is one string, at most 200 characters:
 
 | rule | matches |
 |---|---|
-| `read`, `list`, `grep`, `write`, `edit`, `move` | every call of that tool |
+| `read`, `list`, `grep`, `write`, `edit` | every call of that tool |
 | `shell` | every `shell` call (a deny rule only: as an allow rule it is refused, since it would allow every command) |
-| `page` | every `page` call: opening a work-folder page or a `localhost` address in a headless browser; the check before a turn ends opens pages only where this call would run without asking |
 | `shell(PROGRAM ARG ARG)` | a command that is exactly those words |
 | `shell(PROGRAM ARG *)` | a command that starts with those words, anything after them |
 | `shell(*)` | any command, as long as it has no operator (below) |
@@ -202,8 +201,10 @@ program by a path (`/bin/rm x`, `./rm x`), quoting that changes the word (`'rm' 
 does the same thing (`find . -delete`). Keep what must never happen out of reach of the account that runs the chat; a
 deny rule is a guard against a model's slip, not against an attacker.
 
-`"deny": ["write"]` refuses the `write` tool and nothing else: `edit`, `move` and `shell` (`echo x > file`) still change
-files. To refuse file changes, deny `write`, `edit` and `move` and read the `shell` paragraph above for what remains.
+`"deny": ["write"]` refuses the `write` tool and nothing else: `edit` and `shell` (`echo x > file`) still change
+files. To refuse file changes, deny `write` and `edit` and read the `shell` paragraph above for what remains. A rule
+that names `move` or `page`, tools up to 0.1.4, is refused by name (`rule_gone_tool`): the model moves a file and opens
+a page through `shell` now, and a `shell` rule covers it.
 
 **A rule that names no tool this chat has gets a row.** After the MCP servers have started, a rule for an MCP tool that
 no server registered, or `mcp__SERVER__*` for a server the config does not list, is said at the start of the chat as
@@ -319,12 +320,12 @@ A call that changes a file a later command reads as instructions is a way past t
   globs relative to the work folder (`tests/**`, `*.lock`) where a leading `!` carves a path back out and the last
   match wins (`protected: frozen path`). The rule *"a frozen path is not changed by a run without a person saying yes"*
   holds across every tool, `shell` and MCP included, on every operating system:
-  - **File tools (`write`, `edit`, `move`):** reads stay allowed; writes, edits and moves touching a frozen path (or
-    moving a directory containing one, or following a symlink to one) ask one-shot with no "always" choice in every
+  - **File tools (`write`, `edit`):** reads stay allowed; writes and edits touching a frozen path (or following a
+    symlink to one) ask one-shot with no "always" choice in every
     mode in `tongs chat`, `all` included, and no allow rule or hook can lift it. In unattended `tongs run PROMPT` (every
     mode, including `--mode all`), the call is refused as `frozen: <path> is read-only in this run` while the run
     continues, counted under `refusals` (`frozen N`) without forcing exit 80. In `tongs chat`, when a person answers yes
-    one-shot to a frozen `write`, `edit` or `move`, tongs updates the run's frozen baseline for those paths so later
+    one-shot to a frozen `write` or `edit`, tongs updates the run's frozen baseline for those paths so later
     commands in the same run do not undo the approved edit.
   - **Prevention in `shell` on macOS (Seatbelt):** under the default macOS Seatbelt sandbox, frozen globs are translated
     into `(deny file-write* ...)` / `(allow file-write* ...)` rules in glob order before `.git` and tongs config/state
@@ -501,44 +502,3 @@ does not run.
   sandbox refuses, type it as a `!` line, or set `sandbox` to `off` for a chat that needs it.
 - **A cost per command.** Landlock and seccomp are applied once for each command, and `sandbox-exec` is one more
   program to start; the measured sizes are in `docs/design.md` §7.4.
-
-## The page tool's browser and the graphics card
-
-The `page` tool's browser (and the page check that runs before a turn ends) is confined on Linux as `shell` is, and
-narrower: below it can write its own profile folder and `/dev/null`, and nothing else. That is the rule list the engine
-is given, and it is the same with or without a graphics card. A browser with no graphics device to open draws every WebGL
-frame in software, which costs CPU time and shows the machine's speed, not the page's.
-
-**The setting.** The config key `browser_gpu` (`$TONGS_BROWSER_GPU` wins) is `off` or `on`, and the default is `off`.
-`off` asks the browser for nothing and opens nothing: the rule list is the one above, and a page's WebGL is drawn in
-software. `on`, on Linux, asks the browser once per run to draw on the machine's graphics card, and opens the graphics
-device nodes to it.
-
-**What `on` opens.** Exactly the device nodes found in `/dev` when the look starts: each node of `/dev/dri/` (the
-`card*` and `renderD*` nodes) and each `/dev/nvidia*` node that is a character device. Each is one entry of the rule list,
-granted as one file for writing and truncating. Nothing else is added:
-
-- no folder is granted, so no file can be created, removed, renamed or linked below `/dev`, `/dev/dri` or
-  `/dev/nvidia-caps`, and a node that appears later is not covered;
-- no other device is granted (`/dev/fb0`, disks, terminals, `/dev/mem` stay as they were), and the work folder, the
-  session's temp folder and the rest of the disk stay read-only to the browser;
-- the grant is not made at all where no node was found: the card is not asked for, the look draws in software, and the
-  report says so in a `graphics:` line;
-- a look that is run again in software (the browser did not take the request) is run with no node granted.
-
-**What `on` opens to a page.** A page's shaders are compiled and run in the browser's GPU process, against the graphics
-driver, through the node the browser has opened. So the driver's own interface to the device (its `ioctl` calls and the
-memory it maps) is reachable from page-supplied content, as it is in any browser on a machine with a card; the engine's
-write rules do not narrow what the driver accepts through an open node, and a defect in the driver or in the browser's
-graphics stack is then one more way for a hostile page to act as the browser's user. This is the trade: `on` widens what
-a hostile page can reach, from the browser's software rasteriser to the driver of the machine's card.
-
-**What it buys.** A look that draws on the card instead of in software, with the same findings on the pages measured: the
-CPU time and the frames are in `CHANGELOG.md`, in the entry on the graphics card. The browser is asked for the card with
-`--use-angle=gl-egl`; `--use-angle=vulkan` is not used, because it changed what a page reports.
-
-**Who decides.** The default is `off` until the owner of the project decides to widen the browser's confinement
-(2026-12-13). The decision is one constant, `DEFAULT` in `crates/tongs-cli/src/config/browser_gpu.rs`, and a user can
-make it for themselves with `browser_gpu` in the config file. A test holds that the rule list under `off` has no
-`/dev/dri` or `/dev/nvidia` path, and another that under `on` it holds exactly the listed nodes, as files
-(`crates/tongs-core/src/tools/shell/sandbox/tests.rs`).

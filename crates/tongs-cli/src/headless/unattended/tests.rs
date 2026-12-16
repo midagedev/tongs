@@ -216,21 +216,4 @@ fn a_frozen_path_refusal_names_the_path_read_only_even_in_mode_all_or_with_hook_
         "frozen: tests/spec.rs is read-only in this run",
         "frozen refusal takes precedence over hook ask in unattended runs"
     );
-
-    let move_plan = Plan::new(
-        ToolName::new("move").unwrap(),
-        "{}",
-        vec![Effect::Move {
-            from: folder.resolve("src/a.rs").unwrap(),
-            to: folder.resolve("tests/moved.rs").unwrap(),
-        }],
-    );
-    let Judgment::Ask(move_req) = gate.judge_under(&move_plan, ApprovalMode::All) else {
-        panic!("move into frozen glob must ask even in mode all");
-    };
-    assert_eq!(
-        refusal(&move_req),
-        "frozen: src/a.rs -> tests/moved.rs is read-only in this run",
-        "unattended frozen move names both ends"
-    );
 }

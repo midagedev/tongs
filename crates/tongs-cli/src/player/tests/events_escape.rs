@@ -254,10 +254,6 @@ fn call_cases() -> Vec<Case> {
                 effects: vec![
                     Effect::Read(work_path(&format!("{BIDI}.txt"))),
                     Effect::Write(work_path(&format!("{BIDI}.new"))),
-                    Effect::Move {
-                        from: work_path(&format!("{BIDI}.txt")),
-                        to: work_path(&format!("{BIDI}.old")),
-                    },
                     Effect::Network {
                         host: HAZARD.to_owned(),
                     },
@@ -283,18 +279,16 @@ fn call_cases() -> Vec<Case> {
             places(&[
                 ("/call", HAZARD),
                 ("/tool", HAZARD),
-                ("/effects/3/host", HAZARD),
-                ("/effects/4/command", HAZARD),
-                ("/effects/5/class", HAZARD),
-                ("/effects/7/file", HAZARD),
-                ("/effects/7/text", HAZARD),
+                ("/effects/2/host", HAZARD),
+                ("/effects/3/command", HAZARD),
+                ("/effects/4/class", HAZARD),
+                ("/effects/6/file", HAZARD),
+                ("/effects/6/text", HAZARD),
             ])
             .into_iter()
             .chain([
                 ("/effects/0/path", format!("{BIDI}.txt")),
                 ("/effects/1/path", format!("{BIDI}.new")),
-                ("/effects/2/from", format!("{BIDI}.txt")),
-                ("/effects/2/to", format!("{BIDI}.old")),
             ])
             .collect(),
         ),

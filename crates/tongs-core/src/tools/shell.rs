@@ -23,8 +23,6 @@ pub use sandbox::{
 };
 
 pub(crate) use self::capture::Capture;
-#[cfg(target_os = "linux")]
-pub(crate) use self::sandbox::restrict_this_thread;
 use super::cx::{DEFAULT_SHELL_TIMEOUT, MAX_SHELL_TIMEOUT, PersonEnv, ShellConfig, ToolCx};
 use super::error::ToolError;
 use super::name::ToolName;

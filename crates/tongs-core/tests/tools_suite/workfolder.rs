@@ -244,12 +244,6 @@ async fn every_path_tool_resolves_its_paths_again_at_the_run() {
             "victim",
             false,
         ),
-        (
-            "move",
-            json!({"from": "victim", "to": "moved"}),
-            "victim",
-            false,
-        ),
         ("list", json!({"path": "victim"}), "victim", true),
         (
             "grep",

@@ -9,7 +9,6 @@ mod memory;
 mod mode;
 mod name;
 mod output;
-mod page;
 mod plan;
 mod registry;
 mod rules;
@@ -35,7 +34,7 @@ pub use check::{
 pub use cx::{CallSite, FileLimits, HeldEnv, PersonEnv, ShellConfig, ShellEnv, ToolCx};
 pub use error::{Near, ToolError};
 pub use files::{
-    EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
+    EditTool, GrepTool, ListTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
     list_work_files, overview,
 };
 pub use guard::{
@@ -48,13 +47,6 @@ pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;
 pub use output::{APPLIED_DIFF_ROWS, AppliedChange, Said, ToolOutput};
-pub use page::{
-    Browser, Browsers, Card, Cpus, ErrorKind, FailedRequest, Finding, FoundBy, Frames, Graphics,
-    Listed, Load, Located, Missing, NotUsed, OwnSandbox, PageCheck, PageError, PageFault,
-    PageReport, PageSeat, PageTool, Place, Rendering, RunsAs, Screen, Search, Seconds, Shot,
-    Verdict, Waits,
-};
-pub(crate) use page::{Opened, Target, open as open_page};
 pub use plan::{AlwaysKey, Effect, KeyPart, MemoryAct, Plan};
 pub use registry::{Registry, Tool};
 pub use rules::{

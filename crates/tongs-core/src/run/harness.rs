@@ -18,8 +18,8 @@ use crate::sight::Sight;
 use crate::store::{BlobStore, FactStore, Store};
 use crate::tools::{
     AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, FrozenBounds,
-    FrozenMode, ModeSeat, NoExecutor, PageSeat, Protected, Registry, Rules, ShellConfig,
-    StopChecks, ToolCx, Toolbox,
+    FrozenMode, ModeSeat, NoExecutor, Protected, Registry, Rules, ShellConfig, StopChecks, ToolCx,
+    Toolbox,
 };
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::{Millis, Tokens};
@@ -129,7 +129,6 @@ pub struct Toolset {
     mode: Arc<ModeSeat>,
     rules: Arc<Rules>,
     protected: Arc<Protected>,
-    page: PageSeat,
     stop: StopChecks,
     home: Option<String>,
     frozen_mode: FrozenMode,
@@ -153,7 +152,6 @@ impl Toolset {
             mode: Arc::new(ModeSeat::new(AllPermit::Withheld)),
             rules: Arc::new(Rules::none()),
             protected: Arc::new(Protected::git_only()),
-            page: PageSeat::default(),
             stop: StopChecks::default(),
             home: None,
             frozen_mode: FrozenMode::default(),
@@ -199,12 +197,6 @@ impl Toolset {
     #[must_use]
     pub fn shell(mut self, shell: ShellConfig) -> Self {
         self.shell = shell;
-        self
-    }
-
-    #[must_use]
-    pub fn page(mut self, page: PageSeat) -> Self {
-        self.page = page;
         self
     }
 
@@ -255,7 +247,6 @@ impl Toolset {
         ToolCx::new(work, Arc::clone(&self.executor))
             .with_file_limits(self.files.clone())
             .with_shell(self.shell.clone())
-            .with_page(self.page.clone())
             .with_stop_checks(self.stop.clone())
     }
 

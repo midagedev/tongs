@@ -20,14 +20,12 @@ use crate::adddir::{AddDir, Empty};
 use crate::effort::{Budgets, Effort, EffortField};
 
 use super::ask_budget::AskBudget;
-use super::browser_gpu::BrowserGpu;
 use super::error::Error;
 use super::history::History;
 use super::json;
 use super::keyboard_probe::{Bound, KeyboardProbe};
 use super::memory::Memory;
 use super::overview::Overview;
-use super::page_check::PageCheck;
 use super::percent::Percent;
 use super::resolve::Pick;
 use super::skills::Skills;
@@ -42,6 +40,11 @@ pub(crate) struct Shape {
     pub(crate) of: &'static str,
     pub(crate) keys: &'static [(&'static str, &'static str)],
 }
+
+// PIN(2026-12-16): the keys of the page tool and the page check, which left tongs with the browser code; a file that
+// still holds one is told so by name rather than refused as an unknown key.
+const GONE: [&str; 3] = ["page_check", "browser", "browser_gpu"];
+const GONE_WHY: &str = "is no longer a key: tongs does not open pages itself, the browser-check skill does (`tongs config --init` writes it); remove the key";
 
 impl Shape {
     pub(crate) fn has(&self, name: &str) -> bool {
@@ -119,18 +122,6 @@ pub(crate) const TOP: Shape = Shape {
         (
             "todo_nudge",
             "off (the default) or once, for tongs chat and tongs run PROMPT: once asks the model one more time, in the same run, when it ends the run with todo items left (it is shown the list and asked to go on or say why the task stops); off by default because what it does to a run has not been measured",
-        ),
-        (
-            "page_check",
-            "on (the default) or off, for tongs chat and tongs run PROMPT: on opens each page (.html or .htm) the session wrote or edited in a headless browser before a turn ends, and hands what it shows back to the model at most twice in your turn; off opens none; --no-page-check turns it off for one command; the model's own page tool works either way",
-        ),
-        (
-            "browser",
-            "the program the page tool and the page check open pages in: a Chrome, Chromium, Edge or Brave program, by its path; $TONGS_BROWSER wins; without either tongs looks on PATH for chromium, google-chrome, microsoft-edge, brave-browser and the like, and on macOS in Applications",
-        ),
-        (
-            "browser_gpu",
-            "off (the default) or on, for the page tool and the page check: on asks the browser, once per run (Linux), to draw WebGL on the machine's graphics card, and under the sandbox lets it open the graphics device nodes it finds (`/dev/dri/*`, `/dev/nvidia*`: each as one file, for writing) to reach it (`docs/permissions.md`); where the browser draws in software anyway, finds no node, or does not start with the request, the look is the software look it was, the report says the card was asked for and not used, and the run does not ask again; off never asks and opens no node, so the browser draws as it does with no request, in software on a machine with no card; $TONGS_BROWSER_GPU wins; macOS and Windows are not asked either way",
         ),
         (
             "sandbox",
@@ -590,7 +581,6 @@ struct Switches {
     todo: Option<TodoListing>,
     todo_nudge: Option<TodoNudge>,
     ask_budget: Option<AskBudget>,
-    browser_gpu: Option<BrowserGpu>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -612,10 +602,7 @@ pub(crate) struct File {
     pub(crate) overview: Option<Overview>,
     pub(crate) todo: Option<TodoListing>,
     pub(crate) todo_nudge: Option<TodoNudge>,
-    pub(crate) page_check: Option<PageCheck>,
-    pub(crate) browser: Option<String>,
     pub(crate) ask_budget: Option<AskBudget>,
-    pub(crate) browser_gpu: Option<BrowserGpu>,
     pub(crate) sandbox: Option<Sandbox>,
     pub(crate) max_turns: Option<NonZeroU32>,
     pub(crate) timeout: Option<NonZeroU64>,
@@ -861,7 +848,7 @@ impl Reader<'_> {
         let history =
             self.optional_word(map, "history", &root_key, History::word, "is not on or off")?;
         let switches = self.switches(map, &root_key)?;
-        let (page_check, browser) = self.page(map, &root_key)?;
+        self.gone(map, &root_key)?;
         let sandbox = self.optional_word(
             map,
             "sandbox",
@@ -923,10 +910,7 @@ impl Reader<'_> {
             overview: switches.overview,
             todo: switches.todo,
             todo_nudge: switches.todo_nudge,
-            page_check,
-            browser,
             ask_budget: switches.ask_budget,
-            browser_gpu: switches.browser_gpu,
             sandbox,
             max_turns,
             timeout,
@@ -1055,27 +1039,14 @@ impl Reader<'_> {
                 "is not off or once",
             )?,
             ask_budget: self.on_off(map, "ask_budget", root_key, AskBudget::word)?,
-            browser_gpu: self.on_off(map, "browser_gpu", root_key, BrowserGpu::word)?,
         })
     }
 
-    fn page(
-        &self,
-        map: &Map<String, Value>,
-        root_key: &Key,
-    ) -> Result<(Option<PageCheck>, Option<String>), Error> {
-        let page_check = self.optional_text(map, "page_check", root_key)?;
-        let page_check = page_check
-            .map(|word| {
-                PageCheck::word(&word)
-                    .ok_or_else(|| self.bad(&root_key.child("page_check"), "is not on or off"))
-            })
-            .transpose()?;
-        let browser = self.optional_text(map, "browser", root_key)?;
-        if browser.as_deref().is_some_and(str::is_empty) {
-            return Err(self.bad(&root_key.child("browser"), "is empty"));
+    fn gone(&self, map: &Map<String, Value>, root_key: &Key) -> Result<(), Error> {
+        match GONE.iter().find(|key| map.contains_key(**key)) {
+            Some(key) => Err(self.bad(&root_key.child(key), GONE_WHY)),
+            None => Ok(()),
         }
-        Ok((page_check, browser))
     }
 
     fn count<T>(

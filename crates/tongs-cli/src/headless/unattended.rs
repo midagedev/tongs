@@ -53,9 +53,7 @@ fn rule_for(request: &ApprovalRequest) -> Option<String> {
             Effect::Process { command, .. } => Some(format!("shell({command})")),
             Effect::Read(_)
             | Effect::Write(_)
-            | Effect::Move { .. }
             | Effect::Network { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. }
@@ -99,13 +97,9 @@ fn frozen_target(request: &ApprovalRequest) -> String {
     for effect in request.effects() {
         match effect {
             Effect::Write(path) => paths.push(path.shown().to_owned()),
-            Effect::Move { from, to } => {
-                paths.push(format!("{} -> {}", from.shown(), to.shown()));
-            }
             Effect::Read(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. }

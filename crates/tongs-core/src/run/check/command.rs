@@ -1,8 +1,9 @@
+use std::fmt;
 use std::sync::Arc;
 
 use crate::tools::{
-    Admission, BUILTIN, Captured, Ended, Judgment, Plan, Rule, Sandbox, Seconds, ShellReport,
-    ShellTool, StopCheckSpec, Tool, ToolError, Toolbox, Unpaid, push_fmt,
+    Admission, BUILTIN, Captured, Ended, Judgment, Plan, Rule, Sandbox, ShellReport, ShellTool,
+    StopCheckSpec, Tool, ToolError, Toolbox, Unpaid, push_fmt,
 };
 use crate::units::{Millis, UnixMillis};
 
@@ -225,5 +226,15 @@ pub(super) fn held(toolbox: &Toolbox, spec: &StopCheckSpec, plan: &Plan) -> Opti
                 mode.word()
             )))
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Seconds(Millis);
+
+impl fmt::Display for Seconds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tenths = self.0.get().saturating_add(50) / 100;
+        write!(f, "{}.{} s", tenths / 10, tenths % 10)
     }
 }

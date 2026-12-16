@@ -89,7 +89,7 @@ another job took, a leak that moved to swap) and checks each verdict.
 
 ## What it does not show
 
-Scripted answers are short and regular: a real model's long reasoning, images, MCP servers and the `page` tool are not
+Scripted answers are short and regular: a real model's long reasoning, images and MCP servers are not
 exercised. The pseudo-terminal answers only two terminal queries (cursor position and device attributes). A run of 12
 hours bounds a leak smaller than a few MiB per hour only weakly against allocator noise; the report prints the numbers
 behind each verdict so they can be judged.

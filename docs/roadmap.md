@@ -63,7 +63,6 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
   one build gave 3 to 84 requests on the same task. The benchmark figure waits for this run.
 - **Requests against Pi.** At parity on passes, tongs sent more requests. Where the extra requests go is the next
   efficiency question.
-- **The page tool's browser on a graphics card** (`browser_gpu`): on by default only after repeated runs agree.
 - **Memory over hours of use.** Hours of turns against a scripted server, the chat with and without new sessions and
   left idle, sampling memory, threads and open files every 10 seconds, with the rule for "leak" written before the run.
   A run on the released 0.1.0 started on 2026-12-13.

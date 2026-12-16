@@ -218,9 +218,7 @@ pub(crate) fn check_json(check: &StopCheck) -> Value {
             json!({"kind": "returned", "nth": nth, "lines": lines})
         }
         StopCheck::Failing { lines } => json!({"kind": "failing", "lines": lines}),
-        StopCheck::NotChecked { pages, why } => {
-            json!({"kind": "not_checked", "pages": pages, "why": why_json(why)})
-        }
+        StopCheck::NotChecked { why } => json!({"kind": "not_checked", "why": why_json(why)}),
         StopCheck::Held { checks, why } => {
             json!({"kind": "not_checked", "checks": checks, "why": why_json(why)})
         }
@@ -229,8 +227,6 @@ pub(crate) fn check_json(check: &StopCheck) -> Value {
 
 fn why_json(why: &NotChecked) -> Value {
     match why {
-        NotChecked::Off => json!({"kind": "off"}),
-        NotChecked::NoBrowser(detail) => json!({"kind": "no_browser", "detail": detail}),
         NotChecked::NotPermitted(detail) => json!({"kind": "not_permitted", "detail": detail}),
         NotChecked::Failed(detail) => json!({"kind": "failed", "detail": detail}),
     }
@@ -274,14 +270,10 @@ fn effect_json(effect: &Effect) -> Value {
     match effect {
         Effect::Read(path) => json!({"kind": "read", "path": path.shown()}),
         Effect::Write(path) => json!({"kind": "write", "path": path.shown()}),
-        Effect::Move { from, to } => {
-            json!({"kind": "move", "from": from.shown(), "to": to.shown()})
-        }
         Effect::Network { host } => json!({"kind": "network", "host": host}),
         Effect::Process { command, cwd } => {
             json!({"kind": "process", "command": command, "cwd": cwd.shown()})
         }
-        Effect::Browser { page } => json!({"kind": "browser", "page": page}),
         Effect::Host { class } => json!({"kind": "host", "class": class}),
         Effect::Mcp { server, tool } => {
             json!({"kind": "mcp", "server": server.as_str(), "tool": tool.as_str()})

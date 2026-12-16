@@ -441,9 +441,7 @@ impl Mapper {
             Effect::Process { command, .. } => Some(command.clone()),
             Effect::Read(_)
             | Effect::Write(_)
-            | Effect::Move { .. }
             | Effect::Network { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. }
@@ -453,10 +451,8 @@ impl Mapper {
             Effect::Memory { text, .. } => Some(text.clone()),
             Effect::Read(_)
             | Effect::Write(_)
-            | Effect::Move { .. }
             | Effect::Network { .. }
             | Effect::Process { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Skill { .. } => None,
@@ -465,19 +461,14 @@ impl Mapper {
             Effect::Skill { name } => Some(name.clone()),
             Effect::Read(_)
             | Effect::Write(_)
-            | Effect::Move { .. }
             | Effect::Network { .. }
             | Effect::Process { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. } => None,
         });
         let mut path = effects.iter().find_map(|effect| match effect {
-            Effect::Read(path) | Effect::Write(path) | Effect::Move { from: path, .. } => {
-                Some(shown_path(path))
-            }
-            Effect::Browser { page } => Some(page.clone()),
+            Effect::Read(path) | Effect::Write(path) => Some(shown_path(path)),
             Effect::Process { .. }
             | Effect::Network { .. }
             | Effect::Host { .. }
@@ -634,9 +625,7 @@ fn approval(
         }),
         Effect::Read(_)
         | Effect::Write(_)
-        | Effect::Move { .. }
         | Effect::Network { .. }
-        | Effect::Browser { .. }
         | Effect::Host { .. }
         | Effect::Memory { .. }
         | Effect::Skill { .. } => None,

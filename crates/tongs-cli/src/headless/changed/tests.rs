@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use serde_json::json;
 use tongs_core::engine::{CallId, ToolName};
 use tongs_core::events::{CallOutcome, Event};
 use tongs_core::ids::EntryId;
@@ -17,17 +16,13 @@ fn folder() -> (TempDir, WorkFolder) {
     (dir, work)
 }
 
-fn planned(work: &WorkFolder, call: &str, tool: &str, effects: &[(&str, Option<&str>)]) -> Event {
+fn planned(work: &WorkFolder, call: &str, tool: &str, effects: &[&str]) -> Event {
     let effects = effects
         .iter()
-        .map(|(path, to)| {
+        .map(|path| {
             let path = work.resolve(path).expect("a path inside the work folder");
-            match (tool, to) {
-                ("read" | "list" | "grep", _) => Effect::Read(path),
-                (_, Some(to)) => Effect::Move {
-                    from: path,
-                    to: work.resolve(to).expect("a path inside the work folder"),
-                },
+            match tool {
+                "read" | "list" | "grep" => Effect::Read(path),
                 _ => Effect::Write(path),
             }
         })
@@ -81,10 +76,10 @@ fn run(events: &[Event]) -> Ledger {
 fn a_call_counts_when_it_ran_and_returned_and_only_then() {
     let (_dir, work) = folder();
     let ledger = run(&[
-        planned(&work, "c1", "write", &[("a.txt", None)]),
+        planned(&work, "c1", "write", &["a.txt"]),
         started("c1", "write"),
         finished("c1", "write", output()),
-        planned(&work, "c2", "write", &[("b.txt", None)]),
+        planned(&work, "c2", "write", &["b.txt"]),
         finished(
             "c2",
             "write",
@@ -93,7 +88,7 @@ fn a_call_counts_when_it_ran_and_returned_and_only_then() {
                 remembered: false,
             },
         ),
-        planned(&work, "c3", "edit", &[("c.txt", None)]),
+        planned(&work, "c3", "edit", &["c.txt"]),
         started("c3", "edit"),
         finished(
             "c3",
@@ -104,9 +99,9 @@ fn a_call_counts_when_it_ran_and_returned_and_only_then() {
                 took: None,
             },
         ),
-        planned(&work, "c4", "write", &[("d.txt", None)]),
+        planned(&work, "c4", "write", &["d.txt"]),
         finished("c4", "write", CallOutcome::NotRun),
-        planned(&work, "c5", "write", &[("e.txt", None)]),
+        planned(&work, "c5", "write", &["e.txt"]),
         finished("c5", "write", CallOutcome::Cancelled { took: None }),
     ]);
     assert_eq!(
@@ -119,15 +114,13 @@ fn a_call_counts_when_it_ran_and_returned_and_only_then() {
 }
 
 #[test]
-fn writes_edits_and_moves_are_told_apart_by_the_tool_and_each_path_is_listed_once_in_the_order_it_ran()
- {
+fn writes_and_edits_are_told_apart_by_the_tool_and_each_path_is_listed_once_in_the_order_it_ran() {
     let (_dir, work) = folder();
     let mut events = Vec::new();
     for (call, tool, effect) in [
-        ("c1", "write", ("one.txt", None)),
-        ("c2", "edit", ("two.txt", None)),
-        ("c3", "move", ("three.txt", Some("four.txt"))),
-        ("c4", "write", ("one.txt", None)),
+        ("c1", "write", "one.txt"),
+        ("c2", "edit", "two.txt"),
+        ("c4", "write", "one.txt"),
     ] {
         events.push(planned(&work, call, tool, &[effect]));
         events.push(started(call, tool));
@@ -136,33 +129,24 @@ fn writes_edits_and_moves_are_told_apart_by_the_tool_and_each_path_is_listed_onc
     let changed = run(&events).changed();
     assert_eq!(changed.written, ["one.txt"], "written twice, listed once");
     assert_eq!(changed.edited, ["two.txt"]);
-    assert_eq!(changed.moved.len(), 1);
-    assert_eq!(
-        (changed.moved[0].from.as_str(), changed.moved[0].to.as_str()),
-        ("three.txt", "four.txt")
-    );
-    assert_eq!(
-        changed.json()["moved"],
-        json!([{"from": "three.txt", "to": "four.txt"}])
-    );
 }
 
 #[test]
 fn a_call_cut_while_it_ran_is_interrupted_and_one_cut_before_it_started_is_nothing() {
     let (_dir, work) = folder();
     let cut_running = run(&[
-        planned(&work, "c1", "write", &[("a.txt", None)]),
+        planned(&work, "c1", "write", &["a.txt"]),
         started("c1", "write"),
         finished("c1", "write", CallOutcome::Cancelled { took: None }),
     ]);
     assert_eq!(cut_running.changed().interrupted, ["a.txt"]);
     assert!(cut_running.changed().written.is_empty());
     let dropped = run(&[
-        planned(&work, "c1", "move", &[("a.txt", Some("b.txt"))]),
-        started("c1", "move"),
+        planned(&work, "c1", "write", &["a.txt"]),
+        started("c1", "write"),
     ]);
-    assert_eq!(dropped.changed().interrupted, ["a.txt", "b.txt"]);
-    let waiting = run(&[planned(&work, "c1", "write", &[("a.txt", None)])]);
+    assert_eq!(dropped.changed().interrupted, ["a.txt"]);
+    let waiting = run(&[planned(&work, "c1", "write", &["a.txt"])]);
     assert_eq!(waiting.changed(), Changed::default());
 }
 
@@ -187,7 +171,7 @@ fn a_shell_command_or_an_mcp_tool_is_counted_never_listed_and_a_read_is_nothing(
     };
     let mut events: Vec<Event> = shell("c1").into_iter().chain(shell("c2")).collect();
     events.extend([
-        planned(&work, "c3", "read", &[("a.txt", None)]),
+        planned(&work, "c3", "read", &["a.txt"]),
         started("c3", "read"),
         finished("c3", "read", output()),
     ]);
@@ -205,7 +189,7 @@ fn a_shell_command_or_an_mcp_tool_is_counted_never_listed_and_a_read_is_nothing(
 
 #[test]
 fn the_words_say_nothing_changed_cut_a_long_list_and_show_a_path_inert() {
-    assert_eq!(Changed::default().words(), "wrote, edited or moved no file");
+    assert_eq!(Changed::default().words(), "wrote or edited no file");
     let many = Changed {
         written: (0..SHOWN + 3).map(|n| format!("f{n}.txt")).collect(),
         ..Changed::default()
@@ -228,7 +212,7 @@ fn the_words_say_nothing_changed_cut_a_long_list_and_show_a_path_inert() {
 
 #[test]
 fn the_tools_this_reads_by_name_are_built_in_tools() {
-    for name in [super::WRITE, super::EDIT, super::MOVE] {
+    for name in [super::WRITE, super::EDIT] {
         assert!(
             BUILTIN.contains(&name),
             "{name} is a tool `tongs-core` has; a rename there must move it here"

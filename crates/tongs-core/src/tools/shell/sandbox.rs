@@ -628,26 +628,6 @@ impl WorkConfinement {
             )
             .collect()
     }
-
-    #[must_use]
-    pub(crate) fn only(&self, folder: PathBuf) -> Self {
-        Self {
-            engine: self.engine.clone(),
-            roots: Vec::new(),
-            temp: Some(folder),
-            kept: Vec::new(),
-            frozen: FrozenRules::default(),
-            devices: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn with_devices(&self, devices: Vec<PathBuf>) -> Self {
-        Self {
-            devices,
-            ..self.clone()
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

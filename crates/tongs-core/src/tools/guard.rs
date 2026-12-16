@@ -200,11 +200,9 @@ impl Protected {
     pub fn guard(&self, effect: &Effect) -> Option<Guard> {
         match effect {
             Effect::Write(path) => self.of(path),
-            Effect::Move { from, to } => self.moved(from).or_else(|| self.moved(to)),
             Effect::Read(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. }
@@ -216,16 +214,9 @@ impl Protected {
     pub fn is_frozen(&self, effect: &Effect) -> bool {
         match effect {
             Effect::Write(path) => self.matches_frozen_path(path),
-            Effect::Move { from, to } => {
-                self.matches_frozen_path(from)
-                    || self.moves_frozen_subtree(from)
-                    || self.matches_frozen_path(to)
-                    || self.moves_frozen_subtree(to)
-            }
             Effect::Read(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. }
@@ -255,17 +246,6 @@ impl Protected {
             return Some(Guard::Hooks);
         }
         self.matches_frozen_path(path).then_some(Guard::Frozen)
-    }
-
-    fn moved(&self, path: &WorkPath) -> Option<Guard> {
-        self.of(path)
-            .or_else(|| {
-                self.places()
-                    .find(|(_, place)| place.is_at_or_under(path))
-                    .map(|(guard, _)| guard)
-            })
-            .or_else(|| moves_project_hooks_dir(path).then_some(Guard::Hooks))
-            .or_else(|| self.moves_frozen_subtree(path).then_some(Guard::Frozen))
     }
 
     fn matches_frozen_rel(&self, rel: &str, kind: PathKind) -> bool {
@@ -315,11 +295,6 @@ impl Protected {
         }
         let rel = path.below().join("/");
         self.matches_frozen_rel(&rel, PathKind::File)
-    }
-
-    fn moves_frozen_subtree(&self, path: &WorkPath) -> bool {
-        let rel = path.below().join("/");
-        self.subtree_may_contain_frozen(&rel)
     }
 }
 
@@ -402,16 +377,6 @@ fn is_project_hooks_path(path: &WorkPath) -> bool {
             || second.eq_ignore_ascii_case("hooks");
     }
     false
-}
-
-fn moves_project_hooks_dir(path: &WorkPath) -> bool {
-    matches!(
-        path.below(),
-        [only]
-            if only.eq_ignore_ascii_case(".tongs")
-                || only.eq_ignore_ascii_case(".claude")
-                || only.eq_ignore_ascii_case(".agents")
-    )
 }
 
 #[cfg(test)]

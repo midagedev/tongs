@@ -139,9 +139,6 @@ fn table() -> Vec<(Error, Exit)> {
             Error::BadKeyboardProbe {
                 value: "maybe".into(),
             },
-            Error::BadBrowserGpu {
-                value: "maybe".into(),
-            },
         ]
         .map(|error| (error, Exit::Config)),
     );

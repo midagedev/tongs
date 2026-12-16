@@ -7,23 +7,15 @@ use crate::printed::inert;
 
 const WRITE: &str = "write";
 const EDIT: &str = "edit";
-const MOVE: &str = "move";
 
 // PIN(2026-12-11): design value [d], not measured: a handful of paths fits a log line, and a caller that wants every one
 // has the `changed` object of `--json`, which lists them all.
 const SHOWN: usize = 6;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Move {
-    pub(crate) from: String,
-    pub(crate) to: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Changed {
     pub(crate) written: Vec<String>,
     pub(crate) edited: Vec<String>,
-    pub(crate) moved: Vec<Move>,
     pub(crate) interrupted: Vec<String>,
     pub(crate) unlisted: u32,
 }
@@ -32,7 +24,6 @@ pub(crate) struct Changed {
 enum Step {
     Writes(String),
     Edits(String),
-    Moves(Move),
     Unlisted,
 }
 
@@ -41,23 +32,12 @@ impl Step {
         let mut steps: Vec<Self> = Vec::new();
         for effect in effects {
             let step = match (tool, effect) {
-                (
-                    _,
-                    Effect::Read(_)
-                    | Effect::Memory { .. }
-                    | Effect::Browser { .. }
-                    | Effect::Skill { .. },
-                ) => continue,
+                (_, Effect::Read(_) | Effect::Memory { .. } | Effect::Skill { .. }) => continue,
                 (WRITE, Effect::Write(path)) => Self::Writes(path.shown().to_owned()),
                 (EDIT, Effect::Write(path)) => Self::Edits(path.shown().to_owned()),
-                (MOVE, Effect::Move { from, to }) => Self::Moves(Move {
-                    from: from.shown().to_owned(),
-                    to: to.shown().to_owned(),
-                }),
                 (
                     _,
                     Effect::Write(_)
-                    | Effect::Move { .. }
                     | Effect::Network { .. }
                     | Effect::Process { .. }
                     | Effect::Host { .. }
@@ -97,7 +77,6 @@ impl Changed {
             match step {
                 Step::Writes(path) => push_once(&mut self.written, path),
                 Step::Edits(path) => push_once(&mut self.edited, path),
-                Step::Moves(step) => push_once(&mut self.moved, step),
                 Step::Unlisted => self.unlisted = self.unlisted.saturating_add(1),
             }
         }
@@ -107,10 +86,6 @@ impl Changed {
         for step in steps {
             match step {
                 Step::Writes(path) | Step::Edits(path) => push_once(&mut self.interrupted, path),
-                Step::Moves(Move { from, to }) => {
-                    push_once(&mut self.interrupted, from);
-                    push_once(&mut self.interrupted, to);
-                }
                 Step::Unlisted => self.unlisted = self.unlisted.saturating_add(1),
             }
         }
@@ -120,7 +95,6 @@ impl Changed {
         json!({
             "written": self.written,
             "edited": self.edited,
-            "moved": self.moved.iter().map(|step| json!({"from": step.from, "to": step.to})).collect::<Vec<_>>(),
             "interrupted": self.interrupted,
             "unlisted": self.unlisted,
         })
@@ -133,14 +107,6 @@ impl Changed {
         }
         if !self.edited.is_empty() {
             parts.push(format!("edited {}", listed(&self.edited)));
-        }
-        if !self.moved.is_empty() {
-            let moves: Vec<String> = self
-                .moved
-                .iter()
-                .map(|step| format!("{} to {}", inert(&step.from), inert(&step.to)))
-                .collect();
-            parts.push(format!("moved {}", cut_to_shown(&moves)));
         }
         if !self.interrupted.is_empty() {
             parts.push(format!(
@@ -156,7 +122,7 @@ impl Changed {
             ));
         }
         if parts.is_empty() {
-            "wrote, edited or moved no file".to_owned()
+            "wrote or edited no file".to_owned()
         } else {
             parts.join("; ")
         }

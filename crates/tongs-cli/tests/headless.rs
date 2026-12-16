@@ -2987,7 +2987,7 @@ fn changed_of(ran: &Ran) -> Res<Value> {
     Ok(result["changed"].clone())
 }
 
-fn three_changes_then_text() -> Vec<Reply> {
+fn two_changes_then_text() -> Vec<Reply> {
     vec![
         call("c1", "write", &json!({"path": "out.txt", "content": "x\n"})),
         call(
@@ -2995,26 +2995,25 @@ fn three_changes_then_text() -> Vec<Reply> {
             "edit",
             &json!({"path": "a.txt", "old_text": "alpha", "new_text": "ALPHA"}),
         ),
-        call("c3", "move", &json!({"from": "b.txt", "to": "moved.txt"})),
         Reply::text("never reached."),
     ]
 }
 
 #[tokio::test]
-async fn a_run_stopped_by_max_turns_says_what_it_wrote_edited_and_moved_and_its_exit_is_unchanged()
+async fn a_run_stopped_by_max_turns_says_what_it_wrote_and_edited_and_its_exit_is_unchanged()
 -> Res<()> {
     let rig = Rig::new()?;
-    let server = fake(three_changes_then_text()).await?;
+    let server = fake(two_changes_then_text()).await?;
     let ran = rig
         .run(
             &server.url(),
-            &["--mode", "edits", "--max-turns", "3"],
+            &["--mode", "edits", "--max-turns", "2"],
             "change things",
         )
         .await?;
     assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
     let line = partial_line(&ran.stderr).ok_or_else(|| format!("no line: {}", ran.stderr))?;
-    for part in ["wrote out.txt", "edited a.txt", "moved b.txt to moved.txt"] {
+    for part in ["wrote out.txt", "edited a.txt"] {
         assert!(line.contains(part), "{part:?} is in the line: {line}");
     }
     assert!(
@@ -3022,7 +3021,6 @@ async fn a_run_stopped_by_max_turns_says_what_it_wrote_edited_and_moved_and_its_
         "the refusal grammar, with a next step: {line}"
     );
     assert_eq!(fs::read_to_string(rig.work().join("out.txt"))?, "x\n");
-    assert!(rig.work().join("moved.txt").is_file() && !rig.work().join("b.txt").exists());
     let last = ran.stderr.lines().last().ok_or("no stderr")?;
     assert!(
         last.starts_with("stop turn_limit"),
@@ -3035,11 +3033,11 @@ async fn a_run_stopped_by_max_turns_says_what_it_wrote_edited_and_moved_and_its_
 async fn the_json_result_of_a_cut_run_lists_what_changed_and_a_whole_run_has_the_key_too() -> Res<()>
 {
     let rig = Rig::new()?;
-    let server = fake(three_changes_then_text()).await?;
+    let server = fake(two_changes_then_text()).await?;
     let ran = rig
         .run(
             &server.url(),
-            &["--mode", "edits", "--max-turns", "3", "--json"],
+            &["--mode", "edits", "--max-turns", "2", "--json"],
             "change things",
         )
         .await?;
@@ -3049,7 +3047,6 @@ async fn the_json_result_of_a_cut_run_lists_what_changed_and_a_whole_run_has_the
         json!({
             "written": ["out.txt"],
             "edited": ["a.txt"],
-            "moved": [{"from": "b.txt", "to": "moved.txt"}],
             "interrupted": [],
             "unlisted": 0,
         })
@@ -3141,7 +3138,7 @@ async fn a_refusal_in_ask_mode_says_the_run_changed_no_file() -> Res<()> {
     assert_eq!(ran.code, Some(REFUSED), "stderr: {}", ran.stderr);
     let line = partial_line(&ran.stderr).ok_or_else(|| format!("no line: {}", ran.stderr))?;
     assert!(
-        line.contains("wrote, edited or moved no file"),
+        line.contains("wrote or edited no file"),
         "a caller learns there is no partial result: {line}"
     );
     assert_eq!(ran.stdout, "I could not write it.\n", "stdout is unchanged");
@@ -3160,7 +3157,7 @@ async fn a_refusal_in_ask_mode_says_the_run_changed_no_file() -> Res<()> {
     assert_eq!(json.code, Some(REFUSED));
     assert_eq!(
         changed_of(&json)?,
-        json!({"written": [], "edited": [], "moved": [], "interrupted": [], "unlisted": 0})
+        json!({"written": [], "edited": [], "interrupted": [], "unlisted": 0})
     );
     Ok(())
 }
@@ -4264,7 +4261,7 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
     assert_eq!(
         tool_result(&server, 1)?,
-        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, page, remember, forget, todo. If the task needs something none of these does, say so in your answer instead of looking for another way."
+        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, shell, remember, forget, todo. If the task needs something none of these does, say so in your answer instead of looking for another way."
     );
     let off = fake(vec![
         call("c1", "rm", &json!({"path": "a.txt"})),
@@ -4277,7 +4274,7 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
     assert_eq!(
         tool_result(&off, 1)?,
-        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, page, todo. If the task needs something none of these does, say so in your answer instead of looking for another way."
+        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, shell, todo. If the task needs something none of these does, say so in your answer instead of looking for another way."
     );
     Ok(())
 }
@@ -4548,8 +4545,7 @@ mod memory {
         assert_eq!(
             tool_names(&server)?,
             [
-                "read", "list", "grep", "write", "edit", "move", "shell", "page", "remember",
-                "forget", "todo"
+                "read", "list", "grep", "write", "edit", "shell", "remember", "forget", "todo"
             ]
         );
         Ok(())
@@ -4582,9 +4578,7 @@ mod memory {
             assert_eq!(ran.code, Some(OK), "{how}: stderr: {}", ran.stderr);
             assert_eq!(
                 tool_names(&server)?,
-                [
-                    "read", "list", "grep", "write", "edit", "move", "shell", "page", "todo"
-                ],
+                ["read", "list", "grep", "write", "edit", "shell", "todo"],
                 "{how}: no remember and no forget in the first request"
             );
             let sent = messages_in(&server, 0)?;
@@ -5650,8 +5644,8 @@ async fn a_frozen_glob_blocks_writes_even_in_edits_while_reads_and_unfrozen_writ
 }
 
 #[tokio::test]
-async fn run_mode_all_refuses_frozen_writes_moves_and_symlinks_and_continues_to_other_writes()
--> Res<()> {
+async fn run_mode_all_refuses_frozen_writes_and_symlinks_and_continues_to_other_writes() -> Res<()>
+{
     let rig = Rig::new()?;
     fs::create_dir_all(rig.work().join("src"))?;
     fs::create_dir_all(rig.work().join("tests"))?;
@@ -5664,23 +5658,11 @@ async fn run_mode_all_refuses_frozen_writes_moves_and_symlinks_and_continues_to_
         rig.work().join("src/link_frozen.rs"),
     )?;
 
-    let mut replies = vec![
-        call(
-            "c1",
-            "write",
-            &json!({"path": "tests/locked.rs", "content": "clobbered\n"}),
-        ),
-        call(
-            "c2",
-            "move",
-            &json!({"from": "src/a.rs", "to": "tests/moved.rs"}),
-        ),
-        call(
-            "c3",
-            "move",
-            &json!({"from": "tests/locked.rs", "to": "src/stolen.rs"}),
-        ),
-    ];
+    let mut replies = vec![call(
+        "c1",
+        "write",
+        &json!({"path": "tests/locked.rs", "content": "clobbered\n"}),
+    )];
     #[cfg(unix)]
     replies.push(call(
         "c4",
@@ -5724,7 +5706,7 @@ async fn run_mode_all_refuses_frozen_writes_moves_and_symlinks_and_continues_to_
         ran.stderr,
         ran.stdout
     );
-    let expected_frozen = if cfg!(unix) { 4 } else { 3 };
+    let expected_frozen = if cfg!(unix) { 2 } else { 1 };
     let last_line = ran
         .stdout
         .lines()
@@ -5755,10 +5737,6 @@ async fn run_mode_all_refuses_frozen_writes_moves_and_symlinks_and_continues_to_
         fs::read_to_string(rig.work().join("src/fix.rs"))?,
         "pub fn fix() {}\n",
         "later non-frozen write succeeds after frozen refusals"
-    );
-    assert!(
-        rig.work().join("src/a.rs").exists() && !rig.work().join("tests/moved.rs").exists(),
-        "move into frozen glob did not happen"
     );
     let first_refusal = tool_result(&server, 1)?;
     assert!(
@@ -6429,7 +6407,6 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
             "edit",
             &json!({"path": &outside_s, "old_text": "secret", "new_text": "y"}),
         ),
-        call("c6", "move", &json!({"from": &outside_s, "to": "in.txt"})),
         Reply::text("understood"),
     ])
     .await?;
@@ -6444,8 +6421,8 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
         .collect();
     assert_eq!(
         note_lines.len(),
-        6,
-        "all six file tools print the outside_work_folder guidance on stderr:\n{}",
+        5,
+        "all five file tools print the outside_work_folder guidance on stderr:\n{}",
         human.stderr
     );
     for (idx, line) in note_lines.iter().enumerate() {
@@ -6455,7 +6432,7 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
             idx + 1
         );
     }
-    for req_idx in 1..=6 {
+    for req_idx in 1..=5 {
         let msg = tool_result(&human_server, req_idx)?;
         assert!(
             msg.contains("outside_work_folder") && msg.contains("--add-dir"),

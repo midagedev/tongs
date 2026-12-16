@@ -10,9 +10,9 @@ use crate::system;
 use super::{
     Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Destination, DoctorArgs,
     ExportFormat, ExportWords, HooksUse, JsonDeltas, McpUse, MemoryArgs, MemoryUse, Opening,
-    Output, PageCheckUse, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, SendArgs,
-    SendWords, SessionsAction, SessionsArgs, SessionsExportArgs, SessionsListArgs, SkillsUse,
-    Tooling, Topic, Verb, commands_in_words, missing_endpoint, parse,
+    Output, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, SendArgs, SendWords,
+    SessionsAction, SessionsArgs, SessionsExportArgs, SessionsListArgs, SkillsUse, Tooling, Topic,
+    Verb, commands_in_words, missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -137,7 +137,6 @@ fn the_flag_table_and_the_parser_agree() {
             "--no-mcp",
             "--no-memory",
             "--no-skills",
-            "--no-page-check",
             "--no-hooks",
             "--trust-project-hooks",
             "--inbox",
@@ -171,7 +170,6 @@ fn the_flag_table_and_the_parser_agree() {
             "--no-mcp",
             "--no-memory",
             "--no-skills",
-            "--no-page-check",
             "--no-hooks",
             "--freeze-detect-only"
         ]
@@ -554,7 +552,6 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             mcp: McpUse::Listed,
             memory: MemoryUse::Config,
             skills: SkillsUse::Config,
-            page_check: PageCheckUse::Config,
             hooks: HooksUse::Config,
             trust_project_hooks: None,
             all: AllPermit::Withheld,
@@ -581,7 +578,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 #[test]
 fn every_chat_flag_is_read() {
     let args = chat(
-        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --no-memory --no-skills --no-page-check --no-hooks --allow-all --theme light \
+        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --no-memory --no-skills --no-hooks --allow-all --theme light \
          --reduced-motion --sandbox work-folder --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file --system ./sys.md --language 한국어",
     )
     .unwrap_or_else(|error| panic!("{error}"));
@@ -604,7 +601,6 @@ fn every_chat_flag_is_read() {
             mcp: McpUse::Off,
             memory: MemoryUse::Off,
             skills: SkillsUse::Off,
-            page_check: PageCheckUse::Off,
             hooks: HooksUse::Off,
             trust_project_hooks: None,
             all: AllPermit::Granted,
@@ -642,7 +638,6 @@ fn every_chat_flag_is_read() {
             "--no-mcp",
             "--no-memory",
             "--no-skills",
-            "--no-page-check",
             "--no-hooks",
             "--trust-project-hooks",
             "--allow-all",
@@ -1464,7 +1459,6 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             tooling: Tooling::Listed,
             memory: MemoryUse::Config,
             skills: SkillsUse::Config,
-            page_check: PageCheckUse::Config,
             hooks: HooksUse::Config,
             trust_project_hooks: None,
             sandbox: None,
@@ -1483,7 +1477,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
 fn every_flag_of_a_prompt_run_is_read() {
     let args = agent(
         "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --idle-timeout 120 --json --work /w \
-         --session 0a --here --no-mcp --no-memory --no-skills --no-page-check --no-hooks --sandbox work-folder --no-project-file --system none --output-schema out.schema.json",
+         --session 0a --here --no-mcp --no-memory --no-skills --no-hooks --sandbox work-folder --no-project-file --system none --output-schema out.schema.json",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -1516,7 +1510,6 @@ fn every_flag_of_a_prompt_run_is_read() {
             tooling: Tooling::Builtin,
             memory: MemoryUse::Off,
             skills: SkillsUse::Off,
-            page_check: PageCheckUse::Off,
             hooks: HooksUse::Off,
             trust_project_hooks: None,
             sandbox: Some("work-folder".to_owned()),

@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 
-use tongs_core::tools::{FoundBy, Kept, Located, Probe, Protected, Rules, SandboxState, Sense};
+use tongs_core::tools::{Kept, Probe, Protected, Rules, SandboxState, Sense};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::ShowKey;
 
@@ -22,6 +22,7 @@ use crate::effort::EffortField;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::printed::inert;
+use crate::starter_skills::{self, Wrote};
 use crate::state_dir::{self, Os};
 use crate::system::{self, Base, Carry, Listing, Parts};
 
@@ -188,38 +189,6 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
     (
         "todo_nudge_source",
         "flag, or the key of the file it came from; - when nothing set it",
-    ),
-    (
-        "page_check",
-        "on or off, for tongs chat and tongs run PROMPT: whether the pages a session wrote or edited are opened in a headless browser before a turn ends (--no-page-check, else the file's page_check; on when neither says)",
-    ),
-    (
-        "page_check_source",
-        "flag, or the key of the file it came from; - when nothing set it",
-    ),
-    (
-        "browser",
-        "the browser program pages open in, as $TONGS_BROWSER or the file's browser names it; - when neither does, and tongs looks for one on PATH (and in Applications on macOS)",
-    ),
-    (
-        "browser_source",
-        "$TONGS_BROWSER, or the key of the file it came from; - when nothing set it",
-    ),
-    (
-        "browser_found",
-        "the browser program the page tool and the page check open pages in, as tongs finds it now: the one `browser` names, else the first Chrome, Chromium, Edge or Brave program on PATH (and in Applications on macOS); - when none is found. It looks at the file system and starts no process",
-    ),
-    (
-        "browser_found_source",
-        "what found it: $TONGS_BROWSER, browser (the file's key), NAME on PATH, or APP in Applications; `not found: looked for NAMES` with the names tried (and a browser of another family found and not driven) when `browser_found` is -",
-    ),
-    (
-        "browser_gpu",
-        "on or off, for the page tool and the page check: whether the browser is asked, once per run (Linux), to draw WebGL on the machine's graphics card; where it draws in software anyway, or does not start with the request, the look runs as it did and the run does not ask again (off when nothing says; on also opens the graphics device nodes to the browser, `docs/permissions.md`)",
-    ),
-    (
-        "browser_gpu_source",
-        "$TONGS_BROWSER_GPU (1, true, on or yes for on; 0, false, off or no for off; empty for not given), or the key of the file it came from; - when nothing set it",
     ),
     (
         "sandbox",
@@ -400,11 +369,7 @@ pub(crate) fn show(
         return edited(edit, args, env, os, out, err);
     }
     let text = if args.init {
-        let place = load::init(os, args.config.as_deref(), env).map_err(Failure::ConfigFile)?;
-        let mut text = String::new();
-        line(&mut text, "config_path", &place.path.display().to_string());
-        line(&mut text, "config_file", "created");
-        text
+        initialized(args, env, os)?
     } else {
         let loaded = load::load(os, args.config.as_deref(), env).map_err(Failure::ConfigFile)?;
         let flags = Flags {
@@ -417,8 +382,7 @@ pub(crate) fn show(
             asker: Asker::Config,
         })?;
         let kept = kept_here(&folder, &resolved, env, os);
-        let browser = resolved.browser_search(env).locate();
-        let mut text = report(&loaded, &resolved, env, &Probe::detect(), &kept, &browser);
+        let mut text = report(&loaded, &resolved, env, &Probe::detect(), &kept);
         project_line(&mut text, &folder);
         text
     };
@@ -556,6 +520,39 @@ fn resolves(text: &str, path: &Path, key: &str) -> Result<(), Failure> {
         .map_err(|error| refuse(error.to_string()))?;
     chat::theme(resolved.theme.as_ref()).map_err(|error| refuse(error.to_string()))?;
     Ok(())
+}
+
+fn initialized(args: &ConfigArgs, env: Env<'_>, os: Os) -> Result<String, Failure> {
+    let (path, file, exists) = match load::init(os, args.config.as_deref(), env) {
+        Ok(place) => (place.path, Wrote::Created, None),
+        Err(Error::Exists { path }) => (path.clone(), Wrote::Kept, Some(Error::Exists { path })),
+        Err(error) => return Err(Failure::ConfigFile(error)),
+    };
+    let root = path::dir(os, env).map(|dir| dir.join("skills"));
+    let skills = match &root {
+        Some(root) => starter_skills::write(root).map_err(|not| {
+            Failure::ConfigFile(Error::Write {
+                path: not.path,
+                error: not.error,
+            })
+        })?,
+        None => Vec::new(),
+    };
+    if let Some(exists) = exists
+        && skills.iter().all(|(_, wrote)| *wrote == Wrote::Kept)
+    {
+        return Err(Failure::ConfigFile(exists));
+    }
+    let mut text = String::new();
+    line(&mut text, "config_path", &path.display().to_string());
+    line(&mut text, "config_file", file.word());
+    if let Some(root) = &root {
+        line(&mut text, "skills_path", &root.display().to_string());
+    }
+    for (name, wrote) in skills {
+        line(&mut text, "skill", &format!("{name} {}", wrote.word()));
+    }
+    Ok(text)
 }
 
 fn show_system(
@@ -807,31 +804,6 @@ fn sandbox_lines(out: &mut String, resolved: &Resolved, probe: &Probe, kept: &Ke
     line(out, "sandbox_machine", &machine);
 }
 
-fn browser_found_lines(out: &mut String, resolved: &Resolved, browser: &Located) {
-    match browser {
-        Located::Found { browser, by } => {
-            line(out, "browser_found", &browser.path().display().to_string());
-            let source = match by {
-                FoundBy::Named => resolved
-                    .browser
-                    .as_ref()
-                    .map_or_else(|| "named".to_owned(), |given| source(&given.origin)),
-                FoundBy::OnPath(name) => format!("{name} on PATH"),
-                FoundBy::Bundle(app) => format!("{app} in Applications"),
-            };
-            line(out, "browser_found_source", &source);
-        }
-        Located::Missing(missing) => {
-            line(out, "browser_found", "-");
-            line(
-                out,
-                "browser_found_source",
-                &format!("not found: {}", missing.tried()),
-            );
-        }
-    }
-}
-
 fn look_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     optional(
         out,
@@ -860,7 +832,6 @@ fn report(
     env: Env<'_>,
     probe: &Probe,
     kept: &KeptHere,
-    browser: &Located,
 ) -> String {
     let mut out = String::new();
     let place = loaded.place();
@@ -946,11 +917,6 @@ fn report(
     source_line(&mut out, &rows, "todo");
     line(&mut out, "todo_nudge", resolved.todo_nudge.name());
     source_line(&mut out, &rows, "todo_nudge");
-    for key in ["page_check", "browser"] {
-        pair_lines(&mut out, &rows, key);
-    }
-    browser_found_lines(&mut out, resolved, browser);
-    pair_lines(&mut out, &rows, "browser_gpu");
     sandbox_lines(&mut out, resolved, probe, kept);
     for key in ["max_turns", "timeout", "idle_timeout"] {
         pair_lines(&mut out, &rows, key);

@@ -4,9 +4,11 @@ use super::name::ToolName;
 use super::plan::{Effect, Plan};
 use crate::mcp::{PREFIX as MCP_PREFIX, ServerName, hidden, is_mcp_tool};
 
-pub const BUILTIN: [&str; 8] = [
-    "read", "list", "grep", "write", "edit", "move", "shell", "page",
-];
+pub const BUILTIN: [&str; 6] = ["read", "list", "grep", "write", "edit", "shell"];
+
+// PIN(2026-12-16): the tools that left the tool list; a rule that names one is told so, and a hook matcher that names
+// one still loads and matches no call.
+const GONE: [&str; 2] = ["move", "page"];
 
 pub const HOOK_TOOLS: [&str; 13] = [
     "read", "list", "grep", "write", "edit", "move", "shell", "page", "remember", "forget", "todo",
@@ -91,6 +93,7 @@ enum Fault {
     TooLong { chars: usize },
     Padded,
     UnknownTool { known: String },
+    GoneTool { tool: String },
     ShellNeedsPattern,
     PatternOnOtherTool { tool: String },
     BadMcpName,
@@ -141,6 +144,7 @@ impl RuleError {
             Fault::TooLong { .. } => "rule_too_long",
             Fault::Padded => "rule_padded",
             Fault::UnknownTool { .. } => "rule_unknown_tool",
+            Fault::GoneTool { .. } => "rule_gone_tool",
             Fault::ShellNeedsPattern => "rule_shell_needs_pattern",
             Fault::PatternOnOtherTool { .. } => "rule_pattern_on_other_tool",
             Fault::BadMcpName => "rule_bad_mcp_name",
@@ -171,6 +175,7 @@ impl RuleError {
             }
             Fault::Padded => "the rule starts or ends with a space".to_owned(),
             Fault::UnknownTool { .. } => "this is not the name of a tool".to_owned(),
+            Fault::GoneTool { tool } => format!("{tool} is no longer a tool"),
             Fault::ShellNeedsPattern => {
                 "an allow rule for shell needs a command pattern, since it would allow every command"
                     .to_owned()
@@ -203,6 +208,10 @@ impl RuleError {
             }
             Fault::UnknownTool { known } => {
                 format!("use one of {known}, or an mcp__ name")
+            }
+            Fault::GoneTool { .. } => {
+                "remove the rule: the model does this through shell now, and a shell rule covers it"
+                    .to_owned()
             }
             Fault::ShellNeedsPattern => {
                 "write shell(program arg *), or shell(*) to allow every command".to_owned()
@@ -323,6 +332,12 @@ fn parse_shape(text: &str, allow_bare_shell: bool, known: &[&str]) -> Result<Sha
             ToolName::new(text).map_err(|_| fail(unknown(), 0))?,
         )),
         None if is_mcp_tool(text) => Rule::mcp(text),
+        None if GONE.contains(&text) => Err(fail(
+            Fault::GoneTool {
+                tool: text.to_owned(),
+            },
+            0,
+        )),
         None => Err(fail(unknown(), 0)),
     }
 }
@@ -347,9 +362,7 @@ fn admits_commands(sense: Sense, pattern: &Pattern, effects: &[Effect]) -> bool 
             Effect::Process { command, .. } => Some(command.as_str()),
             Effect::Read(_)
             | Effect::Write(_)
-            | Effect::Move { .. }
             | Effect::Network { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. }

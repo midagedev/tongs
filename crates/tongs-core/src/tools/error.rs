@@ -4,7 +4,6 @@ use thiserror::Error;
 
 use super::approval::{ApprovalError, Bar};
 use super::output::ToolOutput;
-use super::page::PageError;
 use super::seam::Bytes;
 use super::shell::ExecError;
 use crate::image::{ImageError, ImageMedia, ImagesFull, SizeText};
@@ -90,8 +89,6 @@ pub enum ToolError {
     Memory(#[from] MemoryError),
     #[error(transparent)]
     Outbox(#[from] OutboxError),
-    #[error(transparent)]
-    Page(#[from] PageError),
     #[error(transparent)]
     Todo(#[from] TodoError),
     #[error(transparent)]
@@ -207,7 +204,6 @@ impl ToolError {
             Self::Mcp(error) => error.name(),
             Self::Memory(error) => error.name(),
             Self::Outbox(error) => error.name(),
-            Self::Page(error) => error.name(),
             Self::Todo(error) => error.name(),
             Self::Skill(error) => error.name(),
             Self::Rejected { .. } => "rejected",
@@ -265,7 +261,6 @@ impl ToolError {
             Self::Mcp(error) => error.for_model(),
             Self::Memory(error) => error.for_model(),
             Self::Outbox(error) => error.for_model(),
-            Self::Page(error) => error.for_model(),
             Self::Todo(error) => error.for_model(),
             Self::Skill(error) => error.for_model(),
             Self::Rejected { tool, why } => format!(

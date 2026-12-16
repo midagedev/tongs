@@ -79,11 +79,6 @@ fn kinds(dir: &TempDir) -> Vec<Kind> {
             rule: "write",
         },
         Kind {
-            name: "move",
-            plan: planned("move", json!({"from": "a.txt", "to": "b.txt"})),
-            rule: "move",
-        },
-        Kind {
             name: "shell",
             plan: planned("shell", json!({"command": "echo hi"})),
             rule: "shell(echo *)",
@@ -141,7 +136,7 @@ fn no_rule(name: &str) -> [Verdict; 4] {
             Verdict::ByPolicy,
             Verdict::ByPolicy,
         ],
-        "write" | "move" => [
+        "write" => [
             Verdict::Asks,
             Verdict::ByMode(Edits),
             Verdict::Planning,

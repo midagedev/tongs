@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tongs_core::tools::{Engine, Kept, Located, Probe, Search, Unavailable};
+use tongs_core::tools::{Engine, Kept, Probe, Unavailable};
 
 use super::{KeptHere, kept_here, lines, project_line, report, show};
 use crate::app::tests::dir::TempDir;
@@ -59,15 +59,6 @@ fn landlock() -> Probe {
     Probe::ready(Engine::Landlock { abi: 3 })
 }
 
-// RE-PIN(2026-12-13): every golden of this file that held `browser -` and `browser_source -` now holds the two lines
-// `browser_found -` and `browser_found_source not found: looked for ...` after them: `tongs config` says which program pages
-// open in, as the search finds it, and a search with no `PATH` finds none. Derivation: the lines are new keys, nothing else
-// moved. FAIL-first, observed: with the two lines not written, eight tests of this module were red (the example of the
-// design, the file with nothing in it, history, memory, notify, the table against the help, and the two new ones).
-fn no_browser() -> Located {
-    Search::default().locate()
-}
-
 fn shown_on(probe: &Probe, text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
     shown_kept(probe, text, flags, vars, &KeptHere::Places(Vec::new()))
 }
@@ -81,7 +72,7 @@ fn shown_kept(
 ) -> String {
     let file = loaded(text);
     let resolved = resolve(&file, flags, &env(vars)).unwrap_or_else(|error| panic!("{error}"));
-    report(&file, &resolved, &env(vars), probe, kept, &no_browser())
+    report(&file, &resolved, &env(vars), probe, kept)
 }
 
 fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
@@ -108,10 +99,9 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // until the flag or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and the goldens not
 // yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set`, `the_example_of_the_design_is_shown_line_by_line`
 // and tests/cli.rs `tongs_config_prints_the_resolved_settings_as_key_value_lines` were red.
-// RE-PIN(2026-12-13): and two lines, `browser_gpu` and `browser_gpu_source`, after `browser_found_source`: the key is new
-// (off until `$TONGS_BROWSER_GPU` or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and
-// the goldens not yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set` and
-// `the_example_of_the_design_is_shown_line_by_line` were red.
+// RE-PIN(2026-12-16): the eight lines `page_check` to `browser_gpu_source` left every golden of this file with the keys:
+// tongs opens no page itself. No other line moved. FAIL-first, observed: with the lines not written and the goldens not yet
+// edited, the report tests of this module were red.
 // RE-PIN(2026-12-13): and two lines, `ask_budget` and `ask_budget_source`, after `effort_budgets`: the key is new (on until
 // `$TONGS_ASK_BUDGET` or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and the goldens
 // not yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set` and `the_example_of_the_design_is_shown_line_by_line`
@@ -182,14 +172,6 @@ todo on
 todo_source -
 todo_nudge off
 todo_nudge_source -
-page_check on
-page_check_source -
-browser -
-browser_source -
-browser_found -
-browser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH
-browser_gpu off
-browser_gpu_source -
 sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3
@@ -251,29 +233,6 @@ mcp.files.env TOKEN_ENV
 }
 
 #[test]
-fn browser_gpu_shows_what_set_it_as_the_address_does() {
-    let by_variable = shown("{}", &Flags::default(), &[("TONGS_BROWSER_GPU", "on")]);
-    assert!(
-        by_variable.contains("browser_gpu on\nbrowser_gpu_source $TONGS_BROWSER_GPU\n"),
-        "{by_variable}"
-    );
-    let by_file = shown(r#"{"browser_gpu": "on"}"#, &Flags::default(), &[]);
-    assert!(
-        by_file.contains("browser_gpu on\nbrowser_gpu_source browser_gpu\n"),
-        "{by_file}"
-    );
-    let over_file = shown(
-        r#"{"browser_gpu": "on"}"#,
-        &Flags::default(),
-        &[("TONGS_BROWSER_GPU", "0")],
-    );
-    assert!(
-        over_file.contains("browser_gpu off\nbrowser_gpu_source $TONGS_BROWSER_GPU\n"),
-        "{over_file}"
-    );
-}
-
-#[test]
 fn ask_budget_shows_what_set_it_as_the_address_does() {
     let by_variable = shown("{}", &Flags::default(), &[("TONGS_ASK_BUDGET", "0")]);
     assert!(
@@ -322,7 +281,7 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory on\nhistory_source -\nmemory on\nmemory_source -\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
+                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory on\nhistory_source -\nmemory on\nmemory_source -\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\nsandbox -"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -339,7 +298,7 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "notify bell\nnotify_source -\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
+                "notify bell\nnotify_source -\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\nsandbox -"
             )),
             "{text}: the line follows keyboard_probe's:\n{out}"
         );
@@ -356,7 +315,7 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "history_source -\nmemory {shown_word}\nmemory_source {source}\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
+                "history_source -\nmemory {shown_word}\nmemory_source {source}\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\nsandbox -"
             )),
             "{text}: the line follows history's:\n{out}"
         );
@@ -367,7 +326,7 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
     };
     let out = shown(r#"{"memory": "on"}"#, &flagged, &[]);
     assert!(
-        out.contains("history_source -\nmemory off\nmemory_source flag\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"),
+        out.contains("history_source -\nmemory off\nmemory_source flag\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\nsandbox -"),
         "--no-memory wins over the file, and the source says so:\n{out}"
     );
 }
@@ -553,14 +512,6 @@ todo on
 todo_source -
 todo_nudge off
 todo_nudge_source -
-page_check on
-page_check_source -
-browser -
-browser_source -
-browser_found -
-browser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH
-browser_gpu off
-browser_gpu_source -
 sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3
@@ -626,7 +577,6 @@ fn no_file_shows_what_is_not_set() {
         &env(&[]),
         &landlock(),
         &KeptHere::Places(Vec::new()),
-        &no_browser(),
     );
     assert!(
         text.starts_with("config_path -\nconfig_file absent\nengine -\n"),
@@ -1369,7 +1319,6 @@ fn every_setting_the_chat_lists_is_a_line_and_a_source_line_of_the_report_and_sa
             &env(&[]),
             &landlock(),
             &KeptHere::Places(vec![]),
-            &no_browser(),
         );
         let lines = lines_of(&out);
         for row in crate::config::listed(&resolved) {
@@ -1396,119 +1345,6 @@ fn every_setting_the_chat_lists_is_a_line_and_a_source_line_of_the_report_and_sa
     );
 }
 
-fn found_lines(text: &str, vars: &[(&str, &str)], located: &Located) -> (String, String) {
-    let file = loaded(text);
-    let resolved = resolve(&file, &Flags::default(), &env(vars)).unwrap_or_else(|e| panic!("{e}"));
-    let out = report(
-        &file,
-        &resolved,
-        &env(vars),
-        &landlock(),
-        &KeptHere::Places(vec![]),
-        located,
-    );
-    let lines = lines_of(&out);
-    let rest = |key: &str| {
-        let Some((_, rest)) = lines.iter().find(|(line, _)| *line == key) else {
-            panic!("no `{key}` line: {out}");
-        };
-        (*rest).to_owned()
-    };
-    (rest("browser_found"), rest("browser_found_source"))
-}
-
-#[test]
-fn the_browser_found_is_a_line_with_what_found_it_or_the_names_tried() {
-    use tongs_core::tools::{Browser, FoundBy};
-    let found = |path: &str, by: FoundBy| Located::Found {
-        browser: Browser::chromium(PathBuf::from(path)),
-        by,
-    };
-    assert_eq!(
-        found_lines(
-            "{}",
-            &[("TONGS_BROWSER", "/opt/chrome")],
-            &found("/opt/chrome", FoundBy::Named)
-        ),
-        ("/opt/chrome".to_owned(), "$TONGS_BROWSER".to_owned())
-    );
-    assert_eq!(
-        found_lines(
-            r#"{"browser": "/opt/chrome"}"#,
-            &[],
-            &found("/opt/chrome", FoundBy::Named)
-        ),
-        ("/opt/chrome".to_owned(), "browser".to_owned())
-    );
-    assert_eq!(
-        found_lines(
-            "{}",
-            &[],
-            &found("/usr/bin/chromium", FoundBy::OnPath("chromium"))
-        ),
-        (
-            "/usr/bin/chromium".to_owned(),
-            "chromium on PATH".to_owned()
-        )
-    );
-    assert_eq!(
-        found_lines(
-            "{}",
-            &[],
-            &found(
-                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                FoundBy::Bundle("Google Chrome.app")
-            )
-        ),
-        (
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_owned(),
-            "Google Chrome.app in Applications".to_owned()
-        )
-    );
-    let (value, source) = found_lines(
-        "{}",
-        &[("TONGS_BROWSER", "/opt/gone")],
-        &Search {
-            named: Some(PathBuf::from("/opt/gone")),
-            ..Search::default()
-        }
-        .locate(),
-    );
-    assert_eq!(value, "-");
-    assert_eq!(source, "not found: looked for /opt/gone (named)");
-    let (value, source) = found_lines("{}", &[], &no_browser());
-    assert_eq!(value, "-");
-    assert!(
-        source.starts_with("not found: looked for chromium, chromium-browser, ")
-            && source.ends_with(" on PATH"),
-        "{source}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn the_report_finds_the_browser_the_page_tool_would_with_the_same_search() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = TempDir::new("config-browser-path");
-    let program = dir.write("chromium", "#!/bin/sh\n");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        .unwrap_or_else(|error| panic!("{error}"));
-    let path = dir.path().display().to_string();
-    let vars = [("PATH", path.as_str())];
-    let file = loaded("{}");
-    let resolved = resolve(&file, &Flags::default(), &env(&vars)).unwrap_or_else(|e| panic!("{e}"));
-    let search = resolved.browser_search(&env(&vars));
-    assert_eq!(
-        search.find(),
-        tongs_core::tools::Browsers::Found(tongs_core::tools::Browser::chromium(program.clone())),
-        "the page tool's browser"
-    );
-    assert_eq!(
-        found_lines("{}", &vars, &search.locate()),
-        (program.display().to_string(), "chromium on PATH".to_owned())
-    );
-}
-
 #[test]
 fn every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help() {
     use crate::config::{ENGINE, SHOW, TOP};
@@ -1521,7 +1357,6 @@ fn every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help() {
         &env(&[]),
         &landlock(),
         &KeptHere::Places(vec![]),
-        &no_browser(),
     );
     let lines = lines_of(&out);
     let has = |key: &str| lines.iter().any(|(line, _)| *line == key);

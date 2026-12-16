@@ -204,13 +204,8 @@ fn planned_file_mutation_targets(effects: &[Effect]) -> Option<Vec<WorkPath>> {
         match effect {
             Effect::Read(_) => {}
             Effect::Write(path) => targets.push(path.clone()),
-            Effect::Move { from, to } => {
-                targets.push(from.clone());
-                targets.push(to.clone());
-            }
             Effect::Network { .. }
             | Effect::Process { .. }
-            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. }
@@ -1241,7 +1236,6 @@ impl ToolError {
             | Self::Mcp(_)
             | Self::Memory(_)
             | Self::Outbox(_)
-            | Self::Page(_)
             | Self::Todo(_)
             | Self::Skill(_)
             | Self::Rejected { .. }
