@@ -127,10 +127,23 @@ pub(crate) struct Also {
     pub(crate) folders: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct System {
+    os: &'static str,
+    arch: &'static str,
+}
+
+impl System {
+    pub(crate) const HERE: Self = Self::of(std::env::consts::OS, std::env::consts::ARCH);
+
+    pub(crate) const fn of(os: &'static str, arch: &'static str) -> Self {
+        Self { os, arch }
+    }
+}
+
 pub(crate) fn place_text(
     folder: &str,
-    os: &str,
-    arch: &str,
+    system: System,
     date: Date,
     git: Git,
     listing: Listing,
@@ -152,6 +165,7 @@ pub(crate) fn place_text(
             also.folders.join(", ")
         )
     };
+    let System { os, arch } = system;
     format!(
         "{NOTE_LEAD}the work folder is {folder}; {folders}the system is {os} {arch}; {shell}today is {date} (UTC); {}.",
         git.clause()
@@ -211,8 +225,7 @@ pub(crate) async fn notes(
             NoteKind::Place => {
                 let place = place_text(
                     &here.folder,
-                    std::env::consts::OS,
-                    std::env::consts::ARCH,
+                    System::HERE,
                     here.today.date(),
                     Git::look(Path::new(&here.folder)).await,
                     here.listing,

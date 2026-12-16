@@ -140,8 +140,7 @@ fn the_place_note_says_the_folder_the_platform_the_utc_date_and_the_repository_i
     assert_eq!(
         place_text(
             "/work/app",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Inside,
             Listing::Tools,
@@ -152,8 +151,7 @@ fn the_place_note_says_the_folder_the_platform_the_utc_date_and_the_repository_i
     assert_eq!(
         place_text(
             "/w",
-            "macos",
-            "aarch64",
+            System::of("macos", "aarch64"),
             date,
             Git::Outside,
             Listing::Tools,
@@ -174,8 +172,7 @@ fn the_place_note_names_the_extra_variables_the_shell_has_and_never_a_value_and_
     assert_eq!(
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Outside,
             Listing::Tools,
@@ -186,8 +183,7 @@ fn the_place_note_names_the_extra_variables_the_shell_has_and_never_a_value_and_
     assert_eq!(
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Outside,
             Listing::NoTools,
@@ -195,8 +191,7 @@ fn the_place_note_names_the_extra_variables_the_shell_has_and_never_a_value_and_
         ),
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Outside,
             Listing::NoTools,
@@ -212,8 +207,7 @@ fn the_place_note_of_a_session_with_no_tool_leaves_out_the_clause_about_the_shel
     assert_eq!(
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Outside,
             Listing::NoTools,
@@ -397,8 +391,7 @@ fn the_place_note_names_the_folders_beside_the_work_folder_and_which_are_read_on
     assert_eq!(
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             ymd(2026, 12, 12),
             Git::Outside,
             Listing::Tools,
@@ -412,8 +405,7 @@ fn the_place_note_names_the_folders_beside_the_work_folder_and_which_are_read_on
 fn the_place_note_is_drawn_as_one_whole_sentence_and_every_other_note_in_its_own_words() {
     let place = place_text(
         "/a/long/folder/the/row/would/have/cut",
-        "macos",
-        "aarch64",
+        System::of("macos", "aarch64"),
         ymd(2026, 12, 16),
         Git::Inside,
         Listing::Tools,
