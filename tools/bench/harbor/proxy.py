@@ -7,9 +7,11 @@ front of the request's path, and a `/v1` both carry is counted once, so `/v1/cha
 `https://host/api/v1/chat/completions` for the upstream `https://host/api/v1`), replacing the Authorization header with the
 real key (the harnesses only ever hold a dummy). The key comes from one of: --key-fd N (read one line from that inherited
 descriptor, so it never sits in an environment), --key-env NAME, or --no-key (a server that needs none: no Authorization
-header is sent).
+header is sent). With a key, only POST .../chat/completions and GET .../models are forwarded: whoever can reach the proxy
+spends the key, and a task container can. Any other request is answered 404 here and recorded as refused.
 It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz and
-<out>/resp-NNNN.json.gz. Headers are never written anywhere. A 429 or a 5xx goes back to the harness as the upstream gave it.
+<out>/resp-NNNN.json.gz. Headers are never written anywhere, and the key's text is
+replaced by [key] in everything written. A 429 or a 5xx goes back to the harness as the upstream gave it.
 
 Time fields are epoch milliseconds (t0 request seen, t_hdr upstream headers, t_fb first body bytes, t1 last byte).
 """
@@ -61,6 +63,10 @@ class State:
         os.makedirs(out, exist_ok=True)
         self.log = open(os.path.join(out, "proxy.jsonl"), "a", buffering=1)
 
+    def scrub(self, text):
+        """Nothing written carries the key, whatever echoed it."""
+        return text.replace(self.key, "[key]") if self.key else text
+
     def next(self):
         with self.lock:
             self.n += 1
@@ -68,7 +74,25 @@ class State:
 
     def emit(self, row):
         with self.lock:
-            self.log.write(json.dumps(row, separators=(",", ":")) + "\n")
+            self.log.write(self.scrub(json.dumps(row, separators=(",", ":"))) + "\n")
+
+    def scrub_stream(self, held, chunk):
+        """The same for bytes on their way to the harness: (bytes safe to send, bytes held because they may start the key)."""
+        if not self.key:
+            return chunk, b""
+        key = self.key.encode()
+        data = (held + chunk).replace(key, b"[key]")
+        for n in range(min(len(key) - 1, len(data)), 0, -1):
+            if data.endswith(key[:n]):
+                return data[:-n], data[-n:]
+        return data, b""
+
+    def allowed(self, method, path):
+        """With a key, only what a chat harness needs is forwarded."""
+        if not self.key:
+            return True
+        bare = path.split("?")[0].rstrip("/")
+        return (method == "POST" and bare.endswith("/chat/completions")) or (method == "GET" and bare.endswith("/models"))
 
 
 def summarize_request(body):
@@ -126,7 +150,14 @@ class Handler(BaseHTTPRequestHandler):
         row["req"] = info
         if body:
             with gzip.open(os.path.join(st.out, "req-%04d.json.gz" % rid), "wb") as f:
-                f.write(body)
+                f.write(st.scrub(body.decode("utf-8", "replace")).encode() if st.key else body)
+        if not st.allowed(self.command, self.path):
+            row.update({"status": 404, "refused": "not POST .../chat/completions or GET .../models, and the proxy holds a key", "t1": now_ms()})
+            st.emit(row)
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         hdrs = {}
         for k, v in self.headers.items():
             if k.lower() not in HOP:
@@ -161,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(resp.status)
         for k, v in resp.getheaders():
             if k.lower() not in HOP and k.lower() != "content-encoding":
-                self.send_header(k, v)
+                self.send_header(k, st.scrub(v))
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
 
@@ -171,16 +202,24 @@ class Handler(BaseHTTPRequestHandler):
                "chunks": 0}
         client_gone = False
         t_fb = None
+        held = b""
         while True:
             try:
                 chunk = resp.read1(65536)
             except Exception as e:
                 row["error"] = "read:" + repr(e)[:200]
-                break
-            if not chunk:
-                break
-            if t_fb is None:
+                chunk = b""
+            if t_fb is None and chunk:
                 t_fb = now_ms()
+            # WHY: an upstream that echoes the key (an error naming the header it got) must not hand it to the harness's container
+            last = not chunk
+            chunk, held = st.scrub_stream(held, chunk)
+            if last:
+                chunk, held = chunk + held, b""
+            if not chunk:
+                if last:
+                    break
+                continue
             raw += chunk
             if is_sse:
                 sse_buf += chunk
@@ -198,6 +237,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     client_gone = True
                     row["client_abort"] = True
+            if last:
+                break
         if not client_gone:
             try:
                 self.wfile.write(b"0\r\n\r\n")
@@ -253,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
                    "tools": [{"name": t["name"], "args": "".join(t["args"])} for _, t in sorted(agg["tools"].items())],
                    "usage": agg["usage"], "finish": agg["finish"]}
             with gzip.open(os.path.join(st.out, "resp-%04d.json.gz" % rid), "wb") as f:
-                f.write(json.dumps(out).encode())
+                f.write(st.scrub(json.dumps(out)).encode())
         try:
             conn.close()
         except Exception:
