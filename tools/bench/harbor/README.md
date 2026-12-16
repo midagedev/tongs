@@ -424,16 +424,29 @@ and `TB_ENGINE_ENTRY` stays unset. An entry is for what the server does not say.
   `image_refused` with the server's message, at the first picture; any other 400 keeps its own error and gains one hint
   (`docs/config.md`, "vision"). So set `true` only for a model that takes images: a trial of a text-only model that
   reads a picture then ends as an error where it had gone on with `cannot_see`.
-- **What an entry may not hold.** `endpoint`, `model`, `key_env` and `key` are refused by name
-  (`engine_entry_reserved_key`): the first three are the adapter's, from Harbor's `--base-url`, `-m` (or
-  `TB_WIRE_MODEL`) and `--api-key-name`. So are a value that is not a JSON object (`engine_entry_not_json`,
-  `engine_entry_not_object`) and a name or a value shaped like a credential, at any depth
-  (`engine_entry_credential`; the refusal names the place, never the value): a task container reads this file, and a
-  key belongs in the host's proxy. A key tongs does not know, or a value of the wrong type, is tongs's own refusal
-  (`config_unknown_key`, `config_wrong_type`).
+- **Nothing secret belongs in it.** The entry is recorded in the batch's `tongs.cmd` and in each trial's
+  `agent/tongs-config.json`, which are kept with the results, and every task container reads that file. A key goes
+  through `TB_KEY_ENV` and stays in the host's proxy. No scan here can tell a secret from a model's settings, and none
+  tries by a value's shape. One exact rule: when `TB_KEY_ENV` is set, an entry that holds the content of that variable
+  anywhere, in a name or a value, is refused by `launch.sh` and `preflight.sh` (`engine_entry_holds_key`).
+- **What is refused, by name.** `endpoint`, `model`, `key_env` and `key` (`engine_entry_reserved_key`): the first
+  three are the adapter's, from Harbor's `--base-url`, `-m` (or `TB_WIRE_MODEL`) and `--api-key-name`, and `key` is
+  no key of an engine. tongs's engine entry has no other key that carries a secret or a request header
+  (`docs/config.md`). A value that is not one JSON object (`engine_entry_not_json`, `engine_entry_not_object`); a name
+  written twice in one object (`engine_entry_duplicate_key`; in text or a file, since Harbor's own reading of
+  `--ak` keeps the last); more than 32 levels (`engine_entry_too_deep`); more than 16384 bytes as JSON
+  (`engine_entry_too_large`: the entry is one argument of the container's `sh -c`, which a Linux container refused
+  above 128 KiB `[m: the review of the change that added the option, one container, 2026-12-17]`). A key tongs does not
+  know, or a value of the wrong type, is tongs's own refusal (`config_unknown_key`, `config_wrong_type`, exit 78).
+- **A file.** `@FILE` is read beside these scripts unless FILE is absolute, as the task list's `@FILE:KEY` is.
+  (`TB_MERGE_BODY`'s `@FILE` is `proxy.py`'s and is read against the current folder.)
 - **When it is checked.** `launch.sh` runs `tongs_command.py --check` before it starts anything, and the build's own
-  `tongs config` on the file a trial would be given; a refusal exits 65 and writes no `.cmd` file. `preflight.sh` has
-  the same check as `engine-entry`. The adapter checks again when Harbor reads its options.
+  `tongs config` on the file a trial would be given. An entry either of them refuses stops the launch with exit 65,
+  tongs's reason on stderr, and no `.cmd` file. A binary that gives no verdict on this host (none there, not this
+  machine's kind, cut short) is one line on stderr, `engine_entry_unchecked` with the reason, and the launch goes on:
+  the rules above still held, and an entry tongs refuses then ends each trial with exit 78. `preflight.sh` has the
+  same check as `engine-entry`, and there an unchecked entry is a failure. The adapter applies the rules of the list
+  above again when Harbor reads its options.
 - **The record.** `launch.sh` reads an `@FILE` once and passes its content, so the batch's `tongs.cmd` holds the entry
   as JSON, and each trial's `agent/tongs-config.json` is the file tongs read.
 - **Beside `TB_MERGE_BODY` and `TB_EFFORT`.** The proxy's merge is unchanged and still replaces a field of the same
@@ -445,7 +458,8 @@ What ran `[m: one machine, 2026-12-17, Harbor 0.28.0's classes with no container
 `TongsArm` built both commands from Harbor's own parsing of `--ak`, and refused each case above; the command with an
 entry, its paths moved to a temporary folder and its endpoint to a closed port, wrote the file and ended with exit 69
 (`connect: no response`), tongs naming the endpoint as that of engine `bench` in the file; `launch.sh` and
-`preflight.sh` ran with a stand-in `harbor`. No trial has run with an entry in a task container `[u]`.
+`preflight.sh` ran with a stand-in `harbor`. One smoke trial on a Linux host then ran with `{"vision":true}`: the file
+was written, pictures reached the model and no request failed `[r: the operator's run, 2026-12-17]`.
 
 ## The development set
 
