@@ -5,7 +5,7 @@ use tongs_core::ids::SessionId;
 
 use super::{Placement, Resume};
 use crate::args::{ArgError, Attached, Command, Opening, Placing, parse};
-use crate::printed::Shell;
+use crate::printed::{Shell, argument};
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
 
@@ -429,4 +429,20 @@ fn a_folder_with_a_space_in_its_name_is_never_cut_inside_its_quotes() {
         rows[1..].iter().any(|row| row.contains("'/work/my proj'")),
         "the quoted value stays in one row: {rows:?}"
     );
+}
+
+#[test]
+fn a_dashed_value_with_a_space_is_one_word_with_its_flag_and_is_never_cut_inside_its_quotes() {
+    let value = "--a folder name that is long";
+    let placement = Placement::new(Some(value.to_owned()), None, None);
+    for shell in [Shell::Posix, Shell::PowerShell] {
+        let whole = format!("--work={}", argument(value, shell));
+        for cols in 36..=60u16 {
+            let rows = rows_of(&placement, Placing::OnlyHere, shell, cols);
+            assert!(
+                rows[1..].iter().any(|row| row.contains(&whole)),
+                "{shell:?}, {cols} columns: `{whole}` stays in one row: {rows:?}"
+            );
+        }
+    }
 }

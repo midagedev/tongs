@@ -106,7 +106,7 @@ is built.
   itself; `y` allows once, `a`
   allows the same again without asking, for the branch you are on (that exact command; that tool writing in the work
   folder; that one tool of that MCP server), `n` rejects. A path that does not fit the card keeps its end, cut at a
-  folder (`in …/parser/work`), and `v` shows it whole. Nothing is written or run before the answer, unless the mode
+  folder (`in …/parser/work`; `in …` where not even the last folder fits), and `v` shows it whole. Nothing is written or run before the answer, unless the mode
   (`edits`, `all`) or an allow rule of your config lets that call through (`docs/permissions.md`).
 - **Lookups fold, read ranges show, and edits leave their change.** A `read` call with a line range shows it after the
   path with an en dash (`✓ read grep.rs:120–180`, 1-based inclusive); an open `read` shows the path plus the line count
@@ -165,12 +165,14 @@ is built.
 - **Slash commands.** A line that starts with `/` and a word of letters is a command, not a message; `//` sends the
   text with one slash dropped (`//help` sends `/help`), and a path such as `/usr/bin` is a message.
   Type `/` and a list under the input line shows the commands, `/help` and `/quit` first (eight rows on a terminal of
-  24 rows or more, five below that); Tab writes out the one that matches, `Esc` closes the list, and the next character
-  brings it back. The idle hint row opens on `/ commands  ^D quit` and lists the other keys as the width allows. A
+  24 rows or more, five below that); Tab writes out the one that matches, `Esc` closes the list (beside a running turn
+  `Esc` is still the stop key, and the hint row says `esc stop`), and the next character brings it back. The idle hint row opens on `/ commands  ^D quit` and lists the other keys as the width allows. A
   command that answers in the transcript is echoed above its card as typed, dim (`› /stats`); one that opens a menu is
-  not, and `/new` says `new session · the old one stays in /sessions` in one dim row. Typed alone, `exit`, `quit` and
-  `:q` leave like `/quit` and `help` shows `/help`; `?` on an empty composer opens the same card. Any other line is a
-  message, as before. The rules are in `docs/commands.md`.
+  not, and `/new` says `new session · the old one stays in /sessions` in one dim row, once the new session is made (a
+  session that cannot be made says why and leaves no such row). Typed alone, `exit`, `quit` and
+  `:q` leave like `/quit` and `help` shows `/help`; `?` on an empty composer opens a short card of the keys (`/`, `^D`,
+  `⏎` and the new-line key, `^T`, `^O`, `^C`, `Esc`, Shift-Tab, `^E`, `^Y`; `tongs chat --help` lists them all), not the
+  command card. Any other line is a message, as before. The rules are in `docs/commands.md`.
 
   `/mode`, and `/model` when the config file names more than one engine, answer with a menu over the status rule while the
   chat is idle. `↑` and `↓` move the cursor (`▸`; the mode or engine in force keeps a `✓` when the cursor is elsewhere) and
@@ -320,7 +322,7 @@ is built.
   told it did not run. A tool call that was running is ended and the model is told it was cancelled. On an approval
   card `Esc` rejects that one call and the run goes on; `Ctrl-C` stops the run. Ctrl-D quits at once on an empty
   composer. Ctrl-C on an idle chat with an empty composer says `Ctrl-C again to quit` on the hint row, and a second press
-  within a second quits (any other key takes the question back); with text in the composer it clears the text, and in a
+  within a second quits (any other key, or a paste, takes the question back); with text in the composer it clears the text, and in a
   menu or a view it closes only that menu or view. The hint row of an approval card says `←→ choose  ⏎ confirm  esc
   reject`. Ctrl-Y copies the answer so far, or the last one, as an OSC 52 sequence and says so in a dim row (`asked
   the terminal to copy the answer · 17 characters`); with no answer yet it rings the bell and the row says `nothing to

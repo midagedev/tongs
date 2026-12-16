@@ -73,4 +73,4 @@ pub use text::{Line, Span};
 pub use todo::{Mark, TodoChange, TodoEdit, TodoItem, TodoList, TodoSwitch, TwoDoing};
 pub use ui::Ui;
 pub use view::{IDLE_HINT, view};
-pub use width::is_terminal_hazard;
+pub use width::{display_width, is_terminal_hazard};

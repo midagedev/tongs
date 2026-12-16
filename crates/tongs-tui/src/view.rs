@@ -857,9 +857,10 @@ struct PopupKeys {
     pick: bool,
     complete: bool,
     run: bool,
+    esc: Option<&'static str>,
 }
 
-fn popup_keys(names: usize, picked: bool, text: &str) -> PopupKeys {
+fn popup_keys(names: usize, picked: bool, text: &str, esc: Option<&'static str>) -> PopupKeys {
     PopupKeys {
         pick: names > 1,
         complete: if names > 1 {
@@ -868,11 +869,30 @@ fn popup_keys(names: usize, picked: bool, text: &str) -> PopupKeys {
             completed(text).is_some()
         },
         run: names == 1 || picked,
+        esc,
+    }
+}
+
+// WHY: Esc closes the list only while the chat is idle; beside a running turn it is still the stop key, so the row says so.
+fn popup_esc(state: &State) -> Option<&'static str> {
+    match &state.mode {
+        Mode::Idle { .. } => Some("close"),
+        Mode::Running(run) => match &run.activity {
+            Activity::Free {
+                stage: Stage::Working | Stage::Waiting { .. },
+                ..
+            } => Some("stop"),
+            Activity::Free {
+                stage: Stage::Stopping,
+                ..
+            }
+            | Activity::Deciding { .. } => None,
+        },
     }
 }
 
 fn slash_popup_hint_forms(keys: PopupKeys, palette: Palette) -> Vec<Form> {
-    let pairs = |pick: bool, complete: bool, run: bool, close: bool| {
+    let pairs = |pick: bool, complete: bool, run: bool, esc: Option<&'static str>| {
         let mut pairs: Vec<(&str, &str)> = Vec::new();
         if pick {
             pairs.push(("^N/^P", "pick"));
@@ -883,15 +903,15 @@ fn slash_popup_hint_forms(keys: PopupKeys, palette: Palette) -> Vec<Form> {
         if run {
             pairs.push(("⏎", "run"));
         }
-        if close {
-            pairs.push(("esc", "close"));
+        if let Some(word) = esc {
+            pairs.push(("esc", word));
         }
         pairs
     };
     let sets = [
-        pairs(keys.pick, keys.complete, keys.run, true),
-        pairs(false, keys.complete, keys.run, true),
-        pairs(false, keys.complete, keys.run, false),
+        pairs(keys.pick, keys.complete, keys.run, keys.esc),
+        pairs(false, keys.complete, keys.run, keys.esc),
+        pairs(false, keys.complete, keys.run, None),
     ];
     sets.into_iter()
         .map(|pairs| {
@@ -919,7 +939,7 @@ fn draw_hint(state: &State, buf: &mut Buffer, y: u16, popup_open: bool) {
         if popup_open && let Offer::Names(names) = &offer {
             let text = state.composer.text();
             let picked = state.slash_pick.index_for(text, names.len()).is_some();
-            let keys = popup_keys(names.len(), picked, text);
+            let keys = popup_keys(names.len(), picked, text, popup_esc(state));
             draw_forms(state, buf, y, slash_popup_hint_forms(keys, state.palette));
         } else {
             draw_completion(state, buf, y, &offer);

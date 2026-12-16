@@ -4147,6 +4147,10 @@ fn new_asks_the_runtime_for_a_session_and_draws_it_as_a_fresh_opening_with_no_ca
         matches!(actions.as_slice(), [Action::New]),
         "/new asks for a new session, and nothing else: {actions:?}"
     );
+    assert!(
+        !rig.draw().contains("new session ·"),
+        "the row that says a session began waits until one is made"
+    );
     rig.chat.made(Ok((session(2), Replay::default())));
     let actions = rig.chat.actions();
     assert!(
@@ -4162,6 +4166,10 @@ fn new_asks_the_runtime_for_a_session_and_draws_it_as_a_fresh_opening_with_no_ca
     assert!(
         text.contains("fake"),
         "the opening is drawn again, as one chosen in the list is:\n{text}"
+    );
+    assert!(
+        text.contains("new session · the old one stays in /sessions"),
+        "and one dim row says the old session is kept, now that the new one exists:\n{text}"
     );
 }
 
@@ -4291,6 +4299,10 @@ fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as
         ) && !text.contains("refused:")
             && text.contains("/quit"),
         "the refusal is on the screen and the typed line is back in the composer:\n{text}"
+    );
+    assert!(
+        !text.contains("new session ·"),
+        "and no row says a session began that did not:\n{text}"
     );
 }
 

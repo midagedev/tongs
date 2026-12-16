@@ -1,7 +1,7 @@
 use std::mem;
 
 use super::{Compose, Last, Mode, Opened, Overlay, Queued, State, ThemePulse};
-use crate::cards::{info_rows, note_rows, refusal_rows};
+use crate::cards::{note_rows, refusal_rows};
 use crate::composer::{HISTORY_LIMIT, Pushed};
 use crate::layout::above_rows;
 use crate::menu::{Choice, Kind};
@@ -10,9 +10,9 @@ use crate::permission::{
     ApprovalMode, ModeShown, mode_rows, no_modes_refusal, unknown_mode_refusal,
 };
 use crate::slash::rows::{
-    busy_refusal, engine_rows, help_rows, malformed_refusal, model_rows, set_bare_refusal,
-    shell_refusal, theme_changed_rows, theme_rows, unknown_engine_refusal, unknown_refusal,
-    unknown_theme_refusal,
+    busy_refusal, engine_rows, help_rows, key_rows, malformed_refusal, model_rows,
+    set_bare_refusal, shell_refusal, theme_changed_rows, theme_rows, unknown_engine_refusal,
+    unknown_refusal, unknown_theme_refusal,
 };
 use crate::slash::{self, Command, Name, Offer, Word};
 use crate::style::Role;
@@ -275,8 +275,6 @@ impl State {
                 if self.is_running() {
                     self.refuse(&busy_refusal(Name::New))
                 } else {
-                    let rows = info_rows(NEW_SESSION, self.cols, self.palette);
-                    self.put_notice(rows);
                     Answered::Used(vec![Effect::NewSession])
                 }
             }
@@ -432,7 +430,7 @@ impl State {
 
     pub(super) fn key_help(&mut self) -> Vec<Effect> {
         self.echo("?");
-        let rows = help_rows(self.echo_above(), self.cols, self.palette);
+        let rows = key_rows(self.keys, self.cols, self.palette);
         self.put_notice(rows);
         Vec::new()
     }
@@ -459,8 +457,6 @@ impl State {
         self.above = above_rows(written, room);
     }
 }
-
-const NEW_SESSION: &str = "new session · the old one stays in /sessions";
 
 fn bare_word(line: slash::Line) -> slash::Line {
     let slash::Line::Message(text) = &line else {

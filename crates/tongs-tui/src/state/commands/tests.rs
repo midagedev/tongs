@@ -233,8 +233,8 @@ fn new_asks_the_chat_for_a_new_session_when_idle() {
     );
     assert_eq!(
         committed(&mut s),
-        ["new session · the old one stays in /sessions", ""],
-        "and the UI says in one dim row that a new session began and the old one is kept"
+        Vec::<String>::new(),
+        "and says nothing yet: the chat writes the row when it has made the session (RE-PIN(2026-12-16, review fix); the row was written at once, before the make that can fail)"
     );
 }
 
@@ -851,13 +851,16 @@ fn the_status_line_stays_beside_the_hint_where_both_fit() {
     );
 }
 
+// RE-PIN(2026-12-16, review fix): the row said `esc close` beside a running turn, where Esc stops the turn and leaves the list
+// open; it says `esc stop`, which is what the key does there. FAIL-first: red against the code before, whose row said
+// `esc close`.
 #[test]
 fn a_command_beside_a_running_turn_is_offered_too() {
     let mut s = opened_state(100, 24);
     run_line(&mut s, "go");
     type_text(&mut s, "/qu");
     assert!(
-        hint_row(&s).starts_with("  tab complete  ⏎ run  esc close"),
+        hint_row(&s).starts_with("  tab complete  ⏎ run  esc stop"),
         "the composer is typed in while a turn runs: {:?}",
         hint_row(&s)
     );

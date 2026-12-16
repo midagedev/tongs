@@ -21,7 +21,8 @@ pub(crate) fn grapheme_width(grapheme: &str) -> u16 {
     u16::try_from(width.min(2)).unwrap_or(2)
 }
 
-pub(crate) fn display_width(text: &str) -> u16 {
+#[must_use]
+pub fn display_width(text: &str) -> u16 {
     if is_printable_ascii(text) {
         return u16::try_from(text.len()).unwrap_or(u16::MAX);
     }
@@ -154,7 +155,7 @@ pub(crate) fn truncate_boundary(text: &str, max: u16) -> String {
 }
 
 // WHY: a path that does not fit keeps its tail, cut at a separator (`…/tools/work`): the folder a person is judging is
-// the last of it, and a cut inside a name reads as another name.
+// the last of it, and a cut inside a name reads as another name, so a last folder that does not fit is `…` alone.
 pub(crate) fn path_tail(path: &str, max: u16) -> String {
     if display_width(path) <= max {
         return path.to_owned();
@@ -167,7 +168,7 @@ pub(crate) fn path_tail(path: &str, max: u16) -> String {
         let tail = path.get(at..)?;
         (at_separator && display_width(tail) < max).then(|| format!("…{tail}"))
     });
-    whole.unwrap_or_else(|| format!("…{}", suffix_within(path, max - 1)))
+    whole.unwrap_or_else(|| "…".to_owned())
 }
 
 // WHY: a row that ends in a path (`edit writing in /a/b/work`) gives up the head of that path before anything else; a row
@@ -252,6 +253,9 @@ pub(crate) fn wrap_words(text: &str, width: u16) -> Vec<String> {
 mod tests {
     use super::*;
 
+    // RE-PIN(2026-12-16, review fix): the last name too long for the row kept its own end (`…work`, `…rser`), which the
+    // row that says what a permanent grant covers showed as half a name; it is `…` alone now, and every other line here
+    // is as it was. FAIL-first: red against the code before at `path_tail(path, 5)`.
     #[test]
     fn a_path_that_does_not_fit_keeps_its_tail_cut_at_a_separator() {
         let path = "/srv/builds/nightly/2026-12-16/4081/checkout/parser/tools/work";
@@ -264,8 +268,8 @@ mod tests {
         );
         assert_eq!(
             path_tail(path, 5),
-            "…work",
-            "a last name too long keeps its own end"
+            "…",
+            "a last folder that does not fit is not shown as the end of its name"
         );
         assert_eq!(path_tail(path, 1), "…");
         assert_eq!(path_tail(path, 0), "");
@@ -283,6 +287,25 @@ mod tests {
             assert!(
                 display_width(&path_tail(path, max)) <= max,
                 "never wider than asked at {max}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_last_folder_that_does_not_fit_is_said_as_an_ellipsis_never_as_the_end_of_a_name() {
+        let row = "this command in ~/src/parser";
+        assert_eq!(fit_ending_path(row, 24), "this command in …/parser");
+        assert_eq!(
+            fit_ending_path(row, 22),
+            "this command in …",
+            "`/parser` needs 7 cells and 6 are left: not `…rser`"
+        );
+        for max in 17..=28u16 {
+            let shown = fit_ending_path(row, max);
+            let path = shown.strip_prefix("this command in ").unwrap_or(&shown);
+            assert!(
+                path == "…" || path.starts_with("…/") || path == "~/src/parser",
+                "{max} cells: the path is whole, cut at a `/`, or `…`: {shown:?}"
             );
         }
     }

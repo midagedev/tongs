@@ -533,10 +533,7 @@ impl State {
         self.crumb = self.crumb.tick(self.now);
         self.theme_pulse = self.theme_pulse.tick(self.now);
         self.mode.tick(self.now);
-        if self
-            .quit_armed
-            .is_some_and(|armed| self.now.since(armed) >= QUIT_WINDOW_MS)
-        {
+        if self.quit_armed.is_some() && !self.quit_pending(self.now) {
             self.quit_armed = None;
         }
         if self
@@ -819,8 +816,20 @@ impl State {
         }
     }
 
+    fn quit_pending(&self, at: Mono) -> bool {
+        self.quit_armed
+            .is_some_and(|armed| at.since(armed) < QUIT_WINDOW_MS)
+    }
+
     #[must_use]
     pub fn quits(&self, key: Key) -> bool {
+        self.quits_at(key, self.now)
+    }
+
+    // WHY: a host asks before it applies a key, and no tick may have run since the window ended, so the key's own time
+    // decides whether the first Ctrl-C still stands.
+    #[must_use]
+    pub fn quits_at(&self, key: Key, at: Mono) -> bool {
         let empty = matches!(self.mode.overlay(), Some(Overlay::Closed))
             && self.composer.is_empty()
             && !self.composer.is_searching();
@@ -838,7 +847,7 @@ impl State {
         match key.code {
             KeyCode::Char('d') if key.mods.ctrl => empty,
             KeyCode::Char('c') if key.mods.ctrl => {
-                empty && idle && self.menu.is_none() && self.quit_armed.is_some()
+                empty && idle && self.menu.is_none() && self.quit_pending(at)
             }
             KeyCode::Char(_)
             | KeyCode::Enter
@@ -2142,6 +2151,7 @@ impl State {
                 self.on_key(key, at)
             }
             Msg::Paste { text } => {
+                self.quit_armed = None;
                 if self.holds_keys() || self.lent.is_out() {
                     Vec::new()
                 } else if self.composer.is_searching() {

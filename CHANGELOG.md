@@ -44,16 +44,18 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **The way out is on the screen.** The idle hint row opens on `/ commands  ^D quit`, then lists the other keys as the
   width allows; the session's title is no longer on it (the tab and `/sessions` carry it). The `/` list puts `/help` and
   `/quit` first and shows eight rows from a 24-row terminal (five below). `exit`, `quit` and `:q` typed alone leave like
-  `/quit`, `help` typed alone shows `/help`, and `?` on an empty composer opens the same card. On an idle chat with an
+  `/quit`, `help` typed alone shows `/help`, and `?` on an empty composer opens a short card of the keys (`/`, `^D`,
+  `⏎`, the new-line key, `^T`, `^O`, `^C`, `Esc`, Shift-Tab, `^E`, `^Y`), not the command card. On an idle chat with an
   empty composer the first Ctrl-C says `Ctrl-C again to quit` on the hint row and a second press within a second quits
-  (any other key takes the question back); with text in the composer it clears the text, and in a menu or a view it
-  closes only that. Ctrl-D still quits at once. `Esc` closes the `/` list (it comes back with the next character), a
+  (any other key, or a paste, takes the question back); with text in the composer it clears the text, and in a menu or a
+  view it closes only that. Ctrl-D still quits at once. `Esc` closes the `/` list while the chat is idle (it comes back
+  with the next character; beside a running turn Esc is still the stop key and the row says `esc stop`), a
   `/mode`, `/model` or `/theme` menu closed with it leaves nothing in the transcript, the approval card's hint row names
   `esc reject`, and every menu's hint row says `esc close`. `/mode` lists `all` only when the chat was started with
   `--allow-all`.
 - **Commands answer under what you typed.** A command that answers in the transcript is echoed above its card as typed,
   dim (`› /stats`); a command that opens a menu is not, and `/new` says `new session · the old one stays in
-  /sessions`. The answers of `/help`, `/stats`, `/mcp`, `/memory`, `/config`, `/skills` and `/hooks` start with a head
+  /sessions` once the new session is made (a session that cannot be made says why and leaves no such row). The answers of `/help`, `/stats`, `/mcp`, `/memory`, `/config`, `/skills` and `/hooks` start with a head
   row in the command's own words: under the echo the words alone (`speed of the last run and of this session`), and
   where a turn wrote rows between the command and its answer, `/stats · speed of the last run and of this session`, so
   the answer is still tied to its command. `/stats` says each count in words (`request 1: took 55s · read 4.3k new, 0
@@ -71,8 +73,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   skills row (`skills: 18 (3 skipped: /skills)`) instead of a row each; the window row appears only when the server and
   the config file disagree or no window is known; the place note replays as one sentence; a session reopened in a mode
   it was left in says so, not as a refusal. The quit line is two rows, `resume this session with:` and the command alone
-  with the session id first, cut only between arguments and continued with `\` (`` ` `` in PowerShell). Ctrl-D while the
-  server loads its model quits like Ctrl-C (exit 0); a line typed ahead there is kept for the composer.
+  with the session id first, cut only between arguments and continued with `\` (`` ` `` in PowerShell); a value that
+  holds a space is never cut inside its quotes. Ctrl-D while the server loads its model quits (exit 0; Ctrl-C exits
+  130), except on Windows, where the row says `(^C quits)`; a line typed ahead there is kept for the composer. When the
+  server's 503 body names a step or counts bytes (`bloomery-serve` does), the row adds them (`· 48 s · load 12.5 of 31.4
+  GB`), written out and measured in cells, with a count past its total shown as the total.
 - **A row says what happened in words and ends with its name.** `/compact` on a chat with nothing to compact reads
   "nothing to compact yet: this chat has fewer than two turns … (nothing_to_compact)", where it read `refused:
   nothing_to_compact: session <32 hex digits> sends …`; `Ctrl-G` with no editor reads "no editor to open: neither
@@ -82,9 +87,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   that did not open) and for a move or a compaction that did not start. `refused:` opens a row only where something was
   refused. `--json`, the journal and the lines of `tongs run` keep their ids and codes as they were.
 - **A long path keeps its tail, and a skill command is named as typed.** In the approval card the folder and the `a
-  always allows …` row cut a path at a folder and keep its end (`in …/parser/work`), not inside a name; `v` shows it
-  whole. A session started with a skill command (`/rex look at src`) is named `/rex look at src` in the tab title, the
-  session list and the tree, as it was typed, not by the sentence the model was sent.
+  always allows …` row cut a path at a folder and keep its end (`in …/parser/work`), not inside a name, and say `in …`
+  where not even the last folder fits; `v` shows it whole. A session started with a skill command (`/rex look at src`)
+  is named `/rex look at src` in the tab title, the session list and the tree, and in `tongs sessions` and `tongs
+  sessions tree`, as it was typed, not by the sentence the model was sent (`Use the skill rex. …`), which those two
+  printed before.
 
 ## 0.1.5 — 2026-12-16
 

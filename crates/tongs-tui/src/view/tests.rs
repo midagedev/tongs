@@ -1887,3 +1887,24 @@ fn whatever_the_rows_and_the_content_the_region_fits_and_draws_the_caret_row_and
         }
     }
 }
+
+#[test]
+fn every_key_of_the_idle_hint_row_has_a_row_in_the_key_card() {
+    for keys in [Keys::Legacy, Keys::Disambiguated] {
+        let s = State::new(Config {
+            cols: COLS,
+            rows: 24,
+            theme: Theme::Dark,
+            depth: Depth::TrueColor,
+            motion: Motion::Full,
+            keys,
+        });
+        let card = crate::slash::rows::key_card(keys);
+        for (key, word) in hint_pairs(&s).iter() {
+            assert!(
+                card.iter().any(|(named, _)| named == key),
+                "{keys:?}: `{key} {word}` of the idle row has no row in the key card {card:?}"
+            );
+        }
+    }
+}

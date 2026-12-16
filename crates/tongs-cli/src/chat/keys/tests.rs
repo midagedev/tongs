@@ -1,6 +1,6 @@
 use tongs_tui::{Key, KeyCode, Mods, NodeId};
 
-use super::{Facts, Picked, Route, TreeKey, Turn, route};
+use super::{Facts, KEYS, Picked, Route, TreeKey, Turn, route};
 
 const IDLE: Facts = Facts {
     tree: None,
@@ -145,5 +145,33 @@ fn ctrl_t_with_no_tree_read_and_its_read_failed_is_the_chat_s_and_only_ctrl_t() 
         route(Key::ctrl('t'), IDLE),
         Route::Ui,
         "a tree read, or one being read, opens"
+    );
+}
+
+#[test]
+fn the_key_list_of_help_says_what_the_two_quit_keys_and_the_question_mark_do() {
+    let row = |keys: &str| {
+        KEYS.iter()
+            .find(|(named, _)| *named == keys)
+            .map_or("", |(_, what)| *what)
+    };
+    let ctrl_c = row("Ctrl-C");
+    assert!(
+        ctrl_c.contains("Ctrl-C again to quit")
+            && ctrl_c.contains("a second within a second quits")
+            && ctrl_c.contains("clear the text")
+            && ctrl_c.contains("close an open menu or view")
+            && ctrl_c.contains("while a stop lands"),
+        "Ctrl-C's row is every rule of the key: {ctrl_c:?}"
+    );
+    assert!(
+        row("Ctrl-D").contains("empty composer"),
+        "{:?}",
+        row("Ctrl-D")
+    );
+    let question = row("?");
+    assert!(
+        question.contains("keys") && question.contains("`exit`") && question.contains("`help`"),
+        "the `?` row names the key card and the bare words: {question:?}"
     );
 }

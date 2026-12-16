@@ -1237,6 +1237,27 @@ mod tests {
     }
 
     #[test]
+    fn the_always_row_never_shows_the_end_of_a_name_where_the_last_folder_does_not_fit() {
+        for width in 20..=100 {
+            let rows = plain(&approval_rows(&deep(), 8, width, palette()));
+            for row in rows.iter().filter(|row| row.contains("a always allows")) {
+                if let Some((_, path)) = row.split_once("writing in ") {
+                    assert!(
+                        path == "…" || path.starts_with("…/") || path == DEEP,
+                        "{width} columns: the grant's path is whole, cut at a `/`, or `…`: {row:?}"
+                    );
+                }
+            }
+        }
+        let rows = plain(&approval_rows(&deep(), 8, 40, palette()));
+        assert!(
+            rows.iter()
+                .any(|row| row == "│  a always allows edit writing in …"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
     fn the_whole_view_shows_the_path_whole_where_the_card_cuts_it() {
         let rows: Vec<String> = whole_rows(&deep(), 66, palette())
             .iter()

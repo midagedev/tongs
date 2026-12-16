@@ -11,6 +11,7 @@ const SERVER: &str = "http://127.0.0.1:8080";
 // RE-PIN(2026-12-16): the way out was ` (Ctrl-C stops waiting)`; Ctrl-D leaves the wait too (the audit: it did nothing
 // there), so the row names both in the app's own key style (`^D quit` is the idle hint row's), in 17 columns where
 // there were 23, which keeps it on the 80-column row that held the old one.
+#[cfg(unix)]
 #[test]
 fn the_live_line_names_the_server_the_seconds_waited_and_the_way_out() {
     assert_eq!(
@@ -26,6 +27,41 @@ fn the_live_line_names_the_server_the_seconds_waited_and_the_way_out() {
         live(SERVER, Millis::new(61_500), "", 80),
         "tongs: http://127.0.0.1:8080 is loading the model · 61 s (^C or ^D quits)"
     );
+}
+
+#[cfg(not(unix))]
+#[test]
+fn where_ctrl_d_cannot_fire_the_live_line_does_not_offer_it() {
+    assert_eq!(
+        live(SERVER, Millis::new(48_000), "", 80),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (^C quits)"
+    );
+}
+
+#[test]
+fn the_row_offers_ctrl_d_only_where_a_watcher_can_hear_it() {
+    assert_eq!(
+        lined(SERVER, Millis::new(48_000), "", 80, way_out(false)),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (^C quits)",
+        "no Ctrl-D, no promise of it"
+    );
+    assert_eq!(
+        lined(SERVER, Millis::new(48_000), "", 80, way_out(true)),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (^C or ^D quits)"
+    );
+    assert_eq!(
+        way_out(cfg!(unix)),
+        WAY_OUT,
+        "the row's own way out is the platform's"
+    );
+    for cols in 0..=100 {
+        let line = lined(SERVER, Millis::new(48_000), "", cols, way_out(false));
+        assert!(
+            line.chars().count() < usize::from(cols).max(1),
+            "{cols} columns: `{line}` is {} wide",
+            line.chars().count()
+        );
+    }
 }
 
 #[test]
@@ -254,6 +290,7 @@ fn progress(step: Option<&str>, done: Option<u64>, total: Option<u64>) -> LoadPr
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_live_line_tells_the_step_and_the_bytes_so_a_large_load_is_not_a_hang() {
     assert_eq!(
@@ -292,4 +329,59 @@ fn the_way_out_goes_before_the_bytes_and_the_bytes_before_the_seconds_and_the_ro
             line.chars().count()
         );
     }
+}
+
+#[test]
+fn the_step_a_server_sends_is_written_out_so_no_control_character_reaches_the_terminal() {
+    let words = progress_words(&progress(Some("load\n\x1b[2Jdone\u{202e}"), None, None));
+    assert!(
+        !words.chars().any(|c| c.is_control() || c == '\u{202e}'),
+        "no control character in {words:?}"
+    );
+    assert_eq!(words, "load\\n\\u{1b}[2Jdone\\u{202e}");
+    let line = told(&progress(Some("a\r\nb"), None, None), 120);
+    assert!(!line.contains(['\r', '\n']), "the row is one row: {line:?}");
+}
+
+#[test]
+fn a_step_in_wide_characters_is_measured_in_cells_not_characters() {
+    let step = "한".repeat(20);
+    let line = told(&progress(Some(step.as_str()), None, None), 80);
+    assert!(
+        !line.contains('한')
+            && line.starts_with("tongs: http://127.0.0.1:8080 is loading the model · 48 s")
+            && usize::from(display_width(&line)) < 80,
+        "20 characters fit the 79 columns the row may use, 40 cells do not: the step goes: {line:?}"
+    );
+    let step = "한".repeat(10);
+    let line = told(&progress(Some(step.as_str()), None, None), 100);
+    assert!(
+        line.contains(&step) && usize::from(display_width(&line)) < 100,
+        "ten wide characters fit at 100 columns: {line:?}"
+    );
+    for cols in 0..=140u16 {
+        let line = told(&progress(Some(step.as_str()), None, None), cols);
+        assert!(
+            usize::from(display_width(&line)) < usize::from(cols).max(1),
+            "{cols} columns: `{line}` is {} cells",
+            display_width(&line)
+        );
+    }
+}
+
+#[test]
+fn bytes_done_past_the_total_is_the_total() {
+    assert_eq!(
+        progress_words(&progress(None, Some(12_500_000_000), Some(500))),
+        "500 of 500 B"
+    );
+    assert_eq!(
+        progress_words(&progress(Some("load"), Some(2_000_000), Some(1_000_000))),
+        "load 1 of 1 MB"
+    );
+    assert_eq!(
+        progress_words(&progress(None, Some(400), Some(500))),
+        "400 of 500 B",
+        "a count under the total is as it was"
+    );
 }

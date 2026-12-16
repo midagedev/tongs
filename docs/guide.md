@@ -318,7 +318,7 @@ $ tongs sessions
 ```
 
 The columns are the id, the last activity (UTC), the turns, the heads (branches), the last verdict, the folder and the
-title. `tongs chat -c` reopens the session of this folder used last, where it stopped:
+title (a session that began with a skill command is titled as it was typed, `/rex look at src`). `tongs chat -c` reopens the session of this folder used last, where it stopped:
 
 ```
 $ tongs chat -c

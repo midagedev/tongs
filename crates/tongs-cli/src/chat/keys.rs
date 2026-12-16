@@ -1,6 +1,6 @@
 use tongs_tui::{Key, KeyCode, Keys, NodeId};
 
-pub(crate) const KEYS: [(&str, &str); 18] = [
+pub(crate) const KEYS: [(&str, &str); 20] = [
     (
         "Ctrl-T",
         "the tree: arrows move, Enter goes there, Esc closes",
@@ -64,8 +64,16 @@ pub(crate) const KEYS: [(&str, &str); 18] = [
         "copy the running turn's answer so far, or the last turn's, as an OSC 52 sequence; the bell when there is none",
     ),
     (
-        "Ctrl-D, Ctrl-C",
-        "quit from an empty composer, stopping a running turn first; Ctrl-C quits only when no turn runs, and clears text; a second Ctrl-C while a stop lands quits",
+        "?",
+        "on an empty composer: the keys, as a short card; `help`, `exit`, `quit` and `:q` typed alone are `/help` and `/quit`",
+    ),
+    (
+        "Ctrl-D",
+        "quit from an empty composer, stopping a running turn first",
+    ),
+    (
+        "Ctrl-C",
+        "stop a running turn; clear the text in the composer; close an open menu or view; on an idle chat with an empty composer the first press asks `Ctrl-C again to quit` and a second within a second quits (any other key takes the question back); a second Ctrl-C while a stop lands quits",
     ),
 ];
 

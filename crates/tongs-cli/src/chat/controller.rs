@@ -69,6 +69,8 @@ pub(crate) const FRAME_MS: u64 = 16;
 
 const REJECTED: &str = "the person at the terminal rejected it";
 
+const NEW_SESSION: &str = "new session · the old one stays in /sessions";
+
 fn mode_is(seat: &ModeSeat, mode: ApprovalMode) -> UiEvent {
     UiEvent::ModeIs {
         mode: ui_mode(mode),
@@ -888,7 +890,7 @@ impl Controller {
         if self.is_editors(&typed) {
             return;
         }
-        let quits = self.quits(&typed.message);
+        let quits = self.quits(&typed);
         match (self.inbox(), quits) {
             (Inbox::Now, false | true) => {}
             (Inbox::Waits(waiting), false) => {
@@ -956,10 +958,11 @@ impl Controller {
         self.routed(typed, route);
     }
 
-    fn quits(&self, message: &Msg) -> bool {
-        match message {
+    fn quits(&self, typed: &Typed) -> bool {
+        match &typed.message {
             Msg::Key(key) => {
-                keys::route(*key, self.facts()) == Route::Quit || self.ui.state().quits(*key)
+                keys::route(*key, self.facts()) == Route::Quit
+                    || self.ui.state().quits_at(*key, typed.at)
             }
             Msg::Event(_)
             | Msg::Paste { .. }
@@ -1680,6 +1683,11 @@ impl Controller {
         };
         match result {
             Ok((session, replay, began)) => {
+                if matches!(began, Began::New) {
+                    self.show(UiEvent::Info {
+                        text: NEW_SESSION.to_owned(),
+                    });
+                }
                 self.enter(session, replay, began, self.last, Entry::Later);
                 self.release(waiting);
             }

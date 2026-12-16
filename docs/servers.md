@@ -127,8 +127,11 @@ says; tongs does not start or stop one.
   it loads its model (`llama-server` and `bloomery-serve` answer 503 `unavailable_error` "Loading model" until it is
   loaded), `tongs chat` shows one live line, `tongs: ADDRESS is loading the model · 48 s`, and opens by itself when the
   server is ready; Ctrl-C (exit 130) or Ctrl-D (exit 0) stops waiting, since the chat has not taken the terminal yet,
-  and the line says so (`(^C or ^D quits)`) when the terminal is wide enough. A line typed while it waits is kept and is
-  the composer's when the chat opens. `tongs run` says it once on
+  and the line says so (`(^C or ^D quits)`) when the terminal is wide enough. On Windows there is no Ctrl-D watcher, and
+  the line says `(^C quits)`. When the server's 503 body names a step or counts bytes (`bloomery-serve` does: `phase`,
+  `bytes_done`, `bytes_total`), the line adds them (`· 48 s · load 12.5 of 31.4 GB`); the server's words are written out
+  (no control character reaches the terminal), a count past its total reads as the total, and a narrow terminal drops the
+  way out first, then the bytes. A line typed while it waits is kept and is the composer's when the chat opens. `tongs run` says it once on
   standard error (not with `--json`, `--quiet` or `--events`) and waits as long as the transport waits for a silent
   server (ten minutes), or `--timeout` seconds when that is shorter. A server that answers 503 `unavailable_error` with
   `Retry-After` is `busy` (exit 75), and one that answers 401 or 403 is `key_refused` (exit 77): neither is waited for at

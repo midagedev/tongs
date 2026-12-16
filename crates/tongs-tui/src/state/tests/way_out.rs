@@ -138,6 +138,9 @@ fn help_typed_alone_shows_the_help_card_and_asks_nothing_of_the_model() {
     );
 }
 
+// RE-PIN(2026-12-16, review fix): `?` opened the `/help` card, which lists commands (`/sessions`) and no keys; it opens the
+// key card now, so the row asserted is a key's (`Shift-Tab`) and the command card's `/sessions` is absent. FAIL-first: red
+// against the code before, whose card had `/sessions` and no `Shift-Tab`.
 #[test]
 fn a_question_mark_on_an_empty_composer_opens_the_key_help_and_is_a_character_elsewhere() {
     let mut s = opened(100, 24);
@@ -146,8 +149,9 @@ fn a_question_mark_on_an_empty_composer_opens_the_key_help_and_is_a_character_el
     let rows = committed(&mut s);
     assert_eq!(rows.first().map(String::as_str), Some("› ?"), "{rows:?}");
     assert!(
-        rows.iter().any(|row| row.contains("/sessions")),
-        "the card is the /help card: {rows:?}"
+        rows.iter().any(|row| row.contains("Shift-Tab"))
+            && rows.iter().all(|row| !row.contains("/sessions")),
+        "the card is the key card, not the command card: {rows:?}"
     );
     type_text(&mut s, "why");
     press(&mut s, Key::char('?'));
@@ -355,6 +359,8 @@ fn a_typed_command_is_echoed_dim_above_its_card_and_a_command_that_opens_a_menu_
 
 // RE-PIN(2026-12-16): a slash card read `› /stats` then `/stats · speed of the last run …`, the command said twice.
 // FAIL-first: red against the head that carried the command under its echo.
+// RE-PIN(2026-12-16, review fix): the `?` card is the key card now, headed `the keys (…)`, where it was `/help`'s card;
+// FAIL-first: red against the code before at the last assertion.
 #[test]
 fn a_card_under_the_echo_of_its_command_says_what_it_is_and_not_the_command_again() {
     let mut s = opened(100, 24);
@@ -391,7 +397,13 @@ fn a_card_under_the_echo_of_its_command_says_what_it_is_and_not_the_command_agai
     let rows = committed(&mut s);
     assert_eq!(
         rows.get(..2),
-        Some(["› ?".to_owned(), "the commands you can type".to_owned()].as_slice()),
+        Some(
+            [
+                "› ?".to_owned(),
+                "the keys (`tongs chat --help` lists them all)".to_owned()
+            ]
+            .as_slice()
+        ),
         "the key's echo is above its card too: {rows:?}"
     );
 }
@@ -525,14 +537,133 @@ fn a_thought_that_ends_folds_to_its_one_row_unless_it_was_opened_with_ctrl_e() {
     );
 }
 
+// RE-PIN(2026-12-16, review fix): `/new` wrote `new session · the old one stays in /sessions` the moment it was typed,
+// before the chat had made the session, and the make can fail; the controller writes the row when it has made one
+// (`controller/tests.rs`). Here the command asks and says nothing. FAIL-first: red against the code before, which wrote
+// the row at once.
 #[test]
-fn new_says_in_one_dim_row_that_the_old_session_stays() {
+fn new_asks_for_a_session_and_writes_no_row_before_the_chat_has_made_one() {
     let mut s = opened(100, 24);
     assert_eq!(run_line(&mut s, "/new"), [Effect::NewSession]);
     let rows = committed(&mut s);
     assert!(
-        rows.iter()
-            .any(|row| row == "new session · the old one stays in /sessions"),
+        rows.iter().all(|row| !row.contains("new session")),
         "{rows:?}"
     );
+}
+
+#[test]
+fn the_popup_beside_a_running_turn_says_esc_stops_and_esc_does_stop() {
+    let mut s = opened(100, 24);
+    run_line(&mut s, "fix the parser");
+    event(&mut s, UiEvent::TurnStarted);
+    type_text(&mut s, "/");
+    assert!(
+        shown(&s, "list these commands"),
+        "the list opens beside a turn: {:?}",
+        screen(&s).0
+    );
+    assert!(
+        hint(&s).contains("esc stop") && !hint(&s).contains("esc close"),
+        "the row does not promise a close that Esc does not do: {:?}",
+        hint(&s)
+    );
+    assert_eq!(
+        plain(&mut s, KeyCode::Esc),
+        [Effect::Interrupt],
+        "and Esc stops the turn, as the row says"
+    );
+}
+
+#[test]
+fn a_paste_takes_the_quit_question_back_so_the_next_ctrl_c_only_clears_the_text() {
+    let mut s = opened(100, 24);
+    at(&mut s, 1_000);
+    press(&mut s, Key::ctrl('c'));
+    assert!(hint(&s).contains("Ctrl-C again to quit"), "asked");
+    at(&mut s, 1_200);
+    reduce(
+        &mut s,
+        Msg::Paste {
+            text: "draft".to_owned(),
+        },
+    );
+    assert!(
+        !hint(&s).contains("Ctrl-C again"),
+        "the paste took the question back: {:?}",
+        hint(&s)
+    );
+    at(&mut s, 1_400);
+    assert_eq!(press(&mut s, Key::ctrl('c')), [], "clears the text");
+    assert!(s.composer.is_empty());
+    at(&mut s, 1_600);
+    assert!(
+        !s.quits(Key::ctrl('c')),
+        "the first press was a second ago in the person's eyes: the question is asked again"
+    );
+    assert_eq!(press(&mut s, Key::ctrl('c')), [], "it asks again");
+    assert_eq!(press(&mut s, Key::ctrl('c')), [Effect::Quit]);
+}
+
+#[test]
+fn a_second_ctrl_c_after_the_window_asks_again_even_when_no_tick_ran_in_between() {
+    let mut s = opened(100, 24);
+    at(&mut s, 5_000);
+    press(&mut s, Key::ctrl('c'));
+    assert!(s.quits_at(Key::ctrl('c'), Mono(5_900)), "inside the second");
+    assert!(
+        !s.quits_at(Key::ctrl('c'), Mono(6_000)),
+        "a host that asks with the key's own time is told the window is over"
+    );
+    assert_eq!(
+        reduce_at(&mut s, Msg::Key(Key::ctrl('c')), Mono(6_500)),
+        [],
+        "late: it asks again, it does not quit"
+    );
+    assert_eq!(
+        reduce_at(&mut s, Msg::Key(Key::ctrl('c')), Mono(6_700)),
+        [Effect::Quit]
+    );
+}
+
+#[test]
+fn the_key_card_names_the_keys_a_person_needs_and_no_command() {
+    let (cols, rows) = (100, 40);
+    let mut s = opened(cols, rows);
+    press(&mut s, Key::char('?'));
+    let card = committed(&mut s).join("\n");
+    for key in [
+        "/",
+        "^D",
+        "⏎",
+        "⇧⏎",
+        "^T",
+        "^O",
+        "^C",
+        "Esc",
+        "Shift-Tab",
+        "^E",
+        "^Y",
+    ] {
+        assert!(
+            card.lines()
+                .any(|row| row.trim_start().starts_with(&format!("{key} "))),
+            "a row for {key}: {card}"
+        );
+    }
+    let flat = card.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("a second press within a second quits") && flat.contains("tongs chat --help"),
+        "{card}"
+    );
+    for width in 20..=120u16 {
+        let mut s = opened(width, 40);
+        press(&mut s, Key::char('?'));
+        for row in committed(&mut s) {
+            assert!(
+                crate::width::display_width(&row) <= width,
+                "{width} columns: {row:?}"
+            );
+        }
+    }
 }

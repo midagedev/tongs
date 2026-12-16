@@ -844,6 +844,7 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("tree_unknown", tree_unknown()),
         ("sessions_unknown", sessions_unknown()),
         ("slash_help", slash_help()),
+        ("keys_card", keys_card()),
         ("slash_model", slash_model()),
         ("slash_model_unknown", slash_model_unknown()),
         ("slash_model_connecting", slash_model_connecting()),
@@ -1089,11 +1090,25 @@ fn slash_session(s: &mut Script) {
 // the tail of a path that does not fit (`in …rser` where `in ~/sr…` was): `approval_40x12`, `short_approval_40x8`. No
 // other row differs. FAIL-first: these snapshot tests, and the tests that read the heads, the notes and the path in
 // `state/tests/way_out.rs`, `slash/tests.rs`, `status.rs`, `approval.rs` and `width.rs`, were red against the code before.
+//
+// RE-PIN(2026-12-16, review fix): 2 existing snapshots changed, written again by `INSTA_UPDATE=always` on the build host
+// and read against the files they replace: the approval card's `always` row says `in …` where the last folder does not
+// fit, where it said `in …rser` (the end of a name): `approval_40x12`, `short_approval_40x8`, and in the first the style
+// columns of that row end 4 cells earlier. 4 are new, `keys_card_{100x30,80x24,40x12,20x3}`: `?` on an empty composer
+// opens the key card, not the command card. FAIL-first: `approval.rs` and `width.rs` tests of the path, and
+// `state/tests/way_out.rs` for the card, were red against the code before.
 
 pub(crate) fn slash_help() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
     s.typed("/help").enter().wait(160);
+    s.msgs
+}
+
+pub(crate) fn keys_card() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("?").wait(160);
     s.msgs
 }
 

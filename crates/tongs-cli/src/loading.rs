@@ -6,14 +6,25 @@ use std::num::NonZeroU64;
 
 use tongs_core::engine::openai::{ConnectError, LoadProgress, Loading, OpenAiConfig, ServerState};
 use tongs_core::units::Millis;
+use tongs_tui::display_width;
 
 use crate::failure::Failure;
+use crate::printed::as_written;
 
 pub(crate) const ERASED: &str = "\r\x1b[K";
 
 const HEAD: &str = "tongs: ";
 
-const WAY_OUT: &str = " (^C or ^D quits)";
+const fn way_out(has_ctrl_d: bool) -> &'static str {
+    if has_ctrl_d {
+        " (^C or ^D quits)"
+    } else {
+        " (^C quits)"
+    }
+}
+
+// WHY: where `ctrl_d` waits forever the row must not offer the key.
+const WAY_OUT: &str = way_out(cfg!(unix));
 
 #[cfg(unix)]
 pub(crate) use self::eof::ctrl_d;
@@ -43,7 +54,9 @@ fn size_of(done: Option<u64>, total: Option<u64>) -> Option<String> {
         }
     };
     Some(match (done, total) {
-        (Some(done), Some(total)) => format!("{} of {} {name}", part(done), part(total)),
+        (Some(done), Some(total)) => {
+            format!("{} of {} {name}", part(done.min(total)), part(total))
+        }
         (Some(only), None) | (None, Some(only)) => format!("{} {name}", part(only)),
         (None, None) => return None,
     })
@@ -51,15 +64,24 @@ fn size_of(done: Option<u64>, total: Option<u64>) -> Option<String> {
 
 pub(crate) fn progress_words(progress: &LoadProgress) -> String {
     let size = size_of(progress.bytes_done, progress.bytes_total);
-    match (progress.step.as_deref(), size) {
+    match (progress.step.as_deref().map(as_written), size) {
         (Some(step), Some(size)) => format!("{step} {size}"),
-        (Some(step), None) => step.to_owned(),
+        (Some(step), None) => step.into_owned(),
         (None, Some(size)) => size,
         (None, None) => String::new(),
     }
 }
 
+// WHY: the server's own words are the one part of the row that can hold a wide character, which takes two cells.
+fn cells(text: &str) -> usize {
+    usize::from(display_width(text))
+}
+
 pub(crate) fn live(server: &str, waited: Millis, progress: &str, cols: u16) -> String {
+    lined(server, waited, progress, cols, WAY_OUT)
+}
+
+fn lined(server: &str, waited: Millis, progress: &str, cols: u16, way_out: &str) -> String {
     let width = usize::from(cols).saturating_sub(1);
     let seconds = format!(" is loading the model · {} s", waited.get() / 1_000);
     let told = if progress.is_empty() {
@@ -67,15 +89,15 @@ pub(crate) fn live(server: &str, waited: Millis, progress: &str, cols: u16) -> S
     } else {
         format!("{seconds} · {progress}")
     };
-    let rest = if HEAD.chars().count() + told.chars().count() + server.chars().count() <= width {
+    let rest = if cells(HEAD) + cells(&told) + cells(server) <= width {
         told
     } else {
         seconds
     };
-    let fixed = HEAD.chars().count() + rest.chars().count();
-    let full = fixed + server.chars().count();
-    if full + WAY_OUT.chars().count() <= width {
-        return format!("{HEAD}{server}{rest}{WAY_OUT}");
+    let fixed = cells(HEAD) + cells(&rest);
+    let full = fixed + cells(server);
+    if full + cells(way_out) <= width {
+        return format!("{HEAD}{server}{rest}{way_out}");
     }
     if full <= width {
         return format!("{HEAD}{server}{rest}");

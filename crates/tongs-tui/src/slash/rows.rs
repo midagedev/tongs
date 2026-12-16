@@ -2,6 +2,7 @@ use std::iter;
 
 use super::{Name, Offer, ShellWhy, Why, completed};
 use crate::cards::{card_head, wrap_pieces};
+use crate::esc::Keys;
 use crate::event::{
     Engine, HookListing, HookRow, McpCard, McpListing, McpState, SkillListing, Tokens,
 };
@@ -13,7 +14,7 @@ use crate::show::ShowKey;
 use crate::speed::{Figures, StatsCard, wait_words};
 use crate::style::{Palette, Role, Scheme, Style, Tint};
 use crate::text::Line;
-use crate::width::{clean, display_width, wrap_words};
+use crate::width::{clean, display_width, truncate_boundary, wrap_words};
 
 const ESCAPE: (&str, &str) = ("//WORD", "send /WORD as a message, not as a command");
 
@@ -70,14 +71,60 @@ pub(crate) fn help_rows(echoed: bool, width: u16, palette: Palette) -> Vec<Line>
         .map(|name| (name.usage(), name.help()))
         .chain(iter::once((ESCAPE.0.to_owned(), ESCAPE.1)))
         .collect();
+    let head = Card::Help.head(echoed, width, palette);
+    entry_rows(head, &entries, width, palette)
+}
+
+// WHY: the idle hint row names its keys first and in this order, and a test holds every key of that row to a row here, so
+// the two lists cannot drift apart; `tongs chat --help` carries the rest.
+pub(crate) const fn key_card(keys: Keys) -> [(&'static str, &'static str); 11] {
+    [
+        (
+            "/",
+            "the commands; Tab writes the one that matches, Esc closes the list",
+        ),
+        ("^D", "quit, from an empty composer"),
+        ("⏎", "send; beside a running turn, queue the message"),
+        (keys.newline().hint, "a new line in the message"),
+        ("^T", "the tree of this session"),
+        ("^O", "the saved sessions of this folder"),
+        (
+            "^C",
+            "stop a running turn; clear the text; on an empty composer a second press within a second quits",
+        ),
+        (
+            "Esc",
+            "stop a running turn; reject an approval; close a list, a menu or a view",
+        ),
+        ("Shift-Tab", "the next mode: ask, edits, plan"),
+        ("^E", "the whole thought being written; again folds it"),
+        ("^Y", "copy the answer so far, or the last one"),
+    ]
+}
+
+const KEYS_ABOUT: &str = "the keys (`tongs chat --help` lists them all)";
+
+pub(crate) fn key_rows(keys: Keys, width: u16, palette: Palette) -> Vec<Line> {
+    let entries: Vec<(String, &str)> = key_card(keys)
+        .iter()
+        .map(|(key, what)| ((*key).to_owned(), *what))
+        .collect();
+    let head = Line::styled(
+        &truncate_boundary(KEYS_ABOUT, width),
+        palette.style(Role::Dim),
+    );
+    entry_rows(head, &entries, width, palette)
+}
+
+fn entry_rows(head: Line, entries: &[(String, &str)], width: u16, palette: Palette) -> Vec<Line> {
     let first = entries
         .iter()
         .map(|(usage, _)| display_width(usage))
         .max()
         .unwrap_or(0);
     let beside = width.saturating_sub(INDENT + first + GAP);
-    let mut rows = vec![Card::Help.head(echoed, width, palette)];
-    for (usage, help) in &entries {
+    let mut rows = vec![head];
+    for (usage, help) in entries {
         if beside >= MIN_HELP {
             let mut says = wrap_words(help, beside).into_iter();
             let mut row = Line::new();

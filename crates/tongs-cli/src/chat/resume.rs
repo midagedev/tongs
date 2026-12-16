@@ -146,9 +146,13 @@ fn ended(rows: &mut Vec<String>, row: &mut String, goes_on: Option<Shell>) {
     row.clear();
 }
 
+// WHY: a flag and its value split at the one space between them; `--flag=value` is one word, and a space in it is in the
+// value's quotes.
 fn pieces(atom: &str, room: usize) -> Vec<&str> {
     match atom.split_once(' ') {
-        Some((flag, value)) if atom.chars().count() > room => vec![flag, value],
+        Some((flag, value)) if !flag.contains('=') && atom.chars().count() > room => {
+            vec![flag, value]
+        }
         _ => vec![atom],
     }
 }
