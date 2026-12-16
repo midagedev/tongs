@@ -19,11 +19,16 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **A run with a time limit sends different `deadline` notes: this changes what a request sends.** `tongs run PROMPT
   --timeout N` (or the file's `timeout`) used to tell the model the limit at the start and once more when a quarter of
   it was left. Now the start note also gives a clock, a note is added at half, and the quarter's is reworded:
-  - the start: ``this run has {total}, and ends at {HH:MM:SS} UTC (`date -u` shows the time now). You will be told when
+  - the start: ``this run has {total}, and ends at {HH:MM:SS} UTC (`date -u`, where you can run it, shows the time now). You will be told when
     half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable
     result in place before the end.``
   - at half, new: `half of this run's time is used: {left} left of its {total}.` It is skipped when the first reading
     after the start is already in the last quarter, and a turn boundary gets one note at most.
+  - a run whose first note is written with half of the limit or more already used (a library host that sets the limit
+    and prompts later) gets one start note that states what is left, `this run has {left} left of its {total}, and ends
+    at …`, and names only the notes still to come: the quarter's, or none when a quarter or less is left.
+  - a later prompt on the same session handle under the same limit is told the half and the quarter note when their
+    time comes; it is not told the start again.
   - at a quarter: `a quarter of this run's time is left: {left} of its {total}. Start nothing that cannot finish in that
     time; make sure what is in place is usable before the end, then say what is done and what is not.`
 
