@@ -13,7 +13,9 @@ spends the key, and a task container can. Any other request is answered 404 here
 The method and the target are judged before the body is read; a body above --max-body-bytes is answered 413, and one that
 does not arrive whole within --client-timeout 408. A request the proxy refuses is not read past its headers, has no body file,
 and its connection is closed.
---merge-body puts the fields of one JSON object at the top level of every chat request before it goes upstream.
+--merge-body puts the fields of one JSON object at the top level of every chat request before it goes upstream. With a key
+or a merge, a chat request whose body is not one JSON object (bytes that are not UTF-8, a number too long to read, an array,
+no body) is answered 400 here and nothing goes upstream: a body the proxy cannot read is one it cannot merge into.
 It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz (as
 the harness sent it, before the merge) and <out>/resp-NNNN.json.gz. Headers are never written anywhere, and the key's text is
 replaced by [key] in everything written. A 429 or a 5xx goes back to the harness as the upstream gave it.
@@ -162,13 +164,17 @@ class State:
         return method == "POST" and target.split("?")[0].rstrip("/").endswith("/chat/completions")
 
 
-def summarize_request(body):
+def parse_body(body):
+    """The body as JSON, or None when it is not: wrong bytes, a number past the interpreter's digit limit, nesting too deep."""
+    try:
+        return json.loads(body)
+    except Exception:
+        return None
+
+
+def summarize_request(j):
     """Top-level facts of an OpenAI chat request, without copying text."""
     info = {}
-    try:
-        j = json.loads(body)
-    except Exception:
-        return info, None
     for k in ("model", "stream", "temperature", "top_p", "max_tokens", "max_completion_tokens", "thinking",
               "reasoning_effort", "stream_options", "tool_choice", "parallel_tool_calls", "do_sample"):
         if k in j:
@@ -186,7 +192,7 @@ def summarize_request(body):
     info["system_chars"] = sysc
     info["n_tool_msgs"] = sum(1 for m in msgs if m.get("role") == "tool")
     info["other_keys"] = sorted(set(j) - set(info) - {"messages", "tools"})
-    return info, j
+    return info
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -250,18 +256,26 @@ class Handler(BaseHTTPRequestHandler):
         row["req_bytes"] = len(body)
         if len(body) != length:
             return self.refuse(row, 400, "the connection ended %d bytes into a body declared as %d" % (len(body), length))
-        info, parsed = summarize_request(body) if body else ({}, None)
-        row["req"] = info
-        if body:
-            with gzip.open(os.path.join(st.out, "req-%04d.json.gz" % rid), "wb") as f:
-                f.write(st.scrub(body.decode("utf-8", "replace")).encode() if st.key else body)
-        if st.merge is not None and st.is_chat(self.command, self.path) and isinstance(parsed, dict):
+        parsed = parse_body(body) if body else None
+        chat = st.is_chat(self.command, self.path)
+        # WHY: forwarding what cannot be read would let the sender leave the merged fields out, a provider pin among them
+        if chat and (st.key or st.merge is not None) and not isinstance(parsed, dict):
+            return self.refuse(row, 400, "the body of a chat request is not one JSON object, and the proxy holds a key or merges fields")
+        row["req"] = summarize_request(parsed) if isinstance(parsed, dict) else {}
+        sent = body
+        if st.merge is not None and chat:
             row["merged"] = sorted(st.merge)
             replaced = sorted(k for k in st.merge if k in parsed)
             if replaced:
                 row["merge_replaced"] = replaced
             parsed.update(st.merge)
-            body = json.dumps(parsed, separators=(",", ":")).encode()
+            try:
+                body = json.dumps(parsed, separators=(",", ":")).encode()
+            except Exception as e:
+                return self.refuse(row, 400, "the body could not be written again with the merged fields: " + repr(e)[:80])
+        if sent:
+            with gzip.open(os.path.join(st.out, "req-%04d.json.gz" % rid), "wb") as f:
+                f.write(st.scrub(sent.decode("utf-8", "replace")).encode() if st.key else sent)
         hdrs = {}
         for k, v in self.headers.items():
             if k.lower() not in HOP:

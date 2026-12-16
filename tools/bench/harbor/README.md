@@ -320,7 +320,10 @@ container and the provider's rate limit. No value was measured, so none is given
   the key a spending limit, and stop the proxies when the job ends.
 
 **Fields the proxy adds.** `TB_MERGE_BODY` is one JSON object whose fields are put at the top level of every chat
-request before it goes upstream, replacing a field of the same name. It may not name `model`, `messages`, `tools` or
+request before it goes upstream, replacing a field of the same name. With a merge, or with a key, a chat request
+whose body is not one JSON object (bytes that are not UTF-8, a number too long to read, an array, no body, a body sent
+chunked) is answered 400 by the proxy, recorded as `refused`, and nothing goes upstream: a body the proxy cannot read
+is one it cannot merge into, and forwarding it would let the sender drop the provider pin. It may not name `model`, `messages`, `tools` or
 `stream`; the proxy refuses to start otherwise. `<proxy dir>/merge.json` holds what was merged, each merged row has
 `merged` (the field names) and `merge_replaced` when the harness had sent one of them, and the `req-*` file is the
 request as the harness sent it, before the merge. This is how a batch pins the provider and sets `reasoning` for any
@@ -482,7 +485,7 @@ jobs' recorded command files show:
   request body it points at.
 
 - `proxy.py` reads a request body only by its `Content-Length`: a request sent with chunked transfer encoding is
-  forwarded and recorded with no body.
+  forwarded and recorded with no body, and with a key or a merge a chat request sent that way is refused (400).
 - Nothing here fetches or pins the dataset, pulls the task images, resumes a batch that stopped part-way, or scans the
   records for benchmark material (the integrity note of `docs/benchmarks.md` came from such a scan). Free disk is
   checked once, by `preflight.sh`, not while a batch runs.
