@@ -195,23 +195,26 @@ impl BudgetField {
     ];
 
     pub fn new(name: &str) -> Result<Self, WireError> {
-        let len = name.chars().count();
-        let valid_chars = name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
-        if len == 0 || len > Self::MAX_LEN || !valid_chars {
+        let valid_name = |part: &str| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        };
+        if name.len() > Self::MAX_LEN || !name.split('.').all(valid_name) {
             return Err(WireError::BadBudgetField {
                 given: name.to_owned(),
                 why: "is not a valid budget field name",
             });
         }
-        if Self::RESERVED.contains(&name) {
+        let field = Self(name.to_owned());
+        if Self::RESERVED.contains(&field.top()) {
             return Err(WireError::BadBudgetField {
                 given: name.to_owned(),
                 why: "names a reserved request field",
             });
         }
-        Ok(Self(name.to_owned()))
+        Ok(field)
     }
 
     #[must_use]
@@ -220,9 +223,18 @@ impl BudgetField {
     }
 
     #[must_use]
+    pub fn top(&self) -> &str {
+        top_name(&self.0)
+    }
+
+    #[must_use]
     pub fn is_default(&self) -> bool {
         self.0 == Self::DEFAULT
     }
+}
+
+fn top_name(path: &str) -> &str {
+    path.split_once('.').map_or(path, |(top, _)| top)
 }
 
 impl Default for BudgetField {
@@ -385,7 +397,7 @@ pub enum WireError {
     )]
     NotFinite { value: f64 },
     #[error(
-        "bad_budget_field: `{given}` {why} — pass 1 to 64 ASCII letters, digits, `_` or `-`, not a reserved request field"
+        "bad_budget_field: `{given}` {why} — pass names of ASCII letters, digits, `_` or `-`, 1 to 64 characters in all, with a `.` between two where the field is inside an object, and no reserved request field first"
     )]
     BadBudgetField { given: String, why: &'static str },
     #[error(
@@ -915,8 +927,8 @@ impl RequestFields {
         let collides = self
             .budget_field
             .as_ref()
-            .is_some_and(|field| field.as_str() == name.as_str())
-            || (self.reasoning_budget.is_some() && name.as_str() == self.budget_field_name());
+            .is_some_and(|field| field.top() == name.as_str())
+            || (self.reasoning_budget.is_some() && name.as_str() == self.budget_top());
         if collides {
             return Err(WireError::BadExtraField {
                 given: name.as_str().to_owned(),
@@ -942,7 +954,7 @@ impl RequestFields {
 
     pub fn try_reasoning(self, reasoning: Reasoning) -> Result<Self, WireError> {
         if reasoning.budget.is_some() {
-            let budget_name = reasoning.budget_field_name();
+            let budget_name = top_name(reasoning.budget_field_name());
             if self.extra.keys().any(|name| name.as_str() == budget_name) {
                 return Err(WireError::BadExtraField {
                     given: budget_name.to_owned(),
@@ -970,6 +982,10 @@ impl RequestFields {
         self.budget_field
             .as_ref()
             .map_or(BudgetField::DEFAULT, BudgetField::as_str)
+    }
+
+    fn budget_top(&self) -> &str {
+        top_name(self.budget_field_name())
     }
 
     fn write(&self, out: &mut Vec<u8>) {
@@ -1010,12 +1026,20 @@ impl RequestFields {
         }
         if let Some(budget) = self.reasoning_budget {
             out.push(b',');
-            write_json_str(out, self.budget_field_name());
-            out.push(b':');
+            let mut nested = 0;
+            for (depth, name) in self.budget_field_name().split('.').enumerate() {
+                if depth > 0 {
+                    out.push(b'{');
+                    nested = depth;
+                }
+                write_json_str(out, name);
+                out.push(b':');
+            }
             out.extend_from_slice(budget.wire().to_string().as_bytes());
+            out.extend(std::iter::repeat_n(b'}', nested));
         }
         for (name, value) in &self.extra {
-            if self.reasoning_budget.is_some() && name.as_str() == self.budget_field_name() {
+            if self.reasoning_budget.is_some() && name.as_str() == self.budget_top() {
                 continue;
             }
             out.push(b',');
@@ -1413,6 +1437,74 @@ mod tests {
         }
         assert_eq!(ReasoningBudget::Unbounded.to_string(), "unbounded");
         assert_eq!(ReasoningBudget::Tokens(1024).to_string(), "1024");
+    }
+
+    #[test]
+    fn a_dotted_budget_field_is_written_as_nested_objects_and_reads_back_from_the_journal() {
+        let nested = BudgetField::new("reasoning.max_tokens").unwrap();
+        assert_eq!(nested.top(), "reasoning");
+        assert_eq!(BudgetField::default().top(), "reasoning_budget");
+        let fields = RequestFields::model(ModelName::new("m")).reasoning(Reasoning {
+            budget: Some(ReasoningBudget::Tokens(4096)),
+            budget_field: Some(nested.clone()),
+            ..Reasoning::default()
+        });
+        let body = |fields: RequestFields| {
+            String::from_utf8(
+                ChatRequest::new(
+                    WireVersion::V1,
+                    WireHeader::new(None, None),
+                    vec![WireMessage::user(&[UserPart::Text("u")])],
+                    fields,
+                )
+                .body(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            body(fields.clone()),
+            r#"{"model":"m","reasoning":{"max_tokens":4096},"stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"u"}]}"#,
+            "one object a name after the first, where the plain field stood"
+        );
+        let deeper = RequestFields::model(ModelName::new("m")).reasoning(Reasoning {
+            budget: Some(ReasoningBudget::Unbounded),
+            budget_field: Some(BudgetField::new("a.b.c").unwrap()),
+            ..Reasoning::default()
+        });
+        assert!(
+            body(deeper).contains(r#","a":{"b":{"c":-1}},"stream""#),
+            "each further name nests once more"
+        );
+        let line = serde_json::to_string(&fields).unwrap();
+        assert_eq!(
+            line,
+            r#"{"model":"m","reasoning_budget":4096,"budget_field":"reasoning.max_tokens"}"#
+        );
+        let back: RequestFields = serde_json::from_str(&line).unwrap();
+        assert_eq!(back.reasoning_of().budget_field, Some(nested));
+        for bad in [".", "a.", ".a", "a..b", "model.x", "messages.0", "a b.c"] {
+            assert!(
+                BudgetField::new(bad).is_err(),
+                "{bad:?} is no path of field names"
+            );
+        }
+        let err = fields
+            .clone()
+            .with_extra(ExtraField::new("reasoning").unwrap(), serde_json::json!({}))
+            .unwrap_err();
+        assert!(
+            matches!(err, WireError::BadExtraField { ref given, .. } if given == "reasoning"),
+            "an extra field named as the object the budget is written in is refused: {err}"
+        );
+        let err = RequestFields::model(ModelName::new("m"))
+            .with_extra(ExtraField::new("reasoning").unwrap(), serde_json::json!({}))
+            .unwrap()
+            .try_reasoning(fields.reasoning_of())
+            .unwrap_err();
+        assert!(
+            matches!(err, WireError::BadExtraField { ref given, .. } if given == "reasoning"),
+            "and so is the budget where the extra field came first: {err}"
+        );
     }
 
     #[test]
