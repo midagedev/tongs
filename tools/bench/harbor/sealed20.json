@@ -1,0 +1,26 @@
+{
+ "source": "split.json key 'sealed', first 20 in file order (the seeded shuffle, seed 20261212)",
+ "dataset": "terminal-bench/terminal-bench-2-1@sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a",
+ "sealed20": [
+  "polyglot-rust-c",
+  "adaptive-rejection-sampler",
+  "count-dataset-tokens",
+  "raman-fitting",
+  "large-scale-text-editing",
+  "circuit-fibsqrt",
+  "chess-best-move",
+  "largest-eigenval",
+  "feal-differential-cryptanalysis",
+  "dna-insert",
+  "build-pmars",
+  "code-from-image",
+  "llm-inference-batching-scheduler",
+  "merge-diff-arc-agi-task",
+  "sam-cell-seg",
+  "modernize-scientific-stack",
+  "headless-terminal",
+  "regex-log",
+  "mteb-leaderboard",
+  "build-pov-ray"
+ ]
+}
