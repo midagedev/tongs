@@ -12,7 +12,7 @@ What is read, and nothing else: the job's `config.json` (`job_name`, `n_samples`
 `result.json` (`n_total_trials`, `finished_at`); each trial's `result.json` (`task_name`, `verifier_result.rewards.reward`,
 `reward_valid`, `exception_info.exception_type`, `agent_execution.started_at` and `finished_at`, `agent_info.version`,
 `agent_result.n_input_tokens`, `n_cache_tokens`, `n_output_tokens`, `model_usage`, and the adapter's
-`agent_result.metadata`: `turns`, `exit`, `atif`); and each trial's `agent/trajectory.json` (`schema_version`, `steps`,
+`agent_result.metadata`: `exit`, `atif`); and each trial's `agent/trajectory.json` (`schema_version`, `steps`,
 each step's `step_id` and `llm_call_count`). Nothing is written, nothing is run, and no network is touched. A
 trajectory and every text field are a model's output: they are counted, never followed, and a name that goes into a
 table is cut and has its `|` and line ends replaced.
@@ -27,7 +27,9 @@ table is cut and has its `|` and line ends replaced.
   and no test.
 - `--against OTHER` pairs two batches by task, on the tasks both hold: the difference in pass rate with a paired
   bootstrap over tasks, an exact two-sided sign test over the tasks whose pass share differs, and the same for each
-  task's median requests, completion tokens and agent seconds. A tie is counted as a tie and is in no test.
+  task's median model calls, completion tokens and agent seconds. A tie is counted as a tie and is in no test.
+- Model calls are the sum of the trajectory's `llm_call_count`, for every trial: the answers the journal holds. A request
+  cut off before its answer is not among them, and a trial without a valid trajectory has no count.
 - `--tasks LIST` keeps the named tasks only: names in one argument, or `@FILE:KEY` as `launch.sh` takes it.
 - A batch with fewer results than its config asks for is reported as partial, with the tasks that are short. A field a
   file does not hold is reported as absent and is in no sum.
@@ -54,7 +56,7 @@ HERE = Path(__file__).resolve().parent
 RESAMPLES = 10000
 SEED = 20261216
 CELL_MAX = 80
-METRICS = (("requests", "requests"), ("completion", "completion tokens"), ("agent_s", "agent seconds"))
+METRICS = (("model_calls", "model calls"), ("completion", "completion tokens"), ("agent_s", "agent seconds"))
 
 
 class Misuse(Exception):
@@ -220,13 +222,8 @@ def read_trial(folder):
 
     trajectory = read_trajectory(folder / "agent" / "trajectory.json")
     trial["trajectory"], trial["schema"] = trajectory["state"], trajectory["schema"]
-    turns = number(get(meta, "turns"))
-    if turns is not None:
-        trial["requests"], trial["requests_source"] = turns, "metadata.turns"
-    elif trajectory["llm_calls"] is not None:
-        trial["requests"], trial["requests_source"] = trajectory["llm_calls"], "trajectory llm_call_count"
-    else:
-        trial["requests"], trial["requests_source"] = None, None
+    # WHY: one source for every trial, a cancelled one too; the adapter's `turns` exists only when tongs ended by itself
+    trial["model_calls"] = trajectory["llm_calls"]
     return trial
 
 
@@ -312,7 +309,7 @@ def task_rows(trials):
             "scored": sum(t["scored"] for t in group),
             "passes": sum(t["passed"] for t in group),
             "agent_s": median(t["agent_s"] for t in group),
-            "requests": median(t["requests"] for t in group),
+            "model_calls": median(t["model_calls"] for t in group),
             "completion": median(t["completion"] for t in group),
             "time_limits": sum(t["time_limit"] for t in group),
         }
@@ -405,8 +402,7 @@ def summarize(batch, selected, resamples, seed):
             "seed": seed,
         },
         "tasks": list(rows.values()),
-        "totals": {key: total(finished, key) for key in ("requests", "prompt", "cached", "completion", "agent_s")},
-        "requests_source": dict(Counter(t["requests_source"] or "absent" for t in finished)),
+        "totals": {key: total(finished, key) for key in ("model_calls", "prompt", "cached", "completion", "agent_s")},
         "tokens_source": dict(Counter(t["tokens_source"] or "absent" for t in finished)),
         "trajectories": dict(sorted(Counter(t["trajectory"] for t in finished).items())),
         "trajectory_schemas": dict(sorted(Counter(t["schema"] or "absent" for t in finished).items())),
@@ -585,16 +581,16 @@ def render_summary(s):
     out.append(f"{p['passes']} of {p['scored']} scored attempts: **{pct(p['rate'])}**, 95 % interval {span(p['interval_95'], pct)} "
                f"({p['method']}; {p['tasks']} tasks, {num(p['resamples'])} resamples, seed {p['seed']}).")
     out += ["", "## Tasks", ""]
-    out += table(["task", "attempts", "scored", "passes", "median agent s", "median requests", "median completion tokens", "time limits hit"],
-                 [[r["task"], r["attempts"], r["scored"], r["passes"], num(r["agent_s"], 1), num(r["requests"]), num(r["completion"]),
+    out += table(["task", "attempts", "scored", "passes", "median agent s", "median model calls", "median completion tokens", "time limits hit"],
+                 [[r["task"], r["attempts"], r["scored"], r["passes"], num(r["agent_s"], 1), num(r["model_calls"]), num(r["completion"]),
                    r["time_limits"]] for r in s["tasks"]])
     out += ["", "## Totals", ""]
-    labels = {"requests": "requests", "prompt": "prompt tokens (cached included)", "cached": "cached tokens",
+    labels = {"model_calls": "model calls (in the trajectory)", "prompt": "prompt tokens (cached included)", "cached": "cached tokens",
               "completion": "completion tokens", "agent_s": "agent seconds"}
     out += table(["", "sum", "trials with the field"],
                  [[labels[k], num(v["sum"], 1 if k == "agent_s" else 0), f"{v['trials_with_field']} of {s['trials_finished']}"]
                   for k, v in s["totals"].items()])
-    out += ["", f"Requests read from: {counts(s['requests_source'])}. Tokens read from: {counts(s['tokens_source'])}."]
+    out += ["", f"Tokens read from: {counts(s['tokens_source'])}."]
     out += ["", "## Trajectories", ""]
     out.append(f"- `agent/trajectory.json`: {counts(s['trajectories'])}")
     out.append(f"- schema versions: {counts(s['trajectory_schemas'])}")
@@ -709,11 +705,11 @@ def main(argv=None):
 # ---- the self-test: synthetic batches, no real trial ------------------------------------------------------------------
 
 def plant_trial(job, task, tag, reward=None, exception=None, agent_s=100.0, turns=10, completion=1000, atif="written",
-                trajectory="valid", result=True, exit_name="ok"):
+                trajectory="valid", result=True, exit_name="ok", calls=3):
     folder = job / f"{task}__{tag}"
     (folder / "agent").mkdir(parents=True)
     if trajectory == "valid":
-        steps = [{"step_id": 1, "source": "user"}] + [{"step_id": i + 2, "source": "agent", "llm_call_count": 1} for i in range(3)]
+        steps = [{"step_id": 1, "source": "user"}] + [{"step_id": i + 2, "source": "agent", "llm_call_count": 1} for i in range(turns if turns is not None else calls)]
         (folder / "agent" / "trajectory.json").write_text(json.dumps({"schema_version": "ATIF-v1.8", "steps": steps}))
     elif trajectory is not None:
         (folder / "agent" / "trajectory.json").write_text(trajectory)
@@ -724,7 +720,8 @@ def plant_trial(job, task, tag, reward=None, exception=None, agent_s=100.0, turn
     metadata = {"atif": atif} if atif else {}
     tokens = {"n_input_tokens": None, "n_cache_tokens": None, "n_output_tokens": None}
     if turns is not None:
-        metadata.update({"turns": turns, "exit": exit_name})
+        # the adapter's `turns` is planted off the trajectory's count: a reader that takes it is caught
+        metadata.update({"turns": turns + 1000, "exit": exit_name})
         tokens = {"n_input_tokens": completion * 10, "n_cache_tokens": completion * 9, "n_output_tokens": completion}
     doc = {
         "task_name": f"terminal-bench/{task}",
@@ -793,16 +790,15 @@ def self_test():
         check("old time limits", s["time_limits"], {"harbor AgentTimeoutError": 1, "tongs exit timed_out": 1, "either": 2, "either, and passed": 1})
         check("old trajectories", s["trajectories"], {"absent": 1, "invalid: not JSON: JSONDecodeError": 1, "valid": 10})
         check("old atif", s["atif_metadata"], {"failed: no_session": 1, "written": 11})
-        check("old requests source", s["requests_source"], {"metadata.turns": 10, "trajectory llm_call_count": 1, "absent": 1})
         check("old tokens source", s["tokens_source"], {"agent_result": 10, "model_usage": 2})
-        check("old requests total", s["totals"]["requests"], {"sum": 33 + 60 + 30 + 3 + 120, "trials_with_field": 11})
+        check("old model calls total", s["totals"]["model_calls"], {"sum": 33 + 60 + 30 + 3 + 80, "trials_with_field": 10})
         check("old completion total", s["totals"]["completion"], {"sum": 3000 + 6000 + 3000 + 14 + 12000, "trials_with_field": 12})
         row_c = next(r for r in s["tasks"] if r["task"] == "c")
         check("task c row", (row_c["attempts"], row_c["scored"], row_c["passes"], row_c["time_limits"]), (3, 2, 1, 2))
         check("task c median agent s", row_c["agent_s"], 880.0)
-        check("task c median requests", row_c["requests"], 16.5)
+        check("task c median requests", row_c["model_calls"], 16.5)
         row_a = next(r for r in s["tasks"] if r["task"] == "a")
-        check("task a median requests", row_a["requests"], 11)
+        check("task a median requests", row_a["model_calls"], 11)
 
         # the bootstrap: the seed fixes it, the interval holds the point, a batch of one outcome has no width
         again = summarize(read_batch(root / "old", "tongs"), None, 2000, 7)
@@ -858,7 +854,7 @@ def self_test():
         check("unequal attempts named", c["tasks_with_unequal_scored_attempts"], [])
         check("interval holds the difference", c["interval_95"][0] <= 0.25 <= c["interval_95"][1], True)
         check("paired bootstrap is fixed by the seed", compare_batches(n, s, 2000, 7)["interval_95"], c["interval_95"])
-        requests = c["metrics"]["requests"]
+        requests = c["metrics"]["model_calls"]
         check("requests pairs", (requests["tasks"], requests["tasks_lower"], requests["tasks_higher"], requests["tasks_tied"]), (3, 2, 1, 0))
         check("requests median difference", requests["median_difference"], -3)
         check("requests sign p", requests["sign_test_p"], 1.0)

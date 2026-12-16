@@ -321,7 +321,7 @@ Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one a
 | outcomes | `verifier_result.rewards.reward` and `reward_valid`; `exception_info.exception_type` |
 | time limits hit | `exception_info.exception_type` is `AgentTimeoutError` (Harbor cancelled the run), or the adapter's `metadata.exit` is `timed_out` (tongs's own `--timeout`, `CAP_MARGIN` seconds earlier) |
 | agent seconds | `agent_execution.finished_at` minus `started_at` |
-| requests | the adapter's `metadata.turns`; where tongs left no `result` event, the sum of the trajectory's `llm_call_count` |
+| model calls | the sum of the trajectory's `llm_call_count`, for every trial |
 | prompt, cached and completion tokens | `agent_result.n_input_tokens`, `n_cache_tokens`, `n_output_tokens`; where they are null, the sums of `agent_result.model_usage`, which Harbor fills from the trajectory |
 | trajectories | `agent/trajectory.json` parses, names an `ATIF-` schema version and holds steps that each have a `step_id`; and the adapter's `metadata.atif` |
 
@@ -337,8 +337,13 @@ Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one a
   summed over tasks. The board's rows are another model build on another server, so they get no interval and no test.
 - **One batch against another.** On the tasks both hold with a scored attempt in each: the difference in pass rate with
   a paired bootstrap over tasks, and an exact two-sided sign test over the tasks whose pass share differs. A tie is
-  counted as a tie and is in no test. The same for each task's median requests, completion tokens and agent seconds:
+  counted as a tie and is in no test. The same for each task's median model calls, completion tokens and agent seconds:
   the median of the per-task differences, its interval, and how many tasks went lower, higher or stayed.
+- **Model calls, from one source.** The count is the trajectory's, so a trial Harbor cancelled is counted the way a
+  finished one is. It is the answers the journal holds: a request cut off before its answer is not in it, and the
+  adapter's `metadata.turns`, which exists only when tongs ended by itself, was one higher on the one trial here that
+  ended at tongs's own `--timeout` (19 against 18) `[m: that trial's result and trajectory, 2026-12-16]`. A trial
+  without a valid trajectory has no count.
 - **A partial batch is said to be one.** A batch with fewer results than its config asks for prints `PARTIAL: N of M
   trials`, the folders that have no result yet and the tasks short of attempts; every figure is then over the results
   present. A `--tasks` selection that names a task the batch does not hold is partial too, and names it.
