@@ -13,6 +13,14 @@ Agent options (--ak key=value):
                         its first slash
   reasoning_effort=W    tongs run --effort (off|low|medium|high|xhigh|max)
   extra_args="..."      appended to the tongs command line, shell-quoted by you
+  engine_entry=JSON     more keys of the engine's entry in a tongs config file, a JSON object or @FILE on the host: {"vision":true},
+                        budget_field, extra_body, effort_field ... (docs/config.md, the engines.NAME rows). With it the adapter writes
+                        <trial>/agent/tongs-config.json, one engine `bench` whose endpoint, model and key_env are what the command
+                        line carried, and runs `tongs run - --config FILE --engine bench` without --endpoint, --model and --key-env.
+                        An entry that sets endpoint, model, key_env or key, that is not one JSON object, that writes a key twice, or
+                        that is too large or too deep is refused by name when the options are read (tongs_command.py). The entry is
+                        kept with the results, so nothing secret belongs in it. A relative FILE is beside this script.
+                        Default: none, and the command is as it was.
   apt_extra=curl,git,build-essential   apt-get install these in the container before the run. Harbor's installers add curl (pi, opencode, mini,
                         aider), git (mini, aider), build-essential (mini) and nodejs/npm (opencode) to the task image; tongs installs nothing, so
                         without this the arms start in different containers. Default: none.
@@ -35,7 +43,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Literal, override
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from harbor.agents.agent_auth_resolution import (
     MissingModelCredentialError,
@@ -56,13 +64,8 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from harbor.models.model_api_format import ModelApiFormat
 
-_BIN = "/usr/local/bin/tongs"
-_LOGS = "/logs/agent"  # Harbor's agent log mount: whatever lands here is in <trial>/agent on the host
-_OUT = "tongs.jsonl"  # --json stdout: the events and the last `result` object
-_ERR = "tongs.stderr"
-_RC = "tongs.rc"
-_STATE_NAME = "tongs-state"
-_STATE = f"{_LOGS}/{_STATE_NAME}"
+from tongs_command import BIN as _BIN, ERR as _ERR, LOGS as _LOGS, OUT as _OUT, RC as _RC, STATE_NAME as _STATE_NAME, engine_entry, run_command
+
 # Harbor reads <trial>/agent/trajectory.json (trial.py, _sync_agent_output); the other two say how the export ended
 _ATIF = "trajectory.json"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")  # the container writes the id: it becomes an argument of a host command
@@ -70,8 +73,6 @@ _ATIF_RC = "tongs-atif.rc"  # 0, or why not: no_session, invalid_session_id, sev
 _ATIF_ERR = "tongs-atif.stderr"
 # exits tongs documents for a run that happened: the verifier, not the exit, decides the score
 _RAN = {0, 79, 80, 81}
-# names tongs's shell already receives, or that must never reach it
-_SKIP_ENV = "PATH HOME LANG LC_ALL TERM TMPDIR USER PWD OLDPWD SHLVL _ HOSTNAME"
 
 
 class TongsOptions(InstalledAgentOptions):
@@ -84,12 +85,19 @@ class TongsOptions(InstalledAgentOptions):
     wire_model: str | None = Field(default=None, description="Model id sent in requests; default: -m after its first slash.")
     reasoning_effort: Annotated[str | None, Cli("--effort")] = Field(default=None, description="tongs run --effort.")
     extra_args: str | None = Field(default=None, description="Raw extra tongs arguments.")
+    engine_entry: dict | str | None = Field(default=None, description="More keys of the engine's entry in tongs's config file: a JSON object, or @FILE on the host.")
     apt_extra: str | None = Field(default=None, description="Space-separated apt packages to install before the run (same packages the other arms' installers add).")
     # tongs's own `--timeout <agent cap - cap_margin_sec>` so a run ends itself, journals and exits 81 before Harbor
     # cancels the docker exec (which leaves the tongs process running as an orphan). Off unless set.
     cap_margin_sec: int | None = Field(default=None, ge=1, description="Pass tongs --timeout = the trial's agent cap minus this many seconds.")
     atif: bool = Field(default=True, description="Write the session as ATIF to the agent log dir's trajectory.json after the run, on the host.")
     atif_timeout_sec: int = Field(default=60, ge=1, description="Limit of the ATIF export, in seconds.")
+
+    # WHY: Harbor reads `--ak name=value` as JSON where it parses, so an inline object arrives as a dict and @FILE as text
+    @field_validator("engine_entry", mode="before")
+    @classmethod
+    def _engine_entry(cls, given):
+        return None if given is None else engine_entry(given)
 
 
 # PIN(2026-12-17): three tries inside 660 s, pauses of 10 s and 20 s, and 10 s for `timeout -k`: at most 690 s, under the
@@ -198,27 +206,12 @@ class Tongs(BaseInstalledAgent):
 
     def _command(self, access: ResolvedModelConnection, key_env: str, instruction_path: str, timeout_sec: int | None = None) -> str:
         o = self.options
-        endpoint = access.execution_base_url
-        flags = [
-            "run", "-", "--endpoint", endpoint, "--model", o.wire_model or self.model_name.split("/", 1)[-1],
-            "--key-env", key_env, "--state-dir", _STATE,  # per trial, under the log mount: no notes leak between trials
-            "--mode", o.mode, "--sandbox", o.sandbox, "--json", "--json-deltas", "off",
-        ]
         cli = self.build_cli_flags()  # --max-turns / --reuse / --effort when set
         if timeout_sec is not None:
             cli = f"{cli} --timeout {timeout_sec}".strip()
-        extra = o.extra_args or ""
-        head = " ".join(shlex.quote(f) for f in flags)
-        # The task image's own ENV (PYTHONPATH, DEBIAN_FRONTEND, JAVA_HOME ...) reaches the model's commands under docker exec
-        # for every other harness; tongs starts `shell` with PATH HOME LANG LC_ALL TERM TMPDIR USER only. Pass every other name.
-        pass_env = (
-            f'SE=""; for n in $(env | sed -n "s/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p"); do '
-            f'case " {_SKIP_ENV} {key_env} " in *" $n "*) ;; *) SE="$SE --shell-env $n";; esac; done; '
-        )
-        return (
-            f"mkdir -p {_STATE}; {pass_env}"
-            f"{_BIN} {head} {cli} {extra} $SE < {shlex.quote(instruction_path)} "
-            f"> {_LOGS}/{_OUT} 2> {_LOGS}/{_ERR}; echo $? > {_LOGS}/{_RC}"
+        return run_command(
+            endpoint=access.execution_base_url, model=o.wire_model or self.model_name.split("/", 1)[-1], key_env=key_env,
+            mode=o.mode, sandbox=o.sandbox, cli=cli, extra=o.extra_args or "", instruction_path=instruction_path, entry=o.engine_entry,
         )
 
     def _agent_cap_sec(self) -> float:

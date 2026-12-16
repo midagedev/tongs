@@ -7,7 +7,7 @@
 #   R35  every dependency declared with its own version has a comment above it that starts with its name and names a
 #        licence (the one-line reason follows it), in the workspace table and in a crate's own tables alike;
 #   AGENTS.md  `[profile.release]` keeps `panic = "unwind"`, and every tools/check-*.sh runs with `--self-test` in the
-#        justfile and in CI (tools/strip-comments.py and tools/bench/harbor/report.py too), so a check that exists is a
+#        justfile and in CI (tools/strip-comments.py, tools/bench/harbor/report.py and tongs_command.py too), so a check that exists is a
 #        check that runs.
 #
 #   tools/check-shape.sh [ROOT]      check ROOT (default: the repository); exit 0 clean, 1 on a finding, 2 on misuse
@@ -64,7 +64,7 @@ scan() {
     awk '/^\[profile[.]release\]/ { s = 1; next } /^\[/ { s = 0 } s && /^panic[ \t]*=[ \t]*"unwind"/ { ok = 1 } END { exit !ok }' Cargo.toml ||
         echo 'Cargo.toml:1: AGENTS: [profile.release] is not panic = "unwind" — dropped guards end child process groups and remove temporary files'
     awk "$DEPS" Cargo.toml crates/*/Cargo.toml
-    for f in tools/check-*.sh tools/strip-comments.py tools/bench/harbor/report.py; do
+    for f in tools/check-*.sh tools/strip-comments.py tools/bench/harbor/report.py tools/bench/harbor/tongs_command.py; do
         [ -e "$f" ] || continue
         for w in justfile .github/workflows/ci.yml; do
             grep -qF -- "$f --self-test" "$w" || echo "$w:1: AGENTS: $f --self-test does not run here — every check script runs in just check and in CI"
