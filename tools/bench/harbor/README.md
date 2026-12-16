@@ -363,6 +363,10 @@ it, `Retry-After` included, so tongs's own waiting acts; the proxy retries nothi
 | `merged`, `merge_replaced` | the field names merged into the request, and those that replaced one the harness sent |
 | `refused` | why the proxy answered itself (404, 400, 408 or 413) and sent nothing upstream; `declared_bytes` is then the `Content-Length` of a body it did not read |
 
+A request or a response of an unexpected shape (a `usage` that is not an object, a body that is an array, a stream
+line that is not an object) still gets its row, with the fields that could not be read as `null` or empty; a failure
+inside the proxy itself is the row's `error`, starting `proxy:`.
+
 `summary.json`, written when the proxy is stopped, has the counts by status, the requests by provider, the cost total
 and the prompt and cached token totals. The rows are the record; the summary is lost when the proxy is killed. More
 than one provider in a pinned batch means the pin did not hold.

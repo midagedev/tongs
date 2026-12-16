@@ -59,6 +59,19 @@ MAX_BODY_BYTES = 32 * 1024 * 1024
 CLIENT_TIMEOUT_S = 120
 
 
+def as_dict(v):
+    return v if isinstance(v, dict) else {}
+
+
+def as_list(v):
+    return v if isinstance(v, list) else []
+
+
+def count(v):
+    """A token or byte count as a server reports it, or None when it is not a number."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
 def parse_upstream(s):
     """`api.example`, `https://api.example/api/v1`, `http://127.0.0.1:8080` -> (scheme, host, port, path prefix)."""
     if "://" not in s:
@@ -132,13 +145,13 @@ class State:
             c["requests"] += 1
             status = str(row.get("status"))
             c["status"][status] = c["status"].get(status, 0) + 1
-            if row.get("provider"):
+            if isinstance(row.get("provider"), str) and row["provider"]:
                 c["providers"][row["provider"]] = c["providers"].get(row["provider"], 0) + 1
-            if isinstance(row.get("cost"), (int, float)):
+            if count(row.get("cost")) is not None:
                 c["cost"] += row["cost"]
                 c["cost_rows"] += 1
-            c["prompt_tokens"] += row.get("prompt_tokens") or 0
-            c["cached_tokens"] += row.get("cached_tokens") or 0
+            c["prompt_tokens"] += count(row.get("prompt_tokens")) or 0
+            c["cached_tokens"] += count(row.get("cached_tokens")) or 0
             c["merged"] += 1 if row.get("merged") else 0
             c["refused"] += 1 if row.get("refused") else 0
 
@@ -185,11 +198,12 @@ def summarize_request(j):
               "reasoning_effort", "stream_options", "tool_choice", "parallel_tool_calls", "do_sample"):
         if k in j:
             info[k] = j[k]
-    msgs = j.get("messages") or []
+    msgs = [as_dict(m) for m in as_list(j.get("messages"))]
+    tools = as_list(j.get("tools"))
     info["n_messages"] = len(msgs)
-    info["n_tools"] = len(j.get("tools") or [])
-    info["tools_bytes"] = len(json.dumps(j.get("tools") or []))
-    info["tool_names"] = [((t.get("function") or {}).get("name") or t.get("name")) for t in (j.get("tools") or [])]
+    info["n_tools"] = len(tools)
+    info["tools_bytes"] = len(json.dumps(tools))
+    info["tool_names"] = [(as_dict(as_dict(t).get("function")).get("name") or as_dict(t).get("name")) for t in tools]
     sysc = 0
     for m in msgs:
         if m.get("role") in ("system", "developer"):
@@ -216,7 +230,7 @@ class Handler(BaseHTTPRequestHandler):
     def refuse(self, row, status, why):
         """The proxy's own answer: a row, no body file, nothing upstream, and the connection closed with its body unread."""
         row.update({"status": status, "refused": why, "t1": now_ms()})
-        self.server.st.emit(row)
+        self.emit(row)
         self.close_connection = True
         text = json.dumps({"error": {"message": "proxy: " + why, "code": status}}).encode()
         try:
@@ -244,6 +258,23 @@ class Handler(BaseHTTPRequestHandler):
         t0 = now_ms()
         row = {"id": rid, "t0": t0, "method": self.command, "path": self.path.split("?")[0], "req_bytes": 0,
                "ua": (self.headers.get("User-Agent") or "")[:80]}
+        # WHY: what a harness or an upstream sends must not cost the row; a request with no row is a spend nobody can see
+        self.rowed = False
+        try:
+            self.forward(st, rid, t0, row)
+        except Exception as e:
+            self.close_connection = True
+            if not self.rowed:
+                row["error"] = ((row.get("error") or "") + " proxy:" + repr(e)[:200]).strip()
+                row.setdefault("status", 0)
+                row.setdefault("t1", now_ms())
+                self.emit(row)
+
+    def emit(self, row):
+        self.rowed = True
+        self.server.st.emit(row)
+
+    def forward(self, st, rid, t0, row):
         declared = (self.headers.get("Content-Length") or "0").strip()
         if not st.allowed(self.command, self.path):
             row["declared_bytes"] = declared[:20]
@@ -313,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
             resp = conn.getresponse()
         except Exception as e:
             row.update({"status": 0, "error": "upstream:" + repr(e)[:200], "t1": now_ms()})
-            st.emit(row)
+            self.emit(row)
             self.send_response(502)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -383,42 +414,39 @@ class Handler(BaseHTTPRequestHandler):
         row["resp_bytes"] = len(raw)
         if not is_sse and raw:
             try:
-                j = json.loads(bytes(raw))
-                agg["usage"] = j.get("usage")
-                if j.get("timings"):
-                    agg["timings"] = j["timings"]
-                agg["model"] = j.get("model")
-                agg["provider"] = j.get("provider")
-                ch = (j.get("choices") or [{}])[0]
-                agg["finish"] = ch.get("finish_reason")
-                m = ch.get("message") or {}
-                if m.get("content"):
-                    agg["content"].append(m["content"])
-                if m.get("reasoning_content"):
-                    agg["reasoning"].append(m["reasoning_content"])
-                for i, tc in enumerate(m.get("tool_calls") or []):
-                    f = tc.get("function") or {}
-                    agg["tools"][i] = {"name": f.get("name"), "args": [f.get("arguments") or ""]}
-                if resp.status != 200:
-                    row["err_body"] = bytes(raw)[:600].decode("utf-8", "replace")
+                j = as_dict(json.loads(bytes(raw)))
             except Exception:
-                if resp.status != 200:
-                    row["err_body"] = bytes(raw)[:600].decode("utf-8", "replace")
-        if is_sse and resp.status != 200:
+                j = {}
+            agg["usage"] = j.get("usage")
+            if j.get("timings"):
+                agg["timings"] = j["timings"]
+            agg["model"] = j.get("model")
+            agg["provider"] = j.get("provider")
+            ch = as_dict((as_list(j.get("choices")) or [{}])[0])
+            agg["finish"] = ch.get("finish_reason")
+            m = as_dict(ch.get("message"))
+            if isinstance(m.get("content"), str):
+                agg["content"].append(m["content"])
+            if isinstance(m.get("reasoning_content"), str):
+                agg["reasoning"].append(m["reasoning_content"])
+            for i, tc in enumerate(as_list(m.get("tool_calls"))):
+                f = as_dict(as_dict(tc).get("function"))
+                agg["tools"][i] = {"name": f.get("name"), "args": [f["arguments"] if isinstance(f.get("arguments"), str) else ""]}
+        if resp.status != 200 and raw:
             row["err_body"] = bytes(raw)[:600].decode("utf-8", "replace")
-        u = agg["usage"] or {}
+        u = as_dict(agg["usage"])
         row["usage"] = u
-        row["prompt_tokens"] = u.get("prompt_tokens")
-        row["completion_tokens"] = u.get("completion_tokens")
-        row["cached_tokens"] = (u.get("prompt_tokens_details") or {}).get("cached_tokens")
-        row["reasoning_tokens"] = (u.get("completion_tokens_details") or {}).get("reasoning_tokens")
+        row["prompt_tokens"] = count(u.get("prompt_tokens"))
+        row["completion_tokens"] = count(u.get("completion_tokens"))
+        row["cached_tokens"] = count(as_dict(u.get("prompt_tokens_details")).get("cached_tokens"))
+        row["reasoning_tokens"] = count(as_dict(u.get("completion_tokens_details")).get("reasoning_tokens"))
         row["finish"] = agg["finish"]
-        if agg.get("timings"):
+        if isinstance(agg.get("timings"), dict):
             row["timings"] = {k: agg["timings"].get(k) for k in ("prompt_n", "prompt_ms", "prompt_per_second", "predicted_n", "predicted_ms",
                                                                   "predicted_per_second", "cache_n", "draft_n", "draft_n_accepted", "draft_off")}
         row["model_echo"] = agg["model"]
         row["provider"] = agg["provider"] if isinstance(agg["provider"], str) else None
-        row["cost"] = u.get("cost") if isinstance(u.get("cost"), (int, float)) and not isinstance(u.get("cost"), bool) else None
+        row["cost"] = count(u.get("cost"))
         row["ttfb_s"] = round((t_fb - t0) / 1000, 3) if t_fb is not None else None
         row["total_s"] = round((row["t1"] - t0) / 1000, 3)
         row["content_chars"] = sum(len(x) for x in agg["content"])
@@ -426,7 +454,7 @@ class Handler(BaseHTTPRequestHandler):
         row["tool_calls"] = [{"name": t["name"], "arg_chars": sum(len(a) for a in t["args"])}
                              for _, t in sorted(agg["tools"].items())]
         row["chunks"] = agg["chunks"]
-        st.emit(row)
+        self.emit(row)
         if resp.status == 200 or body:
             out = {"content": "".join(agg["content"]), "reasoning": "".join(agg["reasoning"]),
                    "tools": [{"name": t["name"], "args": "".join(t["args"])} for _, t in sorted(agg["tools"].items())],
@@ -444,6 +472,8 @@ class Handler(BaseHTTPRequestHandler):
             j = json.loads(payload)
         except Exception:
             return
+        if not isinstance(j, dict):
+            return
         agg["chunks"] += 1
         if j.get("model"):
             agg["model"] = j["model"]
@@ -453,19 +483,21 @@ class Handler(BaseHTTPRequestHandler):
             agg["usage"] = j["usage"]
         if j.get("timings"):
             agg["timings"] = j["timings"]   # llama-server style `timings` of bloomery-serve: the server's own pp / tg rates, draft counts
-        for ch in j.get("choices") or []:
-            d = ch.get("delta") or {}
-            if d.get("content"):
+        for ch in as_list(j.get("choices")):
+            ch = as_dict(ch)
+            d = as_dict(ch.get("delta"))
+            if isinstance(d.get("content"), str):
                 agg["content"].append(d["content"])
-            if d.get("reasoning_content"):
+            if isinstance(d.get("reasoning_content"), str):
                 agg["reasoning"].append(d["reasoning_content"])
-            for tc in d.get("tool_calls") or []:
-                idx = tc.get("index", 0)
+            for tc in as_list(d.get("tool_calls")):
+                tc = as_dict(tc)
+                idx = tc.get("index") if isinstance(tc.get("index"), int) else 0
                 t = agg["tools"].setdefault(idx, {"name": None, "args": []})
-                f = tc.get("function") or {}
+                f = as_dict(tc.get("function"))
                 if f.get("name"):
                     t["name"] = f["name"]
-                if f.get("arguments"):
+                if isinstance(f.get("arguments"), str):
                     t["args"].append(f["arguments"])
             if ch.get("finish_reason"):
                 agg["finish"] = ch["finish_reason"]
