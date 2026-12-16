@@ -1,0 +1,17 @@
+# Passed with:  harbor run ... --extra-docker-compose tools/bench/harbor/overlay-integrity.yaml (launch.sh does)
+# Appended to the task's own compose files for the `main` service (all 89 TB 2.1 tasks are network_mode public, so Harbor adds no egress sidecar
+# and extra_hosts is legal on `main`; with a sidecar, `main` shares its network namespace and extra_hosts would be refused).
+# - host.docker.internal -> the Docker host (Linux needs host-gateway; Docker Desktop/Colima resolve it already): where the per-harness proxies listen.
+# - The benchmark's own sites resolve to 0.0.0.0, the same for every harness (TB integrity: no access to the Terminal-Bench site or repo).
+#   github.com cannot be blackholed (tasks clone from it); a post-hoc grep of each trial's proxy log + trajectory covers it (see README).
+services:
+  main:
+    labels:
+      tongs-tb: "1"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      - "tbench.ai:0.0.0.0"
+      - "www.tbench.ai:0.0.0.0"
+      - "harborframework.com:0.0.0.0"
+      - "www.harborframework.com:0.0.0.0"
+      - "hub.harborframework.com:0.0.0.0"
