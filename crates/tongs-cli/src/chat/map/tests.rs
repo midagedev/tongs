@@ -497,7 +497,7 @@ fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
                 },
                 Some(3),
                 Reason::Said {
-                    line: "not_found: missing.txt does not exist".into()
+                    line: "missing.txt does not exist (not_found)".into()
                 }
             )
         ],
@@ -613,7 +613,7 @@ fn each_request_is_counted_with_what_it_reported_and_never_an_invented_zero() {
                 })
             },
             refusal(
-                "unreadable_call: the engine could not read the model's call (tool_call_parse)",
+                "the engine could not read the model's call: tool_call_parse (unreadable_call)",
                 "tongs asks the model once more"
             )
         ],
@@ -703,8 +703,8 @@ fn a_run_ends_once_done_stopped_or_cut_and_a_misbehaving_model_is_a_refusal() {
     for stop in [Stop::SlipLimit, Stop::RepeatLimit] {
         let rows = map(&mut mapper, &ended(stop));
         assert!(
-            matches!(&rows[..], [UiEvent::Refusal { reason, .. }] if reason.starts_with(stop.name())),
-            "{stop:?} names itself: {rows:?}"
+            matches!(&rows[..], [UiEvent::Refusal { reason, .. }] if reason.ends_with(&format!(" ({})", stop.name()))),
+            "{stop:?} names itself last: {rows:?}"
         );
     }
 }
@@ -722,14 +722,14 @@ fn a_failed_run_and_lost_events_are_named_rows_with_the_next_step() {
             }
         ),
         [refusal(
-            "connect: cannot reach the engine at host:1",
+            "cannot reach the engine at host:1 (connect)",
             "start it, or check --endpoint"
         )],
-        "the error's own name, what and next step"
+        "what happened, the error's own name last, and the next step"
     );
     let lagged = map(&mut mapper, &Event::Lagged { dropped: 4 });
     assert!(
-        matches!(&lagged[..], [UiEvent::Refusal { reason, .. }] if reason.starts_with("lagged: 4 events")),
+        matches!(&lagged[..], [UiEvent::Refusal { reason, .. }] if reason.ends_with("not shown (lagged)")),
         "lost events are said: {lagged:?}"
     );
 }
@@ -1561,7 +1561,7 @@ fn a_compaction_the_person_stopped_says_nothing_was_changed_and_a_turn_stopped_s
     assert_eq!(
         stopped,
         [refusal(
-            "compaction_stopped: the summary request was stopped",
+            "the summary request was stopped (compaction_stopped)",
             "nothing was changed; /compact asks again"
         )],
         "a stopped compaction is a row that says what became of it, not the calm stop mark of a stopped answer"
@@ -1592,7 +1592,7 @@ fn a_compaction_the_person_stopped_says_nothing_was_changed_and_a_turn_stopped_s
     assert_eq!(
         failed,
         [refusal(
-            "summary_empty: the model answered the summary request with no text",
+            "the model answered the summary request with no text (summary_empty)",
             "nothing was changed; send /compact again, or try another model"
         )],
         "a failed summary is the core's own named refusal"
@@ -1628,7 +1628,7 @@ fn a_compaction_stopped_after_its_start_event_was_lost_is_still_a_stopped_compac
     assert_eq!(
         stopped,
         [refusal(
-            "compaction_stopped: the summary request was stopped",
+            "the summary request was stopped (compaction_stopped)",
             "nothing was changed; /compact asks again"
         )],
         "with no `RunStarted` ever mapped, the run's end is still the compaction's"
@@ -1733,7 +1733,7 @@ fn a_full_context_names_the_way_out_its_relief_allows_and_never_compact_when_it_
         )
     };
     let reason =
-        "context_full: the engine refused the request as too long for its context: 9000 > 8192";
+        "the engine refused the request as too long for its context: 9000 > 8192 (context_full)";
     assert_eq!(
         refused(Relief::Compact),
         [refusal(
@@ -2024,9 +2024,9 @@ fn a_tool_error_closes_its_row_with_its_first_sentence_and_without_its_next_step
     assert_eq!(
         reason_of(&events),
         &Reason::Said {
-            line: "no_match: the text to replace is not in src/a.rs".into()
+            line: "the text to replace is not in src/a.rs (no_match)".into()
         },
-        "the name and what happened; the next step is the model's"
+        "what happened and the name last; the next step is the model's"
     );
     let events = failed_with("odd", "something odd happened");
     assert_eq!(
@@ -2040,7 +2040,7 @@ fn a_tool_error_closes_its_row_with_its_first_sentence_and_without_its_next_step
     assert_eq!(
         reason_of(&events),
         &Reason::Said {
-            line: "two_rows: first line".into()
+            line: "first line (two_rows)".into()
         },
         "one row, never two"
     );
@@ -2061,7 +2061,7 @@ fn a_deny_rule_names_its_rule_and_plan_mode_and_every_non_failure_say_nothing_be
         panic!("a deny rule says which rule: {denied:?}");
     };
     assert!(
-        line.starts_with("denied_by_rule: ")
+        line.ends_with(" (denied_by_rule)")
             && line.contains("shell(rm *)")
             && !line.contains(" — "),
         "the rule, and not its next step: {line}"
@@ -2278,4 +2278,205 @@ fn folder_refusals_emit_a_note_carrying_the_add_dir_and_add_dirs_next_step() {
         next_step.contains("--add-dir") && next_step.contains("add_dirs"),
         "replayed next_step names --add-dir and add_dirs: {next_step}"
     );
+}
+
+fn no_hex(text: &str) -> bool {
+    !text
+        .as_bytes()
+        .windows(32)
+        .any(|run| run.iter().all(u8::is_ascii_hexdigit))
+}
+
+fn texts_of(error: &tongs_core::run::RunError) -> (String, String) {
+    super::refusal_texts(&Refusal::of(error))
+}
+
+#[test]
+fn a_session_with_nothing_to_compact_is_said_in_words_with_the_name_last_and_no_session_id() {
+    use tongs_core::ids::SessionId;
+    use tongs_core::run::RunError;
+    let session = SessionId::from_bytes([0xa1; 16]);
+    let (reason, next_step) = texts_of(&RunError::NothingToCompact { session });
+    assert_eq!(
+        reason,
+        "nothing to compact yet: this chat has fewer than two turns, and a compaction keeps the last one whole (nothing_to_compact)",
+        "words first, the name last, no 32-hex id"
+    );
+    assert_eq!(next_step, "keep talking, or compact later");
+    let (reason, next_step) = texts_of(&RunError::LastTurnAlone { session });
+    assert_eq!(
+        reason,
+        "nothing to compact: this chat has one turn and it has no answer yet, and a compaction keeps the last turn whole; if the engine refused it as too long, it does not fit alone (nothing_to_compact)",
+        "the one turn with no answer yet reads the same way"
+    );
+    assert_eq!(
+        next_step,
+        "branch from an earlier turn, start /new, or serve the model with a larger context"
+    );
+    for error in [
+        RunError::NothingToCompact { session },
+        RunError::LastTurnAlone { session },
+        RunError::Busy { session },
+    ] {
+        let (reason, _) = texts_of(&error);
+        assert!(
+            no_hex(&reason),
+            "a chat row names no session by id: {reason}"
+        );
+    }
+}
+
+#[test]
+fn a_named_refusal_leads_with_its_words_and_ends_with_its_name_and_one_with_no_name_is_as_it_was() {
+    let texts = |text: &str| super::refusal_texts(&Refusal::of(&text));
+    assert_eq!(
+        texts(
+            "summary_empty: the model answered the summary request with no text — nothing was changed; send /compact again"
+        ),
+        (
+            "the model answered the summary request with no text (summary_empty)".to_owned(),
+            "nothing was changed; send /compact again".to_owned()
+        ),
+        "the name moves from the head to the tail"
+    );
+    assert_eq!(
+        texts("the engine said no"),
+        (
+            "the engine said no".to_owned(),
+            "the journal holds what happened".to_owned()
+        ),
+        "text with no name has none to move"
+    );
+}
+
+#[test]
+fn a_mode_row_says_what_happened_in_words_and_names_itself_last() {
+    use tongs_core::tools::{ApprovalMode, ModeError, Reopened};
+    let UiEvent::ModeRefused { reason, next_step } = super::mode_refused(ModeError::AllWithheld)
+    else {
+        panic!("a mode that is withheld is a mode refusal");
+    };
+    assert_eq!(
+        reason, "mode all is not allowed in this chat",
+        "a plain sentence with no name: a mode that is refused is the one row that keeps `refused:`"
+    );
+    assert_eq!(next_step, "start the chat with --allow-all to choose it");
+    let UiEvent::ModeRefused { reason, next_step } = super::mode_reopened(Reopened::Downgraded {
+        from: ApprovalMode::All,
+    })
+    .expect("a mode that came back lower is said") else {
+        panic!("a downgrade is a mode row");
+    };
+    assert_eq!(
+        reason,
+        "this session was left in mode all, which this chat does not allow, so it is in mode ask (mode_downgraded)"
+    );
+    assert_eq!(next_step, "start the chat with --allow-all to go on in it");
+    let UiEvent::Refusal { reason, next_step } =
+        super::mode_reopened(Reopened::Kept(ApprovalMode::Plan)).expect("a kept mode is said")
+    else {
+        panic!("a kept mode is a row");
+    };
+    assert_eq!(
+        reason,
+        "this session was left in mode plan and is in it again (mode_restored)"
+    );
+    assert_eq!(next_step, "Shift-Tab or /mode changes it");
+    let UiEvent::ModeRefused { reason, .. } =
+        super::mode_not_recorded(ApprovalMode::Edits, &"disk full", super::Chat::GoesOn)
+    else {
+        panic!("a switch that was not recorded is a mode row");
+    };
+    assert_eq!(
+        reason,
+        "the switch to mode edits could not be written to this session's journal: disk full (mode_not_recorded)"
+    );
+}
+
+#[test]
+fn a_misbehaving_model_a_lost_run_and_an_unreadable_call_are_words_with_the_name_last() {
+    let mut mapper = Mapper::new(None);
+    for (stop, wanted) in [
+        (
+            Stop::SlipLimit,
+            "twice in a row the model's calls could not be used (slip_limit)",
+        ),
+        (
+            Stop::RepeatLimit,
+            "the model repeated a call whose result it already had (repeat_limit)",
+        ),
+    ] {
+        let rows = map(&mut mapper, &Event::RunEnded { stop, turns: 3 });
+        assert!(
+            matches!(&rows[..], [UiEvent::Refusal { reason, .. }] if reason == wanted),
+            "{stop:?}: {rows:?}"
+        );
+    }
+    let lagged = map(&mut mapper, &Event::Lagged { dropped: 4 });
+    assert!(
+        matches!(&lagged[..], [UiEvent::Refusal { reason, .. }]
+            if reason == "4 events came faster than the screen and were not shown (lagged)"),
+        "{lagged:?}"
+    );
+    let stopped = map_in(
+        &mut mapper,
+        Running::Compaction,
+        &Event::RunEnded {
+            stop: Stop::Cancelled,
+            turns: 0,
+        },
+    );
+    assert!(
+        matches!(&stopped[..], [UiEvent::Refusal { reason, .. }]
+            if reason == "the summary request was stopped (compaction_stopped)"),
+        "{stopped:?}"
+    );
+    let unreadable = |kind: Option<&str>| {
+        super::unreadable(
+            &ServerError {
+                kind: kind.map(str::to_owned),
+                code: None,
+                message: "bad".into(),
+            },
+            "tongs asks the model once more",
+        )
+    };
+    assert_eq!(
+        unreadable(Some("tool_call_parse")),
+        refusal(
+            "the engine could not read the model's call: tool_call_parse (unreadable_call)",
+            "tongs asks the model once more"
+        )
+    );
+    assert_eq!(
+        unreadable(None),
+        refusal(
+            "the engine could not read the model's call (unreadable_call)",
+            "tongs asks the model once more"
+        ),
+        "an error with no type says no type"
+    );
+}
+
+#[test]
+fn the_line_under_a_failed_call_says_what_failed_and_ends_with_its_name() {
+    for (text, wanted) in [
+        (
+            "no_match: the text to replace is not in src/a.rs — read the file again",
+            "the text to replace is not in src/a.rs (no_match)",
+        ),
+        (
+            "denied_by_rule: rule \"shell(rm *)\" denies this call — ask for a different command",
+            "rule \"shell(rm *)\" denies this call (denied_by_rule)",
+        ),
+        ("it just broke", "it just broke"),
+    ] {
+        assert_eq!(
+            super::reason_of_refusal(&Refusal::of(&text)),
+            Reason::Said {
+                line: wanted.to_owned(),
+            },
+            "{text}"
+        );
+    }
 }

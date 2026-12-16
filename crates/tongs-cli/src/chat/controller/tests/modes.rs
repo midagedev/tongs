@@ -91,9 +91,15 @@ fn mode_all_without_the_permit_is_a_named_row_and_the_seat_is_unchanged() {
     rig.key(Key::plain(KeyCode::Enter));
     let text = rig.draw();
     assert_eq!(seat.get(), ApprovalMode::Ask);
+    // RE-PIN(2026-12-16): the row was `refused: mode_all_withheld: mode all is not allowed in this chat — start the
+    // chat with --allow-all to be able to choose it`, led by an id. It keeps `refused:` (the choice was refused) and is
+    // a plain sentence. FAIL-first: red against that row (it holds `refused: mode_all_withheld`).
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        text.contains("mode_all_withheld") && text.contains("--allow-all"),
-        "the refusal names itself and the way out:\n{text}"
+        flat.contains(
+            "refused: mode all is not allowed in this chat — start the chat with --allow-all to choose it"
+        ) && !flat.contains("mode_all_withheld"),
+        "the refusal says what was refused and the way out, and leads with no id:\n{text}"
     );
     assert!(
         on_rule(&text, "ask"),
@@ -388,7 +394,8 @@ fn a_record_the_journal_refuses_is_a_named_row_and_the_switch_holds() {
     assert!(on_rule(&text, "edits"), "{text}");
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        one_line.contains("mode_not_recorded: the switch to mode edits could not be written")
+        one_line.contains("the switch to mode edits could not be written")
+            && one_line.contains("(mode_not_recorded)")
             && one_line.contains("a reopen of this session may start in the mode it had before"),
         "the row names the failure and what it means for a reopen:\n{text}"
     );
@@ -554,7 +561,8 @@ fn a_record_a_chat_that_is_ending_asked_for_and_the_journal_refused_is_said_by_n
     let text = rig.draw();
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        one_line.contains("mode_not_recorded: the switch to mode edits could not be written"),
+        one_line.contains("the switch to mode edits could not be written")
+            && one_line.contains("(mode_not_recorded)"),
         "the row is the one a refused record gets while the chat goes on:\n{text}"
     );
     assert!(
@@ -575,7 +583,8 @@ fn a_record_the_chat_was_quit_behind_and_dropped_at_the_end_of_its_grace_is_said
     let text = rig.draw();
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        one_line.contains("mode_not_recorded: the switch to mode edits could not be written")
+        one_line.contains("the switch to mode edits could not be written")
+            && one_line.contains("(mode_not_recorded)")
             && one_line.contains("did not end within its grace"),
         "a dropped record may not be in the journal, and the row says it by the mode's name:\n{text}"
     );
@@ -619,7 +628,8 @@ fn a_switch_then_a_quit_while_a_tree_read_is_out_is_said_by_name_because_a_read_
     let text = rig.draw();
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        one_line.contains("mode_not_recorded: the switch to mode edits could not be written")
+        one_line.contains("the switch to mode edits could not be written")
+            && one_line.contains("(mode_not_recorded)")
             && one_line.contains("a tree read was still out"),
         "the person is told the switch is not in the journal, and why:\n{text}"
     );

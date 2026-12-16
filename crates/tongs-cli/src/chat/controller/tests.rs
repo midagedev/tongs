@@ -352,7 +352,7 @@ fn a_failed_run_leaves_a_queued_message_in_the_composer_unsent() {
     assert!(rig.prompts().is_empty(), "a failure sends nothing");
     let text = rig.draw();
     assert!(
-        text.contains("connect: the engine went away"),
+        text.contains("the engine went away — start it again (connect)"),
         "the failure is named:\n{text}"
     );
     assert!(
@@ -479,7 +479,7 @@ fn a_run_refused_before_it_began_is_a_named_row_and_the_chat_goes_on() {
     })));
     let text = rig.draw();
     assert!(
-        text.contains("busy: a run is on in session"),
+        text.contains("a run is on in this chat") && text.contains("(busy)"),
         "named:\n{text}"
     );
     assert!(
@@ -1586,10 +1586,10 @@ fn a_list_a_key_came_after_is_not_shown_and_a_refused_opening_keeps_this_session
         session: session(2),
         holder: None,
     }));
+    let drawn = rig.draw();
     assert!(
-        rig.draw().contains("locked: session"),
-        "the refusal is a row:\n{}",
-        rig.screen.text()
+        drawn.contains("is open in another client") && drawn.contains("(locked)"),
+        "the refusal is a row:\n{drawn}"
     );
     assert!(rig.chat.actions().is_empty(), "nothing else is asked");
     assert_eq!(
@@ -3117,7 +3117,9 @@ fn a_refused_switch_gives_what_was_typed_behind_it_back_as_a_draft() {
     );
     let text = rig.draw();
     assert!(
-        text.contains("locked: session") && text.contains("› after"),
+        text.contains("is open in another client")
+            && text.contains("(locked)")
+            && text.contains("› after"),
         "the refusal, and the text back in the composer:\n{text}"
     );
 }
@@ -3208,7 +3210,9 @@ fn keys_held_for_a_list_go_with_it_when_it_cannot_be_read_and_a_key_that_types_w
     }));
     let text = rig.draw();
     assert!(
-        text.contains("locked: session") && text.matches("› recalled").count() == 1,
+        text.contains("is open in another client")
+            && text.contains("(locked)")
+            && text.matches("› recalled").count() == 1,
         "the refusal, and the key dropped with the list (the message is on screen once, as sent):\n{text}"
     );
     let mut rig = Rig::with_tree(Shown::default());
@@ -3559,7 +3563,9 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
         assert!(!acts(&actions), "key first: {key_first}: {actions:?}");
         let text = rig.draw();
         assert!(
-            text.contains("locked: session") && !text.contains("reading the tree…"),
+            text.contains("is open in another client")
+                && text.contains("(locked)")
+                && !text.contains("reading the tree…"),
             "the row that says why is on screen, no overlay over it (key first: {key_first}):\n{text}"
         );
     }
@@ -4092,7 +4098,9 @@ fn an_opening_refused_because_this_process_still_holds_the_session_says_so_and_g
     );
     let text = rig.draw();
     assert!(
-        text.contains("held_here: session") && text.contains("› for two"),
+        text.contains("is still held by this process")
+            && text.contains("(held_here)")
+            && text.contains("› for two"),
         "the refusal names this process as the holder, the chat stays where it was and the text is back in the composer:\n{text}"
     );
 }
@@ -4250,7 +4258,9 @@ fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as
     );
     let text = rig.draw();
     assert!(
-        text.contains("refused: project_file_unreadable: AGENTS.md is a directory")
+        text.contains(
+            "AGENTS.md is a directory — fix it and send /new again (project_file_unreadable)"
+        ) && !text.contains("refused:")
             && text.contains("/quit"),
         "the refusal is on the screen and the typed line is back in the composer:\n{text}"
     );
@@ -4641,11 +4651,16 @@ mod editing {
 
     #[test]
     fn with_no_editor_or_one_that_cannot_be_read_the_key_says_so_by_name_and_hands_nothing_over() {
-        for (editor, word) in [
-            (Editor::Unset, "no_editor"),
+        for (editor, word, said) in [
+            (
+                Editor::Unset,
+                "no_editor",
+                "no editor to open: neither VISUAL nor EDITOR is set",
+            ),
             (
                 Editor::Unusable(Variable::Visual, Unusable::NotText),
                 "editor_unusable",
+                "VISUAL cannot be read as a command: its value is not text",
             ),
         ] {
             let mut rig = Rig::new();
@@ -4658,7 +4673,14 @@ mod editing {
                 "{word}: the terminal is not handed over"
             );
             let text = rig.draw();
-            assert!(text.contains(word), "{word} is named:\n{text}");
+            // RE-PIN(2026-12-16): the row was `refused: no_editor: neither VISUAL nor EDITOR is set — …`: an id led
+            // it and nothing was refused. FAIL-first: red against that row (it holds `refused: no_editor`).
+            assert!(
+                text.contains(said)
+                    && text.contains(&format!("({word})"))
+                    && !text.contains("refused:"),
+                "{word} is said in words and named last:\n{text}"
+            );
             assert!(
                 text.contains("kept"),
                 "{word}: the composer keeps its text:\n{text}"
@@ -5837,7 +5859,8 @@ mod model_switch {
         )));
         let text = rig.draw();
         assert!(
-            text.contains("connect_failed: zai: connection refused")
+            text.contains("zai: connection refused")
+                && text.contains("(connect_failed)")
                 && text.contains("the chat stays on fast"),
             "the refusal names why and says which engine is still in use:\n{text}"
         );

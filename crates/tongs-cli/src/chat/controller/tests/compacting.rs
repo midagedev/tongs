@@ -285,7 +285,7 @@ fn esc_stops_a_manual_compaction_by_its_token_and_the_row_says_nothing_was_chang
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         flat.contains(
-            "compaction_stopped: the summary request was stopped — nothing was changed; /compact asks again"
+            "the summary request was stopped — nothing was changed; /compact asks again (compaction_stopped)"
         ),
         "the row names what became of it:\n{text}"
     );
@@ -526,10 +526,15 @@ fn a_manual_compaction_with_nothing_to_summarize_keeps_its_row() {
         },
     );
     let text = flat(&rig.draw());
+    // RE-PIN(2026-12-16): the row was `refused: nothing_to_compact: session <32 hex> sends fewer than two turns …`: an
+    // id led it, the session was named by a number nobody reads, and nothing was refused. It is a sentence now, with
+    // the name last. FAIL-first: red against that row (it holds `refused: nothing_to_compact: session`).
     assert!(
-        text.contains("nothing_to_compact: session")
-            && text.contains("keep talking, or compact later"),
-        "the person asked for it, so the row says it was refused and what to do:\n{text}"
+        text.contains("nothing to compact yet: this chat has fewer than two turns")
+            && text.contains("keep talking, or compact later (nothing_to_compact)")
+            && !text.contains("refused:")
+            && !text.contains("session 000000"),
+        "the person asked for it, so the row says what is so and what to do, and names no session by id:\n{text}"
     );
     refused_alone_row(&mut rig);
 }
@@ -545,10 +550,11 @@ fn refused_alone_row(rig: &mut Rig) {
     );
     let text = flat(&rig.draw());
     assert!(
-        text.contains("nothing_to_compact: session")
+        text.contains("nothing to compact: this chat has one turn and it has no answer yet")
             && text.contains(
-                "branch from an earlier turn, start /new, or serve the model with a larger context"
-            ),
+                "branch from an earlier turn, start /new, or serve the model with a larger context (nothing_to_compact)"
+            )
+            && !text.contains("refused:"),
         "one turn alone that does not fit: the ways out are named:\n{text}"
     );
 }
@@ -728,7 +734,7 @@ fn a_compaction_stopped_after_its_start_event_was_lost_still_says_nothing_was_ch
     let text = flat(&rig.draw());
     assert!(
         text.contains(
-            "compaction_stopped: the summary request was stopped — nothing was changed; /compact asks again"
+            "the summary request was stopped — nothing was changed; /compact asks again (compaction_stopped)"
         ),
         "no `RunStarted` was ever seen, and the row is still the compaction's:\n{text}"
     );

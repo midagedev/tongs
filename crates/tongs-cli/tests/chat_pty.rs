@@ -4370,7 +4370,8 @@ fn mcp_server_that_cannot_start_is_a_named_row_before_the_first_prompt_and_the_o
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        screen.contains("mcp_start_failed: bad: the command `/no/such/mcp-server` was not found")
+        screen.contains("bad: the command `/no/such/mcp-server` was not found")
+            && screen.contains("(mcp_start_failed)")
             && screen.contains("of `mcpServers.bad` in ")
             && screen.contains("mixed.json")
             && screen.contains("install it, give its full path, or remove the server")
@@ -4378,7 +4379,7 @@ fn mcp_server_that_cannot_start_is_a_named_row_before_the_first_prompt_and_the_o
         "the failed server is named once, with the command that was not found and where it is configured, before any prompt:\n{screen}"
     );
     assert!(
-        !screen.contains("mcp_start_failed: good"),
+        screen.matches("(mcp_start_failed)").count() == 1,
         "the server that started is not reported as failed"
     );
     chat.keys(b"hello\r")?;
@@ -4508,7 +4509,8 @@ fn mcp_first_ctrl_c_during_the_start_cancels_the_servers_by_name_and_the_chat_op
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        screen.contains("mcp_start_failed: fake: mcp_start_cancelled: starting fake was cancelled")
+        screen.contains("fake: mcp_start_cancelled: starting fake was cancelled")
+            && screen.contains("(mcp_start_failed)")
             && !screen.contains("starting MCP servers"),
         "the chat opens with a row naming the cancelled server, and the line that said it was starting is gone:\n{screen}"
     );
@@ -4723,7 +4725,7 @@ fn a_reopened_session_says_which_servers_tools_it_was_not_made_with_and_which_ar
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        screen.contains("mcp_tools_not_in_session: 17 tools of the MCP server other were not part of this session when it was made — /new starts one that has them")
+        screen.contains("17 tools of the MCP server other were not part of this session when it was made — /new starts one that has them (mcp_tools_not_in_session)")
             && !screen.contains("mcp_tool_changed")
             && !screen.contains("mcp_tools_unavailable"),
         "the server the session was not made with is one row, and nothing else is said:\n{screen}"
@@ -4753,7 +4755,8 @@ fn a_reopened_session_says_which_servers_tools_it_was_not_made_with_and_which_ar
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        screen.contains("mcp_tool_changed: 1 tool of the MCP server fake is listed differently now than in this session's header (mcp__fake__echo)")
+        screen.contains("1 tool of the MCP server fake is listed differently now than in this session's header (mcp__fake__echo)")
+            && screen.contains("(mcp_tool_changed)")
             && !screen.contains("mcp_tools_not_in_session"),
         "a description that is not the header's is named, tool and server:\n{screen}"
     );
@@ -4784,7 +4787,8 @@ fn two_servers_that_register_one_tool_name_leave_out_the_later_one_s_tool_and_th
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        screen.contains("mcp_name_clash: 1 tool of the MCP server a__b was left out because the name each registers under is already a tool of a server that comes first in the config file (mcp__a__b__echo)"),
+        screen.contains("1 tool of the MCP server a__b was left out because the name each registers under is already a tool of a server that comes first in the config file (mcp__a__b__echo)")
+            && screen.contains("(mcp_name_clash)"),
         "one row, naming the server whose tool was left out and the name:\n{screen}"
     );
     chat.keys(b"/mcp\r")?;
@@ -5050,8 +5054,10 @@ fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_se
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        screen.contains("mcp_start_failed: fake: the command `/no/such/mcp-server` was not found")
-            && screen.contains("mcp_tools_unavailable: 17 tools of the MCP server fake are not here now (mcp__fake__echo, mcp__fake__fail,")
+        screen.contains("fake: the command `/no/such/mcp-server` was not found")
+            && screen.contains("(mcp_start_failed)")
+            && screen.contains("17 tools of the MCP server fake are not here now (mcp__fake__echo, mcp__fake__fail,")
+            && screen.contains("(mcp_tools_unavailable)")
             && screen.contains("and 9 more) — it failed to start")
             && screen.contains("a call to one fails as unknown_tool"),
         "two named rows: the server that did not start, and the session's tools of it that are not here:\n{screen}"
@@ -5076,7 +5082,8 @@ fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_se
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        screen.contains("mcp_tools_unavailable: 17 MCP tools of this session are not here now")
+        screen.contains("17 MCP tools of this session are not here now")
+            && screen.contains("(mcp_tools_unavailable)")
             && screen.contains("started with --no-mcp"),
         "the flag the chat was started with is the reason:\n{screen}"
     );
@@ -5833,7 +5840,9 @@ fn model_moves_the_chat_to_another_engine_and_a_failed_move_keeps_the_old_one() 
     chat.keys(b"/model dead\r")?;
     chat.until("the failed connection named, and the engine kept", |text| {
         let text = one_line(text);
-        text.contains("connect_failed: dead") && text.contains("the chat stays on first")
+        text.contains("dead: ")
+            && text.contains("(connect_failed)")
+            && text.contains("the chat stays on first")
     })?;
     chat.keys(b"still here?\r")?;
     chat.expect("One again.")?;
@@ -6022,9 +6031,8 @@ fn a_reopened_session_whose_engine_the_config_lost_says_so_by_name_and_continues
     let mut chat = pair.chat(&["--session", &id])?;
     chat.until("the row that names the lost engine and the rule", |text| {
         let text = one_line(text);
-        text.contains(
-            "engine: this session last ran on second, which the config file does not have",
-        ) && text.contains("it continues on first, what this start chose")
+        text.contains("this session last ran on second, which the config file does not have")
+            && text.contains("it continues on first, what this start chose")
     })?;
     let before = engine_entries(&pair)?;
     chat.keys(b"hello again\r")?;
@@ -6695,7 +6703,7 @@ fn a_chat_started_with_an_address_alone_records_it_as_an_address_and_a_reopening
     let mut chat = pair.chat(&["--session", &id])?;
     chat.until("the row about the address", |text| {
         one_line(text).contains(
-            "engine: this session last ran on an address the command line gave, which cannot be found again — it continues on first, what this start chose",
+            "this session last ran on an address the command line gave, which cannot be found again — it continues on first, what this start chose",
         )
     })?;
     chat.keys(b"again\r")?;
@@ -6767,8 +6775,11 @@ fn shift_tab_cycles_ask_edits_plan_and_never_enters_all_and_mode_all_needs_the_f
         })?;
     }
     chat.command("/mode all")?;
-    chat.until("the refusal, by name", |text| {
-        text.contains("mode_all_withheld")
+    chat.until("the refusal, in words, with the way out", |text| {
+        let text = one_line(text);
+        text.contains("refused: mode all is not allowed in this chat")
+            && text.contains("start the chat with --allow-all to choose it")
+            && !text.contains("mode_all_withheld")
     })?;
     assert!(
         mode_on_rule(&chat.text(), "edits"),
@@ -7239,7 +7250,7 @@ fn an_engine_that_keeps_its_name_and_serves_another_model_says_so_and_the_entry_
     let mut chat = pair.chat(&["--session", &id])?;
     chat.until("the row about the model", |text| {
         one_line(text).contains(
-            "engine: second now serves m-one, another model than m-two, the one this session last used on it — the session goes on with m-one",
+            "second now serves m-one, another model than m-two, the one this session last used on it — the session goes on with m-one",
         )
     })?;
     assert_eq!(engine_entries(&pair)?, 1, "the open wrote nothing");
@@ -8160,7 +8171,7 @@ fn a_chat_goes_on_in_a_session_left_on_an_address_silently_at_the_same_engine_an
     let mut chat = pair.chat_on_variable(&two, &["--no-tools", "-c"])?;
     chat.until("the row about the address and both models", |text| {
         one_line(text).contains(&format!(
-            "engine: this session last ran on an address the command line gave, where m-one served; the address this start was given, {two}, serves m-two — it continues on the address this start was given, what this start chose; --endpoint URL starts it there again"
+            "this session last ran on an address the command line gave, where m-one served; the address this start was given, {two}, serves m-two — it continues on the address this start was given, what this start chose; --endpoint URL starts it there again"
         ))
     })?;
     assert_eq!(
@@ -9151,7 +9162,9 @@ fn a_count_route_that_is_not_there_is_one_row_in_the_chat_said_once() -> Res<()>
         "said once, at the first turn near the line:\n{screen}"
     );
     assert!(
-        screen.contains("refused: context_count_absent: the server counted nothing (http_404"),
+        screen.contains("the server counted nothing (http_404")
+            && screen.contains("(context_count_absent)")
+            && !screen.contains("refused: context_count_absent"),
         "the row names what the server answered:\n{screen}"
     );
     assert_eq!(

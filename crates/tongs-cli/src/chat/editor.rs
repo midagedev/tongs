@@ -11,6 +11,7 @@ use tongs_core::store::{Holder, HolderToken};
 use tongs_core::tools::HeldEnv;
 use tongs_tui::Edited;
 
+use super::map::named_last;
 use crate::exit::Exit;
 use crate::launch::person_command;
 
@@ -157,35 +158,55 @@ impl Editor {
     }
 }
 
+const NONE_SET: &str = "neither VISUAL nor EDITOR is set";
+
+const SET_ONE: &str =
+    "set one to your editor's command (EDITOR=nano, or VISUAL='code --wait') and start tongs again";
+
+impl Unusable {
+    fn cannot_be_read(self, variable: Variable) -> String {
+        let why = match self {
+            Unusable::NotText => "its value is not text".to_owned(),
+            Unusable::Unclosed(unclosed) => unclosed.to_string(),
+        };
+        format!("{} cannot be read as a command: {why}", variable.name())
+    }
+}
+
+fn fix_it(variable: Variable) -> String {
+    format!(
+        "fix {} (words are split like a shell's, but no shell runs them) and start tongs again",
+        variable.name()
+    )
+}
+
 impl Editor {
+    // WHY: `line` is the chat's key and says it in words with the name last; `command` is what `tongs memory` prints,
+    // which leads with the name.
     pub(crate) fn line(&self) -> Result<&CommandLine, Edited> {
-        self.command()
-            .map_err(|Refusal { reason, next_step }| Edited::Kept { reason, next_step })
+        match self {
+            Editor::Set(_, line) => Ok(line),
+            Editor::Unset => Err(kept(
+                &format!("no editor to open: {NONE_SET}"),
+                "no_editor",
+                SET_ONE,
+            )),
+            Editor::Unusable(variable, why) => Err(kept(
+                &why.cannot_be_read(*variable),
+                "editor_unusable",
+                &fix_it(*variable),
+            )),
+        }
     }
 
     pub(crate) fn command(&self) -> Result<&CommandLine, Refusal> {
         match self {
             Editor::Set(_, line) => Ok(line),
-            Editor::Unset => Err(Refusal::of(
-                "no_editor: neither VISUAL nor EDITOR is set",
-                "set one to your editor's command (EDITOR=nano, or VISUAL='code --wait') and start tongs again",
+            Editor::Unset => Err(Refusal::of(&format!("no_editor: {NONE_SET}"), SET_ONE)),
+            Editor::Unusable(variable, why) => Err(Refusal::of(
+                &format!("editor_unusable: {}", why.cannot_be_read(*variable)),
+                &fix_it(*variable),
             )),
-            Editor::Unusable(variable, why) => {
-                let what = match why {
-                    Unusable::NotText => "its value is not text".to_owned(),
-                    Unusable::Unclosed(unclosed) => unclosed.to_string(),
-                };
-                Err(Refusal::of(
-                    &format!(
-                        "editor_unusable: {} cannot be read as a command: {what}",
-                        variable.name()
-                    ),
-                    &format!(
-                        "fix {} (words are split like a shell's, but no shell runs them) and start tongs again",
-                        variable.name()
-                    ),
-                ))
-            }
         }
     }
 }
@@ -205,9 +226,9 @@ impl Refusal {
     }
 }
 
-fn kept(reason: &str, next_step: &str) -> Edited {
+fn kept(words: &str, name: &str, next_step: &str) -> Edited {
     Edited::Kept {
-        reason: reason.to_owned(),
+        reason: named_last(words, name),
         next_step: next_step.to_owned(),
     }
 }
@@ -397,30 +418,31 @@ impl Outcome {
             Outcome::Replaced(text) => Edited::Text { text },
             Outcome::Unchanged => Edited::Unchanged,
             Outcome::Empty => kept(
-                "edit_empty: the file the editor saved is empty",
+                "the file the editor saved is empty",
+                "edit_empty",
                 "the composer keeps its text; Ctrl-C clears it",
             ),
             Outcome::TooLarge { .. } => kept(
-                &format!("edit_too_large: the file the editor saved is over {MAX_BYTES} bytes"),
+                &format!("the file the editor saved is over {MAX_BYTES} bytes"),
+                "edit_too_large",
                 "the composer keeps its text; save a shorter one",
             ),
             Outcome::NotText => kept(
-                "edit_not_text: the file the editor saved is not UTF-8 text",
+                "the file the editor saved is not UTF-8 text",
+                "edit_not_text",
                 "the composer keeps its text; save the file as UTF-8",
             ),
             Outcome::Failed { program, status } => kept(
-                &format!("editor_failed: {program} ended with status {status}"),
+                &format!("{program} ended with status {status}"),
+                "editor_failed",
                 "the composer keeps its text; an editor that quits without saving ends this way",
             ),
             Outcome::Killed { program, signal } => kept(
                 &match signal {
-                    Some(signal) => {
-                        format!("editor_killed: {program} was ended by signal {signal}")
-                    }
-                    None => {
-                        format!("editor_killed: {program} ended and the system did not say how")
-                    }
+                    Some(signal) => format!("{program} was ended by signal {signal}"),
+                    None => format!("{program} ended and the system did not say how"),
                 },
+                "editor_killed",
                 "the composer keeps its text",
             ),
             Outcome::NotStarted {
@@ -428,7 +450,8 @@ impl Outcome {
                 reason,
                 missing,
             } => kept(
-                &format!("editor_not_started: {program} could not be started: {reason}"),
+                &format!("{program} could not be started: {reason}"),
+                "editor_not_started",
                 if missing {
                     "the composer keeps its text; set VISUAL or EDITOR to an editor that is installed"
                 } else {
@@ -436,11 +459,13 @@ impl Outcome {
                 },
             ),
             Outcome::File { what, reason } => kept(
-                &format!("edit_file: {what} failed: {reason}"),
+                &format!("{what} failed: {reason}"),
+                "edit_file",
                 "the composer keeps its text",
             ),
             Outcome::Unavailable { reason } => kept(
-                &format!("edit_unavailable: the editor did not open: {reason}"),
+                &format!("the editor did not open: {reason}"),
+                "edit_unavailable",
                 "the composer keeps its text",
             ),
         }

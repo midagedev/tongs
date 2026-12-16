@@ -462,7 +462,7 @@ fn a_turn_that_ends_in_a_refusal_gives_a_queued_shell_line_back_as_typed_and_run
     );
     let text = rig.draw();
     assert!(
-        text.contains("connect: the engine went away") && !text.contains("busy"),
+        text.contains("the engine went away — start it again (connect)") && !text.contains("busy"),
         "the failure is named and is the only refusal:\n{text}"
     );
     assert_eq!(

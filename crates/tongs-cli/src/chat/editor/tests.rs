@@ -696,3 +696,95 @@ fn the_lock_file_is_closed_on_exec_so_an_editor_never_holds_the_session_s_lock()
         "a child that execs does not keep the descriptor, and with it the lock: {flags:?}"
     );
 }
+
+fn kept_of(edited: Edited) -> (String, String) {
+    let Edited::Kept { reason, next_step } = edited else {
+        panic!("not kept: {edited:?}");
+    };
+    (reason, next_step)
+}
+
+#[test]
+fn a_key_that_opens_no_editor_says_so_in_words_with_the_name_last_where_tongs_memory_keeps_the_name_first()
+ {
+    let (reason, next_step) = kept_of(Editor::Unset.line().expect_err("no editor"));
+    assert_eq!(
+        reason,
+        "no editor to open: neither VISUAL nor EDITOR is set (no_editor)"
+    );
+    assert_eq!(
+        next_step,
+        "set one to your editor's command (EDITOR=nano, or VISUAL='code --wait') and start tongs again"
+    );
+    let unusable = Editor::Unusable(Variable::Visual, Unusable::Unclosed(Unclosed::Quote('\'')));
+    let (reason, _) = kept_of(unusable.line().expect_err("an unreadable value"));
+    assert!(
+        reason.starts_with("VISUAL cannot be read as a command: ")
+            && reason.ends_with(" (editor_unusable)"),
+        "{reason}"
+    );
+    let Refusal { reason, .. } = Editor::Unset.command().expect_err("no editor");
+    assert_eq!(
+        reason, "no_editor: neither VISUAL nor EDITOR is set",
+        "`tongs memory --edit` prints the same refusal with its name first: machines read it there"
+    );
+}
+
+#[test]
+fn what_an_editor_left_behind_is_said_in_words_with_the_name_last() {
+    let said = |outcome: Outcome| kept_of(outcome.edited()).0;
+    assert_eq!(
+        said(Outcome::Empty),
+        "the file the editor saved is empty (edit_empty)"
+    );
+    assert_eq!(
+        said(Outcome::TooLarge { bytes: 9 }),
+        format!("the file the editor saved is over {MAX_BYTES} bytes (edit_too_large)")
+    );
+    assert_eq!(
+        said(Outcome::NotText),
+        "the file the editor saved is not UTF-8 text (edit_not_text)"
+    );
+    assert_eq!(
+        said(Outcome::Failed {
+            program: "ed".to_owned(),
+            status: 1
+        }),
+        "ed ended with status 1 (editor_failed)"
+    );
+    assert_eq!(
+        said(Outcome::Killed {
+            program: "ed".to_owned(),
+            signal: Some(9)
+        }),
+        "ed was ended by signal 9 (editor_killed)"
+    );
+    assert_eq!(
+        said(Outcome::Killed {
+            program: "ed".to_owned(),
+            signal: None
+        }),
+        "ed ended and the system did not say how (editor_killed)"
+    );
+    assert_eq!(
+        said(Outcome::NotStarted {
+            program: "ed".to_owned(),
+            reason: "no such file".to_owned(),
+            missing: true
+        }),
+        "ed could not be started: no such file (editor_not_started)"
+    );
+    assert_eq!(
+        said(Outcome::File {
+            what: "writing the file",
+            reason: "denied".to_owned()
+        }),
+        "writing the file failed: denied (edit_file)"
+    );
+    assert_eq!(
+        said(Outcome::Unavailable {
+            reason: "a move is out".to_owned()
+        }),
+        "the editor did not open: a move is out (edit_unavailable)"
+    );
+}

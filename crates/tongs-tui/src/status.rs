@@ -467,16 +467,39 @@ pub(crate) fn rule_glow(pulse: Pulse, now: Mono, motion: Motion) -> u8 {
     }
 }
 
+// WHY: a reason that ends with its internal id, `words (id)`, is a message in words: the row leads with the words, the
+// id follows the next step dim, and it is not called a refusal; any other reason is a refusal and keeps `refused:`.
 pub(crate) fn refusal_pieces(
     reason: &str,
     next_step: &str,
     palette: Palette,
 ) -> Vec<(String, crate::style::Style)> {
-    vec![
-        (format!("refused: {reason}"), palette.style(Role::Error)),
+    let (lead, id) = match words_and_id(reason) {
+        Some((words, id)) => (words.to_owned(), Some(id)),
+        None => (format!("refused: {reason}"), None),
+    };
+    let mut pieces = vec![
+        (lead, palette.style(Role::Error)),
         ("—".to_owned(), palette.style(Role::Dim)),
         (next_step.to_owned(), palette.style(Role::Text)),
-    ]
+    ];
+    if let Some(id) = id {
+        pieces.push((format!("({id})"), palette.style(Role::Dim)));
+    }
+    pieces
+}
+
+fn words_and_id(reason: &str) -> Option<(&str, &str)> {
+    let body = reason.strip_suffix(')')?;
+    let at = body.rfind(" (")?;
+    let (words, id) = (&body[..at], &body[at + 2..]);
+    (!words.is_empty() && is_id(id)).then_some((words, id))
+}
+
+fn is_id(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 #[cfg(test)]
@@ -572,6 +595,70 @@ mod tests {
         assert_eq!(
             text, "refused: context_full — compact, or branch earlier",
             "refused: <reason> — <next step>"
+        );
+    }
+
+    fn pieces_of(reason: &str, next_step: &str) -> Vec<(String, Style)> {
+        refusal_pieces(reason, next_step, palette())
+    }
+
+    #[test]
+    fn a_message_in_words_ends_with_its_id_dim_and_is_not_called_a_refusal() {
+        let p = palette();
+        assert_eq!(
+            pieces_of(
+                "nothing to compact yet: this chat has fewer than two turns (nothing_to_compact)",
+                "keep talking, or compact later"
+            ),
+            vec![
+                (
+                    "nothing to compact yet: this chat has fewer than two turns".to_owned(),
+                    p.style(Role::Error)
+                ),
+                ("—".to_owned(), p.style(Role::Dim)),
+                (
+                    "keep talking, or compact later".to_owned(),
+                    p.style(Role::Text)
+                ),
+                ("(nothing_to_compact)".to_owned(), p.style(Role::Dim)),
+            ],
+            "words, a dash, the next step, then the id dim and last; no `refused:` lead"
+        );
+    }
+
+    #[test]
+    fn a_reason_with_no_id_last_is_a_refusal_and_the_old_id_first_shape_is_as_it_was() {
+        let text = |reason: &str| {
+            pieces_of(reason, "next")
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            text("/new needs no turn running"),
+            "refused: /new needs no turn running — next",
+            "the UI's own no keeps its lead"
+        );
+        assert_eq!(
+            text("busy: a run is on in session 1"),
+            "refused: busy: a run is on in session 1 — next",
+            "a reason that still leads with an id and ends with none is the old shape"
+        );
+        assert_eq!(
+            text("zai: connection refused (connect_failed)"),
+            "zai: connection refused — next (connect_failed)",
+            "a word and a colon at the head is not an id: the id is the one at the end"
+        );
+        assert_eq!(
+            text("a tool of the server (Mcp Echo)"),
+            "refused: a tool of the server (Mcp Echo) — next",
+            "a trailing parenthesis that is not a snake-case id is words"
+        );
+        assert_eq!(
+            text("(oops_id)"),
+            "refused: (oops_id) — next",
+            "an id with no words before it is not a message in words"
         );
     }
 
