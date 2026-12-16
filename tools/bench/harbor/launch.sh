@@ -14,6 +14,10 @@
 #   TB_HARBOR    the harbor executable              default $TB_ROOT/venv/bin/harbor
 #   TB_BIN       parent of the BUILD directories    default $TB_ROOT/bin
 #   TB_MODEL     -m, provider/model                 default local/qwen4
+#   TB_WIRE_MODEL  tongs arm only: the model id sent in requests, as written (a hosted id such as vendor/model). Default: not passed,
+#                the part of TB_MODEL after its first slash
+#   TB_KEY_ENV   the NAME of the variable that holds a hosted endpoint's key (proxies.sh reads it). The job is started without
+#                that variable, so the key is in no process that starts a task container. Default: unset, nothing changes
 #   TB_PORT_TONGS TB_PORT_PI TB_PORT_OPENCODE       the arm's proxy port, default 18201 18202 18203 (the same names in proxies.sh)
 #   TB_PI_VERSION TB_OPENCODE_VERSION               default 1.9.1 and 1.19.6
 #   TB_ATTEMPTS  -k, attempts per task              default 1
@@ -35,6 +39,7 @@ declare -A PORT=([tongs]=${TB_PORT_TONGS:-18201} [pi]=${TB_PORT_PI:-18202} [open
 case $ARM in
   tongs)    if [ -z "$BUILD" ]; then echo "launch.sh: the tongs arm needs BUILD" >&2; exit 64; fi
             AG=(-a tb_arms:TongsArm -m "$MODEL" --ak "binary_dir=$BIN/$BUILD" --ak "expect=$BUILD" --ak "apt_extra=curl,git,build-essential" --ak "cap_margin_sec=${CAP_MARGIN:-20}")
+            if [ -n "${TB_WIRE_MODEL:-}" ]; then AG+=(--ak "wire_model=$TB_WIRE_MODEL"); fi
             if [ -n "${TB_EFFORT:-}" ]; then AG+=(--ak "reasoning_effort=$TB_EFFORT"); fi
             case ${TB_ATIF:-} in
               ''|1) ;;
@@ -66,7 +71,13 @@ case ${TB_OVERLAY:-} in
   0) OVERLAY=(); echo "launch.sh: TB_OVERLAY=0: the task containers run without overlay-integrity.yaml (the benchmark's sites resolve)" >&2;;
   *) echo "launch.sh: TB_OVERLAY is 0 or 1, not '$TB_OVERLAY'" >&2; exit 64;;
 esac
-CMD=(env "HOME=$ROOT/home" HARBOR_TELEMETRY=0 LOCAL_KEY=sk-local "PYTHONPATH=$HERE"
+UNSET=()
+if [ -n "${TB_KEY_ENV:-}" ]; then
+  if ! [[ $TB_KEY_ENV =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then echo "launch.sh: TB_KEY_ENV must be the NAME of a variable, not its value" >&2; exit 64; fi
+  if [ "$TB_KEY_ENV" = LOCAL_KEY ]; then echo "launch.sh: TB_KEY_ENV may not be LOCAL_KEY, the placeholder the containers are given" >&2; exit 64; fi
+  UNSET=(-u "$TB_KEY_ENV")
+fi
+CMD=(env ${UNSET[@]+"${UNSET[@]}"} "HOME=$ROOT/home" HARBOR_TELEMETRY=0 LOCAL_KEY=sk-local "PYTHONPATH=$HERE"
      "$HARBOR" run -p "$DS" -k "${TB_ATTEMPTS:-1}" -n "$NC" --max-retries 0 --timeout-multiplier 1.0 --agent-setup-timeout-multiplier "${TB_SETUP_MULT:-2}" -y
      --api-key-name LOCAL_KEY --api-format openai_chat_completions
      ${OVERLAY[@]+"${OVERLAY[@]}"}

@@ -9,6 +9,8 @@ Agent options (--ak key=value):
   sandbox=off           tongs run --sandbox  (default off: the container is the sandbox; see README)
   max_turns=N           tongs run --max-turns (default: tongs's own 100)
   reuse=SPEC            tongs run --reuse
+  wire_model=ID         the model id sent in requests, as written (a hosted id such as vendor/model). Default: the part of -m after
+                        its first slash
   reasoning_effort=W    tongs run --effort (off|low|medium|high|xhigh|max)
   extra_args="..."      appended to the tongs command line, shell-quoted by you
   apt_extra=curl,git,build-essential   apt-get install these in the container before the run. Harbor's installers add curl (pi, opencode, mini,
@@ -78,6 +80,7 @@ class TongsOptions(InstalledAgentOptions):
     sandbox: Literal["work-folder", "off"] = Field(default="off", description="tongs run --sandbox.")
     max_turns: Annotated[int | None, Cli("--max-turns")] = Field(default=None, ge=1, description="Model turn bound.")
     reuse: Annotated[str | None, Cli("--reuse")] = Field(default=None, description="Server reuse rule.")
+    wire_model: str | None = Field(default=None, description="Model id sent in requests; default: -m after its first slash.")
     reasoning_effort: Annotated[str | None, Cli("--effort")] = Field(default=None, description="tongs run --effort.")
     extra_args: str | None = Field(default=None, description="Raw extra tongs arguments.")
     apt_extra: str | None = Field(default=None, description="Space-separated apt packages to install before the run (same packages the other arms' installers add).")
@@ -157,7 +160,7 @@ class Tongs(BaseInstalledAgent):
         o = self.options
         endpoint = access.execution_base_url
         flags = [
-            "run", "-", "--endpoint", endpoint, "--model", self.model_name.split("/", 1)[-1],
+            "run", "-", "--endpoint", endpoint, "--model", o.wire_model or self.model_name.split("/", 1)[-1],
             "--key-env", key_env, "--state-dir", _STATE,  # per trial, under the log mount: no notes leak between trials
             "--mode", o.mode, "--sandbox", o.sandbox, "--json", "--json-deltas", "off",
         ]

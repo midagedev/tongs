@@ -9,6 +9,14 @@
 #   UPSTREAM   the model server, required for start: http://host:port
 #   TB_PYTHON  the python that runs proxy.py (standard library only), default python3
 #   TB_PORT_TONGS TB_PORT_PI TB_PORT_OPENCODE   default 18201 18202 18203 (the same names in launch.sh)
+#   TB_KEY_ENV the NAME of the environment variable that holds the upstream's key (a hosted endpoint). The proxy reads it on the
+#              host and puts it in place of the placeholder key the containers send; its value is never an argument and never
+#              recorded. Default: unset, the proxy sends no key (--no-key)
+#   TB_WIRE_MODEL TB_MODEL  with TB_KEY_ENV only: the proxies answer 400 to a chat request whose model is not TB_WIRE_MODEL (when
+#              unset, the part of TB_MODEL, default local/qwen4, after its first slash): the id preflight.sh looks for and the
+#              tongs arm sends. Without TB_KEY_ENV no model is pinned and neither variable is read here
+#   TB_MERGE_BODY  a JSON object, or @FILE, the proxy merges into every chat request (a provider pin, a reasoning setting).
+#              Default: unset, requests go on as sent
 #   TB_ARMS    the arms start makes a proxy for, default "tongs pi opencode"; stop and status go by what start recorded
 set -u
 if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then echo "proxies.sh: needs bash 4 or newer (associative arrays); this is ${BASH_VERSION:-not bash}" >&2; exit 64; fi
@@ -30,11 +38,20 @@ case $1 in
     mv "$D/pids" "$D/pids.stale.$(date +%s)"
   fi
   BIND=${TB_BIND:?set TB_BIND to the docker bridge gateway address}; UP=${UPSTREAM:?set UPSTREAM to the model server, http://host:port}
+  KEYARGS=(--no-key)
+  if [ -n "${TB_KEY_ENV:-}" ]; then
+    if ! [[ $TB_KEY_ENV =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then echo "proxies.sh: TB_KEY_ENV must be the NAME of a variable, not its value" >&2; exit 64; fi
+    if [ -z "${!TB_KEY_ENV:-}" ]; then echo "proxies.sh: TB_KEY_ENV names $TB_KEY_ENV, which is unset or empty here" >&2; exit 64; fi
+    PIN=${TB_WIRE_MODEL:-}; if [ -z "$PIN" ]; then M=${TB_MODEL:-local/qwen4}; PIN=${M#*/}; fi
+    KEYARGS=(--key-env "$TB_KEY_ENV" --pin-model "$PIN")
+  fi
+  MERGEARGS=(); if [ -n "${TB_MERGE_BODY:-}" ]; then MERGEARGS=(--merge-body "$TB_MERGE_BODY"); fi
   for a in $ARMS; do
     mkdir -p "$D/$a"
-    HOME=$ROOT/home setsid nohup "${TB_PYTHON:-python3}" "$HERE/proxy.py" --bind "$BIND" --port "${PORT[$a]}" --out "$D/$a" --upstream "$UP" --no-key > "$D/$a/proxy.log" 2>&1 < /dev/null &
+    HOME=$ROOT/home setsid nohup "${TB_PYTHON:-python3}" "$HERE/proxy.py" --bind "$BIND" --port "${PORT[$a]}" --out "$D/$a" --upstream "$UP" "${KEYARGS[@]}" ${MERGEARGS[@]+"${MERGEARGS[@]}"} > "$D/$a/proxy.log" 2>&1 < /dev/null &
     echo "$a ${PORT[$a]} $!" >> "$D/pids"
-  done; sleep 1; cat "$D/pids";;
+  done; sleep 1; cat "$D/pids"
+  while read -r a _ pid; do if ! ours "$a" "$pid"; then echo "proxies.sh: the proxy of $a did not stay up: $(tail -n 1 "$D/$a/proxy.log" 2>/dev/null)" >&2; fi; done < "$D/pids";;
  stop)
   if [ ! -e "$D/pids" ]; then echo "proxies.sh: no pids file for $BATCH; nothing to stop" >&2; exit 66; fi
   while read -r a _ pid; do

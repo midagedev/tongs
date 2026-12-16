@@ -17,6 +17,8 @@
 #   TB_PLATFORM      the Docker server's platform, default linux/amd64 (the platform the task images were pulled as)
 #   TB_MAX_GLIBC     the newest glibc version the tongs binary's symbols may ask for, default 2.28: the floor of the released Linux
 #                    binaries (docs/install.md; tools/release/package.sh refuses above it). The host's glibc says nothing of a task image's
+#   TB_KEY_ENV       the NAME of the variable holding a hosted endpoint's key. When set, the server check is GET UPSTREAM/models
+#                    with that key, which must list the model (TB_WIRE_MODEL, or TB_MODEL after its first slash), and no GPU is printed
 #   TB_ARMS          the arms whose proxy ports are checked, default "tongs pi opencode" (the same name in proxies.sh)
 set -u
 FAILED=0
@@ -142,6 +144,40 @@ if [ -z "$UP" ]; then
   fail server "UPSTREAM is not set"
 elif ! command -v python3 > /dev/null 2>&1; then
   fail server "not asked: no python3"
+elif [ -n "${TB_KEY_ENV:-}" ]; then
+  WANT_MODEL=${TB_WIRE_MODEL:-}; if [ -z "$WANT_MODEL" ]; then M=${TB_MODEL:-local/qwen4}; WANT_MODEL=${M#*/}; fi
+  if ! [[ $TB_KEY_ENV =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    fail server "TB_KEY_ENV must be the NAME of a variable, not its value"
+  elif [ -z "${!TB_KEY_ENV:-}" ]; then
+    fail server "TB_KEY_ENV names $TB_KEY_ENV, which is unset or empty here"
+  elif SV=$(python3 - "$UP" "$TB_KEY_ENV" "$WANT_MODEL" << 'PY'
+import json, os, sys, urllib.error, urllib.request
+up, name, want = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3]
+key = os.environ[name]
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # WHY: urllib sends the Authorization header on to wherever a redirect points, another host included
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+try:
+    req = urllib.request.Request(up + "/models", headers={"Authorization": "Bearer " + key, "User-Agent": "tongs-bench-preflight"})
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as r:
+        ids = [m.get("id") for m in json.load(r).get("data", []) if isinstance(m, dict)]
+except urllib.error.HTTPError as exc:
+    if 300 <= exc.code < 400:
+        to = (exc.headers.get("Location") or "nowhere named").split("?")[0][:200]
+        print(f"GET {up}/models answered {exc.code}, a redirect to {to}; not followed: the key of {name} goes to UPSTREAM only".replace(key, "[key]"))
+    else:
+        print(f"GET {up}/models with the key of {name} failed: {exc}".replace(key, "[key]"))
+    sys.exit(1)
+except Exception as exc:
+    print(f"GET {up}/models with the key of {name} failed: {exc}".replace(key, "[key]"))
+    sys.exit(1)
+if want not in ids:
+    print(f"GET {up}/models lists {len(ids)} models and {want} is not one (TB_WIRE_MODEL, or TB_MODEL after its first slash)")
+    sys.exit(1)
+print(f"{up}/models lists {want} ({len(ids)} models; the key is read from {name})")
+PY
+  ); then ok server "$SV"; else fail server "$SV"; fi
 else
   if SV=$(python3 - "$UP" << 'PY'
 import sys, urllib.request
@@ -175,7 +211,9 @@ finally: s.close()' "$BIND" "${PORT[$a]}" 2>&1); then ok "port-$a" "$BIND:${PORT
   done
 fi
 
-if command -v nvidia-smi > /dev/null 2>&1; then
+if [ -n "${TB_KEY_ENV:-}" ]; then
+  echo "gpu: not printed: TB_KEY_ENV is set, so the upstream is a hosted endpoint and no card of this host serves the batch"
+elif command -v nvidia-smi > /dev/null 2>&1; then
   echo "gpu: the card on this host, as nvidia-smi reports it (not judged; the model server may be on another host):"
   limited nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv 2>&1 | sed 's/^/gpu:   /'
   limited nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv 2>&1 | sed 's/^/gpu:   /'
