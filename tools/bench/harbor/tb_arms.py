@@ -7,10 +7,11 @@
 Two additions, both listed in README.md:
   1. the same apt package set in all three containers before the agent's own installer runs (curl git build-essential);
      tongs does it through its own `--ak apt_extra=`, Pi and OpenCode through APT_EXTRA below (their installers only add what they need);
+     all three run tongs_harbor.apt_step, which tries a failed apt step again;
   2. resmon.sh (cgroup + process-tree sampler, measured_harbor) runs beside the harness; it changes nothing the harness sees.
 """
 from measured_harbor import measured
-from tongs_harbor import Tongs
+from tongs_harbor import Tongs, apt_step
 from harbor.agents.installed.opencode import OpenCode
 from harbor.agents.installed.pi import Pi
 
@@ -21,11 +22,7 @@ def with_shared_apt(cls):
     class Shared(cls):
         async def install(self, environment):
             # named failure, no silent skip: an image without apt-get cannot give this arm the same shell tools
-            await self.exec_as_root(
-                environment,
-                f"command -v apt-get >/dev/null && apt-get update && apt-get install -y {APT_EXTRA}",
-                env={"DEBIAN_FRONTEND": "noninteractive"},
-            )
+            await self.exec_as_root(environment, apt_step(APT_EXTRA.split()), env={"DEBIAN_FRONTEND": "noninteractive"})
             await super().install(environment)
 
     Shared.__name__ = f"Shared{cls.__name__}"

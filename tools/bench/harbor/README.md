@@ -28,7 +28,7 @@ live tests. The one thing both run is `report.py --self-test`, on batches it mak
 | file | what it is |
 |---|---|
 | `tongs_harbor.py` | The Harbor installed-agent adapter for tongs (`tongs_harbor:Tongs`): uploads a tongs binary from the host, runs `tongs run - --json` on the task's instruction, maps tongs's exit to Harbor's error classes, reads tokens from the last `result` event and writes the session as `trajectory.json`. Its `--ak` options are in its first lines. |
-| `tb_arms.py` | The three arms as Harbor agent classes: `TongsArm`, `PiArm`, `OpenCodeArm`. Pi and OpenCode are Harbor's built-in adapters with one shared `apt-get install` step in front. |
+| `tb_arms.py` | The three arms as Harbor agent classes: `TongsArm`, `PiArm`, `OpenCodeArm`. Pi and OpenCode are Harbor's built-in adapters with one shared `apt-get install` step in front, the same command the tongs arm runs for `apt_extra` (`apt_step`, below). |
 | `measured_harbor.py` | Wraps an agent class so `resmon.sh` runs beside the harness in the container. |
 | `resmon.sh` | The in-container sampler (POSIX sh and awk): the container's cgroup memory, CPU and OOM counters and the harness's process tree, one JSON line every 2 s to `<trial>/agent/resmon.jsonl`. |
 | `proxy.py` | A recording reverse proxy, standard library only: one line per model request in `proxy.jsonl`, and the request and response bodies gzipped beside it. For a hosted endpoint it holds the key and can add fields to each request. |
@@ -500,8 +500,36 @@ jobs' recorded command files show:
   `launch.sh` writes the same six commands the run recorded, apart from the directory of these files (compared
   2026-12-16 against the run's `.cmd` files, with a stand-in for `harbor`, and again after `TB_EFFORT`, `TB_ATIF` and
   `@FILE:KEY` were added).
-- What the same command does has changed in one place: the adapter now writes the trajectory after each tongs
-  trial. The 2026-12-13 trials have no `trajectory.json`.
+- What the same command does has changed in two places. The adapter now writes the trajectory after each tongs
+  trial; the 2026-12-13 trials have no `trajectory.json`. And the apt step is tried again when it fails; the
+  2026-12-13 trials ran `apt-get update && apt-get install -y curl git build-essential` once.
+
+## The apt step
+
+All three arms run one shell command as root before anything else of the agent's setup (`apt_step` in
+`tongs_harbor.py`): `apt-get update && apt-get install -y <packages>`, each with `-o Acquire::Retries=3`. `apt_step`
+takes a list of names and refuses one that is not a Debian package name, so no caller's text reaches the shell.
+
+- A try that fails is followed by `apt-get clean`, `rm -rf /var/lib/apt/lists/*`, a pause (10 s, then 20 s) and
+  another try, three tries in all. On 2026-12-16 two trials of one batch ended ungraded with
+  `NonZeroAgentExitCodeError` because `apt-get update` exited 100 on a mirror's "Hash Sum mismatch"; the step ran
+  once then.
+- The tries share 660 s, held by `timeout -k 10`: with the last pause and the 10 s of `-k` the step ends within
+  690 s. Harbor 0.28.0 gives the whole agent setup 360 s times `--agent-setup-timeout-multiplier`
+  `[r: Harbor 0.28.0, agents/base.py DEFAULT_SETUP_TIMEOUT_SEC and trial/trial.py, read 2026-12-17]`: 720 s with
+  `launch.sh`'s default of 2, 1,080 s with the 3.0 the board runs use. With a multiplier under 2 Harbor's limit
+  ends the step first, as `AgentSetupTimeoutError`.
+- The step asks the image first which `timeout` it has and says on stderr which it used. One that refuses `-k`
+  (an old busybox) holds the same 660 s without the kill after 10 s. With no usable `timeout` the tries run
+  unbound, as the single try did before: no new try starts after 660 s, and a try that hangs ends at Harbor's limit.
+- A step that fails every try fails the setup, as before: the command exits with the last try's code (124 when the
+  time ran out), and each failed try leaves `apt setup: try N of 3 failed with exit CODE` on stderr after apt's own
+  output. Nothing runs without the packages. An image with no `apt-get` fails the step at once, as before.
+- Pi's and OpenCode's own installers come after this step and inside the same limit, and they run Harbor's own
+  `apt-get` lines, which are tried once `[r: Harbor 0.28.0, agents/installed/base.py, read 2026-12-17]`; those are
+  not changed here.
+- Not run against a real mirror: the command was run under `sh`, `dash` and `bash` with a stand-in `apt-get`
+  (2026-12-17: exit 0 after two failures, exit 100 after three, exit 124 on a try that outlasts the time).
 
 ## Known limits
 
