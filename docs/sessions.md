@@ -44,8 +44,17 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
   - `metrics` holds `prompt_tokens`, `cached_tokens` and `completion_tokens` as the server reported them, and is left
     out when it reported none; `final_metrics` holds their sums over the agent steps and `total_steps`. The tokens of a
     compaction's summary request are not in those sums, since a `system` step has no metrics: they are in the step's
-    `extra.usage`, and their sums in `final_metrics.extra.compaction`. tongs records no price, so `cost_usd` is never
-    written.
+    `extra.usage`, and their sums in `final_metrics.extra.compaction`.
+  - Two counts a reader may look for are not written, because the journal does not have them. The reasoning share of
+    an answer's tokens: the journal keeps `completion_tokens` (or the server's `predicted_n`) alone, so
+    `completion_tokens` includes the reasoning, and neither `metrics.extra.reasoning_tokens` nor
+    `final_metrics.extra.total_reasoning_tokens` is written. A cost: tongs has no table of money prices (the price of
+    a tree's entry is tokens to read again, not money) and the journal records none, so `cost_usd` and
+    `total_cost_usd` are never written, not as 0 either: a zero would say the run was priced and was free. The Harness
+    Leaderboard's scanner (atif-scan 0.7.3) reports the first as `integrity.output_token_ratio` unknown
+    (`reasoning_tokens_not_split`) and the second as `integrity.cost_missing`, and it counts the calls of `list`,
+    `remember`, `forget` and `todo` as `unrecognized_tool_calls`, since those names are not in its table of tools; the
+    export writes the names the model called.
   - What ATIF has no place for goes in `extra` with a `kind`: a note and a hook's text are `system` steps, a command the
     person ran with `!` is a `user` step with its output as an observation, a cut answer that was kept is an `agent`
     step with no metrics, and a compaction is a `system` step whose observation is the summary, with
