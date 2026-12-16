@@ -81,10 +81,36 @@ that file when the agent gave none) and the file its other installed agents writ
 - The dataset `terminal-bench/terminal-bench-2-1` as a local directory of task folders, at the digest `split.json`
   names. No script here fetches or pins it.
 - A tongs binary for the containers' architecture at `$TB_BIN/BUILD/tongs-linux-x86_64` (and `tongs-linux-aarch64`): the
-  release archive's `tongs`, renamed. `tongs --version` must contain `BUILD`, or the trial's setup fails.
+  release archive's `tongs`, renamed. `tongs --version` must contain `BUILD`, or the trial's setup fails. A `cargo
+  build` on the host is not that binary: "The tongs binary" below.
 - An OpenAI-compatible model server the host can reach, and an address on the host the task containers can reach (the
   gateway of Docker's bridge). The proxies listen there without a key: keep that address off any network you do not own.
 - `bash` 4 or newer (the scripts refuse an older one by name), `setsid`, `ps`, `python3`.
+
+## The tongs binary
+
+The binary runs inside every task image, so it may ask for no glibc newer than the oldest image has. A `cargo build
+--release` on the Docker host links against the host's glibc: built on a host with glibc 2.39 it needed `GLIBC_2.39`
+and did not start in the task images that have glibc 2.36 (`modernize-scientific-stack`, `count-dataset-tokens`,
+`headless-terminal`) `[m: a three-task batch on the run's host, 2026-12-16, and objdump -T on that binary]`. The
+released Linux binaries are built in a glibc 2.28 userland and refused above it (`docs/install.md`,
+`tools/release/package.sh`); the same recipe makes the binary for a commit that has no release:
+
+    git clone https://github.com/midagedev/tongs tongs-release && cd tongs-release && git checkout <commit>
+    docker run --rm --env TONGS_BUILD_SHA="$(git rev-parse HEAD)" --volume "$PWD:/tongs-build" --workdir /tongs-build \
+        <the manylinux_2_28_x86_64 image, by the digest .github/workflows/release.yml names> \
+        bash tools/release/in-container.sh x86_64-unknown-linux-gnu
+    mkdir -p "$TB_BIN/<build>"
+    tar -xzf dist/tongs-<version>-x86_64-unknown-linux-gnu.tar.gz -O tongs-<version>-x86_64-unknown-linux-gnu/tongs \
+        > "$TB_BIN/<build>/tongs-linux-x86_64" && chmod +x "$TB_BIN/<build>/tongs-linux-x86_64"
+
+`<build>` is the first characters of the commit: `tongs --version` prints nine of them, from `TONGS_BUILD_SHA`. The
+script installs the pinned Rust toolchain in the container, builds, stops when the binary needs a glibc symbol newer
+than 2.28, packs the archive and runs its binary once. Use a clone of its own: the container writes `target/` and
+`dist/` as root. Done this way on the run's host for commit `11622247`, the binary asked for glibc 2.28 at most and
+printed its version in those three images, where the host-built one of the same commit stopped on `GLIBC_2.39`
+`[m: objdump -T and docker run of each image, 2026-12-16]`. `preflight.sh` reads the newest glibc version the binary's symbols ask for and fails above
+`TB_MAX_GLIBC`.
 
 ## Environment
 
@@ -111,7 +137,8 @@ that file when the agent gave none) and the file its other installed agents writ
 | `TB_MIN_FREE_GB` | `preflight.sh`: the free space the Docker data root must have, in GiB | none, required by `preflight.sh` |
 | `TB_HARBOR_VERSION` | `preflight.sh`: what `harbor --version` must print | `0.28.0` |
 | `TB_PLATFORM` | `preflight.sh`: the Docker server's platform | `linux/amd64` |
-| `TB_ARMS` | `preflight.sh`: the arms whose proxy ports must be free | `tongs pi opencode` |
+| `TB_MAX_GLIBC` | `preflight.sh`: the newest glibc version the tongs binary's symbols may ask for | `2.28`, the released binaries' floor (`docs/install.md`) |
+| `TB_ARMS` | the arms `proxies.sh start` makes a proxy for, and whose ports `preflight.sh` checks | `tongs pi opencode` |
 
 `TB_EFFORT` and `TB_ATIF` reach the tongs arm only; `launch.sh` says so when they are set for another arm. Harbor has
 its own `--effort` for its built-in adapters, which can be passed as an extra argument; no run here used it.
@@ -135,6 +162,7 @@ failed. It starts, stops, pulls and writes nothing; the port check binds each po
 | `disk` | `TB_MIN_FREE_GB` is unset, or the Docker data root (`docker info`'s `DockerRootDir`) is not a directory on this host, or has less free space |
 | `dataset` | `TB_DATASET` is not a directory |
 | `tongs` | `$TB_BIN/<build>/tongs-linux-x86_64` is not executable, or its `--version` does not contain `<build>` |
+| `glibc` | the binary's symbols ask for a glibc newer than `TB_MAX_GLIBC` (read with `objdump -T`, or `readelf --version-info`), or neither tool is on `PATH` |
 | `server` | `UPSTREAM` answers neither `GET /health` nor `GET /v1/models` with a 2xx |
 | `port-ARM` | the arm's proxy port cannot be bound on `TB_BIND` |
 
@@ -174,7 +202,7 @@ sampling field set. The tongs arm under those conditions, 261 trials `[d]`:
 
     export TB_ROOT=/srv/tb TB_BIND=<bridge gateway> UPSTREAM=http://<server>:<port> TB_MIN_FREE_GB=<GiB>
     tools/bench/harbor/preflight.sh <build>
-    tools/bench/harbor/proxies.sh start board87-<build>
+    TB_ARMS=tongs tools/bench/harbor/proxies.sh start board87-<build>
     TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=1 tools/bench/harbor/launch.sh board87-<build> tongs 2 @board87.json:board87 <build>
     # ended when $TB_ROOT/jobs/board87-<build>/tongs.rc exists
     tools/bench/harbor/proxies.sh stop board87-<build>
@@ -236,6 +264,9 @@ jobs' recorded command files show:
   run. The 2026-12-13 trials have no `trajectory.json`.
 
 ## Known limits
+
+- A row of `proxy.jsonl` carries no trial id. A row is attributed to a trial by the task's instruction text in the
+  request body it points at.
 
 - `proxy.py` reads a request body only by its `Content-Length`: a request sent with chunked transfer encoding is
   forwarded and recorded with no body.
