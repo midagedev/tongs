@@ -7,7 +7,7 @@ Agent options (--ak key=value):
   expect=SHA            text that `tongs --version` must contain (the pinned commit); a mismatch fails the setup
   mode=all              tongs run --mode   (default all: nobody to ask)
   sandbox=off           tongs run --sandbox  (default off: the container is the sandbox; see README)
-  max_turns=N           tongs run --max-turns (default: tongs's own 100)
+  max_turns=N           tongs run --max-turns (default: not passed, so the build's own default)
   reuse=SPEC            tongs run --reuse
   wire_model=ID         the model id sent in requests, as written (a hosted id such as vendor/model). Default: the part of -m after
                         its first slash
