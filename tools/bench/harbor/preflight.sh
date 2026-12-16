@@ -1,6 +1,8 @@
 #!/bin/bash
-# preflight.sh BUILD : what a batch needs, checked before anything is started. Read-only: it starts and stops nothing, pulls nothing and
-#   writes no file. Each check prints one line, `ok NAME: ...` or `FAIL NAME: ...`; every check runs, and the exit is 1 when any failed
+# preflight.sh BUILD : what a batch needs, checked before anything is started. It changes nothing and starts no job, proxy or server:
+#   it pulls nothing and writes no file. What it runs: `harbor --version` (with the HOME and HARBOR_TELEMETRY=0 launch.sh gives a
+#   job), `tongs --version`, `docker info`, `df`, `objdump` or `readelf`, two GETs to the model server and, where present, two
+#   `nvidia-smi` queries. Each check prints one line, `ok NAME: ...` or `FAIL NAME: ...`; every check runs, and the exit is 1 when any failed
 #   (64 for a usage error). The port check binds each proxy port for an instant and lets it go, so run it before `proxies.sh start`.
 #   BUILD names the tongs build, as in launch.sh.
 # Checks: bash, tools, harbor, docker, platform, disk, dataset, tongs, glibc, server, ports. Then, when `nvidia-smi` is on this host, the card's
@@ -40,7 +42,7 @@ if [ -z "$ROOT" ]; then fail root "TB_ROOT is not set"; elif [ -d "$ROOT" ]; the
 if [ ! -x "$HARBOR" ]; then
   fail harbor "no executable at $HARBOR (TB_HARBOR)"
 else
-  HV=$(limited "$HARBOR" --version 2>&1 | tail -n 1)
+  HV=$(limited env "HOME=$ROOT/home" HARBOR_TELEMETRY=0 "$HARBOR" --version 2>&1 | tail -n 1)
   if [ "$HV" = "$WANT_HARBOR" ]; then ok harbor "$HV at $HARBOR"
   else fail harbor "$HARBOR --version says '$HV', not $WANT_HARBOR (TB_HARBOR_VERSION); tongs_harbor.py imports Harbor's internals"; fi
 fi
@@ -80,7 +82,7 @@ if [ ! -x "$TONGS" ]; then
 else
   TV=$(limited "$TONGS" --version 2>&1 | tail -n 1)
   case $TV in
-    *"$BUILD"*) ok tongs "$TV";;
+    *"$BUILD"*) ok tongs "$TV (runs on this host, as the trajectory export needs)";;
     *) fail tongs "$TONGS --version says '$TV', which does not contain $BUILD";;
   esac
 fi
