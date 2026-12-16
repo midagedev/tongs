@@ -372,7 +372,7 @@ def summarize(batch, selected, resamples, seed):
         unfinished = [t for t in unfinished if t["trial"].rsplit("__", 1)[0] in keep or t["task"] in keep]
         held = set(expected_tasks) if expected_tasks is not None else {t["task"] for t in finished}
         not_in_batch = sorted(keep - held)
-        # WHY: a selected task the batch lacks stays expected, so the selection is short of it and never complete
+        # WHY: a selected task the batch lacks stays expected, so it is short of attempts and the selection is never complete
         expected_tasks = sorted(keep)
     attempts = batch["attempts_expected"]
     if selected is None and batch["trials_expected"] is not None:
@@ -388,7 +388,7 @@ def summarize(batch, selected, resamples, seed):
         names = expected_tasks if expected_tasks is not None else sorted(rows)
         short = [{"task": n, "attempts": rows[n]["attempts"] if n in rows else 0} for n in names
                  if (rows[n]["attempts"] if n in rows else 0) < attempts]
-    complete = expected is not None and len(finished) == expected and not short and not unfinished and not not_in_batch
+    complete = expected is not None and len(finished) == expected and not short and not unfinished
     scored_rows = [r for r in rows.values() if r["scored"]]
     interval, _ = bootstrap(scored_rows, pooled_rate, resamples, seed)
     scored = sum(t["scored"] for t in finished)
@@ -737,7 +737,7 @@ def main(argv=None):
 # ---- the self-test: synthetic batches, no real trial ------------------------------------------------------------------
 
 def plant_trial(job, task, tag, reward=None, exception=None, agent_s=100.0, turns=10, completion=1000, atif="written",
-                trajectory="valid", result=True, exit_name="ok", calls=3):
+                trajectory="valid", result=True, exit_name="ok", calls=3, reward_valid=True):
     folder = job / f"{task}__{tag}"
     (folder / "agent").mkdir(parents=True)
     if trajectory == "valid":
@@ -762,7 +762,7 @@ def plant_trial(job, task, tag, reward=None, exception=None, agent_s=100.0, turn
         "verifier_result": None if reward is None else {"rewards": {"reward": reward}},
         "exception_info": None if exception is None else {"exception_type": exception, "exception_message": "synthetic"},
         "agent_execution": None if agent_s is None else {"started_at": stamp(start), "finished_at": stamp(start + datetime.timedelta(seconds=agent_s))},
-        "reward_valid": True,
+        "reward_valid": reward_valid,
     }
     (folder / "result.json").write_text(json.dumps(doc))
 
@@ -855,9 +855,9 @@ def self_test():
         row_c = next(r for r in s["tasks"] if r["task"] == "c")
         check("task c row", (row_c["attempts"], row_c["scored"], row_c["passes"], row_c["time_limits"]), (3, 2, 1, 2))
         check("task c median agent s", row_c["agent_s"], 880.0)
-        check("task c median requests", row_c["model_calls"], 16.5)
+        check("task c median model calls", row_c["model_calls"], 16.5)
         row_a = next(r for r in s["tasks"] if r["task"] == "a")
-        check("task a median requests", row_a["model_calls"], 11)
+        check("task a median model calls", row_a["model_calls"], 11)
 
         # the bootstrap: the seed fixes it, the interval holds the point, a batch of one outcome has no width
         again = summarize(read_batch(root / "old", "tongs"), None, 2000, 7)
@@ -872,6 +872,63 @@ def self_test():
         check("no unit, no interval", bootstrap([], pooled_rate, 200, 1), (None, 0))
         check("one unit, no interval", bootstrap([{"passes": 1, "scored": 3}], pooled_rate, 200, 1), (None, 0))
         check("percentile ends", percentile_interval(list(range(1001))), [25, 975])
+
+        # a reward Harbor marked invalid is not scored; a reward between 0 and 1 is scored and is not a pass
+        edge = plant_job(root, "edge", ["v", "w"], 3)
+        plant_trial(edge, "v", "e0", 1, reward_valid=False)
+        plant_trial(edge, "v", "e1", 0.5)
+        plant_trial(edge, "v", "e2", 1, agent_s=None, trajectory=None)
+        for i in range(3):
+            plant_trial(edge, "w", f"e{i}", 0, agent_s=None, trajectory=None, turns=None)
+        e = summarize(read_batch(root / "edge", "tongs"), None, 200, 7)
+        check("edge scored and passes", (e["pass_rate"]["scored"], e["pass_rate"]["passes"]), (5, 1))
+        check("edge outcomes", e["outcomes"], {"fail": 4, "no score": 1, "pass": 1})
+        check("edge rewards neither 0 nor 1", e["rewards_neither_0_nor_1"], 1)
+        # a field a result lacks is in no sum and no median, and is never a zero
+        check("absent agent seconds are not summed", e["totals"]["agent_s"], {"sum": 200.0, "trials_with_field": 2})
+        check("absent model calls are not summed", e["totals"]["model_calls"], {"sum": 20, "trials_with_field": 2})
+        check("tokens fall back to model_usage, not to zero", e["totals"]["completion"], {"sum": 3000 + 3 * 7, "trials_with_field": 6})
+        row_v, row_w = e["tasks"]
+        check("a median skips the absent", (row_v["agent_s"], row_v["model_calls"]), (100.0, 10))
+        check("a task with no value has no median", (row_w["agent_s"], row_w["model_calls"], row_w["completion"]), (None, None, 7))
+        check("a field no trial holds has no sum", total([{"x": None}, {"x": None}], "x"), {"sum": None, "trials_with_field": 0})
+        paired = compare_batches(e, e, 50, 7)["metrics"]
+        check("a task without a value is in no pair", (paired["agent_s"]["tasks"], paired["model_calls"]["tasks"], paired["completion"]["tasks"]), (1, 1, 2))
+
+        usage = plant_job(root, "usage", ["p"], 1)
+        plant_trial(usage, "p", "g0", 1, turns=None)
+        (usage / "p__g0" / "result.json").write_text(json.dumps({"task_name": "p", "agent_result": {"model_usage": {
+            "m": {"n_input_tokens": 5, "n_output_tokens": None}, "k": {"n_input_tokens": 6, "n_output_tokens": 2}}}}))
+        g = summarize(read_batch(root / "usage", "tongs"), None, 50, 7)["totals"]
+        check("a null in model_usage is absent, not zero", (g["prompt"]["sum"], g["completion"]["sum"], g["cached"]["sum"]), (11, None, None))
+
+        # the interval resamples tasks: one task always passing and one never give 0 to 1, which resampled attempts cannot
+        two = plant_job(root, "two", ["p", "q"], 3)
+        for i in range(3):
+            plant_trial(two, "p", f"t{i}", 1)
+            plant_trial(two, "q", f"t{i}", 0)
+        check("tasks are resampled, not attempts", summarize(read_batch(root / "two", "tongs"), None, 2000, 7)["pass_rate"]["interval_95"], [0.0, 1.0])
+
+        # complete needs all three: the expected count, no task short, no folder without a result
+        stray = plant_job(root, "stray", ["p"], 1)
+        plant_trial(stray, "p", "s0", 1)
+        plant_trial(stray, "p", "s1", result=False)
+        st = summarize(read_batch(root / "stray", "tongs"), None, 50, 7)
+        check("a folder without a result is not complete", (st["trials_finished"], st["trials_expected"], st["tasks_short_of_attempts"], st["complete"]), (1, 1, [], False))
+        uneven = plant_job(root, "uneven", ["p", "q"], 2)
+        for tag in ("u0", "u1", "u2"):
+            plant_trial(uneven, "p", tag, 1)
+        plant_trial(uneven, "q", "u0", 1)
+        un = summarize(read_batch(root / "uneven", "tongs"), None, 50, 7)
+        check("the count is met and a task is short: not complete",
+              (un["trials_finished"], un["trials_expected"], un["tasks_short_of_attempts"], un["complete"]), (4, 4, [{"task": "q", "attempts": 1}], False))
+        fewer = plant_job(root, "fewer", ["p"], 1, total_trials=2)
+        plant_trial(fewer, "p", "f0", 1)
+        fw = summarize(read_batch(root / "fewer", "tongs"), None, 50, 7)
+        check("no task is short and the job expects more: not complete",
+              (fw["trials_finished"], fw["trials_expected"], fw["tasks_short_of_attempts"], fw["complete"]), (1, 2, [], False))
+        code, out, _ = run_main([str(root / "stray"), "--require-complete", "--resamples", "50"])
+        check("--require-complete on a folder without a result", (code, "**PARTIAL: 1 of 1 trials.**" in out, "p__s1 (no result)" in out), (1, True, True))
 
         # the exact sign test, known cases
         check("sign 5:0", sign_test(5, 0), 0.0625)
@@ -969,8 +1026,8 @@ def self_test():
         check("a bad reference", run_main([str(root / "old"), "--reference", f"{root / 'ref.json'}:bad"])[0], 2)
         check("a missing key", run_main([str(root / "old"), "--tasks", f"@{root / 'ref.json'}:nope"])[0], 2)
         check("no folder", run_main([])[0], 2)
-        hostile_after = [e for e in tree_state(root) if not e[0].startswith(("hostile", "odd")) and e[0] != "ref.json"]
-        check("nothing was written to the batches", hostile_after, [e for e in before if not e[0].startswith(("hostile", "odd")) and e[0] != "ref.json"])
+        hostile_after = [e for e in tree_state(root) if e[0].startswith(("old", "new"))]
+        check("nothing was written to the batches", hostile_after, [e for e in before if e[0].startswith(("old", "new"))])
 
     if failures:
         for line in failures:
