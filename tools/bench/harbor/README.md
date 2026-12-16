@@ -301,9 +301,12 @@ container and the provider's rate limit. No value was measured, so none is given
   header.
 - The scripts take the variable's NAME only. `launch.sh` records `env -u NAME ...` in the `.cmd` file and starts the
   job that way, so the key is not in Harbor's environment either. A value where a name belongs is refused.
-- With a key the proxy forwards only `POST .../chat/completions` and `GET .../models`. Anything else is answered 404 by
-  the proxy and recorded as `refused`: whoever reaches the proxy spends the key, and a container can reach it. tongs's
-  own probes of a local server's pages (`/props`, `/api/ps`) get that 404.
+- With a key the proxy forwards only `POST /v1/chat/completions` and `GET /v1/models`, and only when the request
+  target is that text exactly. A query string, a fragment, a `;` parameter, a percent-encoded byte, a dot segment, a
+  trailing slash, a longer path or another host in the target is not normalized and not forwarded: no harness here
+  sends one, and each is a way to name another page of the upstream. Anything else is answered 404 by the proxy and
+  recorded as `refused`: whoever reaches the proxy spends the key, and a container can reach it. tongs's own probes of
+  a local server's pages (`/props`, `/api/ps`) get that 404.
 - No header is written anywhere. The key's text is replaced by `[key]` in every row, body file and summary, and in the
   bytes sent back to the container, so an upstream that echoes the header it got does not hand the key over.
 - What is left: the container can still spend the key through the proxy on chat requests of its own for as long as the

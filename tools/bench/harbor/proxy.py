@@ -7,7 +7,8 @@ front of the request's path, and a `/v1` both carry is counted once, so `/v1/cha
 `https://host/api/v1/chat/completions` for the upstream `https://host/api/v1`), replacing the Authorization header with the
 real key (the harnesses only ever hold a dummy). The key comes from one of: --key-fd N (read one line from that inherited
 descriptor, so it never sits in an environment), --key-env NAME, or --no-key (a server that needs none: no Authorization
-header is sent). With a key, only POST .../chat/completions and GET .../models are forwarded: whoever can reach the proxy
+header is sent). With a key, only POST /v1/chat/completions and GET /v1/models are forwarded, the request target matched as
+written (no query, no fragment, no parameter, no percent-encoding, no dot segment, no other host): whoever can reach the proxy
 spends the key, and a task container can. Any other request is answered 404 here and recorded as refused.
 --merge-body puts the fields of one JSON object at the top level of every chat request before it goes upstream.
 It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz (as
@@ -40,6 +41,8 @@ def now_ms():
 
 
 MERGE_REFUSED = ("model", "messages", "tools", "stream")
+KEYED_CHAT = ("POST", "/v1/chat/completions")
+KEYED_MODELS = ("GET", "/v1/models")
 
 
 def parse_upstream(s):
@@ -138,12 +141,16 @@ class State:
             with open(os.path.join(self.out, "summary.json"), "w") as f:
                 f.write(self.scrub(json.dumps(self.seen, indent=1, sort_keys=True)) + "\n")
 
-    def allowed(self, method, path):
-        """With a key, only what a chat harness needs is forwarded."""
-        if not self.key:
-            return True
-        bare = path.split("?")[0].rstrip("/")
-        return (method == "POST" and bare.endswith("/chat/completions")) or (method == "GET" and bare.endswith("/models"))
+    def allowed(self, method, target):
+        """With a key, only what a chat harness needs is forwarded, and only when the request target is that text exactly."""
+        # WHY: a suffix test let `/v1/key#/models` and `/v1/x/../models` reach other pages of the upstream with the key
+        return not self.key or (method, target) in (KEYED_CHAT, KEYED_MODELS)
+
+    def is_chat(self, method, target):
+        """Whether this request is one the merge applies to."""
+        if self.key:
+            return (method, target) == KEYED_CHAT
+        return method == "POST" and target.split("?")[0].rstrip("/").endswith("/chat/completions")
 
 
 def summarize_request(body):
@@ -203,13 +210,13 @@ class Handler(BaseHTTPRequestHandler):
             with gzip.open(os.path.join(st.out, "req-%04d.json.gz" % rid), "wb") as f:
                 f.write(st.scrub(body.decode("utf-8", "replace")).encode() if st.key else body)
         if not st.allowed(self.command, self.path):
-            row.update({"status": 404, "refused": "not POST .../chat/completions or GET .../models, and the proxy holds a key", "t1": now_ms()})
+            row.update({"status": 404, "refused": "not exactly POST /v1/chat/completions or GET /v1/models, and the proxy holds a key", "t1": now_ms()})
             st.emit(row)
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if st.merge is not None and self.command == "POST" and row["path"].rstrip("/").endswith("/chat/completions") and isinstance(parsed, dict):
+        if st.merge is not None and st.is_chat(self.command, self.path) and isinstance(parsed, dict):
             row["merged"] = sorted(st.merge)
             replaced = sorted(k for k in st.merge if k in parsed)
             if replaced:
