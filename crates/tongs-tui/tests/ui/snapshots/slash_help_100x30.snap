@@ -8,6 +8,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser
 
 › /help
+/help · the commands you can type
   /help           list these commands
   /quit           leave the chat (Ctrl-D)
   /sessions       the saved sessions of this folder; Enter opens one (Ctrl-O)
@@ -36,7 +37,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /inspect        inspect reasoning and tool activity from this session (Ctrl-X)
   //WORD          send /WORD as a message, not as a command
 
-  ↑ 4 lines above
+  ↑ 5 lines above
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ›
   / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions  qwen3.8-27b q4 · 44k/131k ctx (33%)

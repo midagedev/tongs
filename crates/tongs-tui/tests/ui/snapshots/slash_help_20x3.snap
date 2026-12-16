@@ -4,6 +4,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 tongs
 
 › /help
+/help
   /help
     list these
     commands
@@ -132,7 +133,7 @@ tongs
     message, not as
     a command
 
-  ↑ 129 lines above
+  ↑ 130 lines above
 ────────────────────
 ›
 --
