@@ -74,14 +74,14 @@ pub(crate) fn run(
             clock: &SystemClock,
             timer: &TokioTimer,
         };
-        let none = ExtraFields::new();
-        let mut found = probe::run(&engine, &seats, began, settings.reasoning, &none).await;
+        let extra = &settings.extra_body;
+        let mut found = probe::run(&engine, &seats, began, settings.reasoning, extra).await;
         let build = engine
             .declared()
             .and_then(|declared| declared.build.as_deref())
             .unwrap_or(UNKNOWN_BUILD);
         let hosted_cache = if args.hosted_cache {
-            hosted_probe(&engine, &seats, began, &mut found, &none).await
+            hosted_probe(&engine, &seats, began, &mut found, extra).await
         } else {
             None
         };
@@ -90,11 +90,11 @@ pub(crate) fn run(
             measured.reuse = Some(seen.fact(build));
         }
         let (entry_budget, budget_tokens, budget_field, asked) =
-            probe_budget(&engine, &settings, may_ask, build, &mut measured, &none).await;
+            probe_budget(&engine, &settings, may_ask, build, &mut measured, extra).await;
         let count = if matches!(found.usage, Check::Failed(probe::Failure::Request(_))) {
             None
         } else {
-            Some(probe::ask_count(&engine, seats.timer, &none).await)
+            Some(probe::ask_count(&engine, seats.timer, extra).await)
         };
         let (reuse, rate, budget) = (
             measured.reuse.as_ref().map(|fact| fact.value),
@@ -131,6 +131,7 @@ pub(crate) fn run(
             budget_tokens,
             entry_budget,
             hosted_cache: hosted_cache.as_ref(),
+            extra_body: Some(extra),
         };
         let text = if args.json {
             format!("{}\n", report::json(&seen, &kept))
