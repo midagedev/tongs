@@ -58,43 +58,56 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 
 ## Measurements next
 
-- **The leaderboard's ruler** (below) replaces the three-harness run that stood here: the public rows are the other
-  arms.
+- **A fair benchmark for our own work** (below) replaces the three-harness run that stood here: the public rows are
+  the reference.
 - **Memory over hours of use.** Hours of turns against a scripted server, the chat with and without new sessions and
   left idle, sampling memory, threads and open files every 10 seconds, with the rule for "leak" written before the run.
   A run on the released 0.1.0 started on 2026-12-13.
 - **The todo list on and off** (`todo`), over the same tasks; and the reminder when a run ends with items left
   (`todo_nudge: once`), the same way.
 
-## The public leaderboard's ruler
+## A fair benchmark for our own work
 
-The Harness Leaderboard publishes 23 harnesses on the same models, tasks and attempts, with every trajectory
-`[r: docs/records/2026-12-16-harness-leaderboard.md]`. tongs is not on it. Beside it, tongs's passes are inside a band
-of ties and shown by 16 tasks run once; its model work is behind Pi's; and its own footprint, where it leads, is a
-column the board does not have. In order:
+What the benchmark is for, decided 2026-12-16: to tell whether a change to tongs makes it do a person's work better, and
+to give the README one honest figure. It is not for a rank. The Harness Leaderboard
+`[r: docs/records/2026-12-16-harness-leaderboard.md]` is used as a free baseline: on the same tasks it already holds
+about 63 attempts a task by 21 other harnesses with the same model, so no other harness has to be run again here.
+Its harnesses are tied on passes, a run made here is not accepted onto it, and it has no column for tongs's own
+footprint, so a place on it is not a goal.
 
-1. **Run the board's conditions.** Put the Harbor adapter of the 2026-12-13 run in `tools/bench/`, and add an ATIF
-   export of a session so a run can be read by the board's viewer and by atif-scan. Then Terminal-Bench 2.1, all its
-   tasks, three attempts, and deep-swe, never run by tongs, on Qwen4-35B-A3B at effort high, on the current build. The
-   result is reported as the board asks: tasks every arm attempted, a bootstrap over tasks, ties called ties.
-2. **Requests against Pi.** tongs sent 64 % more requests than Pi over 16 tasks, on a build with no thinking budget
-   `[m: docs/benchmarks.md]`. Step 1 says how much of that the default budget removed. What is left is found by reading
-   Pi's public trajectory and tongs's on the same task, side by side.
-3. **The time limit.** It ended 9.4 % to 24.4 % of attempts across the board's harnesses, and 2 of tongs's 16
-   `[r: the record; m: docs/benchmarks.md]`. Candidates, each off until measured: tell the model the time it has left;
-   keep one last turn for finishing before the limit `[u]`.
-4. **Other harnesses' failures, looked for here.** The board's guide names them: a tool description that misleads the
-   model (its example: a file tool that says images can be seen, on a text-only model), broken retries, compaction that
-   loses the task. Each is a signature to count in the public trajectories and then an audit of tongs's own tool
-   descriptions and capability facts.
-5. **More than one model.** Most harnesses hold no rank across the board's 8 configurations
-   `[r: the record]`. tongs's passes are measured on one model; DeepSeek-V4.1-Flash and GLM-5.3-Flash are next, both on
-   the board.
-6. **A row on the board.** How a harness is added is not documented; its organisation says to open a discussion. After
-   steps 1 to 3.
+Two sets, both Terminal-Bench 2.1 through `tools/bench/harbor`, Qwen4-35B-A3B at effort high, three attempts a task:
 
-Steps 3 and 4 of the discovery plan below wait behind steps 1 to 3 here: passes and model work are where tongs has the
-least evidence.
+- **The whole board set, seldom.** The board's 87 tasks: once now as the baseline, then before a release whose notes
+  quote a pass rate. It replaces the 16-tasks-once figure of 2026-12-13.
+- **A development set, often.** On the board, 23 of the 87 tasks come out the same whatever the harness (17 pass in at
+  least 95 % of attempts, 6 in under 5 %) and 43 pass in 20 % to 80 % `[r: the record]`: those 43 are where a harness
+  can move the figure. The development set is the tasks among them whose median agent time on the board is at most
+  800 s, 25 tasks. The rule is fixed here from the board's rows alone, before tongs has run the set; the list goes in
+  `tools/bench/harbor` beside the board's. Its use is one build of tongs against another on the same tasks, paired by
+  task; the board's rows for those tasks are a reference, not an arm, because the model build and the server differ.
+- **What it cannot show.** 25 tasks three times each separate two builds only when they differ by about ten points
+  `[u]`; a smaller gain is found in the counts (requests, generated tokens, time limits hit), not in the passes. And
+  these are terminal tasks: work in a large repository is not in them. A task made from a session of real work that
+  went wrong is the way to add it, when there is one.
+
+In order:
+
+1. **The rig** (landed): the Harbor adapter and launcher in `tools/bench/harbor`, `tongs sessions export --format atif`,
+   a trajectory per trial, the board's task list and settings, a preflight.
+2. **The baseline.** The whole board set once, on the current build. Its figure goes in `docs/benchmarks.md` with its
+   conditions; its failed trials are the work list for step 4.
+3. **The development set**, as a list and one command, with the baseline's rows for those tasks as its first arm.
+4. **What the failures say.** Read tongs's failed and timed-out trials beside a passing harness's public trajectory of
+   the same task. Two questions are already open: tongs sent 64 % more requests than Pi over 16 tasks, on a build with
+   no thinking budget `[m: docs/benchmarks.md]`; and the time limit ended 9.4 % to 24.4 % of attempts across the
+   board's harnesses and 2 of tongs's 16 `[r: the record; m: docs/benchmarks.md]`. Each change is then measured on
+   the development set, one build against the other.
+
+Set aside, each until a reason appears: deep-swe (a new benchmark, 113 tasks, images of tens of gigabytes, not run with
+this Harbor `[r: the record]`); other models; a row on the board (a manifest and a paid evaluation its maintainers
+run); the scanner's findings on tongs's trajectories that need a journal change (#48).
+
+Steps 3 and 4 of the discovery plan below wait behind this section.
 
 ## Autonomous discovery beyond the evaluation bottleneck (`arXiv:2610.17184`)
 
