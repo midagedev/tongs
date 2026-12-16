@@ -22,7 +22,7 @@ def with_shared_apt(cls):
     class Shared(cls):
         async def install(self, environment):
             # named failure, no silent skip: an image without apt-get cannot give this arm the same shell tools
-            await self.exec_as_root(environment, apt_step(APT_EXTRA), env={"DEBIAN_FRONTEND": "noninteractive"})
+            await self.exec_as_root(environment, apt_step(APT_EXTRA.split()), env={"DEBIAN_FRONTEND": "noninteractive"})
             await super().install(environment)
 
     Shared.__name__ = f"Shared{cls.__name__}"

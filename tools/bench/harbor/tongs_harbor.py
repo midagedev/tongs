@@ -98,7 +98,15 @@ APT_TRIES = 3
 APT_BUDGET_SEC = 660
 
 
-def apt_step(pkgs: str) -> str:
+# WHY: Debian's package-name rule (Policy 5.6.1), so a caller cannot put shell into the root command.
+_APT_NAME = re.compile(r"[a-z0-9][a-z0-9+.-]+")
+
+
+def apt_step(names: list[str]) -> str:
+    bad = [name for name in names if not _APT_NAME.fullmatch(name)]
+    if bad or not names:
+        raise ValueError(f"apt_step: not package names: {bad!r}" if bad else "apt_step: no package named")
+    pkgs = shlex.join(names)
     # WHY: a mirror's transient failure (apt-get update exit 100, "Hash Sum mismatch") loses the trial ungraded; a later try
     # starts from clean lists, and the last try's exit code and output are what Harbor reports.
     # WHY: an image with no `timeout`, or one that refuses `-k`, got its packages before the tries were bound; it still does,
@@ -178,7 +186,7 @@ class Tongs(BaseInstalledAgent):
         if not src.is_file():
             raise FileNotFoundError(f"tongs binary for {arch} missing: {src}")
         if self.options.apt_extra:
-            pkgs = shlex.join(p for p in re.split(r"[,\s]+", self.options.apt_extra) if p)  # comma or space separated
+            pkgs = [p for p in re.split(r"[,\s]+", self.options.apt_extra) if p]  # comma or space separated
             # named failure, no silent skip: a task image without apt-get cannot give this arm the same tools
             await self.exec_as_root(environment, apt_step(pkgs), env={"DEBIAN_FRONTEND": "noninteractive"})
         tmp = f"/tmp/tongs-upload-{uuid.uuid4().hex}"

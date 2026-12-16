@@ -507,7 +507,8 @@ jobs' recorded command files show:
 ## The apt step
 
 All three arms run one shell command as root before anything else of the agent's setup (`apt_step` in
-`tongs_harbor.py`): `apt-get update && apt-get install -y <packages>`, each with `-o Acquire::Retries=3`.
+`tongs_harbor.py`): `apt-get update && apt-get install -y <packages>`, each with `-o Acquire::Retries=3`. `apt_step`
+takes a list of names and refuses one that is not a Debian package name, so no caller's text reaches the shell.
 
 - A try that fails is followed by `apt-get clean`, `rm -rf /var/lib/apt/lists/*`, a pause (10 s, then 20 s) and
   another try, three tries in all. On 2026-12-16 two trials of one batch ended ungraded with
