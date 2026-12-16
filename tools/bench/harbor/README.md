@@ -20,8 +20,8 @@ Added since, for the public Harness Leaderboard's conditions (`docs/roadmap.md`,
 ATIF trajectory of each tongs trial, `board87.json`, `TB_EFFORT` and `preflight.sh`. With the defaults `launch.sh` still
 writes the commands of the 2026-12-13 run.
 
-Nothing here runs in `just check` or CI, and no test covers it. A run needs Docker, a model server and hours; it is
-opt-in like the live tests.
+Nothing here runs a batch in `just check` or CI: a run needs Docker, a model server and hours, and is opt-in like the
+live tests. The one thing both run is `report.py --self-test`, on batches it makes up; no other file here has a test.
 
 ## Files
 
@@ -41,6 +41,7 @@ opt-in like the live tests.
 | `sealed20.json` | The first 20 of the group `sealed`. Its first 16 are the tasks of `docs/benchmarks.md`. |
 | `board87.json` | The 87 task names of the public leaderboard's Terminal-Bench 2.1 rows: the dataset's 89 without `qemu-alpine-ssh` and `qemu-startup`. |
 | `dev25.json` | The development set: the 25 of those 87 that the board's harnesses pass sometimes and finish soon, each with the board's counts. |
+| `report.py` | Reads a batch's trial folders and prints its table, and one batch against another, paired by task ("Reading a batch"). Standard library only; it writes nothing. |
 
 ## What a tongs trial leaves
 
@@ -257,8 +258,9 @@ Afterwards, the board's scanner can be run on the trial folders: `uv tool run --
 json` `[r: read from the leaderboard's trial configs, 2026-12-16; not run here]`. No script here runs it.
 
 What stays manual: a server with the board's model build; fetching and pinning the dataset and pulling the 87 task images; choosing `TB_MIN_FREE_GB`; freeing the GPU; stopping
-or resuming a batch that ends part-way (`launch.sh` starts a job once); the other arms' effort; and the reading of the results (tasks every arm attempted, the bootstrap, the atif-scan
-run, a row on the board). No run under these conditions has been made with these files.
+or resuming a batch that ends part-way (`launch.sh` starts a job once); the other arms' effort; the atif-scan run; and a
+row on the board. `report.py` reads the results ("Reading a batch"). No run under these conditions has been made with
+these files.
 
 `<arm>.pid` holds the pid of the detached wrapper shell, which leads its own process group with `harbor` under it. Stop
 a job with a signal to the group, `kill -- -"$(cat <arm>.pid)"`. A signal to the pid alone ends the wrapper and leaves
@@ -296,6 +298,60 @@ agent seconds under `board`, a key the launcher does not read.
   `sparql-university` and `sqlite-db-truncate` at 50 of 63 near 80 %), so a later reading can give another list. The
   list is kept as read on 2026-12-16, so that two builds are measured on the same tasks.
 - No run of this set has been made with these files.
+
+## Reading a batch
+
+`report.py` turns a job's trial folders into a table, as Markdown or with `--json` as one object. It reads the job's
+`config.json` and `result.json`, each trial's `result.json` and `agent/trajectory.json`, and nothing else; it writes
+nothing and can be run while the batch runs. The three uses, in the order of `docs/roadmap.md`'s steps:
+
+    # the baseline's table: the whole board set
+    python3 tools/bench/harbor/report.py $TB_ROOT/jobs/board87-<build>
+    # the development set's first arm: the baseline's rows for the 25 tasks, beside the board's figures
+    python3 tools/bench/harbor/report.py $TB_ROOT/jobs/board87-<build> --tasks @dev25.json:dev25 --reference dev25.json:board
+    # one build against another on the development set, paired by task (each difference is the first minus --against)
+    python3 tools/bench/harbor/report.py $TB_ROOT/jobs/dev25-<new build> --against $TB_ROOT/jobs/dev25-<old build>
+
+The folder is the batch folder `launch.sh` made (the job read is `<batch>-tongs` inside it; `--arm` names another) or a
+Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one argument or `@FILE:KEY`.
+
+| what it prints | read from |
+|---|---|
+| trials with a result, of how many expected | the trial folders; the job's `result.json` `n_total_trials`, or with `--tasks` the job config's `n_samples` times the task names kept |
+| outcomes | `verifier_result.rewards.reward` and `reward_valid`; `exception_info.exception_type` |
+| time limits hit | `exception_info.exception_type` is `AgentTimeoutError` (Harbor cancelled the run), or the adapter's `metadata.exit` is `timed_out` (tongs's own `--timeout`, `CAP_MARGIN` seconds earlier) |
+| agent seconds | `agent_execution.finished_at` minus `started_at` |
+| requests | the adapter's `metadata.turns`; where tongs left no `result` event, the sum of the trajectory's `llm_call_count` |
+| prompt, cached and completion tokens | `agent_result.n_input_tokens`, `n_cache_tokens`, `n_output_tokens`; where they are null, the sums of `agent_result.model_usage`, which Harbor fills from the trajectory |
+| trajectories | `agent/trajectory.json` parses, names an `ATIF-` schema version and holds steps that each have a `step_id`; and the adapter's `metadata.atif` |
+
+- **Scored and passed.** An attempt is scored when its result holds a reward and `reward_valid` is not false, and passed
+  when the reward is 1. An attempt that hit the time limit is graded on what it left, so an exception class and a pass
+  are counted separately: `AgentTimeoutError, pass` is a row of the outcomes.
+- **The interval.** The pass rate is passes over scored attempts. Its 95 % interval is a percentile bootstrap over
+  tasks: tasks are drawn with replacement and each brings all its attempts, since three attempts at one task are not
+  three independent trials. 10,000 resamples and the seed 20261216 `[d]`; `--resamples` and `--seed` change them, and
+  the report prints both.
+- **The reference is not an arm.** `--reference FILE:KEY` reads `{task: {scored, passed, median_agent_s}}`, the shape
+  `dev25.json` keeps under `board`. Each task's share is shown beside ours with the difference, and the differences are
+  summed over tasks. The board's rows are another model build on another server, so they get no interval and no test.
+- **One batch against another.** On the tasks both hold with a scored attempt in each: the difference in pass rate with
+  a paired bootstrap over tasks, and an exact two-sided sign test over the tasks whose pass share differs. A tie is
+  counted as a tie and is in no test. The same for each task's median requests, completion tokens and agent seconds:
+  the median of the per-task differences, its interval, and how many tasks went lower, higher or stayed.
+- **A partial batch is said to be one.** A batch with fewer results than its config asks for prints `PARTIAL: N of M
+  trials`, the folders that have no result yet and the tasks short of attempts; every figure is then over the results
+  present. `--require-complete` makes that an exit of 1. A field a file does not hold prints as `absent` and is in no
+  sum, and each total says how many trials had the field.
+- **A trial folder is a model's output.** Names that reach a table are cut to 80 characters and lose their `|` and line
+  ends; a trajectory is counted, not followed.
+
+`python3 tools/bench/harbor/report.py --self-test` makes small batches in a temporary folder and checks the counts, the
+pairing, the sign test against known values, that the seed fixes the bootstrap, the partial batch, and that the batch
+folders are unchanged afterwards. What it has read of real trials: nine finished trials of a running batch of the 87,
+three of an ended three-task batch and one trial Harbor cancelled, with Harbor 0.28.0; its token sums for the nine
+equalled the job's own `result.json` `[m: copies of those trial folders' JSON files, 2026-12-16]`. No whole batch has
+been read with it.
 
 ## The conditions of the 2026-12-13 run
 
