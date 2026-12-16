@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use tongs_core::clock::Clock;
 use tongs_core::engine::CancellationToken;
-use tongs_core::entry::{EntryBody, NoteKind};
+use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
 use tongs_core::events::Event;
 use tongs_core::run::{Deadline, Session, SessionSpec, Stop, UserInput};
 use tongs_core::tools::AllowAll;
@@ -511,5 +511,162 @@ async fn a_session_opened_again_is_told_by_its_new_limit_and_the_earlier_note_st
         seen[1].body.get(..first_bytes.len() - 2),
         Some(&first_bytes[..first_bytes.len() - 2]),
         "and the first run's note is where it was, byte for byte"
+    );
+}
+
+fn an_hour(rig: &Rig) -> Deadline {
+    Deadline::counted_from(rig.clock.now(), Millis::new(3_600_000))
+}
+
+async fn results(rig: &Rig, session: &Session) -> Vec<String> {
+    rig.entries(session.id())
+        .await
+        .iter()
+        .filter_map(|entry| match &entry.body {
+            EntryBody::Tool(tool) => Some(match &tool.result {
+                ToolResult::Output { text, .. } => text.clone(),
+                ToolResult::Error { name, message } => format!("{name}: {message}"),
+                other => format!("{other:?}"),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+const STAMP_LEAD: &str = "[tongs: ";
+
+#[tokio::test]
+async fn the_last_result_of_each_turn_ends_with_the_time_left_as_the_clock_reads_when_it_is_written()
+ {
+    let dir = TempDir::new("deadline-stamp");
+    for name in ["r1.txt", "r2.txt", "r3.txt"] {
+        dir.file(name, "hello\n");
+    }
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        Step::reply(&[])
+            .calls(&[("r1", "read"), ("r2", "read")])
+            .paced(0, 0, 540_000),
+        reading_for("r3", 2_970_000),
+        Step::reply(&["Done."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session.set_deadline(Some(an_hour(&rig))).unwrap();
+    let end = session
+        .prompt(UserInput::typed("Read them."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 3));
+    let results = results(&rig, &session).await;
+    assert_eq!(results.len(), 3);
+    assert!(
+        !results[0].contains(STAMP_LEAD),
+        "one stamp a turn, not one a call: {}",
+        results[0]
+    );
+    let (body, stamp) = results[1].rsplit_once('\n').unwrap();
+    assert_eq!(stamp, "[tongs: 51 minutes left of this run's 60 minutes]");
+    assert_eq!(
+        (results[0].as_str(), body),
+        ("r1.txt (1 lines)\nhello\n", "r2.txt (1 lines)\nhello"),
+        "the stamp is one line after the result as the tool gave it"
+    );
+    assert_eq!(
+        results[2].rsplit_once('\n').unwrap().1,
+        "[tongs: 90 seconds left of this run's 60 minutes]",
+        "the next turn's stamp reads the clock again"
+    );
+    let seen = rig.engine.seen();
+    assert_eq!(
+        (times_in(&rig, 1, STAMP_LEAD), times_in(&rig, 2, STAMP_LEAD)),
+        (1, 2),
+        "a request carries each turn's stamp where it was written"
+    );
+    assert!(
+        seen[1]
+            .last
+            .contains("[tongs: 51 minutes left of this run's 60 minutes]"),
+        "{}",
+        seen[1].last
+    );
+    let (second, third) = (&seen[1].body, &seen[2].body);
+    assert_eq!(
+        third.get(..second.len() - 2),
+        Some(&second[..second.len() - 2]),
+        "a stamp written is never rewritten: the prompt cache is a prefix"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_is_stamped_too_and_a_run_with_no_limit_has_no_stamp() {
+    for limited in [true, false] {
+        let dir = TempDir::new(if limited {
+            "deadline-stamp-refusal"
+        } else {
+            "deadline-stamp-none"
+        });
+        dir.file("r1.txt", "hello\n");
+        let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+            reading_for("missing", 540_000),
+            reading_for("r1", 0),
+            Step::reply(&["Done."]),
+        ]);
+        let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+        if limited {
+            session.set_deadline(Some(an_hour(&rig))).unwrap();
+        }
+        session
+            .prompt(UserInput::typed("Read it."), CancellationToken::new())
+            .await
+            .unwrap();
+        let results = results(&rig, &session).await;
+        assert_eq!(results.len(), 2);
+        if limited {
+            assert!(
+                results[0].starts_with("not_found: ")
+                    && results[0].ends_with("\n[tongs: 51 minutes left of this run's 60 minutes]"),
+                "the model reads a refusal as it reads a result: {}",
+                results[0]
+            );
+            assert!(results[1].ends_with("\n[tongs: 51 minutes left of this run's 60 minutes]"));
+        } else {
+            assert!(
+                results.iter().all(|text| !text.contains(STAMP_LEAD))
+                    && rig.engine.seen().iter().all(
+                        |request| !String::from_utf8_lossy(&request.body).contains(STAMP_LEAD)
+                    ),
+                "no limit, no stamp: {results:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_stamp_comes_after_a_result_the_output_cap_cut_and_is_never_cut_itself() {
+    let dir = TempDir::new("deadline-stamp-cap");
+    dir.file(
+        "r1.txt",
+        &"a line of a file that is longer than a result may be\n".repeat(40_000),
+    );
+    let rig = rig()
+        .tools(Arc::new(AllowAll))
+        .build(vec![reading_for("r1", 540_000), Step::reply(&["Done."])]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session.set_deadline(Some(an_hour(&rig))).unwrap();
+    session
+        .prompt(UserInput::typed("Read it."), CancellationToken::new())
+        .await
+        .unwrap();
+    let results = results(&rig, &session).await;
+    assert!(
+        results[0].starts_with("r1.txt (lines 1-566 of 40000)\n"),
+        "the tool cut its output: {} bytes",
+        results[0].len()
+    );
+    assert!(
+        results[0].ends_with(
+            "call read with start_line=567]\n[tongs: 51 minutes left of this run's 60 minutes]"
+        ),
+        "and the stamp is whole after the tool's own line about the cut: {}",
+        &results[0][results[0].len().saturating_sub(300)..]
     );
 }

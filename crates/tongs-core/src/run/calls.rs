@@ -246,10 +246,11 @@ impl Run<'_, '_> {
         cancel: &CancellationToken,
         repeats: &mut Repeats,
     ) -> Result<Called, RunError> {
-        let TurnCalls { first, rest } = calls;
+        let TurnCalls { first, mut rest } = calls;
         repeats.model_turn();
         let start = Answering::Open(Open::Slipping);
         let mut post_additions: Vec<(ToolName, HookText)> = Vec::new();
+        self.time_stamp_due = rest.len() == 0;
         let (mut last, mut came) = self
             .next(
                 assistant.id,
@@ -260,7 +261,8 @@ impl Run<'_, '_> {
                 &mut post_additions,
             )
             .await?;
-        for call in rest {
+        while let Some(call) = rest.next() {
+            self.time_stamp_due = rest.len() == 0;
             (last, came) = self
                 .next(
                     assistant.id,
@@ -272,6 +274,7 @@ impl Run<'_, '_> {
                 )
                 .await?;
         }
+        self.time_stamp_due = false;
         if matches!(came, Answering::Open(_) | Answering::Halted(Halt::Rejected))
             && !cancel.is_cancelled()
         {
@@ -301,11 +304,14 @@ impl Run<'_, '_> {
         calls: TurnCalls,
         named: impl Fn() -> Result<Named, NameError>,
     ) -> Result<Arc<Entry>, RunError> {
-        let TurnCalls { first, rest } = calls;
+        let TurnCalls { first, mut rest } = calls;
+        self.time_stamp_due = rest.len() == 0;
         let mut last = self.failed(&first, named()?, None, false).await?;
-        for call in rest {
+        while let Some(call) = rest.next() {
+            self.time_stamp_due = rest.len() == 0;
             last = self.failed(&call, named()?, None, false).await?;
         }
+        self.time_stamp_due = false;
         Ok(last)
     }
 
@@ -1195,6 +1201,12 @@ impl Run<'_, '_> {
             Durability::Synced
         } else {
             Durability::Written
+        };
+        let result = if std::mem::take(&mut self.time_stamp_due) {
+            let now = self.ctx.seats.clock.now();
+            self.state.timing.stamped(result, now)
+        } else {
+            result
         };
         let entry = self
             .append_path_as(

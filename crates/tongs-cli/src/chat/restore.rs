@@ -651,13 +651,14 @@ fn sandbox_hint_of(text: &str) -> Option<Sandbox> {
 }
 
 fn is_tool_line(line: &str) -> bool {
-    const PREFIXES: [&str; 6] = [
+    const PREFIXES: [&str; 7] = [
         "(no output)",
         "note: timeout_s ",
         "[... ",
         "[output may be incomplete:",
         "[output had bytes that are not valid UTF-8",
         "[sandbox:",
+        "[tongs: ",
     ];
     PREFIXES.iter().any(|prefix| line.starts_with(prefix))
         || line

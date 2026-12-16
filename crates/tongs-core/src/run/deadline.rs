@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::turn::Run;
-use crate::entry::{Entry, NOTE_LEAD, NoteEntry, NoteKind};
+use crate::entry::{Entry, NOTE_LEAD, NoteEntry, NoteKind, ToolResult};
 use crate::journal::JournalError;
 use crate::units::{Millis, UnixMillis};
 
@@ -116,6 +116,34 @@ impl Timing {
         });
         (Self::Limited { deadline, told }, note)
     }
+
+    pub(crate) fn stamped(self, result: ToolResult, now: UnixMillis) -> ToolResult {
+        let Self::Limited { deadline, .. } = self else {
+            return result;
+        };
+        let stamp = time_stamp(deadline.left(now), deadline.total());
+        match result {
+            ToolResult::Output {
+                text,
+                exit,
+                images,
+                check,
+            } => ToolResult::Output {
+                text: ending_with(text, &stamp),
+                exit,
+                images,
+                check,
+            },
+            ToolResult::Error { name, message } => ToolResult::Error {
+                name,
+                message: ending_with(message, &stamp),
+            },
+            ToolResult::Rejected { .. }
+            | ToolResult::Cancelled
+            | ToolResult::NotRun
+            | ToolResult::Interrupted => result,
+        }
+    }
 }
 
 impl Run<'_, '_> {
@@ -157,6 +185,19 @@ fn start_short_note(left: Millis, deadline: Deadline) -> String {
         span(deadline.total()),
         deadline.ends_at_utc()
     )
+}
+
+// PIN(2026-12-17): design value, design §6.2 ("The time limit"): a model does not keep a clock from one reading, so the time left is where it reads next [m: trial journals, tongs ca39ef30, 2026-12-17].
+fn time_stamp(left: Millis, total: Millis) -> String {
+    format!("[tongs: {} left of this run's {}]", span(left), span(total))
+}
+
+fn ending_with(mut text: String, line: &str) -> String {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(line);
+    text
 }
 
 // PIN(2026-12-17): design value, design §7.6 (the `deadline` row).

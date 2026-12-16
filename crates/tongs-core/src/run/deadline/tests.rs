@@ -221,3 +221,62 @@ fn spans_are_read_in_seconds_under_two_minutes_and_in_whole_minutes_rounded_down
         assert_eq!(span(Millis::new(millis)), want, "{millis} ms");
     }
 }
+
+#[test]
+fn a_stamp_is_one_last_line_of_an_output_or_an_error_and_no_limit_stamps_nothing() {
+    let limited = Timing::of(Some(limit(3600)));
+    let stamp = "[tongs: 51 minutes left of this run's 60 minutes]";
+    for (text, want) in [
+        ("hello", format!("hello\n{stamp}")),
+        ("hello\n", format!("hello\n{stamp}")),
+        ("", stamp.to_owned()),
+    ] {
+        assert_eq!(
+            limited.stamped(ToolResult::output(text), at(540_000)),
+            ToolResult::output(want),
+            "{text:?}"
+        );
+    }
+    assert_eq!(
+        limited.stamped(ToolResult::output("x"), at(3_510_000)),
+        ToolResult::output("x\n[tongs: 90 seconds left of this run's 60 minutes]"),
+        "seconds under two minutes, as the notes say a span"
+    );
+    assert_eq!(
+        limited.stamped(ToolResult::output("x"), at(9_000_000)),
+        ToolResult::output("x\n[tongs: 0 seconds left of this run's 60 minutes]"),
+        "and none after the end"
+    );
+    let name = crate::entry::ErrorName::new("not_found").expect("a name");
+    assert_eq!(
+        limited.stamped(
+            ToolResult::Error {
+                name: name.clone(),
+                message: "no file a.txt".to_owned()
+            },
+            at(540_000)
+        ),
+        ToolResult::Error {
+            name,
+            message: format!("no file a.txt\n{stamp}")
+        },
+        "a refusal is read as a result is"
+    );
+    for result in [
+        ToolResult::Rejected { why: None },
+        ToolResult::Cancelled,
+        ToolResult::NotRun,
+        ToolResult::Interrupted,
+    ] {
+        assert_eq!(
+            limited.stamped(result.clone(), at(540_000)),
+            result,
+            "a result with no text of its own ends a run and is left as it is"
+        );
+    }
+    assert_eq!(
+        Timing::Open.stamped(ToolResult::output("hello"), at(540_000)),
+        ToolResult::output("hello"),
+        "no limit, no stamp"
+    );
+}

@@ -804,6 +804,11 @@ fn the_last_line_of_a_commands_output_skips_the_status_and_the_lines_the_tool_ad
         "the command's own last line"
     );
     assert_eq!(
+        last_output_line("exit_code: 2\na\nb\n[tongs: 51 minutes left of this run's 60 minutes]"),
+        Some("b"),
+        "the time left that a run under a limit adds is not the command's"
+    );
+    assert_eq!(
         last_output_line(
             "exit_code: 1\nnpm err! code ELIFECYCLE\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n"
         ),
