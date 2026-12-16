@@ -50,25 +50,32 @@ Under `<trial>/agent/`, which is `/logs/agent` in the task container:
 | `tongs.jsonl`, `tongs.stderr`, `tongs.rc` | the `--json` event stream, standard error and the exit of `tongs run` |
 | `tongs-state/` | the state folder of the run: the session's journal |
 | `trajectory.json` | the session as an ATIF trajectory (`ATIF-v1.8`, `docs/sessions.md`), when the export worked |
-| `tongs-atif.rc`, `tongs-atif.stderr` | how the export ended: `0`, or the exit of `tongs sessions export`, or `no_session`, `empty_output`, `exec_failed`; and what it said |
+| `tongs-atif.rc`, `tongs-atif.stderr` | how the export ended: `0`, or `exit N` of `tongs sessions export`, or `no_session`, `several_sessions`, `no_binary`, `empty_output`, `timeout`, `exec_failed`; and what it said |
 | `resmon.jsonl` | the sampler's lines |
 
-After `tongs run` ends, whatever its exit, the adapter runs `tongs sessions export ID --state-dir /logs/agent/tongs-state
---format atif` in the container, where `ID` is the session the run's first event names, and moves the output to
-`trajectory.json` only when the export exited 0 with output. `<trial>/agent/trajectory.json` is the file Harbor 0.28.0
-itself reads after a run (`src/harbor/trial/trial.py`, `_sync_agent_output`: it fills the result's `model_usage` from
-that file when the agent gave none) and the file its other installed agents write.
+The trajectory is written on the host, after the trial's agent phase. Harbor 0.28.0 calls the adapter's
+`populate_context_post_run` there from the `finally` of that phase (`src/harbor/trial/single_step.py`, `_run_agent`;
+`src/harbor/trial/trial.py`, `_sync_agent_output`), so it runs outside the agent's time limit and for a run Harbor
+cancelled at that limit too. The adapter runs the host's own binary of `binary_dir`, `tongs sessions export ID
+--state-dir <trial>/agent/tongs-state --format atif`, and moves the output to `trajectory.json` only when the export
+exited 0 with output. `ID` is the session the run's first event names; without that event it is the state folder's only
+journal. `<trial>/agent/trajectory.json` is the file Harbor itself reads next (it fills the result's `model_usage` from
+it when the agent gave none) and the file its other installed agents write. Nothing is exported in the container.
 
 - **A failed export changes nothing else.** The trial keeps the outcome of the run. The failure is a warning in the
   trial's log, `tongs: atif_export_failed (REASON)`, the two `tongs-atif.*` files, and `"atif": "failed: REASON"` in the
-  result's `agent_result.metadata` (`written` when it worked, `off` when turned off). A build older than `--format atif`
-  fails this way on every trial.
+  result's `agent_result.metadata`. That key is on every trial, with or without a `result` event: `written`, `off`, or
+  `failed: REASON`. A build older than `--format atif` fails this way on every trial.
 - It is on by default, since it adds no argument to the recorded command lines. `TB_ATIF=0` turns it off (`--ak
   atif=false`).
-- The export runs inside the trial's agent time limit, after tongs has ended, with a limit of its own (`--ak
-  atif_timeout_sec`, 10 s by default `[u]`: not chosen from a measurement). When Harbor cancels the run at the agent limit
-  instead of tongs ending itself, nothing is exported. The journal is still under `tongs-state/`, and the same command on
-  any machine with a tongs binary writes the trajectory later.
+- The host must be able to run the binary it uploads: `binary_dir` needs the binary of the host's own architecture, and
+  the host a glibc at least as new as the binary asks for. `preflight.sh` runs `tongs --version` on the host. Where the
+  host cannot run it, every trial says `failed: no_binary` or `failed: exec_failed`, and the journal under
+  `tongs-state/` can be exported later on a machine that can.
+- A run Harbor cancelled may still be writing in the container when the export reads the journal: the trajectory holds
+  the steps the journal had at that moment.
+- The export has a limit of its own (`--ak atif_timeout_sec`, 60 s by default `[u]`: not chosen from a measurement),
+  and Harbor waits for it.
 - With `trajectory.json` present, the trial's `result.json` gains `agent_result.model_usage`, which Harbor computes from
   the trajectory.
 
@@ -149,8 +156,10 @@ its own `--effort` for its built-in adapters, which can be passed as an extra ar
     tools/bench/harbor/preflight.sh <build>
 
 `preflight.sh` prints one line a check, `ok NAME: ...` or `FAIL NAME: ...`, runs every check, and exits 1 when one
-failed. It starts, stops, pulls and writes nothing; the port check binds each port for an instant, so run it before
-`proxies.sh start`.
+failed. It changes nothing and starts no job, proxy or server. What it runs: `harbor --version` (with the `HOME` and
+`HARBOR_TELEMETRY=0` that `launch.sh` gives a job), `tongs --version`, `docker info`, `df`, `objdump` or `readelf`,
+two GETs to the model server and, where present, two `nvidia-smi` queries. The port check binds each port for an
+instant, so run it before `proxies.sh start`.
 
 | check | fails when |
 |---|---|
@@ -161,7 +170,7 @@ failed. It starts, stops, pulls and writes nothing; the port check binds each po
 | `docker`, `platform` | `docker info` fails, or the server is not `TB_PLATFORM` |
 | `disk` | `TB_MIN_FREE_GB` is unset, or the Docker data root (`docker info`'s `DockerRootDir`) is not a directory on this host, or has less free space |
 | `dataset` | `TB_DATASET` is not a directory |
-| `tongs` | `$TB_BIN/<build>/tongs-linux-x86_64` is not executable, or its `--version` does not contain `<build>` |
+| `tongs` | `$TB_BIN/<build>/tongs-linux-x86_64` is not executable or does not run on this host (the trajectory export runs it here), or its `--version` does not contain `<build>` |
 | `glibc` | the binary's symbols ask for a glibc newer than `TB_MAX_GLIBC` (read with `objdump -T`, or `readelf --version-info`), or neither tool is on `PATH` |
 | `server` | `UPSTREAM` answers neither `GET /health` nor `GET /v1/models` with a 2xx |
 | `port-ARM` | the arm's proxy port cannot be bound on `TB_BIND` |
@@ -229,11 +238,10 @@ What such a run on the 2026-12-13 rig still does not share with the board:
 | context and sampling | 1,048,576, no sampling field set | whatever the server is started with; nothing here sets or checks it |
 
 Afterwards, the board's scanner can be run on the trial folders: `uv tool run --from atif-scan==0.7.3 atif-scan --format
-json` `[r: the scout's reading of PyPI, 2026-12-16; not run here]`. No script here runs it.
+json` `[r: read from the leaderboard's trial configs, 2026-12-16; not run here]`. No script here runs it.
 
 What stays manual: a server with the board's model build; fetching and pinning the dataset and pulling the 87 task images; choosing `TB_MIN_FREE_GB`; freeing the GPU; stopping
-or resuming a batch that ends part-way (`launch.sh` starts a job once); exporting the trajectory of a trial Harbor
-cancelled; the other arms' effort; and the reading of the results (tasks every arm attempted, the bootstrap, the atif-scan
+or resuming a batch that ends part-way (`launch.sh` starts a job once); the other arms' effort; and the reading of the results (tasks every arm attempted, the bootstrap, the atif-scan
 run, a row on the board). No run under these conditions has been made with these files.
 
 `<arm>.pid` holds the pid of the detached wrapper shell, which leads its own process group with `harbor` under it. Stop
@@ -260,8 +268,8 @@ jobs' recorded command files show:
   `launch.sh` writes the same six commands the run recorded, apart from the directory of these files (compared
   2026-12-16 against the run's `.cmd` files, with a stand-in for `harbor`, and again after `TB_EFFORT`, `TB_ATIF` and
   `@FILE:KEY` were added).
-- What the same command does has changed in one place: the adapter now tries the trajectory export after each tongs
-  run. The 2026-12-13 trials have no `trajectory.json`.
+- What the same command does has changed in one place: the adapter now writes the trajectory after each tongs
+  trial. The 2026-12-13 trials have no `trajectory.json`.
 
 ## Known limits
 
@@ -273,10 +281,16 @@ jobs' recorded command files show:
 - Nothing here fetches or pins the dataset, pulls the task images, resumes a batch that stopped part-way, or scans the
   records for benchmark material (the integrity note of `docs/benchmarks.md` came from such a scan). Free disk is
   checked once, by `preflight.sh`, not while a batch runs.
-- The trajectory export has run on a session made on a local stand-in server, through the adapter's `run()` under
-  Harbor 0.28.0 with a stand-in for the container, and Harbor's `Trajectory` model read the file. It has not run in a
-  task container or a Harbor job.
-- `preflight.sh` has run against stand-ins for `harbor`, `docker`, `nvidia-smi` and the server, not on a Docker host.
+- What has run on the 2026-12-13 host, with Harbor 0.28.0, the build of commit `11622247` and effort `high`
+  `[m: the trial folders of 2026-12-16]`: `preflight.sh`, every check `ok`; and six one-trial jobs of the tongs arm
+  whose `trajectory.json` Harbor's `Trajectory` model read. Five ended by themselves (one at tongs's own `--timeout`,
+  exit 81). The sixth was cancelled by Harbor at the agent limit (`AgentTimeoutError`, no `result` event, no
+  `tongs.rc`): its trajectory holds the two answers and three tool calls made before the cancel, and its metadata says
+  `"atif": "written"`. That trial ran the launcher's command with the agent class replaced by a test subclass that put
+  tongs's own `--timeout` past Harbor's limit, since the adapter otherwise ends tongs first. The failed exports
+  (`no_binary`, `exit N`, `no_session`) have run only against a local stand-in, and no batch of the 87 has run.
+- The adapter takes the agent limit from the task and the multipliers. Harbor also has `agent.max_timeout_sec`, which
+  the adapter does not read: with it set, tongs's own `--timeout` can lie past Harbor's limit.
 - `launch.sh` passes `--max-retries 0` whatever `TB_ATTEMPTS` is.
 
 ## Not imported
