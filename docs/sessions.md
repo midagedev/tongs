@@ -23,8 +23,41 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
 - `tongs sessions` prints one line for each session, in the order they were made: `ID LAST-ACTIVITY (UTC) TURNS HEADS
   LAST-VERDICT FOLDER TITLE`. A journal that cannot be read is listed with the reason.
 - `tongs sessions export ID` writes one session out instead: the path of one head (the active one, or the one `--head`
-  names), as a Markdown document (`--format md`, the default) or as one JSON object (`--format json`). It reads the
-  journal the way the list does, without its lock, and writes nothing to the state directory, so it works beside an open
-  chat. `docs/cli.md` has the flags.
+  names), as a Markdown document (`--format md`, the default), as one JSON object (`--format json`) or as an ATIF
+  trajectory (`--format atif`). It reads the journal the way the list does, without its lock, and writes nothing to the
+  state directory, so it works beside an open chat. `docs/cli.md` has the flags.
+- `--format atif` writes schema version `ATIF-v1.8` of the Agent Trajectory Interchange Format (Harbor's
+  `rfcs/0001-trajectory-format.md`), from the journal alone: no server is asked.
+  - The root has `schema_version`, `session_id` (the session's id), `agent` (`tongs`, its version, the model of the last
+    answer and the tools of the last header as `tool_definitions`, left out when that header lists none), `steps`,
+    `final_metrics` and `extra` (the head, the folder, the turns). Tools that are not a list of JSON objects are written
+    as their text in `agent.extra.tool_definitions_text` instead, since ATIF's list holds objects alone. A path with no
+    entry that is a step is refused as `no_steps` and nothing is written, because a trajectory needs one step.
+  - A step is numbered from 1 and has its time in UTC. The header that starts the session, and one that changes the
+    system prompt, is a `system` step whose message is the prompt. A user's words are a `user` step. An answer is an
+    `agent` step: its text as `message`, its reasoning as `reasoning_content`, its calls as `tool_calls` (arguments that
+    are not a JSON object are kept as text in the call's `extra.arguments_text` beside an empty object), `model_name`,
+    and `llm_call_count` 1.
+  - A tool's result is not a step: it is an entry of `observation.results` in the step of the answer that called it,
+    with the call's id as `source_call_id`, the text as `content`, and how it ended (`output`, `error`, `rejected`,
+    `cancelled`, `not_run`, `interrupted`), the exit status and any image in `extra`.
+  - `metrics` holds `prompt_tokens`, `cached_tokens` and `completion_tokens` as the server reported them, and is left
+    out when it reported none; `final_metrics` holds their sums over the agent steps and `total_steps`. The tokens of a
+    compaction's summary request are not in those sums, since a `system` step has no metrics: they are in the step's
+    `extra.usage`, and their sums in `final_metrics.extra.compaction`. tongs records no price, so `cost_usd` is never
+    written.
+  - What ATIF has no place for goes in `extra` with a `kind`: a note and a hook's text are `system` steps, a command the
+    person ran with `!` is a `user` step with its output as an observation, a cut answer that was kept is an `agent`
+    step with no metrics, and a compaction is a `system` step whose observation is the summary, with
+    `extra.context_management` (`compaction`, `truncate`), `extra.kept_from_step`, the step the kept tail starts at, and
+    `extra.kept_opening_steps`, the steps of the prompt that opened the tail's turn when the tail starts at an answer.
+    The requests after it are built from the system prompt, the summary, those opening steps and the steps from
+    `kept_from_step` on. The boundary is `truncate` and not ATIF's `replace`, because `replace` says no step before the
+    boundary is in the context, and the kept tail is.
+    An image is its hash, its type and its size in `extra.images`, because an ATIF image is a file path and the export
+    writes one document.
+  - Left out: the entries that are not on the path (an answer that was cut, refused or empty and asked again), the
+    reuse verdict and the speed of a turn, and the journal's bookkeeping. `--format json` has the path's entries as the
+    journal holds them.
 - The journals hold every message, every file the model read and the output of every command, as plain text; so does
   the history, and so do the notes files. `SECURITY.md` says who can read them and what that means.

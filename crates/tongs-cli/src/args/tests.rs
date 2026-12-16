@@ -2422,9 +2422,9 @@ fn export_refuses_by_name_what_it_cannot_do() {
         ArgError::BadValue {
             flag: "--format",
             given: "yaml".to_owned(),
-            expected: "`md` or `json`"
+            expected: "`md`, `json` or `atif`"
         },
-        "a form that is not one of the two"
+        "a form that is not one of the three"
     );
     assert_eq!(
         sessions(&format!("sessions export {SESSION} --format")).unwrap_err(),
@@ -2475,6 +2475,16 @@ fn export_refuses_by_name_what_it_cannot_do() {
         unknown_head.starts_with("unknown_head: session ")
             && !unknown_head.contains("unknown_head: unknown_head:"),
         "unknown_head carries its name prefix once: {unknown_head}"
+    );
+    let no_steps = ArgError::Export(Box::new(ExportWords::NoSteps {
+        session: SESSION.parse().expect("valid session id"),
+        head: "main".to_owned(),
+    }))
+    .to_string();
+    assert!(
+        no_steps.starts_with("no_steps: the path of head `main` of session ")
+            && no_steps.contains(" — write it with `--format json`"),
+        "no_steps reads `name: what — next step`: {no_steps}"
     );
     let several = sessions(&format!("sessions export {SESSION} extra"))
         .unwrap_err()

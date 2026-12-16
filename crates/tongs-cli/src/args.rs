@@ -580,7 +580,7 @@ pub(crate) const SESSIONS_FLAGS: [Flag; 3] = [
         name: "--format",
         short: None,
         value: Some("WORD"),
-        about: "with export: md (or markdown) writes a Markdown document and json one JSON object; without it, md",
+        about: "with export: md (or markdown) writes a Markdown document, json one JSON object and atif an ATIF trajectory; without it, md",
     },
     Flag {
         name: "--head",
@@ -876,6 +876,7 @@ pub(crate) enum ExportFormat {
     #[default]
     Markdown,
     Json,
+    Atif,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1447,6 +1448,10 @@ pub(crate) enum ExportWords {
         head: String,
         heads: Vec<String>,
     },
+    NoSteps {
+        session: SessionId,
+        head: String,
+    },
 }
 
 impl ExportWords {
@@ -1456,6 +1461,7 @@ impl ExportWords {
             Self::Several { .. } => "several_session_ids",
             Self::NotSession(_) => "not_hex",
             Self::UnknownHead { .. } => "unknown_head",
+            Self::NoSteps { .. } => "no_steps",
         }
     }
 }
@@ -1488,6 +1494,10 @@ impl fmt::Display for ExportWords {
                 f,
                 "session {session} has no head `{head}` — it has {}; pick one of them, or leave --head out for the active one",
                 heads.join(", ")
+            ),
+            Self::NoSteps { session, head } => write!(
+                f,
+                "the path of head `{head}` of session {session} has no entry that is an ATIF step, and a trajectory needs one — write it with `--format json` or `--format md`"
             ),
         }
     }
@@ -2311,11 +2321,12 @@ fn parse_export(flags: &[OsString], words: &[String]) -> Result<SessionsArgs, Ar
     let format = match given.text("--format")?.as_deref() {
         None | Some("md" | "markdown") => ExportFormat::Markdown,
         Some("json") => ExportFormat::Json,
+        Some("atif") => ExportFormat::Atif,
         Some(word) => {
             return Err(ArgError::BadValue {
                 flag: "--format",
                 given: word.to_owned(),
-                expected: "`md` or `json`",
+                expected: "`md`, `json` or `atif`",
             });
         }
     };

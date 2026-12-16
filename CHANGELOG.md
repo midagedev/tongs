@@ -14,6 +14,15 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+### Sessions
+
+- **`tongs sessions export ID --format atif` writes the session as an ATIF trajectory.** The path of a head is written
+  as one `ATIF-v1.8` document (the Agent Trajectory Interchange Format of Harbor, the JSON its agents leave as
+  `agent/trajectory.json`): the system prompt, the user's words and each answer as a numbered step, an answer's tool
+  calls with each result paired to its call in the same step, and the prompt, cached and completion tokens the server
+  reported as the step's metrics with their sums. It is built from the journal alone, and no server is asked.
+  `docs/sessions.md` says where each kind of entry goes and what is left out.
+
 ### Thinking budget
 
 - **A thought the budget cut is finished once, not sliced over filler calls.** On an engine that takes a budget in

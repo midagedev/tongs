@@ -545,7 +545,7 @@ session's lock and nothing is written to the journal, so a session a chat has op
     );
     paragraph(
         &mut out,
-        "md (or markdown, the default) writes a Markdown document: a title, what the journal records (the head, the folder, the counts), then a section a path entry in order, the user's words, the assistant's text and its tool calls, each tool's result, the commands the person ran, the notes and a compaction's summary. json writes one JSON object with sorted keys: the session, the head, the folder, the turns, and the entries in order, each with its id, its time in UTC, its kind and what it holds. An image is its hash and its size in both, never its bytes, and the journal's bookkeeping is left out of the document.",
+        "md (or markdown, the default) writes a Markdown document: a title, what the journal records (the head, the folder, the counts), then a section a path entry in order, the user's words, the assistant's text and its tool calls, each tool's result, the commands the person ran, the notes and a compaction's summary. json writes one JSON object with sorted keys: the session, the head, the folder, the turns, and the entries in order, each with its id, its time in UTC, its kind and what it holds. atif writes the same path as one ATIF-v1.8 trajectory, the JSON a Harbor agent leaves as agent/trajectory.json: a step a system prompt, a user's words, a note or an answer, each tool's result inside the step of the answer that called it, and the token counts the server reported as the step's metrics, with their sums. An image is its hash and its size in all three, never its bytes, and the journal's bookkeeping is left out of the document.",
     );
     exit_codes(&mut out);
     out
