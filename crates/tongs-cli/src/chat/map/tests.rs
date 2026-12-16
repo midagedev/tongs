@@ -2372,16 +2372,17 @@ fn a_mode_row_says_what_happened_in_words_and_names_itself_last() {
         "this session was left in mode all, which this chat does not allow, so it is in mode ask (mode_downgraded)"
     );
     assert_eq!(next_step, "start the chat with --allow-all to go on in it");
-    let UiEvent::Refusal { reason, next_step } =
+    // RE-PIN(2026-12-16): merging UX rounds 3 and 4; round 3 drew a kept mode as information (no `refused:`, no id),
+    // round 4 as a row with its id last. Information wins: nothing was refused, and the id helps no one here.
+    let UiEvent::Info { text } =
         super::mode_reopened(Reopened::Kept(ApprovalMode::Plan)).expect("a kept mode is said")
     else {
-        panic!("a kept mode is a row");
+        panic!("a kept mode is an information row");
     };
     assert_eq!(
-        reason,
-        "this session was left in mode plan and is in it again (mode_restored)"
+        text,
+        "this session was left in mode plan and is in it again — Shift-Tab or /mode changes it"
     );
-    assert_eq!(next_step, "Shift-Tab or /mode changes it");
     let UiEvent::ModeRefused { reason, .. } =
         super::mode_not_recorded(ApprovalMode::Edits, &"disk full", super::Chat::GoesOn)
     else {
