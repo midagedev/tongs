@@ -227,6 +227,7 @@ impl Unworked {
                 RunError::SummaryFailed { .. }
                 | RunError::Engine(_)
                 | RunError::RateLimited { .. }
+                | RunError::QuotaSpent { .. }
                 | RunError::EngineUnavailable { .. }
                 | RunError::EngineWithImages { .. } => Self::Unanswered,
                 RunError::SummaryTooLong { .. }

@@ -10,6 +10,35 @@ pub struct Retries {
     pub retry_after_cap: Millis,
     pub spread_permille: u16,
     pub unreadable: Option<UnreadableMark>,
+    pub request_rate: RequestRate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestRate {
+    pub step: Millis,
+    pub total: Millis,
+}
+
+impl Retries {
+    // WHY: the compaction summary is optional work, so it keeps the schedule's five retries and gets no extension.
+    pub(crate) fn summary(&self) -> Self {
+        Self {
+            request_rate: RequestRate {
+                step: self.request_rate.step,
+                total: Millis::new(0),
+            },
+            ..self.clone()
+        }
+    }
+}
+
+impl RequestRate {
+    fn more(&self) -> u32 {
+        if self.step.get() == 0 {
+            return 0;
+        }
+        u32::try_from(self.total.get() / self.step.get()).unwrap_or(u32::MAX)
+    }
 }
 
 // PIN(2026-12-12): 5 retries, after 1 s, 2 s, 4 s, 8 s and 16 s; it was
@@ -17,11 +46,33 @@ pub struct Retries {
 // with 429 and a run ended at 0.5 s, while another harness retried five times and went on. The last wait doubles the one
 // before it: 31 s in all, 24.8 s to 37.2 s with the spread.
 const AFTER_MS: [u64; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
+// PIN(2026-12-16): a request-rate 429 gets 10 more retries after the five, each waiting a fixed step of 30 s: 300 s
+// more and 331 s in all (265 s to 397 s with the spread). The issue's session got `429 Rate limit reached for requests`
+// with the 5-hour quota at 6 % used, five retries over about 33 s ended the turn, and the same request worked a minute
+// later; 300 s covers a one-minute provider window twice. The extra phase is bounded by time, not only by count: a
+// `Retry-After` shorter than the step is no use there and the step is waited, so ten retries always wait at least 300 s
+// (a server that says `Retry-After: 1` is not asked again every second and given up on after 15 s), and a longer one
+// wins up to the cap. In the first five retries the hint wins as written, as before. The compaction summary keeps the
+// five (`Retries::summary`).
+const REQUEST_RATE_STEP_MS: u64 = 30_000;
+const REQUEST_RATE_TOTAL_MS: u64 = 300_000;
 // PIN(2026-12-12): `Retry-After` waited up to 60 s, and a longer one ends the request;
 // it was waited up to 30 s and then cut to the cap, which waited for less than the server asked and then asked again.
 const RETRY_AFTER_CAP_MS: u64 = 60_000;
 // PIN(2026-12-12): a scheduled wait moves up to 20 % either way, so runs refused together do not ask again together.
 const SPREAD_PERMILLE: u16 = 200;
+// PIN(2026-12-16): a 429 whose `error.code` or `error.type` is in this table says the quota or balance is spent, not a
+// rate: retrying cannot help, so it ends `quota_spent`. Any other 429 body counts as a request-rate limit.
+const SPENT: [&str; 2] = [
+    // PIN(2026-12-16): z.ai, `error.code`: observed in a coding-plan 429 with the plan expired and no `Retry-After`:
+    // `{"error":{"code":"1309","message":"Your GLM Coding Plan package has expired and is ..."}}`; the same code is
+    // listed with HTTP 429 at https://docs.z.ai/api-reference/api-code (read 2026-12-16).
+    "1309",
+    // PIN(2026-12-16): OpenAI, `error.type`: "The broader `error.type` can still be `insufficient_quota`." (section
+    // "API errors" of https://developers.openai.com/api/docs/guides/error-codes, read 2026-12-16). The same value is
+    // matched in `error.code` too; the page does not say that field carries it.
+    "insufficient_quota",
+];
 
 impl Default for Retries {
     fn default() -> Self {
@@ -30,8 +81,23 @@ impl Default for Retries {
             retry_after_cap: Millis::new(RETRY_AFTER_CAP_MS),
             spread_permille: SPREAD_PERMILLE,
             unreadable: None,
+            request_rate: RequestRate {
+                step: Millis::new(REQUEST_RATE_STEP_MS),
+                total: Millis::new(REQUEST_RATE_TOTAL_MS),
+            },
         }
     }
+}
+
+fn quota_spent(error: &ServerError) -> bool {
+    [error.code.as_deref(), error.kind.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|said| SPENT.contains(&said))
+}
+
+pub(crate) fn spent(error: &EngineError) -> bool {
+    matches!(error, EngineError::Http { status: 429, error, .. } if quota_spent(error))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +212,11 @@ impl GaveUp {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Next {
-    Retry { after: Millis, cause: RetryCause },
+    Retry {
+        after: Millis,
+        cause: RetryCause,
+        of: u32,
+    },
     GiveUp(GaveUp),
     ContextFull(TooLong),
     Unreadable(ServerError),
@@ -187,6 +257,7 @@ pub(crate) fn next(
         EngineError::StreamError { error, .. } if unreadable(error) => {
             return Next::Unreadable(error.clone());
         }
+        EngineError::Http { .. } if spent(error) => return Next::Fail,
         EngineError::Http {
             status: status @ (429 | 502..=504 | 529),
             retry_after,
@@ -205,6 +276,12 @@ pub(crate) fn next(
         | EngineError::Cancelled { .. }
         | EngineError::Malformed { .. } => return Next::Fail,
     };
+    let base = u32::try_from(rule.after.len()).unwrap_or(u32::MAX);
+    let more = match cause {
+        RetryCause::Status(429) if !rule.after.is_empty() => rule.request_rate.more(),
+        RetryCause::Status(_) | RetryCause::Connect | RetryCause::Stream => 0,
+    };
+    let of = base.saturating_add(more);
     let asked = hint.map(|hint| waited_for(hint, now));
     if let Some(asked) = asked.filter(|asked| *asked > rule.retry_after_cap) {
         return Next::GiveUp(GaveUp::Asked {
@@ -214,17 +291,35 @@ pub(crate) fn next(
             waited: tries.waited,
         });
     }
-    let scheduled = usize::try_from(tries.retried)
+    let made = tries.retried;
+    let scheduled = match usize::try_from(made)
         .ok()
-        .and_then(|made| rule.after.get(made));
-    let Some(scheduled) = scheduled else {
+        .and_then(|made| rule.after.get(made))
+    {
+        Some(wait) => Some((*wait, Pace::Schedule)),
+        None => made
+            .checked_sub(base)
+            .filter(|extra| *extra < more)
+            .map(|_| (rule.request_rate.step, Pace::RequestRate)),
+    };
+    let Some((scheduled, pace)) = scheduled else {
         return Next::GiveUp(GaveUp::Exhausted {
             retries: tries.retried,
             waited: tries.waited,
         });
     };
-    let after = asked.unwrap_or_else(|| spread(*scheduled, rule.spread_permille, jitter));
-    Next::Retry { after, cause }
+    let after = match (asked, pace) {
+        (Some(asked), Pace::Schedule) => asked,
+        (Some(asked), Pace::RequestRate) if asked >= scheduled => asked,
+        (Some(_) | None, _) => spread(scheduled, rule.spread_permille, jitter),
+    };
+    Next::Retry { after, cause, of }
+}
+
+#[derive(Clone, Copy)]
+enum Pace {
+    Schedule,
+    RequestRate,
 }
 
 fn waited_for(hint: RetryAfter, now: UnixMillis) -> Millis {

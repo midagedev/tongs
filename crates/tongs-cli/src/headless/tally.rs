@@ -253,6 +253,7 @@ impl Tally {
             | Event::Received { .. }
             | Event::InboxRefused { .. }
             | Event::Posted { .. }
+            | Event::BudgetLifted { .. }
             | Event::Waiting { .. }
             | Event::FirstToken { .. }
             | Event::ThoughtDelta { .. }

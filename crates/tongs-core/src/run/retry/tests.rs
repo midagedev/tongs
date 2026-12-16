@@ -49,6 +49,7 @@ fn retry(after: u64, status: u16) -> Next {
     Next::Retry {
         after: Millis::new(after),
         cause: RetryCause::Status(status),
+        of: if status == 429 { 15 } else { 5 },
     }
 }
 
@@ -71,7 +72,7 @@ fn asked(ms: u64, retries: u32) -> Next {
 #[test]
 fn a_refusal_before_any_stream_is_waited_out_on_the_schedule_and_then_given_up() {
     let schedule = [1_000, 2_000, 4_000, 8_000, 16_000];
-    for status in [429, 502, 503, 504, 529] {
+    for status in [502, 503, 504, 529] {
         for (made, wait) in schedule.into_iter().enumerate() {
             let retried = u32::try_from(made).unwrap_or(u32::MAX);
             assert_eq!(
@@ -86,6 +87,24 @@ fn a_refusal_before_any_stream_is_waited_out_on_the_schedule_and_then_given_up()
             "a {status} after the 5 retries the rule allows is given up on, with what it spent"
         );
     }
+    for (made, wait) in schedule.into_iter().enumerate() {
+        let retried = u32::try_from(made).unwrap_or(u32::MAX);
+        assert_eq!(
+            decide(&http(429, None), tries(retried), Earlier::NoAnswer),
+            retry(wait, 429),
+            "a 429 after {made} retries waits {wait} ms: the schedule is 1, 2, 4, 8, 16 s"
+        );
+    }
+    assert_eq!(
+        decide(&http(429, None), tries(5), Earlier::NoAnswer),
+        retry(30_000, 429),
+        "a 429 after the 5 waits waits the fixed 30 s step"
+    );
+    assert_eq!(
+        decide(&http(429, None), tries(15), Earlier::NoAnswer),
+        exhausted(15),
+        "a 429 after 15 retries is given up on, with what it spent"
+    );
 }
 
 #[test]
@@ -139,6 +158,144 @@ fn a_retry_after_that_fits_the_cap_still_spends_a_retry() {
 }
 
 #[test]
+fn a_hint_shorter_than_the_step_waits_the_step_once_the_schedule_is_spent() {
+    let cases = [
+        ("1 s", Some(delay(1_000))),
+        ("0 s: the server says now", Some(delay(0))),
+        ("one ms under the step", Some(delay(29_999))),
+        ("a date that has passed", Some(date(-1_000))),
+        ("a date 5 s ahead", Some(date(5_000))),
+    ];
+    for (name, hint) in cases {
+        for made in [5, 9, 14] {
+            assert_eq!(
+                decide(&http(429, hint), tries(made), Earlier::NoAnswer),
+                retry(30_000, 429),
+                "{name} after {made} retries: the ten retries past the schedule wait the 30 s step, so they cover 300 s"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hint_of_the_step_or_more_wins_as_written_after_the_schedule_and_the_first_five_keep_any_hint()
+{
+    let cases = [
+        ("the step", Some(delay(30_000)), 30_000),
+        ("45 s", Some(delay(45_000)), 45_000),
+        ("exactly the cap", Some(delay(60_000)), 60_000),
+        ("a date 40 s ahead", Some(date(40_000)), 40_000),
+    ];
+    for (name, hint, wait) in cases {
+        assert_eq!(
+            decide(&http(429, hint), tries(7), Earlier::NoAnswer),
+            retry(wait, 429),
+            "{name} after 7 retries: waited as the server wrote it"
+        );
+    }
+    for made in 0..5 {
+        assert_eq!(
+            decide(
+                &http(429, Some(delay(1_000))),
+                tries(made),
+                Earlier::NoAnswer
+            ),
+            retry(1_000, 429),
+            "a 1 s hint after {made} retries: the schedule's own five keep the hint as written"
+        );
+    }
+    assert_eq!(
+        decide(&http(429, Some(delay(61_000))), tries(7), Earlier::NoAnswer),
+        asked(61_000, 7),
+        "a hint over the cap ends the request in this phase too"
+    );
+}
+
+#[test]
+fn the_summary_rule_keeps_the_schedules_five_for_a_429() {
+    let rule = Retries::default().summary();
+    let summary = |made| {
+        next(
+            &http(429, None),
+            tries(made),
+            Earlier::NoAnswer,
+            NOW,
+            &FixedJitter::middle(),
+            &rule,
+        )
+    };
+    assert_eq!(
+        summary(4),
+        Next::Retry {
+            after: Millis::new(16_000),
+            cause: RetryCause::Status(429),
+            of: 5,
+        },
+        "the summary's fifth retry is the schedule's last wait, counted of five"
+    );
+    assert_eq!(summary(5), exhausted(5));
+    assert_eq!(
+        decide(&http(429, None), tries(5), Earlier::NoAnswer),
+        retry(30_000, 429),
+        "the rule of a turn goes on past the five"
+    );
+}
+
+#[test]
+fn a_429_that_names_a_spent_quota_is_not_retried_and_any_other_429_is() {
+    let body = |kind: Option<&str>, code: Option<&str>| EngineError::Http {
+        status: 429,
+        error: ServerError {
+            kind: kind.map(str::to_owned),
+            code: code.map(str::to_owned),
+            message: "refused".to_owned(),
+        },
+        retry_after: Some(delay(1_000)),
+    };
+    for (name, error) in [
+        ("z.ai code 1309", body(None, Some("1309"))),
+        (
+            "type insufficient_quota",
+            body(Some("insufficient_quota"), None),
+        ),
+        (
+            "code insufficient_quota",
+            body(None, Some("insufficient_quota")),
+        ),
+    ] {
+        assert_eq!(
+            decide(&error, Tries::NONE, Earlier::NoAnswer),
+            Next::Fail,
+            "{name}: waiting cannot help, with a hint too"
+        );
+    }
+    for (name, error) in [
+        ("a type of a rate", body(Some("rate_limit_error"), None)),
+        ("a code nobody read", body(None, Some("9999"))),
+        ("no type and no code", body(None, None)),
+    ] {
+        assert_eq!(
+            decide(&error, Tries::NONE, Earlier::NoAnswer),
+            retry(1_000, 429),
+            "{name} counts as a request-rate limit"
+        );
+    }
+    let overloaded = EngineError::Http {
+        status: 503,
+        error: ServerError {
+            code: Some("1309".to_owned()),
+            ..sent(None, "busy")
+        },
+        retry_after: None,
+    };
+    assert_eq!(
+        decide(&overloaded, Tries::NONE, Earlier::NoAnswer),
+        retry(1_000, 503),
+        "the table is read for a 429 only"
+    );
+}
+
+#[test]
 fn a_connect_failure_is_retried_only_once_the_run_was_answered() {
     let refused = EngineError::Connect {
         url: "http://x/v1/chat/completions".to_owned(),
@@ -153,7 +310,8 @@ fn a_connect_failure_is_retried_only_once_the_run_was_answered() {
         decide(&refused, Tries::NONE, Earlier::Answered),
         Next::Retry {
             after: Millis::new(1_000),
-            cause: RetryCause::Connect
+            cause: RetryCause::Connect,
+            of: 5,
         },
         "a server that answered and went away may be back"
     );
@@ -388,6 +546,7 @@ fn stream_retry(after: u64) -> Next {
     Next::Retry {
         after: Millis::new(after),
         cause: RetryCause::Stream,
+        of: 5,
     }
 }
 

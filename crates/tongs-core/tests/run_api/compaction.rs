@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use tongs_core::compaction::{END, INSTRUCTION, Kept, MARK, Relief, marked};
 use tongs_core::digest::PrefixDigest;
-use tongs_core::engine::CancellationToken;
+use tongs_core::engine::{CancellationToken, EngineError, ServerError};
 use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Why};
 use tongs_core::events::{Event, RunStart, Wait};
 use tongs_core::outcome::Reused;
@@ -316,6 +316,46 @@ async fn a_summary_request_the_server_asks_to_wait_too_long_for_is_named_and_cha
         ),
         "the retry rule is the run's own, and a summary request gets it: {error:?}"
     );
+}
+
+#[tokio::test]
+async fn a_summary_request_refused_with_429s_keeps_the_schedules_five_retries() {
+    let refusals = (0..8)
+        .map(|_| Step::refuse(http(429, "rate_limit_error", None)))
+        .collect();
+    let (error, sent) = refused_steps(refusals).await;
+    assert!(
+        matches!(
+            &error,
+            RunError::SummaryFailed { said }
+                if said.starts_with("rate_limited: ") && said.contains("after 5 retries over 31 s")
+        ),
+        "an optional compaction does not hold a run for the request-rate phase of a turn: {error:?}"
+    );
+    assert_eq!(sent, 6, "the request and the schedule's five retries");
+}
+
+#[tokio::test]
+async fn a_summary_request_refused_for_a_spent_quota_is_quota_spent_not_send_compact_again() {
+    let expired = EngineError::Http {
+        status: 429,
+        error: ServerError {
+            kind: None,
+            code: Some("1309".to_owned()),
+            message: "Your GLM Coding Plan package has expired.".to_owned(),
+        },
+        retry_after: None,
+    };
+    let (error, sent) = refused_steps(vec![Step::refuse(expired)]).await;
+    assert!(matches!(&error, RunError::QuotaSpent { .. }), "{error:?}");
+    let text = error.to_string();
+    assert!(
+        text.starts_with("quota_spent: ")
+            && text.contains("the quota or balance is spent")
+            && !text.contains("/compact"),
+        "its own name and the advice that fits: {text}"
+    );
+    assert_eq!(sent, 1, "a spent quota is not asked again");
 }
 
 #[tokio::test]

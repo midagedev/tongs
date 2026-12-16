@@ -130,7 +130,9 @@ impl Exit {
                 "the script has an error, or a step cannot run where it stands; for -p, standard input that is too large or not UTF-8"
             }
             Self::NoScript => "the script file cannot be read, or the standard input of -p cannot",
-            Self::Unavailable => "the server is not there, or will not take the request as it is",
+            Self::Unavailable => {
+                "the server is not there, or will not take the request as it is (a spent quota or balance is `quota_spent`)"
+            }
             Self::Internal => "tongs failed inside; this is a defect to report",
             Self::CantCreate => {
                 "the state directory cannot be made or written, or the starter config file"

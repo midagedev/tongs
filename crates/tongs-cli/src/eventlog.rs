@@ -19,7 +19,7 @@ use tongs_core::units::{Bytes, Tokens};
 use crate::lines;
 use crate::speed;
 
-pub(crate) const EVENTS: [(&str, &str); 32] = [
+pub(crate) const EVENTS: [(&str, &str); 33] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -49,6 +49,10 @@ pub(crate) const EVENTS: [(&str, &str); 32] = [
         "offset (where the refused line ends in the inbox), bytes (its size), refusal (the text after `tongs: `), name; a line of the inbox that was skipped",
     ),
     ("turn_started", "turn (counted from 1 in the run)"),
+    (
+        "budget_lifted",
+        "turn (the request sent with no cap on its thinking, counted as in turn_started), cap (the tokens the request before it was capped at, its budget), thought (about how many tokens its thought was: the reply's completion tokens in the share its reasoning's bytes are of the reply's bytes, at least a sixteenth under the budget); sent after turn_started when the reply before ended in a tool call and the thought had reached the budget, so the thought is finished once; the request after it has the budget again",
+    ),
     (
         "waiting",
         "since (ms since the epoch), wait: {kind: request_sent, reread_estimate, first_token_limit_ms} or {kind: summary} or {kind: retry, attempt, of, after_ms, status (the HTTP status, null for no response), why} or {kind: approval, call} or {kind: tool, call}",
@@ -126,6 +130,7 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::Received { .. } => "received",
         Event::InboxRefused { .. } => "inbox_refused",
         Event::TurnStarted { .. } => "turn_started",
+        Event::BudgetLifted { .. } => "budget_lifted",
         Event::Waiting { .. } => "waiting",
         Event::FirstToken { .. } => "first_token",
         Event::TextDelta { .. } => "text_delta",
@@ -532,6 +537,7 @@ fn fields(event: &Event) -> Value {
         } => refused_json(name, *offset, *bytes, refusal),
         Event::Posted { call, turn, text } => posted_json(name, call, *turn, text),
         Event::TurnStarted { turn } => json!({"event": name, "turn": turn}),
+        Event::BudgetLifted { turn, cap, thought } => lifted_json(name, *turn, *cap, *thought),
         Event::Waiting { wait, since } => {
             json!({"event": name, "since": since.get(), "wait": wait_json(wait)})
         }
@@ -689,6 +695,7 @@ fn tree_fields(name: &str, event: &Event) -> Value {
         | Event::Received { .. }
         | Event::InboxRefused { .. }
         | Event::TurnStarted { .. }
+        | Event::BudgetLifted { .. }
         | Event::Waiting { .. }
         | Event::FirstToken { .. }
         | Event::TextDelta { .. }
@@ -763,6 +770,10 @@ fn refused_json(name: &str, offset: Offset, bytes: u64, refusal: &Refusal) -> Va
         "refusal": refusal.text(),
         "name": refusal.name(),
     })
+}
+
+fn lifted_json(name: &str, turn: u32, cap: Tokens, thought: Tokens) -> Value {
+    json!({"event": name, "turn": turn, "cap": cap.get(), "thought": thought.get()})
 }
 
 fn posted_json(name: &str, call: &CallId, turn: u32, text: &str) -> Value {

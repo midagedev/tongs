@@ -12,6 +12,33 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## Unreleased
+
+### Thinking budget
+
+- **A thought the budget cut is finished once, not sliced over filler calls.** On an engine that takes a budget in
+  tokens, when a reply ends in a tool call and its thought reached the budget (to within a sixteenth under it), the next
+  request goes out with no cap (`-1`) and the one after it has the budget again; an `--effort` still sets the budget of
+  every other request, and an engine that takes a named level (`reasoning_effort`) is sent the same as before. Without it
+  a model not done planning made a small call only to get another thought: 10 of 26 requests in one run, and `shell
+  {"command":"true"}` four times in another, which ended it at `repeat_limit` (#37). No server tongs reads says how long a
+  thought was, so tongs counts it as the reply's completion tokens in the share the reasoning's bytes are of the reply's
+  bytes; a server that reports no completion tokens keeps the cap. `tongs run --json` has a `budget_lifted` event (`turn`,
+  `cap`, `thought`) for the uncapped request, and the journal records `reasoning_budget` -1 on it.
+- **A call that does nothing and repeats is told what to do instead.** For a `shell` call whose command is `true`, `:` or
+  empty, the `repeat_blocked` text the model gets says to act on the plan it already has instead of calling again. When
+  the limit trips is unchanged.
+
+### Retries
+
+- **A request-rate 429 waits longer; a spent quota ends at once.** A request-rate 429 (not a spent quota or balance) is
+  retried after 1, 2, 4, 8 and 16 s and then every 30 s for ten more retries, 331 s in all. `Retry-After` still wins up
+  to 60 s, except that past the fifth retry one shorter than 30 s waits the 30 s, so ten retries always cover 300 s. The
+  compaction summary request keeps the five retries. A 429 that names a spent quota or balance (z.ai code `1309`,
+  OpenAI `insufficient_quota`) is not retried, in a turn or in a compaction: the run ends `quota_spent` (exit 69) and
+  says to renew or top up. The chat row and the `waiting` event count the retries as before (`retry 1 of 15` for a
+  request-rate 429, `of 5` for the rest).
+
 ## 0.1.5 — 2026-12-16
 
 ### Config

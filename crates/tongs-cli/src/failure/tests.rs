@@ -832,6 +832,26 @@ fn a_request_the_retries_did_not_get_past_is_try_again_and_a_server_never_reache
 }
 
 #[test]
+fn a_spent_quota_is_unavailable_with_its_own_name() {
+    let error = RunError::QuotaSpent {
+        error: Box::new(EngineError::Http {
+            status: 429,
+            error: server_error(),
+            retry_after: None,
+        }),
+    };
+    let failure = play(PlayError::Run {
+        at: Place::Prompt,
+        error,
+    });
+    assert_eq!(failure.exit(), Exit::Unavailable);
+    assert!(
+        failure.to_string().starts_with("quota_spent: "),
+        "{failure}"
+    );
+}
+
+#[test]
 fn every_engine_error_has_an_exit_code() {
     let partial = || Box::new(tongs_core::engine::Answer::default());
     let cases = [

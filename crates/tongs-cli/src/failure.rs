@@ -424,6 +424,7 @@ fn of_run(error: &RunError) -> Exit {
     match error {
         RunError::Engine(error) | RunError::EngineWithImages { error, .. } => of_engine(error),
         RunError::RateLimited { .. } | RunError::EngineUnavailable { .. } => Exit::TryAgain,
+        RunError::QuotaSpent { .. } => Exit::Unavailable,
         RunError::Journal(_) | RunError::EngineNotRecorded { .. } => Exit::CantCreate,
         RunError::Memory(_) | RunError::Inbox(_) | RunError::FrozenBaseline(_) => Exit::Config,
         RunError::FrozenRestore(_) => Exit::FrozenRestore,

@@ -102,8 +102,9 @@ a server address to a first useful session.
   `--save` keeps what it measured. A `context` above the loaded window is warned at the start and not planned against.
 - `tongs server` (and `/server` in the chat) shows what the server reports now — health, slots, cache and
   metrics — with no model request ([`docs/servers.md`](docs/servers.md), "Seeing the server").
-- A server still loading its model is waited for, and a busy or rate-limited answer is sent again up to five times,
-  with the wait on screen ([`docs/servers.md`](docs/servers.md)).
+- A server still loading its model is waited for, and a busy or rate-limited answer is sent again with the wait on
+  screen: a request-rate `429` up to 15 times over about five and a half minutes, the rest up to five times; a spent
+  quota or balance is not retried ([`docs/servers.md`](docs/servers.md)).
 
 ## Measured
 

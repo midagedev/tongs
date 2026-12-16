@@ -131,6 +131,8 @@ pub enum RunError {
         error: Box<EngineError>,
         gave_up: GaveUp,
     },
+    #[error("quota_spent: {}", quota_spent_refusal(.error))]
+    QuotaSpent { error: Box<EngineError> },
     #[error("engine_unavailable: {}", refused(.error, .gave_up, Trouble::Failed))]
     EngineUnavailable {
         error: Box<EngineError>,
@@ -308,6 +310,25 @@ fn said(error: &EngineError) -> String {
         Some(name) => format!("{name}: {}", refusal.what()),
         None => refusal.what().to_owned(),
     }
+}
+
+fn quota_spent_refusal(error: &EngineError) -> String {
+    let what = match error {
+        EngineError::Http { status, error, .. } => format!(
+            "the server answered {status}{}: {}",
+            kind_suffix(error),
+            quoted(&error.message)
+        ),
+        EngineError::Connect { .. }
+        | EngineError::ContextFull(_)
+        | EngineError::StreamError { .. }
+        | EngineError::StreamCut { .. }
+        | EngineError::StreamStalled { .. }
+        | EngineError::FirstTokenTimeout { .. }
+        | EngineError::Cancelled { .. }
+        | EngineError::Malformed { .. } => said(error),
+    };
+    format!("{what} — the quota or balance is spent: renew or top up the plan, then run again")
 }
 
 fn refused(error: &EngineError, gave_up: &GaveUp, trouble: Trouble) -> String {

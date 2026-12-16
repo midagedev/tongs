@@ -45,6 +45,7 @@ pub(super) struct Waiting {
     after: Millis,
     cause: RetryCause,
     error: EngineError,
+    of: u32,
 }
 
 impl Phase {
@@ -56,11 +57,12 @@ impl Phase {
         rule: &Retries,
     ) -> Result<Self, Box<Sending>> {
         match next(&error, attempt.tries, attempt.earlier, now, jitter, rule) {
-            Next::Retry { after, cause } => Ok(Self::Waiting(Waiting {
+            Next::Retry { after, cause, of } => Ok(Self::Waiting(Waiting {
                 attempt,
                 after,
                 cause,
                 error,
+                of,
             })),
             Next::GiveUp(why) => Ok(Self::GaveUp { error, why }),
             Next::ContextFull(sent) => Err(Box::new(Sending::ContextFull(sent))),
@@ -74,10 +76,10 @@ impl Phase {
 }
 
 impl Waiting {
-    pub(super) fn event(&self, of: u32) -> Wait {
+    pub(super) fn event(&self) -> Wait {
         Wait::Retry {
             attempt: self.attempt.tries.retried.saturating_add(1),
-            of,
+            of: self.of,
             after: self.after,
             cause: self.cause,
             why: Refusal::of(&self.error),

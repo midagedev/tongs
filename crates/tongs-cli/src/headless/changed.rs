@@ -189,6 +189,7 @@ impl Ledger {
             | Event::Posted { .. }
             | Event::Waiting { .. }
             | Event::TurnStarted { .. }
+            | Event::BudgetLifted { .. }
             | Event::FirstToken { .. }
             | Event::TextDelta { .. }
             | Event::ThoughtDelta { .. }

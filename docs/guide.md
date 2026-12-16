@@ -205,6 +205,11 @@ anomalous (an empty stop, a short or cut write, or a script that did not parse) 
 median of 203 s; capped at 4096 tokens it was 1 of 8 and 157 s; at 1024, 2 of 8 and 122 s; with the thinking off, 0 of 8
 and 89 s. It is one request and one model, so the number is a start and the table is yours to change.
 
+A budget can cut a thought the model was not done with, and a model that is not done makes a small call only to get another
+thought. When a reply ends in a tool call and its thought reached the budget, the next request goes out with no cap, so
+the thought is finished once; the request after it has the budget again. `tongs run --json` has a `budget_lifted` event
+for it, and the journal records `reasoning_budget` -1 on that request. `docs/commands.md`, "A thought the budget cut".
+
 ## 5. Approve an edit
 
 Ask for a change.

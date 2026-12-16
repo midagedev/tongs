@@ -840,6 +840,18 @@ and each is a flag, a config key and a line that says what happened.
   `-p`, `--script` and `tongs config` ask nothing, ask for no effort and send what they always sent. A reopened session that
   already carries a budget of its own keeps it, one that carries none is given the default, and one started with the
   `off` header is given none, and a `/model` move onto such an engine asks for the same, with its own row.
+- **A thought the budget cut.** On an engine that takes a budget in tokens, a reply that ends in a tool call and whose
+  thought reached the budget (to within a sixteenth under it) is followed by one request that carries no cap (`-1`), so the
+  thought is finished once instead of in slices; the request after it has the budget again, and an `--effort` still sets the
+  budget of every other request. Without it a model that is not done planning makes a small call, only to get another
+  thought, and a call that does nothing and repeats ends the run. No server tongs reads says how many tokens a thought
+  held, so tongs counts it as the reply's completion tokens in the share the reasoning's bytes are of the reply's bytes; a
+  server that reports no completion tokens leaves the cap where it was. An engine that takes a named level
+  (`reasoning_effort`) has no budget to lift and is sent the same on every request. The uncapped request is told by the
+  event `budget_lifted` (`turn`, `cap`: the tokens the earlier request was capped at, `thought`: about how many tokens the cut thought held), and its `assistant` entry
+  in the journal records `reasoning_budget` -1. A shell call that does nothing (`true`, `:` or an empty command) and repeats
+  is answered `repeat_blocked` with a text that says to act on the plan the model already has instead of calling again;
+  when the limit trips is as it was.
 - **The model the server says answered.** A response that names a model other than the one asked for (a router, a swapped
   model) is written once per session as `model_served_differs`, and the name is on each `turn_ended` event as `model` and
   on the journal's `assistant` entry.

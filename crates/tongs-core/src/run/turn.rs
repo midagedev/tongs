@@ -11,9 +11,10 @@ use super::input::{RunEnd, Stop, TurnMode, UserInput};
 use super::price;
 use super::repeats::Repeats;
 use super::requests::{ThisRequest, reported};
-use super::retry::{Earlier, GaveUp};
+use super::retry::{Earlier, GaveUp, spent};
 use super::session::{Seats, State};
 use super::site::Made;
+use super::thought::Thought;
 use super::timer::Timer;
 use crate::BoxFuture;
 use crate::clock::Clock;
@@ -485,6 +486,7 @@ pub(super) struct Run<'s, 'c> {
     pub(super) earlier: Earlier,
     pub(super) made: Made,
     pub(super) nudged: Nudged,
+    pub(super) thought: Thought,
     pub(super) stop_hook_returns: u32,
     pub(super) frozen: Option<FrozenWatch>,
 }
@@ -516,6 +518,7 @@ impl<'s, 'c> Run<'s, 'c> {
             earlier: Earlier::NoAnswer,
             made: Made::default(),
             nudged: Nudged::NotNudged,
+            thought: Thought::Capped,
             stop_hook_returns: 0,
             frozen: None,
         }
@@ -597,10 +600,11 @@ impl<'s, 'c> Run<'s, 'c> {
     }
 
     fn turn_request(&self, ask: Ask, mode: TurnMode) -> Result<ChatRequest, JournalError> {
+        let fields = self.thought.fields(ask.fields(self.state.fields.clone()));
         let request = self
             .state
             .projection
-            .request(ask.fields(self.state.fields.clone()))
+            .request(fields)
             .map_err(JournalError::from)?;
         Ok(match mode {
             TurnMode::Normal => request,
@@ -842,6 +846,9 @@ impl<'s, 'c> Run<'s, 'c> {
             turns = turns.saturating_add(1);
             self.made.begin(turns);
             ctx.events.send(Event::TurnStarted { turn: turns });
+            if let Some(lifted) = self.thought.lifted(turns) {
+                ctx.events.send(lifted);
+            }
             let heard = self
                 .settled(
                     (turns, max_turns),
@@ -1119,6 +1126,8 @@ impl<'s, 'c> Run<'s, 'c> {
                 self.send_failed(turns, sent, error, Arc::clone(last)).await,
             )),
             Sending::Unreadable { error, answer } => {
+                // WHY: the lift was spent on this request; the retry of an unreadable answer is capped again.
+                self.thought = Thought::Capped;
                 let unread = self.unreadable(turns, sent, answer, error, ask, last);
                 Replied::Settled(match unread.await? {
                     Some(next) => Heard::Ask(next),
@@ -1267,6 +1276,7 @@ impl<'s, 'c> Run<'s, 'c> {
             Ok(Summarized::Cancelled) => Ok(Upkept::Cancelled),
             Err(
                 error @ (RunError::SummaryFailed { .. }
+                | RunError::QuotaSpent { .. }
                 | RunError::SummaryTooLong { .. }
                 | RunError::SummaryCalled { .. }
                 | RunError::SummaryEmpty
@@ -1553,6 +1563,11 @@ impl<'s, 'c> Run<'s, 'c> {
     }
 
     fn refusal_of(&self, error: EngineError) -> RunError {
+        if spent(&error) {
+            return RunError::QuotaSpent {
+                error: Box::new(error),
+            };
+        }
         let images = self.state.projection.images().count;
         if images > 0
             && self.state.sight.sees().is_some()
@@ -1595,8 +1610,14 @@ impl<'s, 'c> Run<'s, 'c> {
         asking: Asking,
     ) -> Sending {
         let seats = self.ctx.seats;
-        let rule = &seats.limits.retries;
-        let of = u32::try_from(rule.after.len()).unwrap_or(u32::MAX);
+        let summary_rule;
+        let rule = match asking {
+            Asking::Turn => &seats.limits.retries,
+            Asking::Summary => {
+                summary_rule = seats.limits.retries.summary();
+                &summary_rule
+            }
+        };
         let reread_estimate = match asking {
             Asking::Turn => self.reread_estimate(),
             Asking::Summary => None,
@@ -1627,7 +1648,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 }
                 Phase::Waiting(waiting) => {
                     self.ctx.events.send(Event::Waiting {
-                        wait: waiting.event(of),
+                        wait: waiting.event(),
                         since: seats.clock.now(),
                     });
                     match retry_wait(seats.timer.as_ref(), waiting.after(), cancel).await {
@@ -1736,6 +1757,13 @@ impl<'s, 'c> Run<'s, 'c> {
         let seen = self.seen(&sent, reported(usage.reused));
         let finish = answer.finish.clone();
         let then = Then::of(&answer, asked);
+        self.thought = match &then {
+            Then::Calls(_) => {
+                self.thought
+                    .after_calls(sent.fields.reasoning_budget, &answer, usage.completion)
+            }
+            Then::Stop(_) | Then::Cut(_) | Then::Empty(_) => Thought::Capped,
+        };
         let (entry, end, held) = match then {
             Then::Empty(reask) => {
                 let entry = self

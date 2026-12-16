@@ -55,7 +55,7 @@ pub use rules::{
 };
 pub use schema::{Schema, SchemaSubset};
 pub use seam::{BoxFuture, Bytes, Millis};
-pub(crate) use shell::Capture;
+pub(crate) use shell::{Capture, does_nothing};
 pub use shell::{
     Captured, Confine, EndOutcome, Ended, Engine, Event, ExecEnv, ExecError, ExecRequest, Executor,
     ExitReport, Kept, LeftBehind, Limit, LocalExecutor, NoExecutor, OutputEnd, Probe,

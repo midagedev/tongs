@@ -61,6 +61,11 @@ pub enum Event {
     TurnStarted {
         turn: u32,
     },
+    BudgetLifted {
+        turn: u32,
+        cap: Tokens,
+        thought: Tokens,
+    },
     Waiting {
         wait: Wait,
         since: UnixMillis,
