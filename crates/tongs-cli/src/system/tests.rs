@@ -40,12 +40,18 @@ fn digest(text: &str) -> String {
 // failed trials of a Terminal-Bench 2.1 run, where the model cited the old rule and never ran its own work for want of
 // an interpreter (CHANGELOG, "Model context"). Derivation: 2987 - 18 + 137 = 3106 bytes (`wc -c` of the file as
 // written). FAIL-first: with the length moved, the old digest pin read `left: "d1ac40b7…" right: "b5354c2b…"`.
+// RE-PIN(2026-12-17): the install line gains its other half: what is delivered works without what was installed, unless
+// the task asks for it. Source: with the line alone a task's three runs installed a package and delivered a script that
+// imports it, which the checker's interpreter lacks (CHANGELOG, "Model context"). Derivation: 3106 + 84 = 3190 bytes
+// (`wc -c` of the file as written), under the 3,200 ceiling; with outbox.md 3190 + 1 + 324 = 3515, under 3,600 [d];
+// as sent with a 40-character language 3,189 + 169 = 3,358, under 3,369 [d]. FAIL-first: the old digest pin read
+// `left: "8b3aaf2d…" right: "d1ac40b7…"`.
 #[test]
 fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
-    assert_eq!(CORE.len(), 3106, "core.md's bytes");
+    assert_eq!(CORE.len(), 3190, "core.md's bytes");
     assert_eq!(
         digest(CORE),
-        "d1ac40b70d5a1a57c6dfc7d340ec00ba3406a5a49dae9257f4711923f67968d2",
+        "8b3aaf2ded7030eb784080d4fd0152d15e8fa1f9902d242bca444969799a218d",
         "core.md's digest"
     );
     assert_eq!(NO_TOOLS.len(), 728, "no_tools.md's bytes");

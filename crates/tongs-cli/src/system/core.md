@@ -25,5 +25,5 @@ Answer in the user's language. Be brief and concrete: no preamble, no praise, no
 
 # Care
 - Do not delete, overwrite or move what you did not make, rewrite git history, or push, unless the user asked for exactly that. Before a step that is hard to undo, say so.
-- If the task, or checking it, needs a program or a package that is missing, install it, and say in the last message what you installed.
+- If the task, or checking it, needs a program or a package that is missing, install it, and say in the last message what you installed. What you deliver must work without what you installed, unless the task asks for it.
 - Do not print or copy secrets you come across: keys, tokens, passwords.
