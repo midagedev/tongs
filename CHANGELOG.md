@@ -20,8 +20,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   changes what a request sends.** `tongs run PROMPT --timeout N` (or the file's `timeout`) used to tell the model the
   limit at the start and once more when a quarter of it was left. Now:
   - the last tool result of each turn's calls ends with one more line, `[tongs: 51 minutes left of this run's 60
-    minutes]` (seconds under two minutes). It is added to the result's text when the result is written: to an output
-    or a named error, after anything the tool itself cut, one a turn. It is part of the result from then on: the
+    minutes]` (seconds under two minutes). It is added to the result's text when the result is written: to an output,
+    a named error or a rejection's reason (the calls after a rejection are not run, so it is that turn's last result
+    with text), after anything the tool itself cut, one a turn. It is part of the result from then on: the
     journal, `tongs sessions export` and an ATIF trajectory show it, and a reopened session sends it as written. A
     `post_tool` hook reads the result without it.
   - the start note gives the end as a clock time and points at that line: `this run has {total}, and ends at

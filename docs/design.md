@@ -75,7 +75,7 @@ are never on a path, so no branch reaches one.
 | `hook` | path | context, feedback, or stop return contributed by a lifecycle hook (`event`, `hook`, optional `origin`, optional `tool`, optional `stop_return`, bounded `text` marked as coming from a hook rather than the user); rendered as a user-side piece joined with adjacent user entries (§3.4) and replayed byte-for-byte on reopen without re-running hooks (`docs/hooks.md`) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
-| `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown). Under a time limit the text of the last output or error of a turn ends with the line of the time left (§6.2): it is written here once, and every reader of the journal gets it as text |
+| `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown). Under a time limit the text of the last output, error or rejection of a turn ends with the line of the time left (§6.2): it is written here once, and every reader of the journal gets it as text |
 | `partial` | off-path | a cancelled, cut, failed or stalled (silent past the idle limit, §6.3) answer: the request digest, what arrived, why it ended; the next `prompt` copies a cancelled one that has text into a `cut` entry (above) |
 | `refused` | off-path | an answer tongs could not use (an unreadable call), with the engine's error as sent |
 | `empty` | off-path | an answer the model ended with `stop` and no text and no call (§6.3): the answer as received (its reasoning included), the request's fields, `digest` and `engine`, usage, optional `speed`, floor and verdict, and `reask`: `asked` (the run asked once more), `twice` (this was the re-ask's answer, and the run ends) or `barred` (the run ends without asking: it was the retry of an unreadable call, the last turn, or no turn was left) |
@@ -752,12 +752,19 @@ text is the run's last message. The extra request counts as a turn (a run that r
 with `--timeout` or the file's `timeout`, counted from the clock seat; the run is stopped at a monotonic instant counted from the same start, which is the authority, so a laptop's sleep or a stepped clock changes what the notes say and never when the run ends) tells the model in two ways.
 **The time left on tool results** (2026-12-17): the last tool result of each turn's calls ends with one more line,
 `[tongs: {N minutes} left of this run's {M minutes}]`, with the spans the notes use (§7.6). The run adds it to the
-result's text as it writes the result to the journal, from the clock seat's reading then: to an output or to a named
-error (a refusal is read as a result is), after whatever the tool itself cut or marked, so the tool's output cap never
-cuts it; one a turn, not one a call; none on a result that has no text of its own (`rejected`, `cancelled`, `not_run`,
-`interrupted`: each ends the run) and none in a turn without a call. The line is part of the result's text from then
+result's text as it writes the result to the journal, from the clock seat's reading then: to an output, to a named
+error (a refusal is read as a result is) or to a rejection's reason, after whatever the tool itself cut or marked, so
+the tool's output cap never cuts it; one a turn, not one a call, and none in a turn without a call. It goes on the last
+result of the turn that has text. That is the last call's, or a rejection before it: a call a person or a rule rejected
+leaves the rest of its turn `not_run`, and the run goes on to a request that must read the time, so the rejection
+carries the line (one state, `Stamp`, owed from the turn's first call and settled by the result that takes it).
+`cancelled`, `not_run` and `interrupted` have no text and take none; a turn that ends on one of them without a
+rejection ends the run (a cancel, the repeat limit, a failure). The line is part of the result's text from then
 on: the journal holds it, an export and an ATIF trajectory show it, a reopened session sends it as it was written and
-never computes it again, and nothing earlier changes, so the prefix holds. The repeat guard and the hooks read the
+never computes it again, and nothing earlier changes, so the prefix holds. A reopened chat draws its rows from the
+result with the line taken off (`run::without_time_left`, which knows the one form written here, as a last line), so
+a row's reason and a filter's bytes are the live ones; a result that ended in a newline reads one byte shorter there,
+since the line took the newline's place. The repeat guard and the hooks read the
 result before the line is added, so two identical results stay identical, and a `call_finished` event's `bytes` and
 preview are the tool's own. A result that shows an image has the line in its text, which is the tool message, and the
 image follows in the user message after the turn's results as it did (§3.4). A result written after the limit's end says

@@ -52,7 +52,7 @@ there is.
   in it and to leave what is in place usable. A run whose first note is written in its last quarter gets one note that
   says both. Never more than those two, and none without a limit; both are appended, so the prefix holds. Under a limit
   the last tool result of each turn's calls also ends with one line of tongs's, `[tongs: 51 minutes left of this run's
-  60 minutes]`: an output or a named error, after anything the tool cut, written once with the result and kept in the
+  60 minutes]`: an output, a named error or a rejection, after anything the tool cut, written once with the result and kept in the
   journal as part of its text. A session resumed with `-c` is told its new run's limit again. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
   with the kind, the entry and the text. A message read from an `--inbox` is a note of its own kind, `message`, and its
   event is `received`. The `check` note, after an answer that ended a turn in which a check of `stop_checks` was due: what
