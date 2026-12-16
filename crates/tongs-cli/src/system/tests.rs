@@ -46,12 +46,22 @@ fn digest(text: &str) -> String {
 // (`wc -c` of the file as written), under the 3,200 ceiling; with outbox.md 3190 + 1 + 324 = 3515, under 3,600 [d];
 // as sent with a 40-character language 3,189 + 169 = 3,358, under 3,369 [d]. FAIL-first: the old digest pin read
 // `left: "8b3aaf2d…" right: "d1ac40b7…"`.
+// RE-PIN(2026-12-17): core.md written again from the list of rules (`docs/system-rules.md`), shorter and in order of
+// weight ("# Care" first): 3,190 to 2,468 bytes (`wc -c` of the file as written). Each rule was read against 451 run
+// journals of one model [m: tongs.jsonl of 25 tasks x 3 on fb595149, c12a370b and e63a4aa5 (41 of 75 done), and 87
+// tasks x 3 on fb595149, hosted Qwen4, 2026-12-17]. Gone: the page tool and the page check at a stop (both left the program on
+// 2026-12-16), "check it once, in the cheapest way" (the check is now the one the task states or implies, and done
+// means it passed), `same findings remain since N edits` (in none of the 883 `note: check` blocks of the three
+// finished batches), the blocked-part line (the last message's "left undone" and "all of it" hold it), calls in the
+// same turn, and "a relative path is inside it" (the tools' descriptions and refusals say it). New: a line starting
+// `[tongs:` is tongs reporting. FAIL-first: the old pins read `left: 2468 right: 3190`, then the digest
+// `left: "5027629d…" right: "8b3aaf2d…"`.
 #[test]
 fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
-    assert_eq!(CORE.len(), 3190, "core.md's bytes");
+    assert_eq!(CORE.len(), 2468, "core.md's bytes");
     assert_eq!(
         digest(CORE),
-        "8b3aaf2ded7030eb784080d4fd0152d15e8fa1f9902d242bca444969799a218d",
+        "5027629d5b0c5eb28e818d10c02d6c7a9edfff5ebd600d1d2cbf96aaebb62333",
         "core.md's digest"
     );
     assert_eq!(NO_TOOLS.len(), 728, "no_tools.md's bytes");
@@ -139,7 +149,10 @@ fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
     // RE-PIN(2026-12-17): 3,200 bytes, about 800 tokens [d: 4 bytes a token], proposed with the install line of the
     // same day's re-pin above (3,106 bytes), which does not fit under 3,000 with no older line cut [d: 3,106 > 3,000].
     // With a 40-character language the text as sent is 3,105 + 169 = 3,274, under 3,200 + 169 = 3,369 [d].
-    const CORE_CEILING: usize = 3_200;
+    // RE-PIN(2026-12-17): 2,500 bytes, about 625 tokens [d: 4 bytes a token], down from 3,200 with the rewrite of the
+    // same day's re-pin above (2,468 bytes): the ceiling sits just over the text, so a line is added by cutting one.
+    // With a 40-character language the text as sent is 2,467 + 169 = 2,636, under 2,500 + 169 = 2,669 [d].
+    const CORE_CEILING: usize = 2_500;
     // RE-PIN(2026-12-13): the reply language. With one set, the text as sent holds a longer sentence in place of the
     // default one, and the ceiling counts the text as sent with a value of the longest length (40 characters, taken as
     // 40 bytes: the person's own words count for what they are). Derivation: the sentence is 159 bytes with an empty
@@ -264,7 +277,9 @@ fn a_session_has_a_tool_when_it_lists_one_name() {
 // the same lines) the old value read `core.md and outbox.md are 3299 bytes; the ceiling is 3000` (2,974 + 1 + 324).
 // RE-PIN(2026-12-17): 3,600 bytes, the core ceiling (3,200 since the same day's re-pin) and the same 400 bytes.
 // core.md and outbox.md are 3,106 + 1 + 324 = 3,431 bytes [d], over the old 3,400.
-const TELLING_CEILING: usize = 3_600;
+// RE-PIN(2026-12-17): 2,900 bytes, the core ceiling (2,500 since the same day's re-pin) and the same 400 bytes.
+// core.md and outbox.md are 2,468 + 1 + 324 = 2,793 bytes [d].
+const TELLING_CEILING: usize = 2_900;
 
 // PIN(2026-12-12): outbox.md is the one paragraph a session with an outbox carries after core.md; written once, in the same
 // way as the two texts above. 324 bytes (`wc -c`), which with the 2,987 of core.md and the blank line is under the 3,400
