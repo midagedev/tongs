@@ -2422,9 +2422,9 @@ fn export_refuses_by_name_what_it_cannot_do() {
         ArgError::BadValue {
             flag: "--format",
             given: "yaml".to_owned(),
-            expected: "`md` or `json`"
+            expected: "`md`, `json` or `atif`"
         },
-        "a form that is not one of the two"
+        "a form that is not one of the three"
     );
     assert_eq!(
         sessions(&format!("sessions export {SESSION} --format")).unwrap_err(),

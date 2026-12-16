@@ -580,7 +580,7 @@ pub(crate) const SESSIONS_FLAGS: [Flag; 3] = [
         name: "--format",
         short: None,
         value: Some("WORD"),
-        about: "with export: md (or markdown) writes a Markdown document and json one JSON object; without it, md",
+        about: "with export: md (or markdown) writes a Markdown document, json one JSON object and atif an ATIF trajectory; without it, md",
     },
     Flag {
         name: "--head",
@@ -876,6 +876,7 @@ pub(crate) enum ExportFormat {
     #[default]
     Markdown,
     Json,
+    Atif,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2311,11 +2312,12 @@ fn parse_export(flags: &[OsString], words: &[String]) -> Result<SessionsArgs, Ar
     let format = match given.text("--format")?.as_deref() {
         None | Some("md" | "markdown") => ExportFormat::Markdown,
         Some("json") => ExportFormat::Json,
+        Some("atif") => ExportFormat::Atif,
         Some(word) => {
             return Err(ArgError::BadValue {
                 flag: "--format",
                 given: word.to_owned(),
-                expected: "`md` or `json`",
+                expected: "`md`, `json` or `atif`",
             });
         }
     };

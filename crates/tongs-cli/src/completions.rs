@@ -46,7 +46,7 @@ const CHOICE_FLAGS: &[(&str, &[&str])] = &[
     ("--sandbox", &["work-folder", "off"]),
     ("--theme", &["dark", "light"]),
     ("--json-deltas", &["on", "off"]),
-    ("--format", &["md", "json"]),
+    ("--format", &["md", "json", "atif"]),
 ];
 
 fn flag_choices(flag: &str) -> Option<&'static [&'static str]> {

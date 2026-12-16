@@ -11,6 +11,8 @@ use tongs_core::units::{Bytes, UnixMillis};
 use crate::args::ExportFormat;
 use crate::civil::Date;
 
+mod atif;
+
 type Tools = HashMap<String, String>;
 
 pub(crate) fn document(
@@ -25,6 +27,7 @@ pub(crate) fn document(
     match format {
         ExportFormat::Markdown => markdown(&mut out, session, head, folder, turns, entries),
         ExportFormat::Json => json_document(&mut out, session, head, folder, turns, entries),
+        ExportFormat::Atif => atif::document(&mut out, session, head, folder, turns, entries),
     }
     out
 }
