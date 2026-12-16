@@ -16,29 +16,35 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ### Run
 
-- **A run with a time limit sends different `deadline` notes: this changes what a request sends.** `tongs run PROMPT
-  --timeout N` (or the file's `timeout`) used to tell the model the limit at the start and once more when a quarter of
-  it was left. Now the start note also gives a clock, a note is added at half, and the quarter's is reworded:
-  - the start: ``this run has {total}, and ends at {HH:MM:SS} UTC (`date -u`, where you can run it, shows the time now). You will be told when
-    half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable
-    result in place before the end.``
-  - at half, new: `half of this run's time is used: {left} left of its {total}.` It is skipped when the first reading
-    after the start is already in the last quarter, and a turn boundary gets one note at most.
-  - a run whose first note is written with half of the limit or more already used (a library host that sets the limit
-    and prompts later) gets one start note that states what is left, `this run has {left} left of its {total}, and ends
-    at …`, and names only the notes still to come: the quarter's, or none when a quarter or less is left.
-  - a later prompt on the same session handle under the same limit is told the half and the quarter note when their
-    time comes; it is not told the start again.
-  - at a quarter: `a quarter of this run's time is left: {left} of its {total}. Start nothing that cannot finish in that
-    time; make sure what is in place is usable before the end, then say what is done and what is not.`
+- **A run with a time limit tells the model the time left on its tool results, and its `deadline` notes changed: this
+  changes what a request sends.** `tongs run PROMPT --timeout N` (or the file's `timeout`) used to tell the model the
+  limit at the start and once more when a quarter of it was left. Now:
+  - the last tool result of each turn's calls ends with one more line, `[tongs: 51 minutes left of this run's 60
+    minutes]` (seconds under two minutes). It is added to the result's text when the result is written: to an output
+    or a named error, after anything the tool itself cut, one a turn. It is part of the result from then on: the
+    journal, `tongs sessions export` and an ATIF trajectory show it, and a reopened session sends it as written. A
+    `post_tool` hook reads the result without it.
+  - the start note gives the end as a clock time and points at that line: `this run has {total}, and ends at
+    {HH:MM:SS} UTC. After each turn's tool calls, the last result ends with the time left; go by that, not by a guess.
+    Have a usable result in place before the end.`
+  - the note at a quarter is reworded: `a quarter of this run's time is left: {left} of its {total}. Start nothing that
+    cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is
+    not.` A turn boundary gets one note at most.
+  - a run whose first note is written with a quarter of the limit or less left (a library host that sets the limit and
+    prompts later) gets one start note that says both: `this run has {left} left of its {total}, and ends at … UTC: a
+    quarter of its time or less. …`. A later prompt on the same session handle under the same limit is not told the
+    start again and is told the quarter note when its time comes.
 
-  Why: between the two notes the model had no clock and made up the time used, too high, in 13 of 25 long runs: "About
-  55 minutes have elapsed; wrap it up" at 815 s of a 2,380 s limit, after which it stopped unsolved, and "I've used ~13
-  min" at 127 s of 880 s. And the quarter note's "Finish with what works now" stopped a run with 13 minutes left that
-  had worked out itself that 8 would do `[m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1,
-  2026-12-16]`. A run without a limit sends what it did, byte for byte; the wire function writes no byte differently, so
-  no wire version moves, and a session's earlier notes stay in its journal as they were written. The notes are still
-  appended, never edited into an earlier message.
+  Why: with the limit told once the model had no clock and made up the time used, too high, in 13 of 25 long runs:
+  "About 55 minutes have elapsed; wrap it up" at 815 s of a 2,380 s limit, after which it stopped unsolved. And the
+  quarter note's "Finish with what works now" stopped a run with 13 minutes left that had worked out itself that 8
+  would do `[m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 2026-12-16]`. A trial build, never released,
+  that gave the end time, the command that reads the clock and a note at half did not help: more runs read the clock
+  (2 of 75 → 35 of 74) and no fewer stated a time wrong by more than twice (4 of 75 → 8 of 74), a model reading the
+  clock once and making up the time after, and 2 of 9 long runs stopped unsolved right after the note at half `[m: journals of 3 batch pairs, tongs fb595149 against ca39ef30, 2026-12-17]`. So the time left
+  is where the model reads next. A run without a limit sends what it did, byte for byte; the wire function writes no
+  byte differently, so no wire version moves, and a session's earlier notes stay in its journal as they were written.
+  The notes and the line are appended, never edited into an earlier message.
 - **`tongs run` takes 500 model turns by default; it was 100.** `--max-turns` and the config file's `max_turns` work
   as before, and so does the last request at the limit (`turn_limit`, exit 79). The default is the harness's own
   (`Limits::default()` of `tongs-core`), so a host that sets no limit and a line of `tongs run --script` get 500 too;

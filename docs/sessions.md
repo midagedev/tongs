@@ -43,7 +43,9 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
     and `llm_call_count` 1.
   - A tool's result is not a step: it is an entry of `observation.results` in the step of the answer that called it,
     with the call's id as `source_call_id`, the text as `content`, and how it ended (`output`, `error`, `rejected`,
-    `cancelled`, `not_run`, `interrupted`), the exit status and any image in `extra`.
+    `cancelled`, `not_run`, `interrupted`), the exit status and any image in `extra`. The text is the journal's, so a
+    run under a time limit shows the line with the time left that ends each turn's last result (`[tongs: … left of
+    this run's …]`).
   - `metrics` holds `prompt_tokens`, `cached_tokens` and `completion_tokens` as the server reported them, and is left
     out when it reported none; `final_metrics` holds their sums over the agent steps and `total_steps`. The tokens of a
     compaction's summary request are not in those sums, since a `system` step has no metrics: they are in the step's

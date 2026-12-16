@@ -47,13 +47,13 @@ there is.
   `limit` note at the last turn. The `length` note after an answer the server's length limit cut: go on from where it
   stopped, in smaller steps (at most two in a row). The `deadline` note, only for a `tongs run PROMPT --timeout S` (or the
   file's `timeout`): the run's first note says the limit and the UTC time of day it ends at ("this run has 10 minutes, and ends
-  at 05:56:40 UTC"), that `date -u`, where it can be run, shows the time now, and that the model will be told at half and at a quarter; once,
-  when half of the time or more is used and a request follows, a second says how much is left; once, when a quarter or
-  less is left, a third says how much is left, to start nothing that cannot finish in it and to leave what is in place
-  usable. A run already in its last quarter at that reading gets the third and never the second. A run whose first note is
-  written with half of the limit or more used gets one first note that states what is left and names only the notes
-  still to come. Never more than those
-  three, and none without a limit; all are appended, so the prefix holds. A session resumed with `-c` is told its new run's limit again. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
+  at 05:56:40 UTC") and to go by the time left that the last tool result of each turn ends with; once, when a quarter of
+  the time or less is left and a request follows, a second says how much is left, to start nothing that cannot finish
+  in it and to leave what is in place usable. A run whose first note is written in its last quarter gets one note that
+  says both. Never more than those two, and none without a limit; both are appended, so the prefix holds. Under a limit
+  the last tool result of each turn's calls also ends with one line of tongs's, `[tongs: 51 minutes left of this run's
+  60 minutes]`: an output or a named error, after anything the tool cut, written once with the result and kept in the
+  journal as part of its text. A session resumed with `-c` is told its new run's limit again. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
   with the kind, the entry and the text. A message read from an `--inbox` is a note of its own kind, `message`, and its
   event is `received`. The `check` note, after an answer that ended a turn in which a check of `stop_checks` was due: what
   its command said; with findings, the model is asked to fix them or say why
