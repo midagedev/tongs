@@ -13,6 +13,12 @@ Agent options (--ak key=value):
                         its first slash
   reasoning_effort=W    tongs run --effort (off|low|medium|high|xhigh|max)
   extra_args="..."      appended to the tongs command line, shell-quoted by you
+  engine_entry=JSON     more keys of the engine's entry in a tongs config file, a JSON object or @FILE on the host: {"vision":true},
+                        budget_field, extra_body, effort_field ... (docs/config.md, the engines.NAME rows). With it the adapter writes
+                        <trial>/agent/tongs-config.json, one engine `bench` whose endpoint, model and key_env are what the command
+                        line carried, and runs `tongs run - --config FILE --engine bench` without --endpoint, --model and --key-env.
+                        An entry that sets endpoint, model, key_env or key, that is not an object, or that holds what is shaped like a
+                        credential is refused by name when the options are read. Default: none, and the command is as it was.
   apt_extra=curl,git,build-essential   apt-get install these in the container before the run. Harbor's installers add curl (pi, opencode, mini,
                         aider), git (mini, aider), build-essential (mini) and nodejs/npm (opencode) to the task image; tongs installs nothing, so
                         without this the arms start in different containers. Default: none.
@@ -35,7 +41,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Literal, override
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from harbor.agents.agent_auth_resolution import (
     MissingModelCredentialError,
@@ -56,7 +62,7 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from harbor.models.model_api_format import ModelApiFormat
 
-from tongs_command import BIN as _BIN, ERR as _ERR, LOGS as _LOGS, OUT as _OUT, RC as _RC, STATE_NAME as _STATE_NAME, run_command
+from tongs_command import BIN as _BIN, ERR as _ERR, LOGS as _LOGS, OUT as _OUT, RC as _RC, STATE_NAME as _STATE_NAME, engine_entry, run_command
 
 # Harbor reads <trial>/agent/trajectory.json (trial.py, _sync_agent_output); the other two say how the export ended
 _ATIF = "trajectory.json"
@@ -77,12 +83,19 @@ class TongsOptions(InstalledAgentOptions):
     wire_model: str | None = Field(default=None, description="Model id sent in requests; default: -m after its first slash.")
     reasoning_effort: Annotated[str | None, Cli("--effort")] = Field(default=None, description="tongs run --effort.")
     extra_args: str | None = Field(default=None, description="Raw extra tongs arguments.")
+    engine_entry: dict | str | None = Field(default=None, description="More keys of the engine's entry in tongs's config file: a JSON object, or @FILE on the host.")
     apt_extra: str | None = Field(default=None, description="Space-separated apt packages to install before the run (same packages the other arms' installers add).")
     # tongs's own `--timeout <agent cap - cap_margin_sec>` so a run ends itself, journals and exits 81 before Harbor
     # cancels the docker exec (which leaves the tongs process running as an orphan). Off unless set.
     cap_margin_sec: int | None = Field(default=None, ge=1, description="Pass tongs --timeout = the trial's agent cap minus this many seconds.")
     atif: bool = Field(default=True, description="Write the session as ATIF to the agent log dir's trajectory.json after the run, on the host.")
     atif_timeout_sec: int = Field(default=60, ge=1, description="Limit of the ATIF export, in seconds.")
+
+    # WHY: Harbor reads `--ak name=value` as JSON where it parses, so an inline object arrives as a dict and @FILE as text
+    @field_validator("engine_entry", mode="before")
+    @classmethod
+    def _engine_entry(cls, given):
+        return None if given is None else engine_entry(given)
 
 
 # PIN(2026-12-17): three tries inside 660 s, pauses of 10 s and 20 s, and 10 s for `timeout -k`: at most 690 s, under the
@@ -196,7 +209,7 @@ class Tongs(BaseInstalledAgent):
             cli = f"{cli} --timeout {timeout_sec}".strip()
         return run_command(
             endpoint=access.execution_base_url, model=o.wire_model or self.model_name.split("/", 1)[-1], key_env=key_env,
-            mode=o.mode, sandbox=o.sandbox, cli=cli, extra=o.extra_args or "", instruction_path=instruction_path,
+            mode=o.mode, sandbox=o.sandbox, cli=cli, extra=o.extra_args or "", instruction_path=instruction_path, entry=o.engine_entry,
         )
 
     def _agent_cap_sec(self) -> float:
