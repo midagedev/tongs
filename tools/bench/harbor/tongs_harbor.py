@@ -101,14 +101,20 @@ APT_BUDGET_SEC = 660
 def apt_step(pkgs: str) -> str:
     # WHY: a mirror's transient failure (apt-get update exit 100, "Hash Sum mismatch") loses the trial ungraded; a later try
     # starts from clean lists, and the last try's exit code and output are what Harbor reports.
+    # WHY: an image with no `timeout`, or one that refuses `-k`, got its packages before the tries were bound; it still does,
+    # and then only Harbor's setup limit ends a try that hangs.
     attempt = f"apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y {pkgs}"
     return (
         "command -v apt-get >/dev/null && { "
+        "if timeout -k 1 1 true 2>/dev/null; then how=k; elif timeout 1 true 2>/dev/null; then how=t; else how=none; fi; "
+        'case $how in k) echo "apt setup: bound by timeout -k" >&2;; t) echo "apt setup: bound by timeout, which has no -k here" >&2;; '
+        '*) echo "apt setup: no usable timeout here, bound by the setup limit alone" >&2;; esac; '
+        'bound() { case $how in k) timeout -k 10 "$left" "$@";; t) timeout "$left" "$@";; *) "$@";; esac; }; '
         f"end=$(($(date +%s)+{APT_BUDGET_SEC})); n=1; "
         "while :; do "
         "left=$((end-$(date +%s))); "
         f'[ "$left" -gt 0 ] || {{ echo "apt setup: no time left of {APT_BUDGET_SEC} s" >&2; rc=124; break; }}; '
-        f'timeout -k 10 "$left" sh -c {shlex.quote(attempt)}; rc=$?; '
+        f"bound sh -c {shlex.quote(attempt)}; rc=$?; "
         '[ "$rc" -eq 0 ] && break; '
         f'echo "apt setup: try $n of {APT_TRIES} failed with exit $rc" >&2; '
         f'[ "$n" -ge {APT_TRIES} ] && break; '

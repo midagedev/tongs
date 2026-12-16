@@ -518,6 +518,9 @@ All three arms run one shell command as root before anything else of the agent's
   `[r: Harbor 0.28.0, agents/base.py DEFAULT_SETUP_TIMEOUT_SEC and trial/trial.py, read 2026-12-17]`: 720 s with
   `launch.sh`'s default of 2, 1,080 s with the 3.0 the board runs use. With a multiplier under 2 Harbor's limit
   ends the step first, as `AgentSetupTimeoutError`.
+- The step asks the image first which `timeout` it has and says on stderr which it used. One that refuses `-k`
+  (an old busybox) holds the same 660 s without the kill after 10 s. With no usable `timeout` the tries run
+  unbound, as the single try did before: no new try starts after 660 s, and a try that hangs ends at Harbor's limit.
 - A step that fails every try fails the setup, as before: the command exits with the last try's code (124 when the
   time ran out), and each failed try leaves `apt setup: try N of 3 failed with exit CODE` on stderr after apt's own
   output. Nothing runs without the packages. An image with no `apt-get` fails the step at once, as before.
