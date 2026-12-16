@@ -14,13 +14,16 @@ It records one line per request in <out>/proxy.jsonl and the request/response bo
 the harness sent it, before the merge) and <out>/resp-NNNN.json.gz. Headers are never written anywhere, and the key's text is
 replaced by [key] in everything written. A 429 or a 5xx goes back to the harness as the upstream gave it.
 
-Time fields are epoch milliseconds (t0 request seen, t_hdr upstream headers, t_fb first body bytes, t1 last byte).
+Time fields are epoch milliseconds (t0 request seen, t_hdr upstream headers, t_fb first body bytes, t1 last byte);
+ttfb_s and total_s are seconds from t0 to the first body bytes and to the end. cost is the upstream's usage.cost and
+provider its top-level provider, when it reports them. <out>/summary.json is rewritten when the proxy is told to stop.
 """
 import argparse
 import gzip
 import http.client
 import json
 import os
+import signal
 import ssl
 import sys
 import threading
@@ -85,6 +88,8 @@ class State:
         self.connect_timeout, self.read_timeout = connect_timeout, read_timeout
         self.lock = threading.Lock()
         self.n = 0
+        self.seen = {"requests": 0, "status": {}, "providers": {}, "cost": 0.0, "cost_rows": 0, "prompt_tokens": 0,
+                     "cached_tokens": 0, "merged": 0, "refused": 0}
         os.makedirs(out, exist_ok=True)
         self.log = open(os.path.join(out, "proxy.jsonl"), "a", buffering=1)
         if merge is not None:
@@ -103,6 +108,19 @@ class State:
     def emit(self, row):
         with self.lock:
             self.log.write(self.scrub(json.dumps(row, separators=(",", ":"))) + "\n")
+            c = self.seen
+            c["requests"] += 1
+            status = str(row.get("status"))
+            c["status"][status] = c["status"].get(status, 0) + 1
+            if row.get("provider"):
+                c["providers"][row["provider"]] = c["providers"].get(row["provider"], 0) + 1
+            if isinstance(row.get("cost"), (int, float)):
+                c["cost"] += row["cost"]
+                c["cost_rows"] += 1
+            c["prompt_tokens"] += row.get("prompt_tokens") or 0
+            c["cached_tokens"] += row.get("cached_tokens") or 0
+            c["merged"] += 1 if row.get("merged") else 0
+            c["refused"] += 1 if row.get("refused") else 0
 
     def scrub_stream(self, held, chunk):
         """The same for bytes on their way to the harness: (bytes safe to send, bytes held because they may start the key)."""
@@ -114,6 +132,11 @@ class State:
             if data.endswith(key[:n]):
                 return data[:-n], data[-n:]
         return data, b""
+
+    def write_summary(self):
+        with self.lock:
+            with open(os.path.join(self.out, "summary.json"), "w") as f:
+                f.write(self.scrub(json.dumps(self.seen, indent=1, sort_keys=True)) + "\n")
 
     def allowed(self, method, path):
         """With a key, only what a chat harness needs is forwarded."""
@@ -233,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
 
         raw = bytearray()
         sse_buf = b""
-        agg = {"content": [], "reasoning": [], "tools": {}, "usage": None, "finish": None, "model": None,
+        agg = {"content": [], "reasoning": [], "tools": {}, "usage": None, "finish": None, "model": None, "provider": None,
                "chunks": 0}
         client_gone = False
         t_fb = None
@@ -290,6 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                 if j.get("timings"):
                     agg["timings"] = j["timings"]
                 agg["model"] = j.get("model")
+                agg["provider"] = j.get("provider")
                 ch = (j.get("choices") or [{}])[0]
                 agg["finish"] = ch.get("finish_reason")
                 m = ch.get("message") or {}
@@ -318,6 +342,10 @@ class Handler(BaseHTTPRequestHandler):
             row["timings"] = {k: agg["timings"].get(k) for k in ("prompt_n", "prompt_ms", "prompt_per_second", "predicted_n", "predicted_ms",
                                                                   "predicted_per_second", "cache_n", "draft_n", "draft_n_accepted", "draft_off")}
         row["model_echo"] = agg["model"]
+        row["provider"] = agg["provider"] if isinstance(agg["provider"], str) else None
+        row["cost"] = u.get("cost") if isinstance(u.get("cost"), (int, float)) and not isinstance(u.get("cost"), bool) else None
+        row["ttfb_s"] = round((t_fb - t0) / 1000, 3) if t_fb is not None else None
+        row["total_s"] = round((row["t1"] - t0) / 1000, 3)
         row["content_chars"] = sum(len(x) for x in agg["content"])
         row["reasoning_chars"] = sum(len(x) for x in agg["reasoning"])
         row["tool_calls"] = [{"name": t["name"], "arg_chars": sum(len(a) for a in t["args"])}
@@ -344,6 +372,8 @@ class Handler(BaseHTTPRequestHandler):
         agg["chunks"] += 1
         if j.get("model"):
             agg["model"] = j["model"]
+        if j.get("provider"):
+            agg["provider"] = j["provider"]
         if j.get("usage"):
             agg["usage"] = j["usage"]
         if j.get("timings"):
@@ -396,9 +426,18 @@ def main():
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
     srv.st = st
+
+    def stop(*_):
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     print("proxy up %d -> %s://%s:%d%s key=%s merge=%s" % (a.port, st.scheme, st.host, st.port, st.prefix, "replaced" if key else "none",
                                                           ",".join(sorted(merge)) if merge else "none"), flush=True)
-    srv.serve_forever()
+    try:
+        srv.serve_forever()
+    finally:
+        st.write_summary()
 
 
 if __name__ == "__main__":
