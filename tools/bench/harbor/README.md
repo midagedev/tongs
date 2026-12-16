@@ -341,7 +341,8 @@ Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one a
   the median of the per-task differences, its interval, and how many tasks went lower, higher or stayed.
 - **A partial batch is said to be one.** A batch with fewer results than its config asks for prints `PARTIAL: N of M
   trials`, the folders that have no result yet and the tasks short of attempts; every figure is then over the results
-  present. `--require-complete` makes that an exit of 1. A field a file does not hold prints as `absent` and is in no
+  present. A `--tasks` selection that names a task the batch does not hold is partial too, and names it.
+  `--require-complete` makes a partial batch an exit of 1. A field a file does not hold prints as `absent` and is in no
   sum, and each total says how many trials had the field.
 - **A trial folder is a model's output.** Names that reach a table are cut to 80 characters and lose their `|` and line
   ends; a trajectory is counted, not followed.

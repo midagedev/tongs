@@ -342,11 +342,10 @@ def summarize(batch, selected, resamples, seed):
         # WHY: a folder with no result names its task only in its own name, `<task>__<id>`; the others are counted, not dropped
         others_unfinished = sum(t["trial"].rsplit("__", 1)[0] not in keep and t["task"] not in keep for t in unfinished)
         unfinished = [t for t in unfinished if t["trial"].rsplit("__", 1)[0] in keep or t["task"] in keep]
-        if expected_tasks is not None:
-            not_in_batch = sorted(keep - set(expected_tasks))
-            expected_tasks = sorted(keep & set(expected_tasks))
-        else:
-            not_in_batch = sorted(keep - {t["task"] for t in finished})
+        held = set(expected_tasks) if expected_tasks is not None else {t["task"] for t in finished}
+        not_in_batch = sorted(keep - held)
+        # WHY: a selected task the batch lacks stays expected, so the selection is short of it and never complete
+        expected_tasks = sorted(keep)
     attempts = batch["attempts_expected"]
     if selected is None and batch["trials_expected"] is not None:
         expected, expected_source = batch["trials_expected"], "result.json n_total_trials"
@@ -361,7 +360,7 @@ def summarize(batch, selected, resamples, seed):
         names = expected_tasks if expected_tasks is not None else sorted(rows)
         short = [{"task": n, "attempts": rows[n]["attempts"] if n in rows else 0} for n in names
                  if (rows[n]["attempts"] if n in rows else 0) < attempts]
-    complete = expected is not None and len(finished) == expected and not short and not unfinished
+    complete = expected is not None and len(finished) == expected and not short and not unfinished and not not_in_batch
     scored_rows = [r for r in rows.values() if r["scored"]]
     interval, _ = bootstrap(scored_rows, pooled_rate, resamples, seed)
     scored = sum(t["scored"] for t in finished)
@@ -543,7 +542,7 @@ def render_summary(s):
     out.append(f"- tongs: {counts(s['versions'])}")
     if s["tasks_selected"] is not None:
         out.append(f"- restricted to {s['tasks_selected']} tasks; {s['trials_of_other_tasks_left_out']} finished trials of other "
-                   f"tasks and {s['folders_without_a_result_left_out']} folders without a result left out; selected tasks this batch does not hold: {', '.join(map(cell, s['tasks_selected_not_in_batch'])) or 'none'}")
+                   f"tasks and {s['folders_without_a_result_left_out']} folders without a result left out")
     expected = "expected count absent" if s["trials_expected"] is None else f"{num(s['trials_expected'])} expected ({s['trials_expected_source']})"
     out.append(f"- trials: {s['trials_finished']} with a result, {expected}; "
                f"{num(s['tasks_expected'])} tasks, {num(s['attempts_expected_per_task'])} attempts a task")
@@ -558,6 +557,9 @@ def render_summary(s):
         if folders:
             out.append(f"- {len(folders)} trial folders without a usable result (running, or ended without one): "
                        + ", ".join(f"{cell(f['trial'])} ({cell(f['state'])})" for f in folders))
+        if s["tasks_selected_not_in_batch"]:
+            out.append(f"- {len(s['tasks_selected_not_in_batch'])} selected tasks are not in this batch: "
+                       + ", ".join(map(cell, s["tasks_selected_not_in_batch"])))
         short = s["tasks_short_of_attempts"]
         if s["attempts_expected_per_task"] is None:
             out.append("- tasks short of attempts: not known, the attempts a task are absent from the job config")
@@ -879,9 +881,15 @@ def self_test():
 
         # --tasks: a list restricts the batch and its expected count; a name the batch lacks is said
         f = summarize(read_batch(root / "old", "tongs"), read_list(f"@{root / 'ref.json'}:list"), 500, 7)
-        check("filtered finished", (f["trials_finished"], f["trials_expected"], f["complete"]), (6, 6, True))
+        check("a selected task the batch lacks makes it partial", (f["trials_finished"], f["trials_expected"], f["complete"]), (6, 9, False))
         check("filtered left out", f["trials_of_other_tasks_left_out"], 6)
         check("filtered not in batch", f["tasks_selected_not_in_batch"], ["z"])
+        check("the lacking task is short", f["tasks_short_of_attempts"], [{"task": "z", "attempts": 0}])
+        held = summarize(read_batch(root / "old", "tongs"), ["a", "b"], 500, 7)
+        check("a selection the batch holds whole", (held["trials_finished"], held["trials_expected"], held["complete"]), (6, 6, True))
+        code, out, _ = run_main([str(root / "old"), "--tasks", "a b z", "--require-complete", "--resamples", "50"])
+        check("--require-complete on a selection with a lacking task", (code, "1 selected tasks are not in this batch: z" in out), (1, True))
+        check("--require-complete on a selection held whole", run_main([str(root / "old"), "--tasks", "a b", "--require-complete", "--resamples", "50"])[0], 0)
         check("filtered rate", f["pass_rate"]["rate"], 4 / 6)
 
         # the command: Markdown and JSON, the exits, and a name that tries to break the table
