@@ -193,7 +193,7 @@ check (what such a call changed is not known), runs its command, once, before th
 - **What it costs.** A check runs at the end of a turn in which a file it names changed, and again after each return,
   so the most a turn waits is three times the sum of the timeouts of the checks that were due. `tongs run --timeout` and
   a signal end a running check with the run. Keep the checks incremental.
-- **What makes it due.** A check is due when a file its `when` glob names was written, edited or moved since the last
+- **What makes it due.** A check is due when a file its `when` glob names was written or edited since the last
   check, or when a `shell` command or an MCP call of the model ran: what such a call wrote is not known, so then every
   check is due, whatever its glob (a call that was refused, cancelled or not run does not count, and a turn of reads
   alone runs nothing). The person named these commands, so one run a working turn is what they asked for; the known
@@ -393,7 +393,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `shell_env` | a list of variable names of tongs's own environment the shell and the MCP servers get besides the default ones (`tongs chat` and `tongs run PROMPT`; `--shell-env` names add to it) |
 | `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder (`tongs chat` and `tongs run PROMPT`; `--add-dir` adds to it) |
 | `checks` | an object of file extensions to the command that parses files of that kind: `{"lua": ["luac", "-p"], "sh": []}`; a row replaces the built-in row of its extension and an empty array takes it away (`tongs chat` and `tongs run PROMPT`) |
-| `stop_checks` | (experimental in 0.1.0: its default may change) a list of the checks tongs runs before a model's turn ends, each with the keys of a stop check below: when a file the row's `when` glob names is written, edited or moved, or a `shell` or MCP call ran, the row's command runs with `sh -c` in the work folder, under the sandbox, the environment and the permission of a `shell` call (`tongs chat` and `tongs run PROMPT`) |
+| `stop_checks` | (experimental in 0.1.0: its default may change) a list of the checks tongs runs before a model's turn ends, each with the keys of a stop check below: when a file the row's `when` glob names is written or edited, or a `shell` or MCP call ran, the row's command runs with `sh -c` in the work folder, under the sandbox, the environment and the permission of a `shell` call (`tongs chat` and `tongs run PROMPT`) |
 | `hooks` | lifecycle hooks run at eight session boundaries, with the keys of hooks below, or `"off"` (`tongs chat` and `tongs run PROMPT`; `--no-hooks` wins; `docs/hooks.md`) |
 | `trusted_project_hooks` | an object mapping canonical work folder paths to `{"sha256": "<64-hex>", "trusted": true|false}`: remembers per-folder SHA-256 trust decisions for repository hook files (`.tongs/hooks.json` or compatible read-only files), written by the startup prompt and `/hooks trust` / `/hooks untrust`; any change to a hooks file asks again (`docs/hooks.md`) |
 | `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it (`effort_field`, `effort_levels`); an engine's own `effort` wins, `--effort` wins over both |

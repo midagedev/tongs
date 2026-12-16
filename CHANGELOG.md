@@ -14,6 +14,33 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+### Tools
+
+- **`page`, the page check and `move` are gone; a skill opens a page.** The model no longer has a `page` tool, tongs no
+  longer opens the pages a session changed before a turn ends, and there is no `move` tool (the model moves a file
+  with `mv` through `shell`). `tongs config --init` writes a `browser-check` skill beside the config file, and writes
+  it for a config that is already there: its checker opens a page in a headless Chromium-family browser through
+  `shell` and reports errors, failed requests, each canvas and what a click does. It needs Node 22 or later and no
+  package. Why, with the runs: `docs/records/2026-12-16-tools-and-skills.md`. In 48 runs on four seeded page defects
+  every arm fixed every page; the skill arm took a median 13.8 s and 8,206 output tokens against 20.8 s and 19,824 with
+  the `page` tool. The x86_64 Linux release binary went from 9,907,616 to 9,630,624 bytes.
+  - **On macOS a browser does not start inside the shell sandbox**, so there the skill says the page was not checked
+    and a check needs a session with the sandbox off. The `page` tool ran in tongs's own process and did not have this
+    limit.
+  - **What to change:** remove `page_check`, `browser` and `browser_gpu` from a config file (each is refused by name
+    with this advice), `--no-page-check` from a command line, and a permission rule that names `page` or `move`
+    (`rule_gone_tool`). `$TONGS_BROWSER` and `$TONGS_BROWSER_GPU` are read no more. A hook matcher that names `page`
+    or `move` still loads and matches no call. `changed.moved` left the result of `tongs run --json`, and the `browser*`
+    lines left `tongs config`.
+  - A session made before this keeps the tool list in its header; a tool that is gone is said to be unavailable when
+    it opens.
+- **`remember`, `forget` and `todo` stay tools.** A notes skill was tried in their place: it saved a note as often as
+  the tool (8 of 8) and the next session followed it in 0 of 8 runs where the fact had been said in passing, against 7
+  of 8 with the tool (the same record).
+- **`skills_off`: one skill turned off by name.** A config key, a list of skill names: a named skill is in no `# Skills`
+  block and the `skill` tool does not load it, whichever folder holds it; `/skills` lists it as off, `tongs config`
+  prints the list, and `tongs config --init` does not write a starter skill named there.
+
 ### Context window
 
 - **A request counted over the window is not sent.** Where the server's count says the next request is at or over the

@@ -69,7 +69,7 @@ pub(crate) const EVENTS: [(&str, &str); 32] = [
     ),
     (
         "call_planned",
-        "call, tool, effects: [{kind: read, path} or {kind: write, path} or {kind: move, from, to} or {kind: network, host} or {kind: process, command, cwd} or {kind: browser, page} or {kind: host, class}]",
+        "call, tool, effects: [{kind: read, path} or {kind: write, path} or {kind: network, host} or {kind: process, command, cwd} or {kind: host, class}]",
     ),
     (
         "approval_requested",

@@ -334,7 +334,7 @@ pub(crate) const RUN_FLAGS: [Flag; 41] = [
         name: "--add-dir",
         short: None,
         value: Some("PATH"),
-        about: "with a PROMPT: also let the file tools read, list and search the folder PATH, and write and edit in it, beside the work folder; `PATH:ro` for reading only (a write, an edit or a move into or out of it is refused by name); repeat the flag for more; a relative PATH starts at the work folder; the config file's `add_dirs` lists folders too, and the two add up. The folder is recorded in the session, so a saved one is granted the same again, and a start that gives others is refused by name. A command the model runs with shell is held to the writable ones by the sandbox (`--sandbox off` leaves commands unconfined and holds nothing, and does not widen the file tools)",
+        about: "with a PROMPT: also let the file tools read, list and search the folder PATH, and write and edit in it, beside the work folder; `PATH:ro` for reading only (a write or an edit in it is refused by name); repeat the flag for more; a relative PATH starts at the work folder; the config file's `add_dirs` lists folders too, and the two add up. The folder is recorded in the session, so a saved one is granted the same again, and a start that gives others is refused by name. A command the model runs with shell is held to the writable ones by the sandbox (`--sandbox off` leaves commands unconfined and holds nothing, and does not widen the file tools)",
     },
     Flag {
         name: "--freeze",
@@ -511,7 +511,7 @@ pub(crate) const CHAT_FLAGS: [Flag; 34] = [
         name: "--add-dir",
         short: None,
         value: Some("PATH"),
-        about: "also let the file tools read, list and search the folder PATH, and write and edit in it, beside the work folder; `PATH:ro` for reading only (a write, an edit or a move into or out of it is refused by name); repeat the flag for more; a relative PATH starts at the work folder; the config file's `add_dirs` lists folders too, and the two add up. The folder is recorded in the session, so a saved one is granted the same again, and a start that gives others is refused by name. A command the model runs with shell is held to the writable ones by the sandbox (`--sandbox off` leaves commands unconfined and holds nothing, and does not widen the file tools)",
+        about: "also let the file tools read, list and search the folder PATH, and write and edit in it, beside the work folder; `PATH:ro` for reading only (a write or an edit in it is refused by name); repeat the flag for more; a relative PATH starts at the work folder; the config file's `add_dirs` lists folders too, and the two add up. The folder is recorded in the session, so a saved one is granted the same again, and a start that gives others is refused by name. A command the model runs with shell is held to the writable ones by the sandbox (`--sandbox off` leaves commands unconfined and holds nothing, and does not widen the file tools)",
     },
     Flag {
         name: "--freeze",

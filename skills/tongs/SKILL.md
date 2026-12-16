@@ -27,7 +27,7 @@ Use this skill when the user asks to check or change how `tongs` itself is confi
 
 - **Display (`show.*`)**: `show.speed` (`all`, `off`, or comma-separated `decode,prompt,first_token`), `show.meter`, `show.thinking`, `show.notes`, `show.splash`, `show.eyes`, `show.endpoint`, `show.surfaces` (`true` / `false`).
 - **Look and UX**: `theme` (`dark`, `light`, `forge`, `tokyo-night`, `catppuccin`, `rose-pine`, `mono`, optional `-dark`/`-light`), `reduced_motion` (`true`/`false`), `notify` (`bell`, `osc9`, `off`), `history` (`on`/`off`), `language` (e.g. `Korean`, `English`).
-- **Session behaviour**: `default` (engine name), `effort` (`off`, `low`, `medium`, `high`, `xhigh`, `max`), `memory` (`on`/`off`), `skills` (`on`/`off`), `overview` (`on`/`off`), `page_check` (`on`/`off`), `max_turns`, `timeout`, `idle_timeout`.
+- **Session behaviour**: `default` (engine name), `effort` (`off`, `low`, `medium`, `high`, `xhigh`, `max`), `memory` (`on`/`off`), `skills` (`on`/`off`), `overview` (`on`/`off`), `skills_off` (a list of skill names), `max_turns`, `timeout`, `idle_timeout`.
 - **Engine keys**: `engines.<name>.endpoint`, `engines.<name>.model`, `engines.<name>.context`, `engines.<name>.compact_at`, `engines.<name>.reasoning` (`send`/`drop`), `engines.<name>.effort`, `engines.<name>.reuse`, `engines.<name>.exclusive`, `engines.<name>.key_env`.
 - **Structured keys** (`permissions`, `mcpServers`, `shell_env`, `add_dirs`, `checks`, `stop_checks`): edit the config JSON directly only when asked, keeping valid JSON (whole-line `//` comments are supported).
 

@@ -233,7 +233,7 @@ Stated once, here; the first step that applies decides. `ApprovalGate::judge_und
    not to repeat the call; the transcript row reads `denied by rule`. Nobody is asked, in any mode.
 2. **The mode is `plan` and the call does more than read:** refused as `plan_mode`. This outranks an allow rule and an
    earlier "always".
-3. **A protected path:** a write or a move whose target (a move: its source or its target) is a protected path asks,
+3. **A protected path:** a write whose target is a protected path asks,
    in `edits`, `ask` and under an allow rule alike. Frozen paths (`--freeze` / `permissions.frozen`, card reason
    `protected: frozen path`) ask in **every** mode, `all` included; all other protected places (`protected: .git`,
    `protected: tongs config`, `protected: tongs state`, `protected: repository hooks`) ask in every mode except `all`.
@@ -286,8 +286,8 @@ non-frozen call was refused: the answer may speak of work that was not done.
 
 ## Folders beyond the work folder, and the shell's variables
 
-`--add-dir PATH` (and the config key `add_dirs`) grants the file tools another root. `PATH:ro` grants it for reading: a write,
-an edit or a move into or out of it is refused as `read_only_folder` before any approval, and refused again where the file
+`--add-dir PATH` (and the config key `add_dirs`) grants the file tools another root. `PATH:ro` grants it for reading: a write
+or an edit in it is refused as `read_only_folder` before any approval, and refused again where the file
 would be written. The sandbox is handed the writable roots from the same work folder and no others, so a confined command
 and a file tool agree. Two limits are plain: `--sandbox off` leaves the shell unconfined, so a `:ro` folder is held against the
 file tools and not against a command; and the folders are a limit on paths, like the work folder, not a jail. A read-only

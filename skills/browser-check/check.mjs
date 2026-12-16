@@ -65,7 +65,8 @@ function browser() {
 
 function launch(program, profile) {
   const flags = ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
-    '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'];
+    '--no-default-browser-check', '--disable-extensions', '--disable-dev-shm-usage', '--window-size=1280,800',
+    'about:blank'];
   if (process.getuid?.() === 0) flags.unshift('--no-sandbox');
   const child = spawn(program, flags, { stdio: ['ignore', 'ignore', 'pipe'] });
   return new Promise((done) => {

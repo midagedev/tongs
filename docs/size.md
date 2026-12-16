@@ -706,3 +706,19 @@ the section total of the stripped file (`size -A`). The stripped file itself mov
   8,219,067 B (−330,953; `.rela.dyn` 340,488 → 312, `.data.rel.ro` no longer appears and `.rodata` grew 286,720; the
   stripped file 8,262,592 B). `file` then reads `ELF 64-bit LSB executable`: the main image has a fixed load address, where the
   Linux binaries above are position-independent executables.
+
+## 2026-12-16 — The page tool, the page check and `move` leave the binary
+
+Conditions: `x86_64-unknown-linux-gnu`, native build, `cargo build --release -p tongs-cli` with the release profile of
+`Cargo.toml`, the size of `target/release/tongs` as built. One build each; the aarch64 and macOS files were not measured.
+
+| Tree | Bytes | Change |
+|---|---:|---:|
+| main at `98cd8167` (0.1.4 with the repeat rule) | 9,907,616 | — |
+| the same without `tools::page`, the page kind of the stop check, the browser config and `move`, with the `browser-check` skill's two files and `skills_off` added | 9,630,624 | −276,992 |
+
+The symbols of `tools::page` in an unstripped build of the first tree were 169,217 B (the largest tool module; `mcp`
+146,194, `tools::check` 129,407). The two files of the skill the binary now holds are 12,538 B of text [d: the sum of
+the two files' sizes]. The most memory `tongs config` held was the same for both files (5,120 kB in 3 of 3 runs against
+5,120 and 5,632): a start reads none of the removed code, so there was nothing to gain there. Why the tool left is in
+`docs/records/2026-12-16-tools-and-skills.md`.

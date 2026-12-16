@@ -57,6 +57,9 @@ describe the build that was reviewed, and each one stays true of that build.
   found at the look's start, each as one file for writing and truncating, so that a page's shaders reach the graphics
   driver; the default build is as reviewed. `docs/permissions.md`, "The page tool's browser and the graphics card", says what
   it opens and what stays closed.
+- **Addendum, 2026-12-16 (not part of the review).** The `page` tool, the page check and that setting left tongs after
+  0.1.4, and the section of `docs/permissions.md` named above with them: tongs starts no browser itself. A model that
+  opens a page runs a browser through `shell`, under what holds any `shell` command (`SECURITY.md`).
 
 ## The review
 

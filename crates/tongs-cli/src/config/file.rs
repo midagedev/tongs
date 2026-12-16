@@ -158,7 +158,7 @@ pub(crate) const TOP: Shape = Shape {
         ),
         (
             "stop_checks",
-            "an array of checks tongs runs before a model's turn ends, for tongs chat and tongs run PROMPT, each an object with the keys of a stop check below: when a file the row's `when` glob names is written, edited or moved, tongs runs the row's command with sh -c before it accepts the end of the model's turn, under the sandbox, the environment and the permission of a shell call (mode all, or an allow rule such as shell(cargo check); in ask and edits a row no rule allows is not run and is said as not checked), for `timeout` seconds (120 when absent, 600 at most), and hands a non-zero exit back to the model at most twice in your turn; a row is due when a file its glob names changed since the last check or any shell command or MCP call of the model's ran, so after a shell call every named check runs",
+            "an array of checks tongs runs before a model's turn ends, for tongs chat and tongs run PROMPT, each an object with the keys of a stop check below: when a file the row's `when` glob names is written or edited, tongs runs the row's command with sh -c before it accepts the end of the model's turn, under the sandbox, the environment and the permission of a shell call (mode all, or an allow rule such as shell(cargo check); in ask and edits a row no rule allows is not run and is said as not checked), for `timeout` seconds (120 when absent, 600 at most), and hands a non-zero exit back to the model at most twice in your turn; a row is due when a file its glob names changed since the last check or any shell command or MCP call of the model's ran, so after a shell call every named check runs",
         ),
         (
             "hooks",
@@ -201,7 +201,7 @@ pub(crate) const PERMISSIONS: Shape = Shape {
         ),
         (
             "frozen",
-            "an array of globs of paths relative to the work folder (`tests/**`, `*.lock`): a write, an edit or a move touching a matching path asks one-shot as `protected: frozen path` in every mode including `all` (in `tongs run PROMPT`, refused to the model as `frozen: <path> is read-only in this run` while the run continues, counted under `refusals: frozen N`); a `!` before a glob carves a path out, the last match wins, and --freeze GLOB adds globs after these",
+            "an array of globs of paths relative to the work folder (`tests/**`, `*.lock`): a write or an edit touching a matching path asks one-shot as `protected: frozen path` in every mode including `all` (in `tongs run PROMPT`, refused to the model as `frozen: <path> is read-only in this run` while the run continues, counted under `refusals: frozen N`); a `!` before a glob carves a path out, the last match wins, and --freeze GLOB adds globs after these",
         ),
     ],
 };

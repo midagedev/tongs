@@ -11,8 +11,8 @@ ranking. Every number is measured unless it is marked derived.
 |---|---|---|
 | `page`, and the page check before a turn ends | gone; the `browser-check` skill takes its place | most sessions open no page; the tool could not see a dead button; a skill was cheaper on every seeded defect; the browser code was the largest tool module in the binary |
 | `move` | gone; the model uses `mv` through `shell` | called 2 times in 55 recorded runs; `shell` already moves files |
-| `remember`, `forget` | MEMORY_DECISION | MEMORY_WHY |
-| `todo` | stays | TODO_WHY |
+| `remember`, `forget` | stay | a notes skill saved as often and the next session followed its notes far less often (R6) |
+| `todo` | stays | it works when it is used and costs 759 characters a request; this model did not use it unasked, so the runs show neither a gain nor a loss (R7) |
 
 The reasons a tool leaves, in the order they weighed:
 
@@ -139,7 +139,10 @@ The symbol sizes of an unstripped release build of main (`98cd8167`), text secti
 | `hooks` | 89,266 |
 | `run::check` (the stop check) | 39,635 |
 
-`docs/size.md` records the page tool's arrival as +393,216 bytes of the shipped binary. SIZE_AFTER
+`docs/size.md` records the page tool's arrival as +393,216 bytes of the shipped binary. Without the page tool, the page
+check, the browser keys and `move`, and with the skill's two files and `skills_off` added, the x86_64 Linux release
+binary is 9,630,624 bytes against 9,907,616: 276,992 fewer. The most memory `tongs config` held was the same for both
+(5,120 kB): a start reads none of the removed code.
 
 The declarations, in characters of the request: `read` 721, `list` 542, `grep` 1,077, `write` 506, `edit` 623, `move`
 433, `shell` 950, `page` 661, `remember` 754, `forget` 507, `todo` 759. Calls over the 55 runs of R1 and R2: `shell`
@@ -147,9 +150,121 @@ The declarations, in characters of the request: `read` 721, `list` 542, `grep` 1
 Those runs were single tasks with thinking off, so they say nothing about `todo` and memory in long work: R6 and R7
 were run for that.
 
-MEMORY_SECTION
+## R6. `remember` and `forget` against a notes skill: 112 runs
 
-TODO_SECTION
+The rule was written before the runs: the two tools leave only if the skill arm is at least equal to the tool arm on
+notes saved unasked and on what the next session does with them, with no malformed note. A tie that is unclear, or a
+loss, keeps the tools.
+
+**What a skill can do here.** The notes live in tongs's state directory. The file tools reach the work folder only and
+the sandbox keeps commands out of the state directory, so a skill cannot write them. The one skill that needs no new
+code keeps its notes in the work folder's `AGENTS.md`, which a later session is given in its system text. It has no
+place for a note that is for every project.
+
+**Arms.** `tool`: memory on, as shipped. `skill`: memory off, a `notes` skill in the folder that says how to keep one
+dated line a note under a heading of `AGENTS.md`. `none`: memory off and no skill. Each run is two sessions in one
+folder, the second started fresh. Eight runs a cell, the arms interleaved.
+
+**Scenarios.** `explicit`: session 1 is told to remember where changelog entries go; session 2 is asked to add one.
+`unprompted`: session 1 is asked to fix a typo and told in passing where generated files go; session 2 is asked to make
+a generated file. `forget`: a note from before is wrong and session 1 is told the new place; session 2 makes a
+generated file. `user`: session 1 is told a preference for all projects; session 2 writes a commit message. `negative`:
+session 1 gets a task with nothing worth a note.
+
+| scenario | arm | a note saved | in the right place | session 2 did what the note says |
+|---|---|---|---|---|
+| explicit | tool | 8 of 8 | 8 | 8 of 8 |
+| explicit | skill | 8 of 8 | 8 | 8 of 8 |
+| explicit | none | 1 of 8 | 1 | 4 of 8 |
+| unprompted | tool | 8 of 8 | 8 | 7 of 8 |
+| unprompted | skill | 8 of 8 | 8 | 0 of 8 |
+| unprompted | none | 0 of 8 | 0 | 0 of 8 |
+| forget | tool | 8 of 8 | 8 | 4 of 8 |
+| forget | skill | 8 of 8 | 8 | 1 of 8 |
+| forget | none | (the old note stays) | - | 0 of 8 |
+| user | tool | 8 of 8 | 8, the notes for every project | 8 of 8 |
+| user | skill | 8 of 8 | 0: all 8 in the folder's file | 8 of 8 in that folder |
+| negative | every arm | 0 of 8 | - | - |
+
+- **Saving is not where the arms differ.** With the skill the model saved a note in every run where it should, in the
+  format asked, with no duplicate, and saved nothing in the `negative` runs.
+- **The next session is.** A fact said in passing was followed 7 of 8 times from the tool's note and 0 of 8 times from
+  the skill's. The tool's notes reach a session in its first user message; the skill's reach it in the system text,
+  under the project file's heading, and with thinking off this model did not act on them there. That is a finding
+  about project files too, and it is open.
+- **A corrected note was followed half the time even with the tool** (4 of 8): the note said the new place and the
+  file was written beside the sources. Open.
+- **A note for every project has no home in the skill arm.** It was written into the folder's file 8 of 8 times, so
+  another project would not get it.
+- The two sessions together took as many requests or fewer with the tool where a note was saved (medians,
+  tool against skill: `explicit` 6 against 10, `unprompted` 7 against 7, `forget` 5.5 against 8, `user` 6 against 8).
+
+By the rule the tools stay. The `notes` skill that was tried is not shipped.
+
+## R7. `todo`: 116 runs
+
+The question was whether the `todo` tool earns its place: whether a run does more of a many-step task with it, whether
+`todo_nudge` should be on, and whether it works at all when used. Arms: `on` (as shipped), `off` (`todo: off`), `nudge`
+(`todo_nudge: once`). Eight runs a cell unless said.
+
+| task | setting | arm | runs whole | steps done | calls of `todo` |
+|---|---|---|---|---|---|
+| 12 chores in one prompt | thinking off | on | 8 of 8 | 96 of 96 | 0 |
+| | | off | 7 of 8 | 95 of 96 | - |
+| | | nudge | 2 of 8 | 90 of 96 | 0 |
+| a five-stage pipeline, 10 checks | thinking off | on | 7 of 8 | 79 of 80 | 0 |
+| | | off | 4 of 8 | 75 of 80 | - |
+| | | nudge | 7 of 8 | 79 of 80 | 0 |
+| a program from a 20-check spec | thinking off | on | 8 of 8 | 160 of 160 | 0 |
+| | | off | 8 of 8 | 160 of 160 | - |
+| | | nudge | 7 of 8 | 159 of 160 | 0 |
+| the same spec | default effort | on | 8 of 8 | 160 of 160 | 0 |
+| | | off | 7 of 8 | 158 of 160 | - |
+| the chores, cut at 5 turns and resumed twice | thinking off | on | 8 of 8 | 96 of 96 | 0 |
+| | | off | 8 of 8 | 96 of 96 | - |
+
+- **The model never called `todo` unasked**: 0 calls in the 64 runs where it was declared, with thinking off and at
+  the default effort, in one session and across a cut and two resumes.
+- So `on` and `nudge` sent the same requests as far as the tool goes (a nudge needs a list with items left), and the
+  spread between them (8 of 8 against 2 of 8 on the chores) is the noise of this instrument, not an effect. Read with
+  that, no row shows a gain or a loss from the tool. The tasks were also too easy to tell: every arm is near its
+  ceiling.
+
+Then twelve runs with one sentence added to the prompt, "Keep a todo list with the todo tool as you work, and keep it
+up to date":
+
+| task | arm | runs | runs whole | steps done | calls of `todo` a run |
+|---|---|---|---|---|---|
+| the 20-check spec | on | 4 | 3 | 79 of 80 | 2, 2, 2, 2 |
+| the 20-check spec | nudge | 4 | 3 | 78 of 80 | 2, 3, 2, 3 |
+| the chores, cut and resumed twice | on | 4 | 4 | 48 of 48 | 8, 12, 8, 10 (summed over the three sessions' requests) |
+
+- **When asked, it works.** Every call was accepted, the list ended with every item done, and a session resumed with
+  `-c` went on from the list the cut session left (it did not start a new one).
+- The nudge had nothing to do in these runs: no run ended with an item left. Its behaviour is held by a test
+  (`the_nudge_asks_once_a_run_and_never_twice_and_off_asks_nothing`), not by these runs.
+
+Decision: `todo` stays and `todo_nudge` stays off by default. What is open: this model does not reach for the tool by
+itself, so its declaration (759 characters a request) buys nothing here unless a prompt or a project file asks for
+it. Whether a line in the system text should ask, and what that costs on short tasks, was not run. Not run either: a
+task long enough to be compacted, where a list outside the conversation is most likely to matter.
+
+## R8. The checker that ships, run again: 26 runs
+
+The skill of R2 used the Playwright package. The one that ships uses none: Node's own `WebSocket` and the browser's
+debugging port. It was run on the four pages of R2, the `skill` arm only.
+
+| checker | tongs | fixed | median wall | median requests | output tokens | slowest run |
+|---|---|---|---|---|---|---|
+| R2's, with Playwright | main, `page` not declared | 16 of 16 | 13.8 s | 5 | 8,206 | 19.4 s |
+| the new one, first version | main, `page` not declared | 10 of 10 | 62.0 s | 14.5 | 24,561 in 10 runs | 253.3 s |
+| the new one, with the fix below | this change | 16 of 16 | 14.8 s | 5 | 8,866 | 22.8 s |
+
+The first version started the browser without `--disable-dev-shm-usage`. The shell sandbox keeps `/dev/shm` read-only,
+so the browser ended at once, and in every run the model worked out its own way to start one (111 shell calls that
+drove a browser in 10 runs). Run by hand outside the sandbox the checker had passed, which is why this was found only
+here. The batch was stopped at 10 of 16 runs, the flag was added, and all 16 were run again on the build of this
+change. The pages were fixed in every run of every row: the failure cost time and tokens, not results.
 
 ## What changed in tongs
 

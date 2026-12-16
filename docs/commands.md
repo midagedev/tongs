@@ -795,8 +795,8 @@ and each is a flag, a config key and a line that says what happened.
   does not expand another user's home) and a `~` with no `$HOME` set to an absolute path is `no_home`; neither makes a folder.
   A folder really named `~` in the work folder is written `./~`, and is shown that way.
 - **Folders beyond the work folder.** `--add-dir PATH` (repeated) and the config key `add_dirs` let `read`, `list`, `grep`,
-  `write` and `edit` reach `PATH` as they reach the work folder; `PATH:ro` is for reading only, and a write, an edit
-  or a move into or out of it is refused as `read_only_folder`. A relative `PATH` starts at the work folder, links are
+  `write` and `edit` reach `PATH` as they reach the work folder; `PATH:ro` is for reading only, and a write or an edit
+  in it is refused as `read_only_folder`. A relative `PATH` starts at the work folder, links are
   followed and a path that leads out of every folder is still `outside_work_folder`, whose text names `--add-dir` and `add_dirs`. With a
   folder added the model is shown every path in full, and so are the `changed` list of a run's result, the events' effects
   and an approval's text, work-folder files too (with one folder they are relative to it); a permission rule is about a

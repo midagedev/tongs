@@ -858,8 +858,8 @@ and the granted root for `Write`; the tool and the host for `Network`. Each gran
 
 The gate's answer is one order, written once in `ApprovalGate::judge_under`: a deny rule (the call is answered
 `denied_by_rule`), then plan mode (a call with an effect beyond `Read` is answered `plan_mode`), then a protected path
-(a write or a move that touches `.git` at any depth, the directory a root `.git` link or `gitdir:` file leads to, the
-config file in force or the state directory, or a move of a folder that holds one of the last three, asks, whatever the
+(a write that touches `.git` at any depth, the directory a root `.git` link or `gitdir:` file leads to, the
+config file in force or the state directory asks, whatever the
 mode or an allow rule says; only mode `all` skips it), then a remembered "reject always", then an allow rule, then the
 mode (`ask`, `edits`, `plan` or `all`: which effects still ask), then an earlier "always", then the approver. Both
 refusals are a tool result, so the model reads them as its next input and the turn goes on. The mode is the host's: a
