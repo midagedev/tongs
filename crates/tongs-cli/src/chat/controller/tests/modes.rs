@@ -1056,3 +1056,28 @@ mod yours {
         );
     }
 }
+
+#[test]
+fn the_mode_menu_offers_all_only_to_a_chat_that_was_started_with_allow_all() {
+    for (permit, offered) in [(AllPermit::Withheld, false), (AllPermit::Granted, true)] {
+        let (mut rig, _seat) = opened(permit, Recorded::Never);
+        rig.typed("/mode");
+        rig.key(Key::plain(KeyCode::Enter));
+        let text = rig.draw();
+        let rows = |word: &str| {
+            text.lines()
+                .filter(|line| {
+                    line.trim_start_matches([' ', '▸', '✓'])
+                        .trim_start()
+                        .starts_with(word)
+                })
+                .count()
+        };
+        assert_eq!(rows("plan"), 1, "{permit:?}: the menu is open:\n{text}");
+        assert_eq!(
+            rows("all"),
+            usize::from(offered),
+            "{permit:?}: the `all` row stands for the permit the chat has:\n{text}"
+        );
+    }
+}

@@ -29,7 +29,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline      qwen3.8-27b q4
+  / commands  ^D quit     qwen3.8-27b q4
 --
 cursor (2, 10)
 
@@ -46,7 +46,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [0..14) error+bold
  9: [0..16) faint [16..19) Rgb(160, 64, 42) [19..22) Rgb(194, 65, 42) [22..24) Rgb(232, 98, 44) [24..25) accent [25..26) Rgb(160, 64, 42) [26..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [26..40) ash
+11: [4..12) ash [17..21) ash [26..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -61,4 +61,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [0..14) error+bold
  9: [0..16) faint [16..19) Rgb(196, 122, 94) [19..22) Rgb(194, 94, 53) [22..24) Rgb(186, 82, 26) [24..25) accent [25..26) Rgb(196, 122, 94) [26..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [26..40) ash
+11: [4..12) ash [17..21) ash [26..40) ash

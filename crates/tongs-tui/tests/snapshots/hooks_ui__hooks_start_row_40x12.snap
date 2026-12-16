@@ -13,6 +13,6 @@ hooks: 3 (2 before tools, 1 at stop)
 
 ────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline         qwen3.8-27b
+  / commands  ^D quit        qwen3.8-27b
 --
 cursor (2, 10)

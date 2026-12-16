@@ -4,17 +4,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 › why does the
   parser test fail?
 
-· thought for 3s (+…
-  be sure the empty
-  case is the one
-  that fails and not
-  a second one.
-  The second case in
-  the file is a
-  single item, and
-  it passes, so the
-  empty case is the
-  one to fix.
+· thought for 3s: L…
 ✗ shell  exit 101
 working (4s) ───────
 ›

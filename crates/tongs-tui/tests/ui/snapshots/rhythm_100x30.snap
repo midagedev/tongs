@@ -9,8 +9,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 › why does the parser test fail?
 
-· thought · ~8 tokens
-  Look at the failing test first.
+· thought · ~8 tokens: Look at the failing test first.
 ✓ read tests/parse.rs  12 ms
 ✗ shell cargo test parser  exit 101  1s
 
@@ -28,9 +27,10 @@ The parser fails on the empty input case: parse("") returns Err before the loop 
 
 
 
+
 done in 2s ─────────────────────────────────────────────────────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions   qwen3.8-27b q4 · 44k/131k ctx (33%) · 68% warm · parser
+  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree    qwen3.8-27b q4 · 44k/131k ctx (33%) · 68% warm
 --
 cursor (2, 28)
 
@@ -43,15 +43,14 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 8: [0..2) faint [2..9) ash+italic [9..12) faint [12..21) ash+italic
- 9: [2..33) ash+italic
-10: [0..2) ok [2..6) bold [7..21) code [21..28) ash
-11: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
-13: [24..35) bold [42..51) code [60..63) code
-15: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
+ 8: [0..2) faint [2..9) ash+italic [9..12) faint [12..54) ash+italic
+ 9: [0..2) ok [2..6) bold [7..21) code [21..28) ash
+10: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+12: [24..35) bold [42..51) code [60..63) code
+14: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
-29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash [80..83) faint [86..91) ash [91..94) faint [94..100) ash
+29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [54..68) ash [68..71) faint [74..75) faint [75..89) ash [89..92) faint [95..100) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -62,12 +61,11 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 8: [0..2) faint [2..9) ash+italic [9..12) faint [12..21) ash+italic
- 9: [2..33) ash+italic
-10: [0..2) ok [2..6) bold [7..21) code [21..28) ash
-11: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
-13: [24..35) bold [42..51) code [60..63) code
-15: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
+ 8: [0..2) faint [2..9) ash+italic [9..12) faint [12..54) ash+italic
+ 9: [0..2) ok [2..6) bold [7..21) code [21..28) ash
+10: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+12: [24..35) bold [42..51) code [60..63) code
+14: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
-29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash [80..83) faint [86..91) ash [91..94) faint [94..100) ash
+29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [54..68) ash [68..71) faint [74..75) faint [75..89) ash [89..92) faint [95..100) ash

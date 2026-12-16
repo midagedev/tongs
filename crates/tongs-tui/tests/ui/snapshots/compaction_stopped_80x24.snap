@@ -24,7 +24,7 @@ changed; /compact asks again
 
 ────────────────────────────────────────────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline  ^T tree     qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% warm
+  / commands  ^D quit  ⏎ send     qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% warm
 --
 cursor (2, 22)
 
@@ -41,7 +41,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 12: [0..8) error+bold [9..28) error+bold [29..32) error+bold [33..40) error+bold [41..48) error+bold [49..52) error+bold [53..60) error+bold [61..62) ash
 21: [0..80) faint
 22: [0..2) accent+bold
-23: [4..8) ash [13..20) ash [25..29) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash
+23: [4..12) ash [17..21) ash [25..29) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -56,4 +56,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 12: [0..8) error+bold [9..28) error+bold [29..32) error+bold [33..40) error+bold [41..48) error+bold [49..52) error+bold [53..60) error+bold [61..62) ash
 21: [0..80) faint
 22: [0..2) accent+bold
-23: [4..8) ash [13..20) ash [25..29) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash
+23: [4..12) ash [17..21) ash [25..29) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash

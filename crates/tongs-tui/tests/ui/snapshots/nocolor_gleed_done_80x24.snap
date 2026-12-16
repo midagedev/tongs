@@ -24,7 +24,7 @@ Updated the docs to say so.
 
 ╺╺ ─────────────────────────────────────────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions
+  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions
 --
 cursor (2, 22)
 

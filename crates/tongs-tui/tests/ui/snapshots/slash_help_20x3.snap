@@ -3,9 +3,13 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 tongs
 
+› /help
   /help
     list these
     commands
+  /quit
+    leave the chat
+    (Ctrl-D)
   /sessions
     the saved
     sessions of this
@@ -123,15 +127,12 @@ tongs
     tool activity
     from this
     session (Ctrl-X)
-  /quit
-    leave the chat
-    (Ctrl-D)
   //WORD
     send /WORD as a
     message, not as
     a command
 
-  ↑ 128 lines above
+  ↑ 129 lines above
 ────────────────────
 ›
 --

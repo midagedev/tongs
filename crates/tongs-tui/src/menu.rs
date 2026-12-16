@@ -9,7 +9,7 @@ const HOW_TO_THEME: [(&str, &str); 4] = [
     ("↑↓", "move"),
     ("tab", "dark/light"),
     ("⏎", "choose"),
-    ("esc", "cancel"),
+    ("esc", "close"),
 ];
 
 pub(crate) const fn how_to(kind: Kind) -> &'static [(&'static str, &'static str)] {
@@ -204,7 +204,7 @@ mod tests {
         let menus = [
             (
                 "/mode",
-                mode_menu(ApprovalMode::Edits, 2, width, palette),
+                mode_menu(ApprovalMode::Edits, &ApprovalMode::MODES, 2, width, palette),
                 "plan",
             ),
             (
@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn each_menu_names_its_own_keys_and_the_themes_include_tab_and_cancel() {
+    fn each_menu_names_its_own_keys_and_the_themes_include_tab_and_close() {
         let theme = Kind::Theme { saved: dark() };
         let joined = |kind| {
             how_to(kind)
@@ -341,8 +341,8 @@ mod tests {
         assert_eq!(joined(Kind::Engine), "↑↓ move  ⏎ choose  esc close");
         assert_eq!(
             joined(theme),
-            "↑↓ move  tab dark/light  ⏎ choose  esc cancel",
-            "Esc reverts the theme, so it says cancel, and Tab flips dark and light"
+            "↑↓ move  tab dark/light  ⏎ choose  esc close",
+            "every menu says close for Esc, and Tab flips dark and light"
         );
     }
 

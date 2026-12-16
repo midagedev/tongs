@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › why does the parser test fail?
 
-· thinking… (2s) · ~261 tokens
+· thinking 2s · ~261 tokens  ^E fold
   Look at the failing test first.
   It calls parse with an empty string, and the test expects Ok(vec![]) for it.
   The parser fails on the empty input case: the loop starts before anything checks the source.
@@ -36,7 +36,7 @@ cursor (2, 28)
 
 == styles, dark ==
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 2: [0..2) faint [2..10) ash [10..11) Rgb(255, 196, 107) [11..16) ash [16..19) faint [19..30) ash
+ 2: [0..2) faint [2..8) accent [8..9) Rgb(255, 196, 107) [9..10) Rgb(255, 235, 200) [10..13) ash [13..16) faint [16..27) ash [32..36) ash
  3: [2..33) ash+italic
  4: [2..78) ash+italic
  5: [2..94) ash+italic

@@ -122,7 +122,14 @@ fn answered(cols: u16, card: StatsCard) -> Vec<String> {
         "an answered command leaves the composer"
     );
     event(&mut s, UiEvent::StatsListed { card });
-    committed(&mut s)
+    let mut rows = committed(&mut s);
+    assert_eq!(
+        rows.first().map(String::as_str),
+        Some("› /stats"),
+        "the command is echoed as typed above its card"
+    );
+    rows.remove(0);
+    rows
 }
 
 fn trimmed(rows: &[String]) -> Vec<&str> {

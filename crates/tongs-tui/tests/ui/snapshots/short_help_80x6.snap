@@ -1,10 +1,10 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|  /quit           leave the chat (Ctrl-D)
+ 0|  /inspect        inspect reasoning and tool activity from this session (Ctrl-X)
  1|  //WORD          send /WORD as a message, not as a command
  2|
- 3|  ↑ 28 lines above
+ 3|  ↑ 29 lines above
  4|──────────────────────────────────────────────────────────────────────── ▪▪▫▫▫ ─
  5|›
 cursor (2, 5)

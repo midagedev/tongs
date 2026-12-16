@@ -2,28 +2,27 @@ use std::borrow::Cow;
 
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
-use crate::cards::{thinking_head, thought_room, thought_rows};
+use crate::cards::{thought_room, thought_rows};
 use crate::command;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView, VisualRow};
 use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
 use crate::inspect::InspectView;
 use crate::layout::{
-    HINT_MIN_ROWS, MenuShare, MenuWant, POPUP_MAX_ROWS, POPUP_MIN_ROWS, Wants, above_line, share,
-    window,
+    HINT_MIN_ROWS, MenuShare, MenuWant, POPUP_MIN_ROWS, Wants, above_line, popup_max, share, window,
 };
 use crate::mention::forms as mention_forms;
 use crate::menu::how_to;
-use crate::meter::{at_most, format_tokens, percent_warm};
+use crate::meter::{at_most, estimate_words, format_tokens, percent_warm};
 use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
 use crate::show::{Row, ShowKey, Thinking};
-use crate::slash::Offer;
 use crate::slash::rows::{Form, command_popup_rows, completion_forms};
+use crate::slash::{Offer, completed};
 use crate::state::{
-    Activity, After, Compose, Editing, Ember, Mode, Overlay, QueuedAt, Run, RunningTool, Stage,
-    State, THEME_PULSE_TICKS, Work,
+    Activity, After, Compose, Editing, Ember, Mode, Overlay, QueuedAt, Reasoning, Run, RunningTool,
+    Stage, State, THEME_PULSE_TICKS, Work,
 };
 use crate::status::{
     Awaited, COOL_TICKS, Emphasis, Motion, Pulse, RuleGlow, Shown, TICK_MS, done_line, elapsed,
@@ -127,19 +126,19 @@ fn thought_want(state: &State) -> u16 {
             {
                 return 0;
             }
-            let room = if state.thought_all {
-                usize::MAX
+            if state.thought_all || rows <= thought_room(state.rows) {
+                rows
             } else {
-                thought_room(state.rows)
-            };
-            rows.min(room)
+                1
+            }
         }
     };
     u16::try_from(1 + text).unwrap_or(1)
 }
 
 fn hint_answers(state: &State) -> bool {
-    state.composer.search_view().is_some()
+    state.quit_armed()
+        || state.composer.search_view().is_some()
         || state.mention_row().is_some()
         || state.offer().is_some()
         || state.earlier_awaited()
@@ -153,7 +152,11 @@ fn popup_want(state: &State) -> u16 {
     {
         return 0;
     }
-    let count = |n: usize| u16::try_from(n).unwrap_or(u16::MAX).min(POPUP_MAX_ROWS);
+    let count = |n: usize| {
+        u16::try_from(n)
+            .unwrap_or(u16::MAX)
+            .min(popup_max(state.rows))
+    };
     let mention = state.mention_popup_count();
     if mention > 0 {
         return count(mention);
@@ -185,6 +188,49 @@ pub(crate) fn plan(state: &State) -> Plan {
         todo: shares.todo,
         todo_blank: shares.todo_blank,
     }
+}
+
+fn live_thought_head(state: &State, reasoning: &Reasoning, width: u16) -> Line {
+    let palette = state.palette;
+    let dim = palette.style(Role::Dim);
+    let ms = state.now.since(reasoning.since);
+    let estimate = reasoning.estimated_tokens().map(estimate_words);
+    let key = state.thought_hint();
+    let form = |clock: bool, tokens: bool, with_key: bool| {
+        let mut line = Line::styled("· ", palette.style(Role::Faint));
+        line.append(&glowing_word(
+            "thinking",
+            state.now,
+            state.motion,
+            palette,
+            Emphasis::Plain,
+        ));
+        if clock && ms >= 1_000 {
+            line.push_text(&format!(" {}", elapsed(ms)), dim);
+        }
+        if let (true, Some(words)) = (tokens, &estimate) {
+            line.push_text(" · ", palette.style(Role::Faint));
+            line.push_text(words, dim);
+        }
+        if let (true, Some(word)) = (with_key, key) {
+            line.push_text("  ", Style::DEFAULT);
+            line.push_text("^E", palette.style(Role::Text));
+            line.push_text(" ", Style::DEFAULT);
+            line.push_text(word, dim);
+        }
+        line
+    };
+    let keyed = key.is_some();
+    [
+        form(true, true, keyed),
+        form(true, false, keyed),
+        form(false, false, keyed),
+        form(true, false, false),
+        form(false, false, false),
+    ]
+    .into_iter()
+    .find(|line| line.width() <= width)
+    .unwrap_or_else(|| form(false, false, false).truncated(width))
 }
 
 fn work_row(state: &State) -> Option<(&'static str, &str)> {
@@ -561,7 +607,9 @@ fn attach_cockpit_badges(
 fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
     match &state.mode {
         Mode::Running(run) => match &run.activity {
-            Activity::Deciding { .. } => Cow::Borrowed(&[("←→", "choose"), ("⏎", "confirm")]),
+            Activity::Deciding { .. } => {
+                Cow::Borrowed(&[("←→", "choose"), ("⏎", "confirm"), ("esc", "reject")])
+            }
             Activity::Free {
                 stage: Stage::Stopping,
                 ..
@@ -590,6 +638,15 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
             ..
         } => match state.menu.filter(|_| state.menu_has_keys()) {
             Some(open) => Cow::Borrowed(how_to(open.kind)),
+            None if state.quit_armed() => Cow::Borrowed(&[("Ctrl-C", "again to quit")]),
+            None if state.composer.is_empty() => Cow::Owned(vec![
+                ("/", "commands"),
+                ("^D", "quit"),
+                ("⏎", "send"),
+                (state.keys.newline().hint, "newline"),
+                ("^T", "tree"),
+                ("^O", "sessions"),
+            ]),
             None => Cow::Owned(vec![
                 ("⏎", "send"),
                 (state.keys.newline().hint, "newline"),
@@ -805,21 +862,51 @@ fn earlier_forms(palette: Palette) -> Vec<Form> {
     ]
 }
 
-fn slash_popup_hint_forms(palette: Palette) -> Vec<Form> {
-    let sets: [&[(&str, &str)]; 3] = [
-        &[
-            ("^N/^P", "pick"),
-            ("tab", "complete"),
-            ("⏎", "run"),
-            ("esc", "clear"),
-        ],
-        &[("tab", "complete"), ("⏎", "run"), ("esc", "clear")],
-        &[("tab", "complete"), ("⏎", "run")],
+#[derive(Clone, Copy)]
+struct PopupKeys {
+    pick: bool,
+    complete: bool,
+    run: bool,
+}
+
+fn popup_keys(names: usize, picked: bool, text: &str) -> PopupKeys {
+    PopupKeys {
+        pick: names > 1,
+        complete: if names > 1 {
+            picked
+        } else {
+            completed(text).is_some()
+        },
+        run: names == 1 || picked,
+    }
+}
+
+fn slash_popup_hint_forms(keys: PopupKeys, palette: Palette) -> Vec<Form> {
+    let pairs = |pick: bool, complete: bool, run: bool, close: bool| {
+        let mut pairs: Vec<(&str, &str)> = Vec::new();
+        if pick {
+            pairs.push(("^N/^P", "pick"));
+        }
+        if complete {
+            pairs.push(("tab", "complete"));
+        }
+        if run {
+            pairs.push(("⏎", "run"));
+        }
+        if close {
+            pairs.push(("esc", "close"));
+        }
+        pairs
+    };
+    let sets = [
+        pairs(keys.pick, keys.complete, keys.run, true),
+        pairs(false, keys.complete, keys.run, true),
+        pairs(false, keys.complete, keys.run, false),
     ];
     sets.into_iter()
         .map(|pairs| {
             let mut line = Line::styled("  ", Style::DEFAULT);
-            line.append(&hints(pairs, palette));
+            line.append(&hints(&pairs, palette));
             Form {
                 line,
                 beside_status: true,
@@ -839,14 +926,11 @@ fn draw_hint(state: &State, buf: &mut Buffer, y: u16, popup_open: bool) {
         return;
     }
     if let Some(offer) = state.offer() {
-        if popup_open
-            && let Offer::Names(names) = &offer
-            && state
-                .slash_pick
-                .index_for(state.composer.text(), names.len())
-                .is_some()
-        {
-            draw_forms(state, buf, y, slash_popup_hint_forms(state.palette));
+        if popup_open && let Offer::Names(names) = &offer {
+            let text = state.composer.text();
+            let picked = state.slash_pick.index_for(text, names.len()).is_some();
+            let keys = popup_keys(names.len(), picked, text);
+            draw_forms(state, buf, y, slash_popup_hint_forms(keys, state.palette));
         } else {
             draw_completion(state, buf, y, &offer);
         }
@@ -1439,20 +1523,16 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     {
         match state.show.thinking() {
             Thinking::Full => {
-                let head = thinking_head(
-                    state.now.since(reasoning.since),
-                    reasoning.estimated_tokens(),
-                    state.now,
-                    state.motion,
-                    width,
-                    palette,
-                );
+                let head = live_thought_head(state, reasoning, width);
                 buf.put_line(0, y, &head, width);
                 y += 1;
                 let rows = thought_rows(reasoning.full(), width, palette);
-                let shown = usize::from(plan.reasoning)
-                    .saturating_sub(1)
-                    .min(rows.len());
+                let wanted = if state.thought_all || rows.len() <= thought_room(state.rows) {
+                    rows.len()
+                } else {
+                    1
+                };
+                let shown = usize::from(plan.reasoning).saturating_sub(1).min(wanted);
                 let skip = rows.len() - shown;
                 for row in rows.iter().skip(skip) {
                     buf.put_line(0, y, row, width);

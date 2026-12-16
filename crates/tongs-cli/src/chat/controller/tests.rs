@@ -1058,6 +1058,14 @@ fn a_switch_draws_the_uis_switch_line_then_the_path_it_went_to_and_keeps_the_com
 fn a_reopened_session_shows_its_card_title_and_context_known_or_not() {
     for known in [true, false] {
         let mut rig = Rig::new();
+        rig.screen = Screen::new(120, ROWS);
+        rig.read(
+            Msg::Resize {
+                cols: 120,
+                rows: ROWS,
+            },
+            rig.now,
+        );
         rig.chat.open(opening(Began::Reopened(Held::Empty)));
         let actions = rig.chat.actions();
         assert!(
@@ -4262,6 +4270,12 @@ fn model_lists_the_config_s_engines_the_chat_was_told_of() {
     rig.chat
         .engines(vec!["fast".to_owned(), "local".to_owned()], None);
     command(&mut rig, "/model");
+    let text = rig.draw();
+    assert!(
+        text.contains("model m · engine fake")
+            && ["fast", "local"].iter().all(|name| listed(&text, name)),
+        "the model and engine of the header, and the engines of the config, as a menu:\n{text}"
+    );
     rig.key(Key::plain(KeyCode::Esc));
     assert!(
         rig.chat.actions().is_empty(),
@@ -4269,9 +4283,14 @@ fn model_lists_the_config_s_engines_the_chat_was_told_of() {
     );
     let text = rig.draw();
     assert!(
-        text.contains("model m · engine fake · engines in the config: fast, local"),
-        "the model and engine of the header, and the engines of the config:\n{text}"
+        !text.contains("engine fake"),
+        "a menu closed with Esc leaves nothing on the screen or in the transcript:\n{text}"
     );
+}
+
+fn listed(text: &str, name: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_start_matches([' ', '▸', '✓']).trim() == name)
 }
 
 fn rig_with_an_unreadable_tree() -> Rig {
@@ -4420,20 +4439,20 @@ fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_ch
         Some("local".to_owned()),
     );
     command(&mut named, "/model");
-    named.key(Key::plain(KeyCode::Esc));
     let text = named.draw();
     assert!(
-        text.contains("model m · engine fake (config: local) · engines in the config: fast, local"),
+        text.contains("model m · engine fake (config: local)")
+            && ["fast", "local"].iter().all(|name| listed(&text, name)),
         "the engine of the file the chat started on, beside the engine in use:\n{text}"
     );
     let mut bare = Rig::with_tree(Shown::default());
     bare.chat
         .engines(vec!["fast".to_owned(), "local".to_owned()], None);
     command(&mut bare, "/model");
-    bare.key(Key::plain(KeyCode::Esc));
     let text = bare.draw();
     assert!(
-        text.contains("model m · engine fake · engines in the config: fast, local")
+        text.contains("model m · engine fake")
+            && ["fast", "local"].iter().all(|name| listed(&text, name))
             && !text.contains("(config:"),
         "a chat started with an address alone names no engine of the file:\n{text}"
     );

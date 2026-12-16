@@ -3,10 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › clean the build
 
-· thought
-  The target
-  directory is
-  stale.
+· thought: The targ…
 ? shell rm … [y/a/n]
 approval (2s) ──────
 ›

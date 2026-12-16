@@ -12,7 +12,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ────────────────────────────────────────
 ›
-  ⏎ send  ^J newline      qwen3.8-27b q4
+  / commands  ^D quit     qwen3.8-27b q4
 --
 cursor (2, 10)
 
@@ -23,4 +23,4 @@ cursor (2, 10)
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
  9: [0..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [26..40) ash
+11: [4..12) ash [17..21) ash [26..40) ash

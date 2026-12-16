@@ -19,7 +19,8 @@ use tongs_core::speed::{Ledger, Requested};
 use tongs_core::store::{Recalled, StoreError};
 use tongs_core::todo::{TodoEdit, TodoList};
 use tongs_core::tools::{
-    ApprovalMode, Decision, ModeSeat, Recorded, STOPPED_BACKGROUND_NOTICE, ToolError, WorkFiles,
+    AllPermit, ApprovalMode, Decision, ModeSeat, Recorded, STOPPED_BACKGROUND_NOTICE, ToolError,
+    WorkFiles,
 };
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::title;
@@ -67,6 +68,13 @@ use crate::speed;
 pub(crate) const FRAME_MS: u64 = 16;
 
 const REJECTED: &str = "the person at the terminal rejected it";
+
+fn mode_is(seat: &ModeSeat, mode: ApprovalMode) -> UiEvent {
+    UiEvent::ModeIs {
+        mode: ui_mode(mode),
+        all_allowed: seat.permit() == AllPermit::Granted,
+    }
+}
 
 const READ_OUT: &str =
     "a tree read was still out when the chat ended, and the chat does not wait for a read";
@@ -658,18 +666,14 @@ impl Controller {
         match entry {
             Entry::First(Some(mode)) => match seat.set(mode) {
                 Ok(()) => {
-                    self.show(UiEvent::ModeIs {
-                        mode: ui_mode(seat.get()),
-                    });
+                    self.show(mode_is(&seat, seat.get()));
                     if recorded.mode() != mode {
                         self.owe_mode();
                     }
                 }
                 Err(error) => {
                     self.show(mode_refused(error));
-                    self.show(UiEvent::ModeIs {
-                        mode: ui_mode(seat.get()),
-                    });
+                    self.show(mode_is(&seat, seat.get()));
                 }
             },
             Entry::First(None) => {
@@ -678,14 +682,10 @@ impl Controller {
                 {
                     self.show(row);
                 }
-                self.show(UiEvent::ModeIs {
-                    mode: ui_mode(seat.get()),
-                });
+                self.show(mode_is(&seat, seat.get()));
             }
             Entry::Later => {
-                self.show(UiEvent::ModeIs {
-                    mode: ui_mode(seat.get()),
-                });
+                self.show(mode_is(&seat, seat.get()));
             }
         }
     }
@@ -696,9 +696,7 @@ impl Controller {
             return;
         };
         let mode = seat.cycle();
-        self.show(UiEvent::ModeIs {
-            mode: ui_mode(mode),
-        });
+        self.show(mode_is(&seat, mode));
         self.owe_mode();
     }
 
@@ -709,9 +707,7 @@ impl Controller {
         };
         match seat.set(mode) {
             Ok(()) => {
-                self.show(UiEvent::ModeIs {
-                    mode: ui_mode(seat.get()),
-                });
+                self.show(mode_is(&seat, seat.get()));
                 self.owe_mode();
             }
             Err(error) => self.show(mode_refused(error)),

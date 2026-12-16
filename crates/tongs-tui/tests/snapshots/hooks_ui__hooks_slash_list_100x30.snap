@@ -31,6 +31,6 @@ expression: text
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                                               qwen3.8-27b
+  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                          qwen3.8-27b
 --
 cursor (2, 28)

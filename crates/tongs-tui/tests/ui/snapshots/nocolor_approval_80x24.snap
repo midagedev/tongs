@@ -3,8 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › clean the build
 
-· thought · ~8 tokens
-  The target directory is stale.
+· thought · ~8 tokens: The target directory is stale.
 • read Cargo.toml  2s
 ╭─ shell wants to run
 │  $ rm -rf target && cargo build --release
@@ -22,19 +21,19 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
+
 ▐▐ waiting: approval (2s) ──────────────────────────────────────────────────────
 ›
-  ←→ choose  ⏎ confirm
+  ←→ choose  ⏎ confirm  esc reject
 --
 cursor (0, 23) hidden
 
 == styles, no colour ==
  0: [0..2) bold
- 2: [2..9) italic [12..21) italic
- 3: [2..32) italic
- 4: [2..6) bold
- 5: [0..8) bold
+ 2: [2..9) italic [12..53) italic
+ 3: [2..6) bold
+ 4: [0..8) bold
+ 5: [0..3) bold
  6: [0..3) bold
- 7: [0..3) bold
- 8: [0..4) bold
- 9: [0..4) bold [5..15) bold+underline [18..19) bold [29..30) bold
+ 7: [0..4) bold
+ 8: [0..4) bold [5..15) bold+underline [18..19) bold [29..30) bold

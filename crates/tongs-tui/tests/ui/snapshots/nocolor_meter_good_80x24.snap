@@ -24,7 +24,7 @@ Updated the docs to say so.
 
 ────────────────────────────────────────────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                    42k ctx · 99% warm
+  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree            42k ctx · 99% warm
 --
 cursor (2, 22)
 

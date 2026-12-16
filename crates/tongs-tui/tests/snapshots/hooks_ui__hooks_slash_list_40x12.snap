@@ -20,6 +20,6 @@ expression: text
   ↑ 1 line above
 ────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline         qwen3.8-27b
+  / commands  ^D quit        qwen3.8-27b
 --
 cursor (2, 10)
