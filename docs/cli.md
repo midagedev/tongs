@@ -124,8 +124,8 @@ chat), to standard output. `md` (or `markdown`, the default) is a Markdown docum
 then a section a path entry in order. `json` is one JSON object with sorted keys: the session, the head, the folder, the
 turns, and the entries with their id, time in UTC, kind and what each holds. `atif` is the same path as one
 [ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md) trajectory, version
-`ATIF-v1.8`, the JSON a Harbor agent leaves as `agent/trajectory.json` (`docs/sessions.md` says what goes where). An
-image is its hash and its size, never its bytes.
+`ATIF-v1.8`, the JSON a Harbor agent leaves as `agent/trajectory.json` (`docs/sessions.md` says what goes where; a path
+with nothing that is a step is refused as `no_steps`). An image is its hash and its size, never its bytes.
 
 | flag | what it does |
 |---|---|

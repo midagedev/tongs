@@ -29,8 +29,9 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
 - `--format atif` writes schema version `ATIF-v1.8` of the Agent Trajectory Interchange Format (Harbor's
   `rfcs/0001-trajectory-format.md`), from the journal alone: no server is asked.
   - The root has `schema_version`, `session_id` (the session's id), `agent` (`tongs`, its version, the model of the last
-    answer and the tools of the last header as `tool_definitions`), `steps`, `final_metrics` and `extra` (the head, the
-    folder, the turns).
+    answer and the tools of the last header as `tool_definitions`, left out when that header lists none), `steps`,
+    `final_metrics` and `extra` (the head, the folder, the turns). A path with no entry that is a step is refused as
+    `no_steps` and nothing is written, because a trajectory needs one step.
   - A step is numbered from 1 and has its time in UTC. The header that starts the session, and one that changes the
     system prompt, is a `system` step whose message is the prompt. A user's words are a `user` step. An answer is an
     `agent` step: its text as `message`, its reasoning as `reasoning_content`, its calls as `tool_calls` (arguments that
@@ -40,12 +41,18 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
     with the call's id as `source_call_id`, the text as `content`, and how it ended (`output`, `error`, `rejected`,
     `cancelled`, `not_run`, `interrupted`), the exit status and any image in `extra`.
   - `metrics` holds `prompt_tokens`, `cached_tokens` and `completion_tokens` as the server reported them, and is left
-    out when it reported none; `final_metrics` holds their sums over the agent steps and `total_steps`. tongs records no
-    price, so `cost_usd` is never written.
+    out when it reported none; `final_metrics` holds their sums over the agent steps and `total_steps`. The tokens of a
+    compaction's summary request are not in those sums, since a `system` step has no metrics: they are in the step's
+    `extra.usage`, and their sums in `final_metrics.extra.compaction`. tongs records no price, so `cost_usd` is never
+    written.
   - What ATIF has no place for goes in `extra` with a `kind`: a note and a hook's text are `system` steps, a command the
     person ran with `!` is a `user` step with its output as an observation, a cut answer that was kept is an `agent`
     step with no metrics, and a compaction is a `system` step whose observation is the summary, with
-    `extra.context_management` (`compaction`, `truncate`) and `extra.kept_from_step`, the step the kept tail starts at.
+    `extra.context_management` (`compaction`, `truncate`), `extra.kept_from_step`, the step the kept tail starts at, and
+    `extra.kept_opening_steps`, the steps of the prompt that opened the tail's turn when the tail starts at an answer.
+    The requests after it are built from the system prompt, the summary, those opening steps and the steps from
+    `kept_from_step` on. The boundary is `truncate` and not ATIF's `replace`, because `replace` says no step before the
+    boundary is in the context, and the kept tail is.
     An image is its hash, its type and its size in `extra.images`, because an ATIF image is a file path and the export
     writes one document.
   - Left out: the entries that are not on the path (an answer that was cut, refused or empty and asked again), the
