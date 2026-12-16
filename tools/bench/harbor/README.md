@@ -344,6 +344,8 @@ Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one a
   adapter's `metadata.turns`, which exists only when tongs ended by itself, was one higher on the one trial here that
   ended at tongs's own `--timeout` (19 against 18) `[m: that trial's result and trajectory, 2026-12-16]`. A trial
   without a valid trajectory has no count.
+- **A task's medians are over every attempt** that has a result and the field, scored or not: an attempt that crashed
+  early is in the median of the agent seconds. With three attempts one such attempt does not move a median; two do.
 - **A partial batch is said to be one.** A batch with fewer results than its config asks for prints `PARTIAL: N of M
   trials`, the folders that have no result yet and the tasks short of attempts; every figure is then over the results
   present. A `--tasks` selection that names a task the batch does not hold is partial too, and names it.

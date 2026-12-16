@@ -30,6 +30,7 @@ table is cut and has its `|` and line ends replaced.
   task's median model calls, completion tokens and agent seconds. A tie is counted as a tie and is in no test.
 - Model calls are the sum of the trajectory's `llm_call_count`, for every trial: the answers the journal holds. A request
   cut off before its answer is not among them, and a trial without a valid trajectory has no count.
+- A task's medians are over every attempt that has a result and the field, scored or not.
 - `--tasks LIST` keeps the named tasks only: names in one argument, or `@FILE:KEY` as `launch.sh` takes it.
 - A batch with fewer results than its config asks for is reported as partial, with the tasks that are short. A field a
   file does not hold is reported as absent and is in no sum.
@@ -590,7 +591,8 @@ def render_summary(s):
     out += table(["", "sum", "trials with the field"],
                  [[labels[k], num(v["sum"], 1 if k == "agent_s" else 0), f"{v['trials_with_field']} of {s['trials_finished']}"]
                   for k, v in s["totals"].items()])
-    out += ["", f"Tokens read from: {counts(s['tokens_source'])}."]
+    out += ["", f"Tokens read from: {counts(s['tokens_source'])}. Each task's medians are over every attempt that has a result and the "
+            "field, scored or not."]
     out += ["", "## Trajectories", ""]
     out.append(f"- `agent/trajectory.json`: {counts(s['trajectories'])}")
     out.append(f"- schema versions: {counts(s['trajectory_schemas'])}")
