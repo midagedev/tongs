@@ -2,7 +2,8 @@
 
 The adapter and the launcher scripts that ran the comparison in `docs/benchmarks.md`, "Terminal-Bench 2.1, 16 tasks,
 three harnesses at once" (2026-12-13, Harbor 0.28.0). They are the files of that run with the machine's paths, addresses
-and ports turned into environment variables; nothing else was changed. No job output, trajectory, proxy record or model
+and ports turned into environment variables. Two more things differ: comments that pointed at private notes are gone,
+and `launch.sh` has no default tongs build (the tongs arm refuses to start without one). No job output, trajectory, proxy record or model
 answer is in this tree, and none belongs in it: a proxy's `req-*` and `resp-*` files hold whole conversations.
 
 Nothing here runs in `just check` or CI, and no test covers it. A run needs Docker, a model server and hours; it is
