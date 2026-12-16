@@ -27,6 +27,10 @@
 #   CAP_MARGIN   tongs --timeout = the trial's agent cap minus this many seconds, default 20
 #   TB_EFFORT    tongs arm only: tongs run --effort (off|low|medium|high|xhigh|max). Default: not passed, tongs's own default applies
 #   TB_ATIF      tongs arm only: 0 turns off the ATIF trajectory the adapter writes after each run. Default: on, nothing passed
+#   TB_ENGINE_ENTRY  tongs arm only: more keys of the engine's entry in tongs's config file, a JSON object or @FILE, e.g.
+#                '{"vision":true}' (--ak engine_entry=). Checked here before anything starts, by tongs_command.py and by the build's
+#                own `tongs config`; a file is read once, here, and its content is what the .cmd file records. Default: not
+#                passed, and tongs is started with --endpoint, --model and --key-env as before
 set -u
 if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then echo "launch.sh: needs bash 4 or newer (associative arrays); this is ${BASH_VERSION:-not bash}" >&2; exit 64; fi
 if [ $# -lt 4 ]; then echo 'usage: launch.sh BATCH ARM NC "task task ..." [BUILD] [extra harbor args...]' >&2; exit 64; fi
@@ -45,12 +49,18 @@ case $ARM in
               ''|1) ;;
               0) AG+=(--ak "atif=false");;
               *) echo "launch.sh: TB_ATIF is 0 or 1, not '$TB_ATIF'" >&2; exit 64;;
-            esac;;
+            esac
+            if [ -n "${TB_ENGINE_ENTRY:-}" ]; then
+              READS=(); if [ -x "$BIN/$BUILD/tongs-linux-x86_64" ]; then READS=(--tongs "$BIN/$BUILD/tongs-linux-x86_64")
+              else echo "launch.sh: TB_ENGINE_ENTRY's keys are not read by tongs here: no executable at $BIN/$BUILD/tongs-linux-x86_64" >&2; fi
+              ENTRY=$(PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tongs_command.py" --check "$TB_ENGINE_ENTRY" ${READS[@]+"${READS[@]}"}) || { echo "launch.sh: TB_ENGINE_ENTRY is refused; nothing is started" >&2; exit 65; }
+              AG+=(--ak "engine_entry=$ENTRY")
+            fi;;
   pi)       AG=(-a tb_arms:PiArm -m "$MODEL" --ak "version=${TB_PI_VERSION:-1.9.1}");;
   opencode) AG=(-a tb_arms:OpenCodeArm -m "$MODEL" --ak "version=${TB_OPENCODE_VERSION:-1.19.6}");;
   *) echo "unknown arm $ARM"; exit 64;;
 esac
-if [ "$ARM" != tongs ] && [ -n "${TB_EFFORT:-}${TB_ATIF:-}" ]; then echo "launch.sh: TB_EFFORT and TB_ATIF reach the tongs arm only; $ARM runs without them" >&2; fi
+if [ "$ARM" != tongs ] && [ -n "${TB_EFFORT:-}${TB_ATIF:-}${TB_ENGINE_ENTRY:-}" ]; then echo "launch.sh: TB_EFFORT, TB_ATIF and TB_ENGINE_ENTRY reach the tongs arm only; $ARM runs without them" >&2; fi
 if [[ $TASKS == @* ]]; then
   LIST=${TASKS#@}; LF=${LIST%%:*}; LK=${LIST#*:}
   if [[ $LIST != *:* ]] || [ -z "$LF" ] || [ -z "$LK" ]; then echo "launch.sh: a task list from a file is @FILE:KEY, not '$TASKS'" >&2; exit 64; fi
