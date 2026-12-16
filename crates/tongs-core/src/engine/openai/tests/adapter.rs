@@ -295,10 +295,12 @@ async fn each_captured_server_is_identified_by_what_it_declares_and_a_turn_asks_
             Some(16_384),
             "{set}: the window the server declared, read with the same two routes"
         );
+        let mut read = harness.lines();
+        crate::sort::ord(&mut read);
         assert_eq!(
-            harness.lines(),
-            ["GET /v1/models HTTP/1.1", "GET /props HTTP/1.1"],
-            "{set}: connect reads the two routes once"
+            read,
+            ["GET /props HTTP/1.1", "GET /v1/models HTTP/1.1"],
+            "{set}: connect reads the two routes once each, together, so either may arrive first"
         );
         engine
             .complete(
