@@ -78,9 +78,13 @@ pub struct Limits {
 // default is none: a host that wants the limit names it.
 pub const STREAM_IDLE: Millis = Millis::new(300_000);
 
-// PIN(2026-12-12): 100 turns, design value (design §6.2); it was 24 before, a bound meant for a short job. At the limit
-// a run asks the model once more with no tool call allowed ([`super::Stop::TurnLimit`]).
-const TURNS: u32 = 100;
+// PIN(2026-12-16): 500 turns (design §6.2); it was 100 before, and 24 before that. On the Harness Leaderboard's
+// Terminal-Bench 2.1 rows for Qwen4-35B-A3B (21 harnesses, 5,481 scored attempts) 221 attempts (4.0 %) made more than
+// 100 model calls and 127 of those passed, 11 made more than 200, 4 more than 300, 3 more than 500, the most 604
+// [r: Harness Leaderboard, harness-hub/traj-analyser, 2026-12-16]; 2 of 66 trials of ours stopped at 100 with 42 % and
+// 72 % of the task's time left [m: our run, 2026-12-16]. 500 still ends a runaway loop. At the limit a run asks the
+// model once more with no tool call allowed ([`super::Stop::TurnLimit`]).
+const TURNS: u32 = 500;
 // PIN(2026-12-09): 2 slips, design value (design §6.2).
 const SLIPS: u32 = 2;
 // PIN(2026-12-09): 2 repeats, design value (design §6.2).

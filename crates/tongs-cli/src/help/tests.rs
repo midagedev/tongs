@@ -534,7 +534,7 @@ fn the_run_help_states_the_turn_limit_the_harness_runs_on_and_what_happens_at_it
         .collect::<Vec<_>>()
         .join(" ");
     for rule in [
-        "--max-turns N is the most model turns the run takes (default 100,",
+        "--max-turns N is the most model turns the run takes (default 500,",
         "asks the model once more, with the tool list unchanged and no call allowed",
         "is answered turn_limit",
         "shows N + 1",

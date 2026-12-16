@@ -1874,9 +1874,9 @@ async fn json_is_one_object_a_line_request_calls_results_answer_and_a_last_resul
     assert_eq!(result["turns"], 2);
     assert_eq!(result["tool_calls"], 1);
     assert_eq!(result["refusals"]["total"], 0);
-    // RE-PIN(2026-12-12): 2026-12-12: the default is 100 turns (the harness's `Limits`, With the survey); it was 24.
+    // RE-PIN(2026-12-16): the default is 500 turns (the harness's `Limits`, measured on the leaderboard's rows); it was 100.
     assert_eq!(
-        result["bounds"]["max_turns"], 100,
+        result["bounds"]["max_turns"], 500,
         "the default bound is reported"
     );
     assert_eq!(result["bounds"]["timeout_seconds"], Value::Null);

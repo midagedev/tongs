@@ -735,8 +735,14 @@ Ready → Rendering → Waiting → Streaming → Deciding ─→ Ready         
                                               └→ (Planning → Approving → Running) a call → Rendering (the next turn)
 ```
 
-A run goes from one input to `Ended(stop)` or `Failed(error)`. Its limits: 100 model turns (the
-default of `Limits::turns`, a `PIN` of 2026-12-12: a design value, not measured; it was 24 before); 2 slips (turns in a row with no usable call where one was due); after 2 identical results of one
+A run goes from one input to `Ended(stop)` or `Failed(error)`. Its limits: 500 model turns (the
+default of `Limits::turns`, a `PIN` of 2026-12-16; it was 100 before, and 24 before that. On the public Harness
+Leaderboard's Terminal-Bench 2.1 rows for Qwen4-35B-A3B, 21 harnesses and 5,481 scored attempts, 221 attempts (4.0 %)
+made more than 100 model calls and 127 of those passed; 11 (0.2 %) made more than 200 and 6 passed; 4 made more than
+300 and 3 passed; 3 made more than 500; the most was 604 [r: Harness Leaderboard, harness-hub/traj-analyser,
+2026-12-16: its `scored` view, column `n_calls`]. In a run of ours 2 of 66 trials stopped at the bound of 100 with 42 %
+and 72 % of the task's time limit left [m: our run, 2026-12-16]. So 100 cut work that other harnesses finish, and 500
+still stops a runaway loop while it cuts about 0.05 % of such attempts [d]); 2 slips (turns in a row with no usable call where one was due); after 2 identical results of one
 identical call in a row the call is not run again, the model is told once, and the next identical call ends the run.
 **The last turn.** When the turn at the limit still called tools, those calls run as they always did, then the loop
 writes the `limit` note (§7.6) and makes one more request, of the same shape and with the same tool list. A call in that
@@ -1631,7 +1637,7 @@ no global state, reads no environment variable and takes every path from the hos
   protected places, the tools, the MCP servers, the session and the compaction policy: `chat.rs` hands them over), and the
   loop is the core's `Session::prompt`; what a terminal gave the chat is replaced: the approver answers every ask with the
   named refusal `needs_approval` (§7.4's gate is the one decision for both), output is the final text on stdout and one
-  row a call on stderr (or `--json`, the events and a `result`), and the run is bounded by `--max-turns` (100, the
+  row a call on stderr (or `--json`, the events and a `result`), and the run is bounded by `--max-turns` (500, the
   harness's limit, with one more request at the limit, §6.2), `--timeout` (the run is stopped at the instant the model's `deadline` notes speak of: the core's one `Deadline`, §6.2, "The time limit"), the guards and the signals. The session it writes is the chat's, so `tongs chat -c`
   and `tongs run -c` go on from it with one prefix (a test pins it). A reopened session goes on where its journal says it
   last ran, by the one function the chat uses (`Basis::continue_on_last`): a flag that names the engine, the address or

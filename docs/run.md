@@ -69,8 +69,8 @@ with every exit but 0 of a run that began: here a call was refused, so the run s
   it changed in the work folder so far: `tongs: partial_result: as far as it got, the run wrote out.txt; edited a.txt;
   moved b.txt to c.txt — …`, read from its own tool calls and not from a scan of the folder (a shell command or an MCP
   call is counted, not listed). `--json` carries it as the `changed` key of `result`. The exit code does not change.
-- **Bounds.** `--max-turns N` (default 100) and `--timeout
-  SECONDS`, counted from the first request (the config file's `max_turns` and `timeout` give the same bounds, and a flag wins); the repeat and slip guards stop a model that loops. A run with a `--timeout` tells the model: its first note says how long the run has, and one more, when a quarter of the time or less is left, says how much remains and to finish with what works now (`deadline` notes; `--json` carries them as `noted` events). A run with no timeout is told nothing of time. When the last turn
+- **Bounds.** `--max-turns N` (default 500) and `--timeout
+  SECONDS`, counted from the first request (the config file's `max_turns` and `timeout` give the same bounds, and a flag wins); the repeat and slip guards stop a model that repeats the same call with the same result or keeps slipping, not one that loops with calls that differ: without a `--timeout` the turn bound is that run's only stop, so give a run left alone a `--timeout` too. A run with a `--timeout` tells the model: its first note says how long the run has, and one more, when a quarter of the time or less is left, says how much remains and to finish with what works now (`deadline` notes; `--json` carries them as `noted` events). A run with no timeout is told nothing of time. When the last turn
   still called tools, those calls run and the model is asked once more, with no call allowed, to say what is done, what
   is not and the next step: that answer is the run's last message, the run ends at its limit (exit 79), and its summary
   line counts that request, so a run that reached the limit shows N + 1 turns. A signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) or the

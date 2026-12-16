@@ -232,7 +232,7 @@ sampling field set. The tongs arm under those conditions, 261 trials `[d]`:
     export TB_ROOT=/srv/tb TB_BIND=<bridge gateway> UPSTREAM=http://<server>:<port> TB_MIN_FREE_GB=<GiB>
     tools/bench/harbor/preflight.sh <build>
     TB_ARMS=tongs tools/bench/harbor/proxies.sh start board87-<build>
-    TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=4 tools/bench/harbor/launch.sh board87-<build> tongs 6 @board87.json:board87 <build>
+    TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=4 tools/bench/harbor/launch.sh board87-<build> tongs 6 @board87.json:board87 <build> --ak max_turns=10000
     # ended when $TB_ROOT/jobs/board87-<build>/tongs.rc exists
     tools/bench/harbor/proxies.sh stop board87-<build>
 
@@ -245,6 +245,13 @@ sampling field set. The tongs arm under those conditions, 261 trials `[d]`:
   `--effort` `[m: the requests a local stand-in server recorded, 2026-12-16]`; what it sends to the run's server was not
   read. Build `b32c9e1` of the 2026-12-13 run sent no budget, so an unset `TB_EFFORT` is not that run's condition on a
   newer build.
+- `--ak max_turns=10000` (an argument after `<build>` goes to Harbor as written) makes the adapter run `tongs run
+  --max-turns 10000`, so the task's time limit bounds a trial and a count of turns does not. Harbor's adapters leave
+  the turn bound of nearly every agent unset `[r: Harbor 0.28.0, src/harbor/agents/installed, read 2026-12-16: unset by default in its adapters for Claude Code, Pi, Goose, OpenHands, Hermes and others; 200 for trae-agent]`, and on the board's Qwen4 rows 221
+  of 5,481 scored attempts (4.0 %) made more than 100 model calls, 127 of them passed, and the most was 604
+  `[r: Harness Leaderboard, harness-hub/traj-analyser, 2026-12-16: its scored view, column n_calls]`. With tongs's
+  bound of 100 at the time, 2 of 66 trials here stopped at it with 42 % and 72 % of the task's time limit left
+  `[m: our run, 2026-12-16]`. Without the option the build's own default applies (`docs/cli.md`).
 - `-n 6` and `NCA=4` are what the batch of the 87 started on 2026-12-16 runs with `[m: that job's config.json,
   n_concurrent_trials 6 and the agent's n_concurrent 4, 2026-12-16]`. They are not the board's, whose concurrency is
   not known here `[u]`, and not the 2026-12-13 run's, which was `-n 2` and `NCA=1` ("The conditions of the 2026-12-13

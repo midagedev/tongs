@@ -202,7 +202,7 @@ pub(crate) const RUN_FLAGS: [Flag; 42] = [
         name: "--max-turns",
         short: None,
         value: Some("N"),
-        about: "with a PROMPT: the most model turns the run takes before it stops as turn_limit (exit 79); default 100, the harness's own limit; at the limit the model is asked once more, with no call allowed (bounds below)",
+        about: "with a PROMPT: the most model turns the run takes before it stops as turn_limit (exit 79); default 500, the harness's own limit; at the limit the model is asked once more, with no call allowed (bounds below)",
     },
     Flag {
         name: "--timeout",

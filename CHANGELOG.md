@@ -14,6 +14,21 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+### Run
+
+- **`tongs run` takes 500 model turns by default; it was 100.** `--max-turns` and the config file's `max_turns` work
+  as before, and so does the last request at the limit (`turn_limit`, exit 79). The default is the harness's own
+  (`Limits::default()` of `tongs-core`), so a host that sets no limit and a line of `tongs run --script` get 500 too;
+  the chat still has none. Why: on the public Harness Leaderboard's Terminal-Bench 2.1 rows for Qwen4-35B-A3B (21
+  harnesses, 5,481 scored attempts), 221 attempts (4.0 %) made more than 100 model calls and 127 of those passed; 11
+  (0.2 %) made more than 200 and 6 passed; 4 made more than 300 and 3 passed; 3 made more than 500; the most was 604
+  `[r: Harness Leaderboard, harness-hub/traj-analyser, 2026-12-16: its scored view, column n_calls]`. In a run of ours 2
+  of 66 trials stopped at the bound of 100 with 42 % and 72 % of the task's time limit left `[m: our run, 2026-12-16]`,
+  and Harbor 0.28.0's adapters leave the turn bound of nearly every agent unset `[r: its src/harbor/agents/installed, read 2026-12-16]`. So 100 cut work that other harnesses finish;
+  500 still stops a runaway loop and cuts about 0.05 % of such attempts `[d]`. No byte of a request changes. A run's
+  `result` reports the bound it ran with, so `bounds.max_turns` reads 500 where it read 100, and `tongs config` prints
+  `max_turns 500` when nothing sets it.
+
 ### Sessions
 
 - **`tongs sessions export ID --format atif` writes the session as an ATIF trajectory.** The path of a head is written
