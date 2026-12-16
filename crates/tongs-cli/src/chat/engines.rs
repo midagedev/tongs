@@ -192,7 +192,12 @@ impl Basis {
         os: Os,
         env: Env<'_>,
     ) -> Option<String> {
-        self.continue_on_last(last, args.config.as_deref(), &args.flags(), os, env)
+        let folder = self.settings.folder.clone();
+        let flags = Flags {
+            folder: folder.as_deref(),
+            ..args.flags()
+        };
+        self.continue_on_last(last, args.config.as_deref(), &flags, os, env)
             .map(|unplaced| unplaced.row())
     }
 
@@ -488,6 +493,7 @@ impl Engines {
             } else {
                 let flags = Flags {
                     engine: Some(name),
+                    folder: start.settings.folder.as_deref(),
                     ..Flags::default()
                 };
                 Basis::resolve(os, file, &flags, env).map(|basis| Prepared::of(&basis))

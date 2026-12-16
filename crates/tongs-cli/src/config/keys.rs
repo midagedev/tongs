@@ -132,7 +132,7 @@ pub(crate) fn source_of(origin: &Origin) -> String {
     match origin {
         Origin::Flag => "flag".to_owned(),
         Origin::Env(var) => format!("${}", var.name()),
-        Origin::File(at) => at.key.clone(),
+        Origin::File(at) => at.shown(),
     }
 }
 

@@ -16,7 +16,7 @@ mod resolve;
 mod skills;
 mod todo;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::app::Env;
 use crate::state_dir::Os;
@@ -51,13 +51,21 @@ pub(crate) use resolve::{Given, Var};
 pub(crate) use skills::Skills;
 pub(crate) use todo::{TodoListing, TodoNudge};
 
+pub(crate) fn folder_of(work: Option<&Path>, here: crate::app::Here<'_>) -> Option<PathBuf> {
+    work.map(Path::to_path_buf).or_else(|| here().ok())
+}
+
 pub(crate) fn settings(
     os: Os,
     config: Option<&Path>,
     flags: &Flags<'_>,
     env: Env<'_>,
 ) -> Result<Resolved, Error> {
-    resolve::resolve(&load::load(os, config, env)?, flags, env)
+    resolve::resolve(
+        &load::load(os, config, env)?.in_folder(flags.folder),
+        flags,
+        env,
+    )
 }
 
 #[cfg(test)]

@@ -10,10 +10,12 @@ use tongs_tui::{Notify, Show, ShowKey};
 
 use super::ask_budget::AskBudget;
 use super::error::Error;
-use super::file::{CompactAt, Engine, File, HooksConfig, McpServer, Name, TrustedProjectHook};
+use super::file::{
+    CompactAt, Engine, FOLDER_KEYS, File, HooksConfig, McpServer, Name, TrustedProjectHook,
+};
 use super::history::History;
 use super::keyboard_probe::KeyboardProbe;
-use super::load::Loaded;
+use super::load::{FOLDER_FILE, FolderFile, Loaded};
 use super::memory::Memory;
 use super::overview::Overview;
 use super::path::Place;
@@ -25,6 +27,7 @@ use crate::args::HooksUse;
 use crate::effort::{Budgets, Effort, EffortField};
 use crate::failure::Failure;
 use crate::language::Language;
+use crate::printed::inert;
 use crate::system;
 
 pub(crate) const ENDPOINT_VAR: &str = "TONGS_ENDPOINT";
@@ -108,6 +111,7 @@ pub(crate) struct Flags<'a> {
     pub(crate) effort: Option<Effort>,
     pub(crate) add_dirs: &'a [AddDir],
     pub(crate) freeze: &'a [String],
+    pub(crate) folder: Option<&'a Path>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +125,18 @@ pub(crate) enum Origin {
 pub(crate) struct Located {
     pub(crate) path: PathBuf,
     pub(crate) key: String,
+}
+
+impl Located {
+    pub(crate) fn shown(&self) -> String {
+        // WHY: a file named `.tongs/config.json` is a folder's file wherever it was named from, and its keys are
+        // shown apart from the user's file's.
+        if self.path.ends_with(FOLDER_FILE) {
+            format!("{FOLDER_FILE}:{}", self.key)
+        } else {
+            self.key.clone()
+        }
+    }
 }
 
 impl Origin {
@@ -295,19 +311,30 @@ struct Bounds {
 }
 
 impl Bounds {
-    fn of(flags: &Flags<'_>, found: Option<(&Place, &File)>) -> Self {
+    fn of(flags: &Flags<'_>, loaded: &Loaded) -> Self {
+        let files = || {
+            loaded
+                .folder_read()
+                .into_iter()
+                .chain(loaded.found().map(|(place, file)| (&*place.path, file)))
+        };
+        // WHY: a bound of the user's own file is a ceiling: a folder's file tightens it and never raises it.
         let file = |key: &str, of: fn(&File) -> Option<NonZeroU64>| {
-            found.and_then(|(place, file)| {
-                Given::of(of(file), || Origin::file(&place.path, key.to_owned()))
-            })
+            files()
+                .filter_map(|(path, file)| {
+                    Given::of(of(file), || Origin::file(path, key.to_owned()))
+                })
+                .min_by_key(|given| given.value)
         };
         Self {
             max_turns: Given::of(flags.max_turns, || Origin::Flag).or_else(|| {
-                found.and_then(|(place, file)| {
-                    Given::of(file.max_turns, || {
-                        Origin::file(&place.path, "max_turns".to_owned())
+                files()
+                    .filter_map(|(path, file)| {
+                        Given::of(file.max_turns, || {
+                            Origin::file(path, "max_turns".to_owned())
+                        })
                     })
-                })
+                    .min_by_key(|given| given.value)
             }),
             timeout: Given::of(flags.timeout, || Origin::Flag)
                 .or_else(|| file("timeout", |file| file.timeout)),
@@ -368,9 +395,72 @@ pub(crate) struct Resolved {
     pub(crate) endpoint_var_ignored: bool,
     pub(crate) engines: Vec<String>,
     pub(crate) config_path: Option<PathBuf>,
+    pub(crate) folder: Option<PathBuf>,
+    pub(crate) folder_file: Option<FolderNote>,
+}
+
+// PIN(2026-12-16): design value; a row names the first keys of a file somebody else wrote and counts the rest, so
+// no file makes a row of any size.
+const NAMED_KEYS: usize = 8;
+const NAMED_KEY_CHARS: usize = 40;
+
+pub(crate) fn named(keys: &[String]) -> String {
+    let mut names: Vec<String> = keys
+        .iter()
+        .take(NAMED_KEYS)
+        .map(|key| {
+            if key.chars().count() > NAMED_KEY_CHARS {
+                let cut: String = key.chars().take(NAMED_KEY_CHARS).collect();
+                format!("{cut}…")
+            } else {
+                key.clone()
+            }
+        })
+        .collect();
+    if keys.len() > NAMED_KEYS {
+        names.push(format!("and {} more", keys.len() - NAMED_KEYS));
+    }
+    names.join(", ")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FolderNote {
+    pub(crate) path: PathBuf,
+    pub(crate) state: Result<Vec<String>, String>,
+}
+
+impl FolderNote {
+    fn of(file: &FolderFile) -> Self {
+        Self {
+            path: file.path.clone(),
+            state: file
+                .read
+                .as_ref()
+                .map(|read| read.left.clone())
+                .map_err(Clone::clone),
+        }
+    }
+
+    fn row(&self) -> Option<String> {
+        let path = self.path.display();
+        let row = match &self.state {
+            Ok(left) if left.is_empty() => return None,
+            Ok(left) => format!(
+                "config: {path} — not applied: {} (a folder's file sets only {})",
+                named(left),
+                FOLDER_KEYS.join(", ")
+            ),
+            Err(why) => format!("config: {path} was not read — {why}"),
+        };
+        Some(inert(&row).into_owned())
+    }
 }
 
 impl Resolved {
+    pub(crate) fn folder_row(&self) -> Option<String> {
+        self.folder_file.as_ref().and_then(FolderNote::row)
+    }
+
     pub(crate) fn address(&self) -> Option<Address> {
         let setting = self.endpoint.as_ref()?;
         match &setting.origin {
@@ -505,6 +595,10 @@ impl Layer {
             key_env: setting("key_env", &engine.key_env),
             ..Self::default()
         }
+    }
+
+    fn of_folder(file: &File, path: &Path) -> Self {
+        Self::of_top(None, file.language.as_ref(), None, None, false, path)
     }
 
     fn of_top(
@@ -678,6 +772,23 @@ fn file_effort(
         .map(|level| (level, Origin::file(place, "effort".to_owned())))
 }
 
+fn effort_below_flags(
+    loaded: &Loaded,
+    of_engine: Option<(Effort, Origin)>,
+    field: Option<EffortField>,
+    levels: &[ReasoningEffort],
+) -> Option<(Effort, Origin)> {
+    loaded
+        .folder_read()
+        .and_then(|(path, file)| file_effort(file, path, field, levels))
+        .or(of_engine)
+        .or_else(|| {
+            loaded
+                .found()
+                .and_then(|(place, file)| file_effort(file, &place.path, field, levels))
+        })
+}
+
 fn listed(loaded: &Loaded, flags: &Flags<'_>) -> (Vec<String>, Vec<AddDir>, CheckTable) {
     let Some((_, file)) = loaded.found() else {
         return (
@@ -693,6 +804,13 @@ fn listed(loaded: &Loaded, flags: &Flags<'_>) -> (Vec<String>, Vec<AddDir>, Chec
     )
 }
 
+fn folder_first<T>(loaded: &Loaded, of: impl Fn(&File) -> Option<T>) -> Option<T> {
+    loaded
+        .folder_read()
+        .and_then(|(_, file)| of(file))
+        .or_else(|| loaded.found().and_then(|(_, file)| of(file)))
+}
+
 fn frozen_merged(loaded: &Loaded, flags: &Flags<'_>) -> Vec<String> {
     let mut frozen: Vec<String> = loaded
         .found()
@@ -703,24 +821,30 @@ fn frozen_merged(loaded: &Loaded, flags: &Flags<'_>) -> Vec<String> {
 }
 
 fn overview_of(loaded: &Loaded) -> Overview {
-    loaded
-        .found()
-        .and_then(|(_, file)| file.overview)
-        .unwrap_or_default()
+    folder_first(loaded, |file| file.overview).unwrap_or_default()
 }
 
 fn todo_of(loaded: &Loaded) -> TodoListing {
-    loaded
-        .found()
-        .and_then(|(_, file)| file.todo)
-        .unwrap_or_default()
+    folder_first(loaded, |file| file.todo).unwrap_or_default()
 }
 
 fn todo_nudge_of(loaded: &Loaded) -> TodoNudge {
-    loaded
-        .found()
-        .and_then(|(_, file)| file.todo_nudge)
-        .unwrap_or_default()
+    folder_first(loaded, |file| file.todo_nudge).unwrap_or_default()
+}
+
+fn skills_off_of(loaded: &Loaded) -> Vec<SkillName> {
+    let mut off: Vec<SkillName> = Vec::new();
+    let files = loaded
+        .folder_read()
+        .into_iter()
+        .map(|(_, file)| file)
+        .chain(loaded.found().map(|(_, file)| file));
+    for name in files.flat_map(|file| &file.skills_off) {
+        if !off.contains(name) {
+            off.push(name.clone());
+        }
+    }
+    off
 }
 
 fn stop_checks_of(loaded: &Loaded) -> StopChecks {
@@ -784,7 +908,6 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, motion));
     let mut mcp_servers = Vec::new();
     let mut rules = Rules::none();
-    let mut skills_off = Vec::new();
     let mut engines = Vec::new();
     let mut engine = None;
     let mut notify = Notify::default();
@@ -792,7 +915,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut compact_at = CompactAt::DEFAULT;
     let mut reasoning = ReasoningRule::default();
     let mut vision = None;
-    let mut effort = flags.effort.map(|level| (level, Origin::Flag));
+    let effort = flags.effort.map(|level| (level, Origin::Flag));
     let mut effort_levels = Vec::new();
     let mut effort_field = None;
     let mut effort_budgets = Budgets::standard();
@@ -800,7 +923,12 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut history = History::default();
     let mut show = Show::default();
     let mut origins = Origins::of_flags(flags).of_env(vars.asking, vars.probing);
-    let bounds = Bounds::of(flags, loaded.found());
+    let bounds = Bounds::of(flags, loaded);
+    let mut engine_effort_given = None;
+    if let Some((path, file)) = loaded.folder_read() {
+        origins.of_file(file, path);
+        layer = layer.over(Layer::of_folder(file, path));
+    }
     if let Some((place, file)) = loaded.found() {
         notify = file.notify.unwrap_or_default();
         history = file.history.unwrap_or_default();
@@ -815,7 +943,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             effort_field = listed.effort_field;
             effort_budgets = listed.effort_budgets.unwrap_or(effort_budgets);
             budget_field.clone_from(&listed.budget_field);
-            effort = effort.or_else(|| engine_effort(&picked, listed, &place.path));
+            engine_effort_given = engine_effort(&picked, listed, &place.path);
             layer = layer.over(Layer::of_engine(&picked.name, listed, &place.path));
             engine = Some(picked);
         }
@@ -827,14 +955,14 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             file.reduced_motion,
             &place.path,
         ));
-        let effective_field =
-            effort_field.or_else(|| budget_field.as_ref().map(|_| EffortField::ReasoningBudget));
-        effort = effort.or_else(|| file_effort(file, &place.path, effective_field, &effort_levels));
         mcp_servers.clone_from(&file.mcp_servers);
         rules.clone_from(&file.rules);
-        skills_off.clone_from(&file.skills_off);
         engines = file.engines.keys().map(ToString::to_string).collect();
     }
+    let effective_field =
+        effort_field.or_else(|| budget_field.as_ref().map(|_| EffortField::ReasoningBudget));
+    let below = || effort_below_flags(loaded, engine_effort_given, effective_field, &effort_levels);
+    let effort = effort.or_else(below);
     let (shell_env, add_dirs, checks) = listed(loaded, flags);
     let (reduced_motion, reduced_motion_origin) = layer
         .reduced_motion
@@ -885,10 +1013,12 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         origins,
         mcp_servers,
         rules,
-        skills_off,
+        skills_off: skills_off_of(loaded),
         endpoint_var_ignored,
         engines,
         config_path: loaded.place().map(|place| place.path.clone()),
+        folder: flags.folder.map(Path::to_path_buf),
+        folder_file: loaded.folder().map(FolderNote::of),
     })
 }
 

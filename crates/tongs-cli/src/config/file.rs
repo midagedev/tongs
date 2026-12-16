@@ -651,7 +651,36 @@ const TRUSTED_PROJECT_HOOK: Shape = Shape {
     ],
 };
 
+pub(crate) const FOLDER_KEYS: [&str; 9] = [
+    "effort",
+    "idle_timeout",
+    "language",
+    "max_turns",
+    "overview",
+    "skills_off",
+    "timeout",
+    "todo",
+    "todo_nudge",
+];
+
 impl File {
+    pub(crate) fn parse_folder(text: &str, path: &Path) -> Result<(Self, Vec<String>), Error> {
+        let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+        let value = json::parse(text).map_err(|error| Error::Json {
+            path: path.to_path_buf(),
+            error,
+        })?;
+        let reader = Reader { path };
+        let Value::Object(map) = value else {
+            return reader.file(&value).map(|file| (file, Vec::new()));
+        };
+        let (kept, left): (Map<String, Value>, Map<String, Value>) = map
+            .into_iter()
+            .partition(|(key, _)| FOLDER_KEYS.contains(&key.as_str()));
+        let file = reader.file(&Value::Object(kept))?;
+        Ok((file, left.into_iter().map(|(key, _)| key).collect()))
+    }
+
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
         let value = json::parse(text).map_err(|error| Error::Json {

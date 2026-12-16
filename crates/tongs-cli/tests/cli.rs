@@ -1172,6 +1172,7 @@ fn example_report(config: &str, project: &str) -> String {
         "\
 config_path {config}
 config_file found
+folder_config absent
 engine local
 engine_source default
 endpoint http://127.0.0.1:8080
@@ -1421,7 +1422,7 @@ async fn init_writes_a_starter_the_binary_reads_back_and_never_writes_over_a_fil
     assert_eq!(before.code, Some(0), "{}", before.stderr);
     assert!(
         before.stdout.starts_with(&format!(
-            "config_path {}\nconfig_file absent\nengine -\n",
+            "config_path {}\nconfig_file absent\nfolder_config absent\nengine -\n",
             place.display()
         )),
         "no file is no config, and not an error: {}",
@@ -1454,12 +1455,11 @@ async fn init_writes_a_starter_the_binary_reads_back_and_never_writes_over_a_fil
         after.stderr
     );
     assert!(
-        after
+        after.stdout.contains(
+            "config_file found\nfolder_config absent\nengine local\nengine_source default\n"
+        ) && after
             .stdout
-            .contains("config_file found\nengine local\nengine_source default\n")
-            && after.stdout.contains(
-                "endpoint http://127.0.0.1:8080\nendpoint_source engines.local.endpoint\n"
-            ),
+            .contains("endpoint http://127.0.0.1:8080\nendpoint_source engines.local.endpoint\n"),
         "{}",
         after.stdout
     );
@@ -2082,5 +2082,49 @@ async fn a_script_run_says_once_that_the_server_is_loading_and_with_events_says_
         "with --events stderr holds JSON lines and nothing else: {}",
         ran.stderr
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tongs_config_prints_the_folder_s_file_and_the_values_it_set_with_their_source() -> Res<()>
+{
+    let tmp = Tmp::new()?;
+    let home = tmp.path().join("home");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(home.join(".config").join("tongs"))?;
+    std::fs::create_dir_all(work.join(".tongs"))?;
+    std::fs::write(
+        home.join(".config").join("tongs").join("config.json"),
+        r#"{"max_turns": 50, "timeout": 600}"#,
+    )?;
+    let folder = work.join(".tongs").join("config.json");
+    std::fs::write(&folder, r#"{"max_turns": 7, "theme": "light"}"#)?;
+    let home_text = home.display().to_string();
+    let ran = common::tongs_with(
+        DEADLINE,
+        &[OsStr::new("config")],
+        &[("HOME", home_text.as_str())],
+        common::Setup {
+            dir: Some(&work),
+            stdin: None,
+        },
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let folder = std::fs::canonicalize(&folder)?;
+    for line in [
+        format!("folder_config {} (not applied: theme)", folder.display()),
+        "max_turns 7".to_owned(),
+        "max_turns_source .tongs/config.json:max_turns".to_owned(),
+        "timeout 600".to_owned(),
+        "timeout_source timeout".to_owned(),
+        "theme -".to_owned(),
+    ] {
+        assert!(
+            ran.stdout.lines().any(|have| have == line),
+            "no line `{line}` in:\n{}",
+            ran.stdout
+        );
+    }
     Ok(())
 }

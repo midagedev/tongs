@@ -490,10 +490,15 @@ impl Prepared {
         let Process {
             os, holder, today, ..
         } = *process;
-        let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
+        let folder = config::folder_of(args.work.as_deref(), here);
+        let flags = config::Flags {
+            folder: folder.as_deref(),
+            ..args.flags()
+        };
+        let settings = config::settings(os, args.config.as_deref(), &flags, env)
             .map_err(Failure::ConfigFile)?;
         let theme = theme(settings.theme.as_ref())?;
-        let basis = Basis::of_owing(settings, &args.flags(), env)?;
+        let basis = Basis::of_owing(settings, &flags, env)?;
         let state =
             state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
         let chosen = work_folder(args.work.as_deref(), here, &basis.settings.add_dirs)?;
@@ -623,6 +628,7 @@ pub(crate) fn chat(
     let project_hooks_row = hook_manager.invalid_note();
     let afloat = Afloat {
         sandbox_row: sandbox.row(),
+        folder_row: settings.folder_row(),
         project_hooks_row,
         hook_start_rows,
         hook_manager,
@@ -727,6 +733,7 @@ struct Afloat<'a> {
     holder: Holder,
     tools: Tools,
     sandbox_row: Option<String>,
+    folder_row: Option<String>,
     project_hooks_row: Option<String>,
     hook_start_rows: Vec<String>,
     hook_manager: crate::hooks::project::HookManager,
@@ -814,7 +821,7 @@ impl Afloat<'_> {
         let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())
             .into_iter()
             .collect::<Vec<_>>();
-        notes.extend(self.sandbox_row);
+        notes.extend(self.sandbox_row.into_iter().chain(self.folder_row));
         notes.extend(self.project_hooks_row);
         notes.extend(self.shell_names.row());
         notes.extend(crate::skills::skipped_rows(&self.skills));

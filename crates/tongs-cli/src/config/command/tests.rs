@@ -43,6 +43,7 @@ fn loaded(text: &str) -> Loaded {
     Loaded {
         place: Some(place),
         file: Some(file),
+        folder: None,
     }
 }
 
@@ -134,6 +135,7 @@ fn the_example_of_the_design_is_shown_line_by_line() {
             "\
 config_path /home/u/.config/tongs/config.json
 config_file found
+folder_config absent
 engine local
 engine_source default
 endpoint http://127.0.0.1:8080
@@ -475,6 +477,7 @@ fn a_file_with_nothing_in_it_shows_what_is_not_set() {
             "\
 config_path /home/u/.config/tongs/config.json
 config_file found
+folder_config absent
 engine -
 engine_source -
 endpoint -
@@ -585,7 +588,7 @@ fn no_file_shows_what_is_not_set() {
         &KeptHere::Places(Vec::new()),
     );
     assert!(
-        text.starts_with("config_path -\nconfig_file absent\nengine -\n"),
+        text.starts_with("config_path -\nconfig_file absent\nfolder_config absent\nengine -\n"),
         "{text}"
     );
 }
@@ -716,6 +719,7 @@ fn resolved_from(at: &Path, word: &str, vars: &[(&str, &str)]) -> Resolved {
             named: Named::Platform,
         }),
         file: Some(file),
+        folder: None,
     };
     resolve(&loaded, &Flags::default(), &env(vars)).unwrap_or_else(|error| panic!("{error}"))
 }
@@ -925,7 +929,7 @@ fn show_reads_the_file_the_flag_names_and_prints_its_path_first() {
     assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
     assert!(
         out.starts_with(&format!(
-            "config_path {}\nconfig_file found\nengine local\n",
+            "config_path {}\nconfig_file found\nfolder_config absent\nengine local\n",
             path.display()
         )),
         "{out}"

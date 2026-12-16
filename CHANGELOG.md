@@ -14,6 +14,16 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+### Config
+
+- **A folder can hold a config file: `.tongs/config.json` in the work folder.** It is over your config file and under
+  a flag, and it sets nine keys: `effort`, `idle_timeout`, `language`, `max_turns`, `overview`, `skills_off`,
+  `timeout`, `todo` and `todo_nudge`. None of them runs a command or widens what a session may touch, so the file
+  needs no trust step; a bound your file sets is a ceiling the folder's file can only tighten. A key it holds that is not one of the nine is not applied and is named in one row at the start;
+  a file that cannot be read is not applied and the row says why; neither stops a session. `tongs config` prints the
+  file as `folder_config`, and the source of a value it set reads `.tongs/config.json:KEY`. `skills_off` adds up over
+  the two files. `docs/config.md` "A folder's config file".
+
 ### Tools
 
 - **`page`, the page check and `move` are gone; a skill opens a page.** The model no longer has a `page` tool, tongs no

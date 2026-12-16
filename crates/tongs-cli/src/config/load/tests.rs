@@ -263,3 +263,90 @@ fn init_that_cannot_make_its_folder_is_a_write_error_naming_the_path() {
     };
     assert_eq!(path, blocker.join("sub").join("c.json"));
 }
+
+#[test]
+fn the_folder_s_file_is_read_from_dot_tongs_and_one_that_is_not_there_is_no_file() {
+    let dir = Dir::new();
+    let none = env(&[]);
+    let loaded = || {
+        load(Os::Unix, None, &none)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .in_folder(Some(&dir.0))
+    };
+    assert!(loaded().folder().is_none(), "no .tongs folder");
+    fs::create_dir(dir.join(".tongs")).unwrap_or_else(|error| panic!("{error}"));
+    assert!(loaded().folder().is_none(), "no file in it");
+    let path = dir.join(".tongs/config.json");
+    fs::write(&path, r#"{"max_turns": 4, "theme": "dark"}"#)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let got = loaded();
+    let folder = got.folder().unwrap_or_else(|| panic!("not read"));
+    assert_eq!(folder.path, path);
+    let read = folder.read.as_ref().unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(read.left, ["theme"]);
+    assert_eq!(read.file.max_turns.map(std::num::NonZeroU32::get), Some(4));
+    fs::write(&path, vec![b' '; 256 * 1024 + 1]).unwrap_or_else(|error| panic!("{error}"));
+    let got = loaded();
+    let why = got
+        .folder()
+        .and_then(|folder| folder.read.as_ref().err())
+        .unwrap_or_else(|| panic!("a file over the cap was read"));
+    assert!(why.contains("262145 bytes"), "{why}");
+    fs::write(&path, [0xff, 0xfe]).unwrap_or_else(|error| panic!("{error}"));
+    let got = loaded();
+    let why = got
+        .folder()
+        .and_then(|folder| folder.read.as_ref().err())
+        .unwrap_or_else(|| panic!("bytes that are not text were read"));
+    assert!(why.contains("not UTF-8"), "{why}");
+}
+
+#[test]
+fn a_config_file_named_by_hand_that_is_the_folder_s_own_is_read_once_as_the_user_s() {
+    let dir = Dir::new();
+    fs::create_dir(dir.join(".tongs")).unwrap_or_else(|error| panic!("{error}"));
+    let path = dir.join(".tongs/config.json");
+    fs::write(&path, r#"{"theme": "dark"}"#).unwrap_or_else(|error| panic!("{error}"));
+    let none = env(&[]);
+    let got = load(Os::Unix, Some(&path), &none)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .in_folder(Some(&dir.0));
+    assert!(got.folder().is_none());
+    assert!(
+        got.found()
+            .is_some_and(|(_, file)| file.theme.as_deref() == Some("dark"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_or_a_folder_at_the_folder_s_file_is_never_opened_and_the_row_says_so() {
+    let dir = Dir::new();
+    fs::create_dir(dir.join(".tongs")).unwrap_or_else(|error| panic!("{error}"));
+    let path = dir.join(".tongs/config.json");
+    let none = env(&[]);
+    let why = || {
+        let got = load(Os::Unix, None, &none)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .in_folder(Some(&dir.0));
+        got.folder()
+            .and_then(|folder| folder.read.as_ref().err().cloned())
+            .unwrap_or_else(|| panic!("it was read, or taken as absent"))
+    };
+    for target in ["/dev/zero", "/no/such/file"] {
+        std::os::unix::fs::symlink(target, &path).unwrap_or_else(|error| panic!("{error}"));
+        assert!(why().contains("not a regular file"), "{target}: {}", why());
+        fs::remove_file(&path).unwrap_or_else(|error| panic!("{error}"));
+    }
+    let real = dir.join("real.json");
+    fs::write(&real, r#"{"max_turns": 4}"#).unwrap_or_else(|error| panic!("{error}"));
+    std::os::unix::fs::symlink(&real, &path).unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        why().contains("not a regular file"),
+        "a link to a good file: {}",
+        why()
+    );
+    fs::remove_file(&path).unwrap_or_else(|error| panic!("{error}"));
+    fs::create_dir(&path).unwrap_or_else(|error| panic!("{error}"));
+    assert!(why().contains("not a regular file"), "a folder: {}", why());
+}

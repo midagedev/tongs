@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use super::{EFFORT_BUDGETS, ENGINE, Engine, File, MCP_SERVER, McpServer, Name, PERMISSIONS, TOP};
+use super::{
+    EFFORT_BUDGETS, ENGINE, Engine, FOLDER_KEYS, File, MCP_SERVER, McpServer, Name, PERMISSIONS,
+    TOP,
+};
 use crate::config::Error;
 use crate::config::resolve::Pick;
 
@@ -1429,4 +1432,64 @@ fn budget_field_reads_a_valid_name_alone_or_with_reasoning_budget_and_refuses_ba
         ),
         "a number is not a field name"
     );
+}
+
+#[test]
+fn a_folder_s_file_keeps_its_nine_keys_and_names_every_other_key_it_holds() {
+    let path = Path::new("/w/.tongs/config.json");
+    let text = r#"{
+      // a comment line is allowed here too
+      "max_turns": 7, "timeout": 90, "idle_timeout": 30, "language": "ko", "effort": "off",
+      "overview": "off", "todo": "off", "todo_nudge": "once", "skills_off": ["browser-check"],
+      "hooks": { "Stop": [] }, "sandbox": "off", "engines": 3, "no_such_key": true
+    }"#;
+    let (file, left) = File::parse_folder(text, path).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        left,
+        ["engines", "hooks", "no_such_key", "sandbox"],
+        "a key a folder's file does not set is named, known or not, and its value is not read"
+    );
+    assert_eq!(file.max_turns.map(std::num::NonZeroU32::get), Some(7));
+    assert_eq!(file.timeout.map(std::num::NonZeroU64::get), Some(90));
+    assert_eq!(file.idle_timeout.map(std::num::NonZeroU64::get), Some(30));
+    assert!(file.language.is_some() && file.effort.is_some());
+    assert!(file.overview.is_some() && file.todo.is_some() && file.todo_nudge.is_some());
+    assert_eq!(
+        file.skills_off
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["browser-check"]
+    );
+    assert!(file.sandbox.is_none() && file.engines.is_empty());
+    for key in FOLDER_KEYS {
+        assert!(
+            TOP.keys.iter().any(|(name, _)| *name == key),
+            "{key} is a key of the config file"
+        );
+    }
+}
+
+#[test]
+fn a_folder_s_file_with_a_value_that_cannot_be_used_is_refused_by_key_and_path() {
+    let path = Path::new("/w/.tongs/config.json");
+    for (text, key) in [
+        (r#"{"max_turns": 0}"#, "max_turns"),
+        (r#"{"skills_off": ["Not A Name"]}"#, "skills_off"),
+        (r#"{"todo": "sometimes"}"#, "todo"),
+    ] {
+        let error = File::parse_folder(text, path)
+            .err()
+            .unwrap_or_else(|| panic!("{text} was taken"))
+            .to_string();
+        assert!(
+            error.contains(key) && error.contains("/w/.tongs/config.json"),
+            "{text}: {error}"
+        );
+    }
+    let error = File::parse_folder("[1]", path)
+        .err()
+        .unwrap_or_else(|| panic!("an array was taken"))
+        .to_string();
+    assert!(error.contains("/w/.tongs/config.json"), "{error}");
 }

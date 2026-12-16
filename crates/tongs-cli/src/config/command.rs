@@ -13,7 +13,7 @@ use super::file::{Engine, File, budget_pairs};
 use super::keys::{Listed, listed};
 use super::load::{self, Loaded};
 use super::path::{self, Named, Place};
-use super::resolve::{Flags, Origin, Pick, Resolved, resolve, show_key};
+use super::resolve::{Flags, Origin, Pick, Resolved, named, resolve, show_key};
 use crate::adddir::AddDir;
 use crate::app::project::{Presence, Project};
 use crate::app::{Env, Here};
@@ -32,6 +32,10 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
     (
         "config_file",
         "found, or absent; created after --init wrote it",
+    ),
+    (
+        "folder_config",
+        "the current folder's .tongs/config.json, or absent; in parentheses the keys it holds that were not applied, or why it was not read",
     ),
     ("engine", "the chosen engine's name"),
     (
@@ -376,16 +380,19 @@ pub(crate) fn show(
     let text = if args.init {
         initialized(args, env, os)?
     } else {
-        let loaded = load::load(os, args.config.as_deref(), env).map_err(Failure::ConfigFile)?;
-        let flags = Flags {
-            engine: args.engine.as_deref(),
-            ..Flags::default()
-        };
-        let resolved = resolve(&loaded, &flags, env).map_err(Failure::ConfigFile)?;
         let folder = here().map_err(|error| Failure::CurrentDir {
             error,
             asker: Asker::Config,
         })?;
+        let loaded = load::load(os, args.config.as_deref(), env)
+            .map_err(Failure::ConfigFile)?
+            .in_folder(Some(&folder));
+        let flags = Flags {
+            engine: args.engine.as_deref(),
+            folder: Some(&folder),
+            ..Flags::default()
+        };
+        let resolved = resolve(&loaded, &flags, env).map_err(Failure::ConfigFile)?;
         let kept = kept_here(&folder, &resolved, env, os);
         let mut text = report(&loaded, &resolved, env, &Probe::detect(), &kept);
         project_line(&mut text, &folder);
@@ -517,6 +524,7 @@ fn resolves(text: &str, path: &Path, key: &str) -> Result<(), Failure> {
             named: Named::Flag,
         }),
         file: Some(file),
+        folder: None,
     };
     let resolved = resolve(&loaded, &Flags::default(), &|_| None)
         .map_err(|error| refuse(error.to_string()))?;
@@ -576,16 +584,19 @@ fn show_system(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
-    let loaded = load::load(os, args.config.as_deref(), env).map_err(Failure::ConfigFile)?;
-    let flags = Flags {
-        engine: args.engine.as_deref(),
-        ..Flags::default()
-    };
-    let resolved = resolve(&loaded, &flags, env).map_err(Failure::ConfigFile)?;
     let folder = here().map_err(|error| Failure::CurrentDir {
         error,
         asker: Asker::Config,
     })?;
+    let loaded = load::load(os, args.config.as_deref(), env)
+        .map_err(Failure::ConfigFile)?
+        .in_folder(Some(&folder));
+    let flags = Flags {
+        engine: args.engine.as_deref(),
+        folder: Some(&folder),
+        ..Flags::default()
+    };
+    let resolved = resolve(&loaded, &flags, env).map_err(Failure::ConfigFile)?;
     let source = resolved
         .system
         .as_ref()
@@ -658,7 +669,7 @@ fn source(origin: &Origin) -> String {
     match origin {
         Origin::Flag => "flag".to_owned(),
         Origin::Env(var) => format!("${}", var.name()),
-        Origin::File(at) => at.key.clone(),
+        Origin::File(at) => at.shown(),
     }
 }
 
@@ -840,6 +851,18 @@ fn look_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     );
 }
 
+fn folder_words(loaded: &Loaded) -> String {
+    let Some(folder) = loaded.folder() else {
+        return "absent".to_owned();
+    };
+    let path = folder.path.display();
+    match &folder.read {
+        Ok(read) if read.left.is_empty() => format!("{path}"),
+        Ok(read) => format!("{path} (not applied: {})", named(&read.left)),
+        Err(why) => format!("{path} (not read: {why})"),
+    }
+}
+
 fn report(
     loaded: &Loaded,
     resolved: &Resolved,
@@ -865,6 +888,7 @@ fn report(
             "absent"
         },
     );
+    line(&mut out, "folder_config", &folder_words(loaded));
     optional(
         &mut out,
         "engine",

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::config::Error;
 use crate::config::file::{File, Name};
-use crate::config::load::Loaded;
+use crate::config::load::{FolderFile, FolderRead, Loaded};
 use crate::config::path::{Named, Place};
 
 const FILE: &str = r#"{
@@ -31,6 +31,7 @@ fn loaded(text: &str) -> Loaded {
     Loaded {
         place: Some(place),
         file: Some(file),
+        folder: None,
     }
 }
 
@@ -885,6 +886,7 @@ fn an_engine_named_where_there_is_no_file_says_where_the_file_would_be() {
             named: Named::Platform,
         }),
         file: None,
+        folder: None,
     };
     let Err(Error::NoFile { place, engine }) = resolve(&absent, &flags, &env(&[])) else {
         panic!("an engine with no file");
@@ -1660,4 +1662,228 @@ fn budget_field_resolves_for_the_chosen_engine_and_enables_the_files_top_effort(
     assert_eq!(plain.budget_field, None);
     assert_eq!(plain.budget_field_name(), BudgetField::DEFAULT);
     assert!(plain.effort.is_none());
+}
+
+const FOLDER_PATH: &str = "/w/.tongs/config.json";
+
+fn with_folder(user: Option<&str>, folder: &str) -> Loaded {
+    let path = PathBuf::from(FOLDER_PATH);
+    let read = File::parse_folder(folder, &path)
+        .map(|(file, left)| FolderRead { file, left })
+        .map_err(|error| error.to_string());
+    Loaded {
+        folder: Some(FolderFile { path, read }),
+        ..user.map(loaded).unwrap_or_default()
+    }
+}
+
+fn in_folder(key: &str) -> Origin {
+    Origin::file(Path::new(FOLDER_PATH), key.to_owned())
+}
+
+#[test]
+fn a_folder_s_file_is_over_the_user_s_file_and_under_a_flag() {
+    let user = r#"{"max_turns": 50, "timeout": 600, "todo": "on", "todo_nudge": "off", "overview": "on",
+      "language": "en", "skills_off": ["a", "b"]}"#;
+    let folder = r#"{"max_turns": 7, "todo": "off", "todo_nudge": "once", "overview": "off",
+      "language": "ko", "skills_off": ["b", "c"]}"#;
+    let none = env(&[]);
+    let got = resolve(&with_folder(Some(user), folder), &Flags::default(), &none)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let bound = got
+        .max_turns
+        .as_ref()
+        .map(|given| (given.value.get(), &given.origin));
+    assert_eq!(bound, Some((7, &in_folder("max_turns"))));
+    let timeout = got
+        .timeout
+        .as_ref()
+        .map(|given| (given.value.get(), &given.origin));
+    assert_eq!(
+        timeout,
+        Some((600, &in_file("timeout"))),
+        "a key the folder's file leaves out is the user's"
+    );
+    assert_eq!(
+        (Some(got.todo), Some(got.todo_nudge), Some(got.overview)),
+        (
+            crate::config::TodoListing::word("off"),
+            crate::config::TodoNudge::word("once"),
+            crate::config::Overview::word("off")
+        )
+    );
+    assert_eq!(got.origins.of("todo"), Some(&in_folder("todo")));
+    assert_eq!(
+        got.language.as_ref().map(|set| &set.origin),
+        Some(&in_folder("language"))
+    );
+    assert_eq!(
+        got.skills_off
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["b", "c", "a"],
+        "a skill either file turns off is off"
+    );
+    assert_eq!(
+        got.folder_row(),
+        None,
+        "a file whose every key was applied says nothing"
+    );
+    let flagged = Flags {
+        max_turns: std::num::NonZeroU32::new(3),
+        ..Flags::default()
+    };
+    let got = resolve(&with_folder(Some(user), folder), &flagged, &none)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let bound = got
+        .max_turns
+        .as_ref()
+        .map(|given| (given.value.get(), &given.origin));
+    assert_eq!(bound, Some((3, &Origin::Flag)));
+}
+
+#[test]
+fn a_folder_s_file_alone_is_enough_and_its_source_is_shown_apart() {
+    let none = env(&[]);
+    let got = resolve(
+        &with_folder(None, r#"{"idle_timeout": 45}"#),
+        &Flags::default(),
+        &none,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let idle = got.idle_timeout.as_ref().map(|given| given.value.get());
+    assert_eq!(idle, Some(45));
+    let Some(Origin::File(at)) = got.idle_timeout.as_ref().map(|given| &given.origin) else {
+        panic!("no file origin");
+    };
+    assert_eq!(at.shown(), ".tongs/config.json:idle_timeout");
+    let Origin::File(user) = in_file("theme") else {
+        panic!("no file origin");
+    };
+    assert_eq!(user.shown(), "theme");
+}
+
+#[test]
+fn a_folder_s_effort_is_under_the_flag_and_over_the_engine_s_and_the_user_s() {
+    let user = r#"{"default": "e", "effort": "low", "engines": {"e": {"endpoint": "http://h:1",
+      "effort_field": "reasoning_effort", "effort_levels": ["low", "medium", "high"], "effort": "medium"}}}"#;
+    let none = env(&[]);
+    let level = |loaded: &Loaded, flags: &Flags<'_>| {
+        resolve(loaded, flags, &none)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .effort
+            .map(|(level, origin)| (level.word().to_owned(), origin))
+    };
+    assert_eq!(
+        level(&loaded(user), &Flags::default()),
+        Some(("medium".to_owned(), in_file("engines.e.effort")))
+    );
+    let both = with_folder(Some(user), r#"{"effort": "high"}"#);
+    assert_eq!(
+        level(&both, &Flags::default()),
+        Some(("high".to_owned(), in_folder("effort")))
+    );
+    let off = crate::effort::Effort::Off;
+    let flagged = Flags {
+        effort: Some(off),
+        ..Flags::default()
+    };
+    assert_eq!(
+        level(&both, &flagged).map(|(_, origin)| origin),
+        Some(Origin::Flag)
+    );
+}
+
+#[test]
+fn a_folder_s_file_says_in_one_row_what_it_holds_that_was_not_applied_or_why_it_was_not_read() {
+    let none = env(&[]);
+    let user = r#"{"max_turns": 50}"#;
+    let got = resolve(
+        &with_folder(
+            Some(user),
+            r#"{"max_turns": 7, "hooks": {}, "sandbox": "off"}"#,
+        ),
+        &Flags::default(),
+        &none,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        got.max_turns.as_ref().map(|given| given.value.get()),
+        Some(7)
+    );
+    assert!(got.sandbox.is_none() && matches!(got.hooks, crate::config::HooksConfig::Absent));
+    assert_eq!(
+        got.folder_row().as_deref(),
+        Some(
+            "config: /w/.tongs/config.json — not applied: hooks, sandbox (a folder's file sets only effort, idle_timeout, language, max_turns, overview, skills_off, timeout, todo, todo_nudge)"
+        )
+    );
+    let got = resolve(
+        &with_folder(Some(user), r#"{"max_turns": 7, "todo": "sometimes"}"#),
+        &Flags::default(),
+        &none,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        got.max_turns.as_ref().map(|given| given.value.get()),
+        Some(50),
+        "a file with one value that cannot be used is not applied at all"
+    );
+    let row = got.folder_row().unwrap_or_default();
+    assert!(
+        row.starts_with("config: /w/.tongs/config.json was not read — ") && row.contains("todo"),
+        "{row}"
+    );
+}
+
+#[test]
+fn a_bound_of_the_user_s_file_is_a_ceiling_a_folder_s_file_tightens_and_never_raises() {
+    let none = env(&[]);
+    let user = r#"{"max_turns": 50, "timeout": 600, "idle_timeout": 120}"#;
+    let folder = r#"{"max_turns": 4000000000, "timeout": 30, "idle_timeout": 9000}"#;
+    let got = resolve(&with_folder(Some(user), folder), &Flags::default(), &none)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let turns = got
+        .max_turns
+        .as_ref()
+        .map(|given| (given.value.get(), &given.origin));
+    assert_eq!(turns, Some((50, &in_file("max_turns"))));
+    let timeout = got
+        .timeout
+        .as_ref()
+        .map(|given| (given.value.get(), &given.origin));
+    assert_eq!(timeout, Some((30, &in_folder("timeout"))));
+    let idle = got
+        .idle_timeout
+        .as_ref()
+        .map(|given| (given.value.get(), &given.origin));
+    assert_eq!(idle, Some((120, &in_file("idle_timeout"))));
+    let got = resolve(&with_folder(Some("{}"), folder), &Flags::default(), &none)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        got.max_turns.as_ref().map(|given| given.value.get()),
+        Some(4_000_000_000),
+        "a bound the user's file does not set is the folder's"
+    );
+}
+
+#[test]
+fn the_row_of_a_folder_s_file_carries_no_control_character_and_has_a_size_of_its_own() {
+    let none = env(&[]);
+    let keys: Vec<String> = (0..20)
+        .map(|n| format!("\"k{n:02}{}\": 1", "z".repeat(60)))
+        .collect();
+    let more = format!(", {}", keys.join(", "));
+    let text = format!("{{\"\\u001b]0;x\\u0007\": 1{more}}}");
+    let got = resolve(&with_folder(None, &text), &Flags::default(), &none)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let row = got.folder_row().unwrap_or_default();
+    assert!(!row.chars().any(char::is_control), "{row:?}");
+    assert!(row.contains("and 13 more"), "21 keys, 8 named: {row}");
+    assert!(
+        row.chars().count() < 800,
+        "{} characters",
+        row.chars().count()
+    );
 }

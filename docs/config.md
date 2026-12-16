@@ -3,7 +3,8 @@
 A setting is a choice, not a task: which engine, how the chat looks, what it shows, how long a run may take. It has one
 place in the config file, and where a flag or a variable exists for it, they win over the file in that order: **flag,
 then environment variable, then config file, then the built-in default**. One rule resolves every setting, so a flag and a
-key never disagree about which wins.
+key never disagree about which wins. A folder can hold a file of its own for nine of the keys, and it is over yours
+and under a flag: [a folder's config file](#a-folders-config-file).
 
 `tongs config` prints every setting with its value and where the value came from (`KEY` and `KEY_source`; `-` means
 nothing set it and the built-in default holds). The file is JSON with whole-line `//` comments, and it is where
@@ -322,6 +323,46 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--from` | none |
 | `--format` | none |
 | `--head` | none |
+
+## A folder's config file
+
+Your config file is yours, for every folder. A folder can also hold one, `.tongs/config.json` in the work folder (the
+one `--work` names, or the folder tongs was started in), for what should hold for everybody who works there: it is a
+file to commit. It has the same form as yours, and `tongs chat`, `tongs run` and `tongs config` read it.
+
+```json
+{
+  // this repository's skills cover the browser, so the starter skill is off here
+  "skills_off": ["browser-check"],
+  "language": "en",
+  "max_turns": 60
+}
+```
+
+**Order: flag, then environment variable, then the folder's file, then your file, then the built-in default.**
+`skills_off` adds up: a skill either file names is off. The three bounds (`max_turns`, `timeout`, `idle_timeout`)
+take the lower of the two files when both set one: a bound in your file is a ceiling the folder's file tightens and
+never raises.
+
+**It sets nine keys and no others**: `effort`, `idle_timeout`, `language`, `max_turns`, `overview`, `skills_off`,
+`timeout`, `todo` and `todo_nudge`. Each is a choice that runs no command and opens nothing: a repository you cloned
+cannot, through this file, start a program, reach another server, widen what a session may touch or turn the sandbox
+off. What it can do is cost time and tokens: raise `effort`, and raise a bound your file does not set above the
+built-in default (set the bound in your file to cap it). `language` is up to 40 characters that go into the system
+text, as a folder's `AGENTS.md` does. An `effort` the engine does not declare is left out without a row, as it is from
+your file. Every other key stays in your file. Hooks have a file of their own in a folder, `.tongs/hooks.json`, which runs
+nothing until you trust it ([hooks.md](hooks.md)).
+
+A key the folder's file holds that is not one of the nine is not applied, and its value is not read: the session's
+start says so in one row, `config: PATH — not applied: KEY, KEY (a folder's file sets only …)`, and goes on. A file
+that is not JSON, or holds a value one of the nine keys cannot take, is not applied at all, and the row says why
+(`config: PATH was not read — …`); so is one that is a link, a folder or a device and not a regular file, or is over
+256 KiB, and such a path is never opened. `tongs run --quiet` prints no start row, this one included. Neither stops a session: a file somebody else wrote does not decide whether tongs
+starts. `tongs config` prints the file as `folder_config` (`absent` when there is none), and the `_source` of a value
+it set reads `.tongs/config.json:KEY`.
+
+Not there yet: a folder's file for the keys that run a command or widen a session (checks, stop checks, MCP servers,
+permission rules, added folders), which need the same trust step hooks have.
 
 ## The config file
 

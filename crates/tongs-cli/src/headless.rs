@@ -138,8 +138,13 @@ pub(crate) fn run(
         stdout,
         ..
     } = *process;
-    let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
-        .map_err(Failure::ConfigFile)?;
+    let folder = config::folder_of(args.work.as_deref(), here);
+    let flags = config::Flags {
+        folder: folder.as_deref(),
+        ..args.flags()
+    };
+    let settings =
+        config::settings(os, args.config.as_deref(), &flags, env).map_err(Failure::ConfigFile)?;
     if settings.endpoint.is_none() {
         return Err(Failure::Args(crate::args::missing_endpoint()));
     }
@@ -154,7 +159,7 @@ pub(crate) fn run(
     )?;
     let work = chosen.folder().clone();
     let root = work.roots().into_iter().next().unwrap_or_default();
-    let mut basis = Basis::of_owing(settings, &args.flags(), env)?;
+    let mut basis = Basis::of_owing(settings, &flags, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let protected = chat::protected_of(
@@ -180,13 +185,9 @@ pub(crate) fn run(
         &runtime,
     )?;
     let last = start.left_on(&DirStore::new(&journal, holder), &runtime);
-    if let Some(unplaced) = basis.continue_on_last(
-        last.as_ref(),
-        args.config.as_deref(),
-        &args.flags(),
-        os,
-        env,
-    ) {
+    if let Some(unplaced) =
+        basis.continue_on_last(last.as_ref(), args.config.as_deref(), &flags, os, env)
+    {
         return Err(Failure::SessionEngine(unplaced));
     }
     basis.pay()?;
@@ -929,6 +930,7 @@ impl Afloat<'_> {
             self.basis.config.endpoint(),
             self.basis.settings.show,
         ));
+        notes.extend(self.basis.settings.folder_row());
         notes.extend(crate::skills::skipped_rows(&self.skills));
         notes.extend(servers.start_rows());
         if !self.agent.tooling.no_tools() {

@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::Path;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 use super::error::Error;
 use super::file::File;
@@ -29,10 +29,29 @@ pub(crate) const STARTER: &str = r#"{
 }
 "#;
 
+pub(crate) const FOLDER_FILE: &str = ".tongs/config.json";
+
+// PIN(2026-12-16): design value; a folder's config file is a few hundred bytes, and the cap keeps a large
+// unrelated file in a repository out of memory.
+const FOLDER_MAX_BYTES: u64 = 256 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FolderFile {
+    pub(crate) path: PathBuf,
+    pub(crate) read: Result<FolderRead, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FolderRead {
+    pub(crate) file: File,
+    pub(crate) left: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Loaded {
     pub(super) place: Option<Place>,
     pub(super) file: Option<File>,
+    pub(super) folder: Option<FolderFile>,
 }
 
 impl Loaded {
@@ -43,6 +62,81 @@ impl Loaded {
     pub(crate) fn found(&self) -> Option<(&Place, &File)> {
         self.place.as_ref().zip(self.file.as_ref())
     }
+
+    pub(crate) fn folder(&self) -> Option<&FolderFile> {
+        self.folder.as_ref()
+    }
+
+    pub(crate) fn folder_read(&self) -> Option<(&Path, &File)> {
+        let folder = self.folder.as_ref()?;
+        let read = folder.read.as_ref().ok()?;
+        Some((&folder.path, &read.file))
+    }
+
+    pub(crate) fn in_folder(mut self, folder: Option<&Path>) -> Self {
+        self.folder = folder.and_then(|folder| {
+            let path = folder.join(FOLDER_FILE);
+            // WHY: a config file named by hand that is the folder's own file is read once, whole, as the user's.
+            if self.place.as_ref().is_some_and(|place| place.path == path) {
+                return None;
+            }
+            read_folder(&path).map(|read| FolderFile { path, read })
+        });
+        self
+    }
+}
+
+fn read_folder(path: &Path) -> Option<Result<FolderRead, String>> {
+    // WHY: the file may be one a cloned repository brought: a link, a pipe or a device at this path is never
+    // opened, and no more than the cap is read whatever the size said.
+    let size = match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Some(Err(
+                "it is not a regular file (a link, a folder or a device is not read)".to_owned(),
+            ));
+        }
+        Ok(meta) => meta.len(),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return None;
+        }
+        Err(error) => return Some(Err(error.to_string())),
+    };
+    if size > FOLDER_MAX_BYTES {
+        return Some(Err(format!(
+            "it is {size} bytes, over the {FOLDER_MAX_BYTES} a folder's config file may be"
+        )));
+    }
+    let read = fs::File::open(path)
+        .and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take(FOLDER_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            if bytes.len() as u64 > FOLDER_MAX_BYTES {
+                return Err(format!(
+                    "it is over the {FOLDER_MAX_BYTES} bytes a folder's config file may be"
+                ));
+            }
+            String::from_utf8(bytes).map_err(|error| {
+                format!(
+                    "it is not UTF-8 from byte {}",
+                    error.utf8_error().valid_up_to()
+                )
+            })
+        })
+        .and_then(|text| {
+            File::parse_folder(&text, path)
+                .map(|(file, left)| FolderRead { file, left })
+                .map_err(|error| error.to_string())
+        });
+    Some(read)
 }
 
 pub(crate) fn load(os: Os, flag: Option<&Path>, env: Env<'_>) -> Result<Loaded, Error> {
@@ -62,6 +156,7 @@ pub(crate) fn load(os: Os, flag: Option<&Path>, env: Env<'_>) -> Result<Loaded, 
             return Ok(Loaded {
                 place: Some(place),
                 file: None,
+                folder: None,
             });
         }
         Err(error) => {
@@ -80,6 +175,7 @@ pub(crate) fn load(os: Os, flag: Option<&Path>, env: Env<'_>) -> Result<Loaded, 
     Ok(Loaded {
         place: Some(place),
         file: Some(file),
+        folder: None,
     })
 }
 

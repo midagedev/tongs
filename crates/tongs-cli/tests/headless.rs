@@ -6464,3 +6464,71 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_work_folder_s_config_file_bounds_a_run_over_the_user_s_and_says_what_it_did_not_apply()
+-> Res<()> {
+    let replies = || {
+        vec![
+            call("c1", "read", &json!({"path": "a.txt"})),
+            call("c2", "read", &json!({"path": "b.txt"})),
+            Reply::text("Read a.txt and b.txt; c.txt is left."),
+        ]
+    };
+    let rig = Rig::new()?;
+    let server = fake(replies()).await?;
+    let user = rig.tmp.path().join("config.json");
+    fs::write(&user, r#"{"max_turns": 50}"#)?;
+    fs::create_dir(rig.work().join(".tongs"))?;
+    let folder = rig.work().join(".tongs").join("config.json");
+    fs::write(
+        &folder,
+        r#"{"max_turns": 2, "sandbox": "off", "hooks": {}}"#,
+    )?;
+    let file = user.display().to_string();
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--config", &file, "--json"],
+            "read them all",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(INCOMPLETE), "{}", ran.stderr);
+    let lines = objects(&ran.stdout)?;
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(
+        (&result["stop"], &result["bounds"]["max_turns"]),
+        (&json!("turn_limit"), &json!(2)),
+        "the folder's 2 is over the user's 50"
+    );
+    let server = fake(replies()).await?;
+    let ran = rig
+        .run(&server.url(), &["--config", &file], "read them all")
+        .await?;
+    assert!(
+        ran.stderr.contains(&format!(
+            "config: {} — not applied: hooks, sandbox (a folder's file sets only ",
+            folder.display()
+        )),
+        "the keys a folder's file does not set are named in one row: {}",
+        ran.stderr
+    );
+    let server = fake(replies()).await?;
+    fs::write(&folder, r#"{"max_turns": 2,"#)?;
+    let ran = rig
+        .run(&server.url(), &["--config", &file], "read them all")
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "a file that cannot be read stops no run: {}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr
+            .contains(&format!("config: {} was not read — ", folder.display())),
+        "{}",
+        ran.stderr
+    );
+    Ok(())
+}
