@@ -1,5 +1,5 @@
 #!/bin/bash
-# proxies.sh start|stop|status BATCH : one recording proxy (proxy.py) per arm, bound to the Docker bridge's gateway address on the host
+# proxies.sh start|stop|status BATCH : one recording proxy (proxy.py) per arm of TB_ARMS, bound to the Docker bridge's gateway address on the host
 # (containers reach it as host.docker.internal), forwarding to the model server. Output per arm: $TB_ROOT/proxy/BATCH/<arm>/
 # (proxy.jsonl + req/resp bodies, which hold every prompt and answer: never commit them). Pids: .../pids.
 # Environment:
@@ -9,6 +9,7 @@
 #   UPSTREAM   the model server, required for start: http://host:port
 #   TB_PYTHON  the python that runs proxy.py (standard library only), default python3
 #   TB_PORT_TONGS TB_PORT_PI TB_PORT_OPENCODE   default 18201 18202 18203 (the same names in launch.sh)
+#   TB_ARMS    the arms start makes a proxy for, default "tongs pi opencode"; stop and status go by what start recorded
 set -u
 if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then echo "proxies.sh: needs bash 4 or newer (associative arrays); this is ${BASH_VERSION:-not bash}" >&2; exit 64; fi
 if [ $# -lt 2 ]; then echo "usage: proxies.sh start|stop|status BATCH" >&2; exit 64; fi
@@ -20,6 +21,8 @@ D=$ROOT/proxy/$BATCH; mkdir -p "$D" "$ROOT/home"
 ours() { ps -o args= -p "$2" 2>/dev/null | grep -qF -- "proxy.py --bind" && ps -o args= -p "$2" 2>/dev/null | grep -qF -- "--out $D/$1 --upstream"; }
 case $1 in
  start)
+  ARMS=${TB_ARMS:-tongs pi opencode}
+  for a in $ARMS; do if [ -z "${PORT[$a]:-}" ]; then echo "proxies.sh: unknown arm '$a' in TB_ARMS (tongs, pi, opencode)" >&2; exit 64; fi; done
   if [ -e "$D/pids" ]; then
     while read -r a _ pid; do
       if ours "$a" "$pid"; then echo "proxies.sh: $a of $BATCH is already running as pid $pid; stop it first" >&2; exit 73; fi
@@ -27,7 +30,7 @@ case $1 in
     mv "$D/pids" "$D/pids.stale.$(date +%s)"
   fi
   BIND=${TB_BIND:?set TB_BIND to the docker bridge gateway address}; UP=${UPSTREAM:?set UPSTREAM to the model server, http://host:port}
-  for a in tongs pi opencode; do
+  for a in $ARMS; do
     mkdir -p "$D/$a"
     HOME=$ROOT/home setsid nohup "${TB_PYTHON:-python3}" "$HERE/proxy.py" --bind "$BIND" --port "${PORT[$a]}" --out "$D/$a" --upstream "$UP" --no-key > "$D/$a/proxy.log" 2>&1 < /dev/null &
     echo "$a ${PORT[$a]} $!" >> "$D/pids"
