@@ -4,7 +4,7 @@
 Harnesses talk to http://127.0.0.1:PORT/<path>; the proxy forwards to <upstream>/<path> unchanged (--upstream is a host,
 or scheme://host[:port]: a bare host is https, so `http://127.0.0.1:8080` reaches a local server), replacing the
 Authorization header with the real key (the harnesses only ever hold a dummy). The key comes from one of: --key-fd N (read
-one line from that inherited descriptor, so it never sits in an environment), --key-env NAME (default ZAI_KEY), or --no-key
+one line from that inherited descriptor, so it never sits in an environment), --key-env NAME, or --no-key
 (a server that needs none: no Authorization header is sent). It records one line per request in <out>/proxy.jsonl and the
 request/response bodies, gzipped, in <out>/req-NNNN.json.gz and <out>/resp-NNNN.json.gz. Headers are never written anywhere.
 
@@ -31,7 +31,7 @@ def now_ms():
 
 
 def parse_upstream(s):
-    """`api.z.ai`, `https://api.z.ai`, `http://127.0.0.1:8080` -> (scheme, host, port)."""
+    """`api.example`, `https://api.example`, `http://127.0.0.1:8080` -> (scheme, host, port)."""
     if "://" not in s:
         s = "https://" + s
     u = urllib.parse.urlsplit(s)
@@ -89,7 +89,7 @@ def summarize_request(body):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "wbproxy"
+    server_version = "tongs-bench-proxy"
 
     def log_message(self, *a):  # silence default stderr logging
         pass
@@ -116,37 +116,6 @@ class Handler(BaseHTTPRequestHandler):
         if body:
             with gzip.open(os.path.join(st.out, "req-%04d.json.gz" % rid), "wb") as f:
                 f.write(body)
-        eff = os.environ.get("WB_FORCE_EFFORT")
-        if eff and body and self.command == "POST" and self.path.split("?")[0].endswith("/chat/completions"):
-            # equalizing arm: every harness's chat request carries this reasoning_effort; `req` above keeps what it sent
-            try:
-                j = json.loads(body)
-                j["reasoning_effort"] = eff
-                body = json.dumps(j).encode()
-                row["forced_effort"] = eff
-            except Exception as e:
-                row["force_error"] = repr(e)[:100]
-        force = os.environ.get("WB_FORCE_THINKING")
-        if force == "off" and body and self.command == "POST" and self.path.split("?")[0].endswith("/chat/completions"):
-            # equalizing arm only: every harness's request carries thinking disabled; `req` above keeps what it sent
-            try:
-                j = json.loads(body)
-                j["thinking"] = {"type": "disabled"}
-                j.pop("reasoning_effort", None)
-                body = json.dumps(j).encode()
-                row["forced_thinking"] = "off"
-            except Exception as e:
-                row["force_error"] = repr(e)[:100]
-        fk = os.environ.get("WB_FORCE_KWARGS")
-        if fk and body and self.command == "POST" and self.path.split("?")[0].endswith("/chat/completions"):
-            # lever arm only: merge this JSON object (e.g. {"chat_template_kwargs":{"enable_thinking":false}}) into every chat request; `req` above keeps what the harness sent
-            try:
-                j = json.loads(body)
-                j.update(json.loads(fk))
-                body = json.dumps(j).encode()
-                row["forced_kwargs"] = json.loads(fk)
-            except Exception as e:
-                row["force_error"] = repr(e)[:100]
         hdrs = {}
         for k, v in self.headers.items():
             if k.lower() not in HOP:
@@ -313,8 +282,8 @@ def main():
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--bind", default="127.0.0.1", help="listen address; a container reaches the host only on 0.0.0.0 or the docker bridge address")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--upstream", default="api.z.ai", help="host, or scheme://host[:port]")
-    ap.add_argument("--key-env", default="ZAI_KEY")
+    ap.add_argument("--upstream", required=True, help="host, or scheme://host[:port]")
+    ap.add_argument("--key-env", default=None, help="read the key from this environment variable")
     ap.add_argument("--key-fd", type=int, default=None, help="read the key (one line) from this inherited descriptor")
     ap.add_argument("--no-key", action="store_true", help="the upstream needs no key: send no Authorization header")
     a = ap.parse_args()
@@ -323,10 +292,12 @@ def main():
     elif a.key_fd is not None:
         with os.fdopen(a.key_fd, "r", closefd=True) as f:
             key = f.readline().strip()
-    else:
+    elif a.key_env:
         key = os.environ.get(a.key_env, "")
+    else:
+        key = ""
     if not key and not a.no_key:
-        print("proxy: no key (--key-fd empty or key env empty); pass --no-key for a server that needs none", file=sys.stderr)
+        print("proxy: no key (--key-fd or --key-env missing or empty); pass --no-key for a server that needs none", file=sys.stderr)
         sys.exit(64)
     st = State(a.out, a.upstream, key)
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
