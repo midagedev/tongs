@@ -8,7 +8,7 @@ use tongs_core::facts::{Fact, ThinkingBudget};
 use tongs_core::probe::{BudgetAsked, NoAnswer};
 use tongs_core::run::{Session, SessionError};
 use tongs_core::wire::{
-    BudgetField, Reasoning, ReasoningBudget, ReasoningEffort, RenderSettings, Thinking,
+    BudgetField, ExtraFields, Reasoning, ReasoningBudget, ReasoningEffort, RenderSettings, Thinking,
 };
 
 pub(crate) use learn::{handle, learn};
@@ -379,6 +379,7 @@ pub(crate) struct Settled {
     pub(crate) asked: bool,
     pub(crate) defaulted: Option<Defaulted>,
     pub(crate) from: FieldFrom,
+    pub(crate) extra_body: ExtraFields,
     budget_field: Option<BudgetField>,
     declared: Declared,
 }
@@ -658,6 +659,7 @@ pub(crate) struct Ask {
     levels: Vec<ReasoningEffort>,
     budgets: Budgets,
     budget_field: Option<BudgetField>,
+    extra_body: ExtraFields,
 }
 
 impl Ask {
@@ -668,7 +670,12 @@ impl Ask {
             levels: resolved.effort_levels.clone(),
             budgets: resolved.effort_budgets,
             budget_field: resolved.budget_field.clone(),
+            extra_body: resolved.extra_body.clone(),
         }
+    }
+
+    pub(crate) const fn extra_body(&self) -> &ExtraFields {
+        &self.extra_body
     }
 
     fn entry_field(&self) -> Option<EffortField> {
@@ -711,6 +718,7 @@ impl Ask {
         let Some((effort, origin)) = &self.effort else {
             return Ok(Settled {
                 from,
+                extra_body: self.extra_body.clone(),
                 ..Settled::declaring(field, &self.levels).by_default(self.budgets, budget_field)
             });
         };
@@ -722,7 +730,11 @@ impl Ask {
             budget_field,
             learned.gap(),
         )
-        .map(|settled| Settled { from, ..settled })
+        .map(|settled| Settled {
+            from,
+            extra_body: self.extra_body.clone(),
+            ..settled
+        })
         .map_err(|refusal| match origin {
             Origin::File(at) => Failure::ConfigFile(config::Error::BadValue {
                 path: at.path.clone(),
@@ -789,7 +801,19 @@ pub(crate) fn apply(session: &Session, settled: &Settled) -> Result<(), Failure>
             ),
         });
     };
-    session.set_reasoning(reasoning).map_err(Failure::Open)
+    shape(session, reasoning, &settled.extra_body).map_err(Failure::Open)
+}
+
+// WHY: the reopened session carries the last request's fields, of whichever entry sent it; this entry's budget and
+// extra fields are checked against each other, so the carried ones leave before either is set.
+pub(crate) fn shape(
+    session: &Session,
+    reasoning: Reasoning,
+    extra_body: &ExtraFields,
+) -> Result<(), SessionError> {
+    session.set_extra_fields(ExtraFields::new())?;
+    session.set_reasoning(reasoning)?;
+    session.set_extra_fields(extra_body.clone())
 }
 
 pub(crate) fn carry(session: &Session, settled: &Settled) -> Result<Option<String>, SessionError> {
@@ -832,7 +856,7 @@ pub(crate) fn carry(session: &Session, settled: &Settled) -> Result<Option<Strin
         );
         (Reasoning::default(), Some(row))
     };
-    session.set_reasoning(reasoning)?;
+    shape(session, reasoning, &settled.extra_body)?;
     Ok(row)
 }
 

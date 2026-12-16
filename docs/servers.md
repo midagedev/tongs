@@ -188,7 +188,36 @@ says; tongs does not start or stop one.
   answer is readable. A second empty answer in the turn ends the run: exit 79, and the line says it was asked twice. The
   re-ask counts as a turn toward `--max-turns` and as a request in the speed figures. It is shown: one row in the chat,
   an outcome line of `tongs run` that ends `empty:asked`, and the same word on `turn_ended` in `--json`.
+- **A router in front of several providers is pinned to one.** A router such as OpenRouter serves one model name from
+  several providers and picks one for each request. A prompt cache belongs to a provider, so a request that lands on
+  another one reads the whole conversation again, and tongs's verdict for it is a miss it cannot explain. An engine
+  entry's `extra_body` adds the router's own field to every request, and `budget_field` names the place the router reads
+  a thinking budget:
 
+  ```json
+  {
+    "default": "openrouter",
+    "engines": {
+      "openrouter": {
+        "endpoint": "https://openrouter.ai/api/v1",
+        "model": "qwen/qwen4-35b-a3b",
+        "key_env": "OPENROUTER_API_KEY",
+        "budget_field": "reasoning.max_tokens",
+        "extra_body": { "provider": { "only": ["modal/fp8"], "allow_fallbacks": false } }
+      }
+    }
+  }
+  ```
+
+  Each request then carries `"reasoning":{"max_tokens":N},"provider":{"allow_fallbacks":false,"only":["modal/fp8"]}`
+  before `stream`, the same bytes every time ([config.md](config.md#extra-request-fields)). The numbers of that route,
+  all from requests the operator made by hand and with a build that had these fields, none made by tongs's tests: an
+  exact repeat of a prompt of about 10,800 tokens reported 0 cached tokens with no pin, and 10,752 of 10,801 with it;
+  with the pin and the `reasoning` object, three benchmark tasks passed three of three, all 36 chat requests were
+  answered by the one provider, 435,328 of 509,112 prompt tokens were reported cached, and 32,348 of 38,030 completion
+  tokens were reasoning [r: the operator's requests, 2026-12-16]. Not known: what this router does with the `-1` tongs
+  sends for no cap (the `max` level, and the one request after a thought the budget cut) [u]. `tongs doctor --engine
+  openrouter` sends the same fields, so its `cached` and `reuse` rows are of the pinned route.
 
 ## Seeing the server
 

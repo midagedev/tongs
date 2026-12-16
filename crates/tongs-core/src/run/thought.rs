@@ -33,16 +33,13 @@ impl Thought {
         }
     }
 
-    pub(super) fn fields(self, fields: RequestFields) -> RequestFields {
-        match (self, fields.reasoning_budget) {
-            (Self::Cut { .. }, Some(ReasoningBudget::Tokens(_))) => RequestFields {
-                reasoning_budget: Some(ReasoningBudget::Unbounded),
-                ..fields
-            },
-            (Self::Capped, _) | (Self::Cut { .. }, Some(ReasoningBudget::Unbounded) | None) => {
-                fields
-            }
+    pub(super) fn fields(self, mut fields: RequestFields) -> RequestFields {
+        if let (Self::Cut { .. }, Some(ReasoningBudget::Tokens(_))) =
+            (self, fields.reasoning_budget)
+        {
+            fields.reasoning_budget = Some(ReasoningBudget::Unbounded);
         }
+        fields
     }
 
     pub(super) fn lifted(self, turn: u32) -> Option<Event> {

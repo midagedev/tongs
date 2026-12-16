@@ -300,6 +300,10 @@ pub(crate) fn literal(target: &Target, value: &str) -> Result<String, Error> {
             key: EngineKey::EffortBudgets,
             ..
         } => effort_budgets_literal(value).map_err(refused),
+        Target::Engine {
+            key: EngineKey::ExtraBody,
+            ..
+        } => extra_body_literal(value).map_err(refused),
         Target::Top(_) | Target::Show(_) | Target::Engine { .. } | Target::EngineBudget { .. } => {
             scalar_literal(value).map_err(refused)
         }
@@ -335,6 +339,16 @@ fn effort_levels_literal(value: &str) -> Result<String, &'static str> {
     }
     let words: Vec<&str> = value.split(',').map(str::trim).collect();
     serde_json::to_string(&words).map_err(|_| "is not a list of levels")
+}
+
+fn extra_body_literal(value: &str) -> Result<String, &'static str> {
+    let trimmed = value.trim();
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(serde_json::Value::Object(_)) => Ok(trimmed.to_owned()),
+        Ok(_) | Err(_) => Err(
+            "is not a JSON object: write the request fields as one, quoted for the shell, such as '{\"provider\":{\"only\":[\"NAME\"]}}'",
+        ),
+    }
 }
 
 fn effort_budgets_literal(value: &str) -> Result<String, &'static str> {

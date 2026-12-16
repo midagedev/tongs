@@ -224,6 +224,7 @@ effort_field -
 effort_levels -
 effort_budgets -
 budget_field -
+extra_body -
 ask_budget on
 ask_budget_source -
 add_dirs -
@@ -568,6 +569,7 @@ effort_field -
 effort_levels -
 effort_budgets -
 budget_field -
+extra_body -
 ask_budget on
 ask_budget_source -
 add_dirs -
@@ -1912,6 +1914,11 @@ fn every_documented_engine_key_round_trips_through_set_get_and_unset() {
             "budget_field",
             "reasoning_budget_tokens",
             "reasoning_budget_tokens",
+        ),
+        (
+            "extra_body",
+            r#"{"provider":{"only":["one/fp8"],"allow_fallbacks":false}}"#,
+            r#"{"provider":{"allow_fallbacks":false,"only":["one/fp8"]}}"#,
         ),
         ("vision", "true", "true"),
     ];

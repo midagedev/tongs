@@ -26,6 +26,9 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
   names), as a Markdown document (`--format md`, the default), as one JSON object (`--format json`) or as an ATIF
   trajectory (`--format atif`). It reads the journal the way the list does, without its lock, and writes nothing to the
   state directory, so it works beside an open chat. `docs/cli.md` has the flags.
+  Where an engine's entry added request fields (`extra_body`, [config.md](config.md#extra-request-fields)), `--format
+  json` has them with each answer as `extra_body` and `--format atif` as the step's `extra.extra_body`; the Markdown
+  document does not.
 - `--format atif` writes schema version `ATIF-v1.8` of the Agent Trajectory Interchange Format (Harbor's
   `rfcs/0001-trajectory-format.md`), from the journal alone: no server is asked.
   - The root has `schema_version`, `session_id` (the session's id), `agent` (`tongs`, its version, the model of the last

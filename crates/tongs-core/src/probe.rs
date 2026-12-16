@@ -17,7 +17,9 @@ use crate::engine::{Counted, Engine};
 use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
 use crate::run::{Timer, count_within};
 use crate::units::{Millis, Tokens, UnixMillis};
-use crate::wire::{BudgetField, ChatRequest, ReasoningBudget, ReasoningRule, WireError};
+use crate::wire::{
+    BudgetField, ChatRequest, ExtraFields, ReasoningBudget, ReasoningRule, WireError,
+};
 
 use cases::{Cases, ToolBudget};
 
@@ -424,21 +426,22 @@ pub async fn ask_budget(
     timer: &dyn Timer,
     budget: ReasoningBudget,
     field: Option<&BudgetField>,
-) -> BudgetAsked {
-    let request = cases::budget_question(engine.id().served_model.clone(), budget, field);
+    extra: &ExtraFields,
+) -> Result<BudgetAsked, WireError> {
+    let request = cases::budget_question(engine.id().served_model.clone(), budget, field, extra)?;
     let engine = engine.with_first_byte(Duration::from_millis(BUDGET_ASK_LIMIT.get()));
-    tokio::select! {
+    Ok(tokio::select! {
         biased;
         done = engine.sample(&request) => match done {
             Ok(_) => BudgetAsked::Taken,
             Err(error) => BudgetAsked::of_failure(&error),
         },
         () = timer.sleep(BUDGET_ASK_LIMIT) => BudgetAsked::NoAnswer(NoAnswer::TimedOut),
-    }
+    })
 }
 
-pub async fn ask_count(engine: &OpenAi, timer: &dyn Timer) -> Counted {
-    let request = cases::count_question(engine.id().served_model.clone());
+pub async fn ask_count(engine: &OpenAi, timer: &dyn Timer, extra: &ExtraFields) -> Counted {
+    let request = cases::count_question(engine.id().served_model.clone(), extra);
     count_within(engine, &request, &CancellationToken::new(), timer).await
 }
 
@@ -517,8 +520,10 @@ pub async fn run(
     seats: &Seats<'_>,
     started: UnixMillis,
     reasoning: ReasoningRule,
+    extra: &ExtraFields,
 ) -> Findings {
-    let cases = Cases::new(engine.id().served_model.clone(), started.get(), reasoning);
+    let cases =
+        Cases::new(engine.id().served_model.clone(), started.get(), reasoning).with_extra(extra);
     let mut ask = Ask {
         engine,
         seats,

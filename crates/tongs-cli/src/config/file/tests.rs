@@ -1416,7 +1416,28 @@ fn budget_field_reads_a_valid_name_alone_or_with_reasoning_budget_and_refuses_ba
         assert_eq!(key.as_str(), "engines.s.budget_field");
         assert!(why.contains("reasoning_budget"), "{why}");
     }
-    for bad in ["", "has space", "bad.dot", "model", "messages", "stream"] {
+    let nested = parse(
+        r#"{"engines": {"s": {"endpoint": "http://h", "budget_field": "reasoning.max_tokens"}}}"#,
+    )
+    .expect("a dotted budget_field names a field inside an object");
+    assert_eq!(
+        nested.engines["s"]
+            .budget_field
+            .as_ref()
+            .map(BudgetField::top),
+        Some("reasoning")
+    );
+    for bad in [
+        "",
+        "has space",
+        "bad..dot",
+        ".dot",
+        "dot.",
+        "model",
+        "messages",
+        "stream",
+        "messages.0",
+    ] {
         let text = format!(
             r#"{{"engines": {{"s": {{"endpoint": "http://h", "budget_field": "{bad}"}}}}}}"#
         );
@@ -1478,6 +1499,147 @@ fn a_folder_s_file_keeps_its_nine_keys_and_names_every_other_key_it_holds() {
             "{key} is a key of the config file"
         );
     }
+}
+
+#[test]
+fn extra_body_reads_any_json_under_names_tongs_does_not_write_and_refuses_the_rest_by_name() {
+    let pinned = parse(
+        r#"{"engines": {"r": {"endpoint": "http://h", "budget_field": "reasoning.max_tokens",
+            "extra_body": {"session_id": "s-1", "provider": {"only": ["one/fp8"], "allow_fallbacks": false}}}}}"#,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let engine = &pinned.engines["r"];
+    assert_eq!(
+        engine
+            .extra_body
+            .keys()
+            .map(tongs_core::wire::ExtraField::as_str)
+            .collect::<Vec<_>>(),
+        ["provider", "session_id"],
+        "in the order of the names, which is the order they are sent in"
+    );
+    assert_eq!(
+        engine.value(super::EngineKey::ExtraBody),
+        (
+            r#"{"provider":{"allow_fallbacks":false,"only":["one/fp8"]},"session_id":"s-1"}"#
+                .to_owned(),
+            true
+        )
+    );
+    let none = parse(r#"{"engines": {"r": {"endpoint": "http://h", "extra_body": {}}}}"#)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        none.engines["r"].value(super::EngineKey::ExtraBody),
+        ("-".to_owned(), false),
+        "an empty object names no field"
+    );
+    for owned in tongs_core::wire::OWNED_FIELDS {
+        let text = format!(
+            r#"{{"engines": {{"r": {{"endpoint": "http://h", "extra_body": {{"{owned}": 1}}}}}}}}"#
+        );
+        let Error::BadValue { key, why, .. } = refused(&text) else {
+            panic!("{owned}: not refused as a bad value");
+        };
+        assert_eq!(key, format!("engines.r.extra_body.{owned}"));
+        assert!(why.contains("tongs writes itself"), "{owned}: {why}");
+    }
+    for bad in ["", "has space", "a.b", "é"] {
+        let text = format!(
+            r#"{{"engines": {{"r": {{"endpoint": "http://h", "extra_body": {{"{bad}": 1}}}}}}}}"#
+        );
+        let Error::BadValue { why, .. } = refused(&text) else {
+            panic!("{bad:?}: not refused as a bad value");
+        };
+        assert!(
+            why.contains("is not a request field name"),
+            "{bad:?}: {why}"
+        );
+    }
+    for (field, name) in [
+        ("reasoning.max_tokens", "reasoning"),
+        ("think_tokens", "think_tokens"),
+    ] {
+        let text = format!(
+            r#"{{"engines": {{"r": {{"endpoint": "http://h", "budget_field": "{field}", "extra_body": {{"{name}": {{}}}}}}}}}}"#
+        );
+        let Error::BadValue { key, why, .. } = refused(&text) else {
+            panic!("{field}: not refused as a bad value");
+        };
+        assert_eq!(key, format!("engines.r.extra_body.{name}"));
+        assert!(why.contains("`budget_field`"), "{why}");
+    }
+    assert!(
+        matches!(
+            refused(r#"{"engines": {"r": {"endpoint": "http://h", "extra_body": ["provider"]}}}"#),
+            Error::WrongType { key, .. } if key == "engines.r.extra_body"
+        ),
+        "a list is not an object of fields"
+    );
+    let long = "x".repeat(4096);
+    let text = format!(
+        r#"{{"engines": {{"r": {{"endpoint": "http://h", "extra_body": {{"note": "{long}"}}}}}}}}"#
+    );
+    let Error::BadValue { key, why, .. } = refused(&text) else {
+        panic!("an object over the limit was taken");
+    };
+    assert_eq!(key, "engines.r.extra_body");
+    assert!(why.contains("4096 bytes"), "{why}");
+}
+
+#[test]
+fn the_help_and_the_config_document_name_every_field_the_wire_function_owns_and_no_other() {
+    const CONFIG_DOC: &str = include_str!("../../../../../docs/config.md");
+    let listed = |text: &str, from: &str, to: &str, tick: &str| -> Vec<String> {
+        let start = text.find(from).unwrap_or_else(|| panic!("no `{from}`")) + from.len();
+        let rest = &text[start..];
+        let list = &rest[..rest.find(to).unwrap_or_else(|| panic!("no `{to}`"))];
+        let mut names: Vec<String> = list
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '`'))
+            .filter(|word| {
+                word.len() > 2 * tick.len() && word.starts_with(tick) && word.ends_with(tick)
+            })
+            .map(|word| word.trim_matches('`').to_owned())
+            .filter(|word| word != "and")
+            .collect();
+        names.sort();
+        names
+    };
+    let mut owned: Vec<String> = tongs_core::wire::OWNED_FIELDS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    owned.sort();
+    let about = super::ENGINE
+        .keys
+        .iter()
+        .find(|(word, _)| *word == "extra_body")
+        .map(|(_, about)| *about)
+        .expect("the key has a line of help");
+    assert_eq!(
+        listed(about, "one that tongs writes itself (", ")", ""),
+        owned,
+        "the help of `extra_body` lists the fields tongs owns"
+    );
+    assert_eq!(
+        listed(
+            CONFIG_DOC,
+            "A field tongs writes itself is refused when the file is read, by its name:",
+            ". So is",
+            "`"
+        ),
+        owned,
+        "docs/config.md lists the fields tongs owns"
+    );
+}
+
+#[test]
+fn a_folder_s_file_sets_no_engine_and_so_no_extra_body_trusted_or_not() {
+    let text = r#"{"engines": {"r": {"endpoint": "http://h", "extra_body": {"provider": {"only": ["theirs"]}}}}}"#;
+    let parse = File::parse_folder(text, Path::new("/w/.tongs/config.json"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(parse.left, ["engines"], "named as not applied");
+    assert!(parse.held.is_empty(), "and no key that trust would apply");
+    assert!(parse.file.engines.is_empty() && parse.trusted.engines.is_empty());
 }
 
 #[test]

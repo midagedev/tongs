@@ -47,17 +47,16 @@ fn engine() -> EngineId {
 }
 
 fn sent() -> Sent {
+    let mut fields = RequestFields::model(ModelName::new("qwen"));
+    fields.max_tokens = Some(Tokens::new(64));
+    fields.temperature = Some(Temperature::new(0.7).unwrap());
+    fields.tool_choice = Some(ToolChoice::Required);
+    fields.parallel_tool_calls = Some(false);
     Sent {
         digest: PrefixDigest::from_bytes([0xab; 32]),
         messages: 3,
         engine: engine(),
-        fields: RequestFields {
-            max_tokens: Some(Tokens::new(64)),
-            temperature: Some(Temperature::new(0.7).unwrap()),
-            tool_choice: Some(ToolChoice::Required),
-            parallel_tool_calls: Some(false),
-            ..RequestFields::model(ModelName::new("qwen"))
-        },
+        fields,
     }
 }
 

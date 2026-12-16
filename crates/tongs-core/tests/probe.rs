@@ -13,7 +13,9 @@ use tongs_core::probe::{
 };
 use tongs_core::run::{FixedTimer, TokioTimer};
 use tongs_core::units::{Tokens, UnixMillis};
-use tongs_core::wire::{BudgetField, ReasoningBudget, ReasoningRule};
+use tongs_core::wire::{
+    BudgetField, ExtraFault, ExtraField, ExtraFields, ReasoningBudget, ReasoningRule, WireError,
+};
 use tongs_fake::{
     Answer, Caps, CountsMode, Declares, Echo, FakeServer, Finish, Profile, PropsRoute, Reply,
     ReuseModel as FakeReuse, StatusCode, ToolCallReply,
@@ -69,7 +71,14 @@ async fn probe(server: &FakeServer) -> Res<Findings> {
         clock: &SystemClock,
         timer: &TokioTimer,
     };
-    Ok(run(&engine, &seats, SystemClock.now(), ReasoningRule::Send).await)
+    Ok(run(
+        &engine,
+        &seats,
+        SystemClock.now(),
+        ReasoningRule::Send,
+        &ExtraFields::new(),
+    )
+    .await)
 }
 
 fn four(tool: Reply) -> [Reply; 4] {
@@ -311,7 +320,14 @@ async fn a_server_that_goes_silent_ends_the_run_at_its_bound_with_every_check_no
         "the whole doctor, its connect and its questions, is bound to one minute"
     );
     let before = clock.now();
-    let found = run(&engine, &seats, before, ReasoningRule::Send).await;
+    let found = run(
+        &engine,
+        &seats,
+        before,
+        ReasoningRule::Send,
+        &ExtraFields::new(),
+    )
+    .await;
     server.shutdown().await?;
     assert_eq!(found.requests, 1, "{found:#?}");
     assert_eq!(
@@ -350,7 +366,14 @@ async fn a_connect_that_took_part_of_the_minute_leaves_the_questions_the_rest_of
     };
     let connect_took = 45_000;
     let began = UnixMillis::new(clock.now().get() - connect_took);
-    let found = run(&engine, &seats, began, ReasoningRule::Send).await;
+    let found = run(
+        &engine,
+        &seats,
+        began,
+        ReasoningRule::Send,
+        &ExtraFields::new(),
+    )
+    .await;
     server.shutdown().await?;
     assert_eq!(found.requests, 1, "{found:#?}");
     assert_eq!(
@@ -496,7 +519,14 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
 
 async fn ask(server: &FakeServer) -> Res<BudgetAsked> {
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
-    Ok(ask_budget(&engine, &TokioTimer, ReasoningBudget::Tokens(4096), None).await)
+    Ok(ask_budget(
+        &engine,
+        &TokioTimer,
+        ReasoningBudget::Tokens(4096),
+        None,
+        &ExtraFields::new(),
+    )
+    .await?)
 }
 
 #[tokio::test]
@@ -606,7 +636,14 @@ async fn a_server_that_stays_silent_is_given_the_limit_and_no_more_and_nothing_i
     let clock = Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000)));
     let timer = FixedTimer::new(Arc::clone(&clock));
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
-    let asked = ask_budget(&engine, &timer, ReasoningBudget::Tokens(4096), None).await;
+    let asked = ask_budget(
+        &engine,
+        &timer,
+        ReasoningBudget::Tokens(4096),
+        None,
+        &ExtraFields::new(),
+    )
+    .await?;
     server.shutdown().await?;
     assert_eq!(asked, BudgetAsked::NoAnswer(NoAnswer::TimedOut));
     assert_eq!(BUDGET_ASK_LIMIT.get(), 10_000);
@@ -763,8 +800,9 @@ async fn the_budget_question_carries_the_configured_budget_field_when_set() -> R
         &TokioTimer,
         ReasoningBudget::Tokens(4096),
         Some(&field),
+        &ExtraFields::new(),
     )
-    .await;
+    .await?;
     let chats: Vec<_> = server
         .requests()
         .into_iter()
@@ -778,13 +816,95 @@ async fn the_budget_question_carries_the_configured_budget_field_when_set() -> R
     Ok(())
 }
 
+#[tokio::test]
+async fn every_probe_request_carries_the_extra_fields_in_the_same_bytes() -> Res<()> {
+    let mut replies = four(two_calls()).to_vec();
+    replies.push(Reply::text("ok"));
+    let server = llama(replies, true).await?;
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    let seats = Seats {
+        clock: &SystemClock,
+        timer: &TokioTimer,
+    };
+    let mut extra = ExtraFields::new();
+    extra.insert(
+        ExtraField::new("provider")?,
+        serde_json::json!({"only": ["one/fp8"], "allow_fallbacks": false}),
+    );
+    let found = run(
+        &engine,
+        &seats,
+        SystemClock.now(),
+        ReasoningRule::Send,
+        &extra,
+    )
+    .await;
+    let asked = ask_budget(
+        &engine,
+        &TokioTimer,
+        ReasoningBudget::Tokens(4096),
+        None,
+        &extra,
+    )
+    .await?;
+    let before = server.requests().len();
+    let nested = BudgetField::new("provider.max_tokens")?;
+    let refused = ask_budget(
+        &engine,
+        &TokioTimer,
+        ReasoningBudget::Tokens(4096),
+        Some(&nested),
+        &extra,
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(WireError::BadExtraField { ref given, why: ExtraFault::ExtraField }) if given == "provider"
+        ),
+        "an extra field in the place the budget is written is an error, not a field left out: {refused:?}"
+    );
+    assert_eq!(server.requests().len(), before, "and nothing is sent");
+    tongs_core::probe::ask_count(&engine, &TokioTimer, &extra).await;
+    let posts: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "POST")
+        .collect();
+    server.shutdown().await?;
+    assert_eq!(found.requests, 4, "{found:#?}");
+    assert_eq!(asked, BudgetAsked::Taken);
+    assert_eq!(
+        posts.len(),
+        6,
+        "four checks, the budget question, the count"
+    );
+    let sent = r#","provider":{"allow_fallbacks":false,"only":["one/fp8"]},"stream":true"#;
+    for post in &posts {
+        assert!(
+            post.body.contains(sent),
+            "{} was sent without the fields, or with other bytes: {}",
+            post.path,
+            post.body
+        );
+    }
+    Ok(())
+}
+
 async fn granular_probe(server: &FakeServer, options: GranularOptions) -> Res<GranularResult> {
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
     let seats = Seats {
         clock: &SystemClock,
         timer: &TokioTimer,
     };
-    Ok(probe_granular(&engine, &seats, SystemClock.now(), options).await)
+    Ok(probe_granular(
+        &engine,
+        &seats,
+        SystemClock.now(),
+        options,
+        &ExtraFields::new(),
+    )
+    .await)
 }
 
 #[tokio::test]
@@ -916,11 +1036,13 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
             clock: &SystemClock,
             timer: &TokioTimer,
         };
+        let none = ExtraFields::new();
         let mut fut = std::pin::pin!(probe_granular(
             &drop_engine,
             &seats,
             SystemClock.now(),
             GranularOptions::default(),
+            &none,
         ));
         let wait_in_flight = async {
             loop {
@@ -955,6 +1077,7 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
         &seats,
         SystemClock.now(),
         GranularOptions::default(),
+        &ExtraFields::new(),
     )
     .await;
     drop_server.shutdown().await?;
@@ -974,7 +1097,14 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
         clock: &*clock,
         timer: &timer,
     };
-    let result = probe_granular(&engine, &seats, clock.now(), GranularOptions::default()).await;
+    let result = probe_granular(
+        &engine,
+        &seats,
+        clock.now(),
+        GranularOptions::default(),
+        &ExtraFields::new(),
+    )
+    .await;
     stalled.shutdown().await?;
     assert!(
         matches!(result, GranularResult::Bound { requests: 1, .. }),

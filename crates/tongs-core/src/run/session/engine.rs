@@ -3,7 +3,6 @@ use crate::entry::{EngineEntry, EntryBody};
 use crate::run::error::SwitchError;
 use crate::run::tools::SessionTools;
 use crate::run::turn::{Ctx, Run};
-use crate::wire::RequestFields;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Moved {
@@ -77,10 +76,8 @@ impl Session {
                 .append_side(EntryBody::Engine(on.clone()))
                 .await?;
         }
-        let fields = RequestFields {
-            model: on.engine.served_model.clone(),
-            ..state.fields.clone()
-        };
+        let mut fields = state.fields.clone();
+        fields.model = on.engine.served_model.clone();
         let sight = seats.sight_of(held.as_ref());
         state.tools = SessionTools::opened_with_policies(
             seats.tools.as_ref(),

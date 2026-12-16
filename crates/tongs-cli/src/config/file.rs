@@ -14,7 +14,10 @@ use tongs_core::tools::{
     StopChecks, TableError, ToolMatcher,
 };
 use tongs_core::units::Millis;
-use tongs_core::wire::{BudgetField, ReasoningBudget, ReasoningEffort, ReasoningRule, WireError};
+use tongs_core::wire::{
+    BudgetField, ExtraFault, ExtraField, ExtraFields, ReasoningBudget, ReasoningEffort,
+    ReasoningRule, WireError,
+};
 use tongs_tui::{Form, Notify, Show, ShowKey};
 
 use crate::adddir::{AddDir, Empty};
@@ -253,7 +256,8 @@ engine_keys! {
     EffortLevels: "effort_levels", "an array of the words low, medium, high, xhigh and max: the values of `reasoning_effort` this server is known to take, which only the person who set the engine up can say (no server is asked); read when `effort_field` is reasoning_effort, and with none listed a level is refused by name";
     EffortField: "effort_field", "reasoning_effort, thinking, template_kwargs or reasoning_budget: how this server takes an effort, declared and never guessed from the address: reasoning_effort sends the request field of that name for each level in `effort_levels`; thinking sends `\"thinking\":{\"type\":\"disabled\"}` for `off`; template_kwargs writes `{\"enable_thinking\":false}` as the session's render settings (`chat_template_kwargs`) for `off`, in the first header, so only a session's start can ask for it; reasoning_budget sends the request field of that name, a count of tokens of thinking for each level (`effort_budgets`, and `-1` for no cap), and takes `off` as template_kwargs does; with none declared `--effort` is refused by name, unless the server's own /props declares reasoning_budget as request at the start, or the engine's kept facts say it takes a budget (`tongs doctor --save` of such a server, or the one request a start made, see `ask_budget`), which reads as reasoning_budget where the entry declares no field (and with none of those the start asks the server once, and where that settles nothing no budget is sent and the start says so once); and an engine that takes reasoning_budget and has no effort set is asked for `medium`";
     EffortBudgets: "effort_budgets", "an object of the levels low, medium, high, xhigh and max, each a whole number of tokens of thinking from 0, or -1 for no cap: the thinking budget each level asks for, over the defaults (low 1024, medium 4096, high 16384, xhigh 32768, max -1); the merged table must rise with the level, -1 counting above every number and only for the last; read when `effort_field` is reasoning_budget (or `budget_field` is set), and refused by name where it is not";
-    BudgetField: "budget_field", "the JSON request field name that carries a thinking budget on the wire (1 to 64 ASCII letters, digits, `_` or `-`, not a reserved request key; `reasoning_budget` when absent): set for a server that reads another name (for example `reasoning_budget_tokens` for Strata); accepted when `effort_field` is reasoning_budget or omitted (omitted reads as taking a thinking budget under this field), and refused by name when `effort_field` is another";
+    BudgetField: "budget_field", "the JSON request field name that carries a thinking budget on the wire (names of ASCII letters, digits, `_` or `-`, 1 to 64 characters in all, with a `.` between two where the field is inside an object, the first not a reserved request key; `reasoning_budget` when absent): set for a server that reads another name (for example `reasoning_budget_tokens` for Strata, or `reasoning.max_tokens`, sent as the object `reasoning` holding `max_tokens`, for OpenRouter); accepted when `effort_field` is reasoning_budget or omitted (omitted reads as taking a thinking budget under this field), and refused by name when `effort_field` is another";
+    ExtraBody: "extra_body", "an object of request fields this server reads that tongs does not write itself, added as they stand to the top level of every chat request sent to this engine: the turns of a session, a compaction's summary, the one request a start may ask about a thinking budget, and each request of `tongs doctor` (for example a router's `provider` object that pins the requests to one provider, so that its prompt cache is the one the next request reaches); the fields are sent after the ones tongs writes and before `stream`, in the order of their names, the same bytes in every request, and recorded with each request in the session's journal, so write no secret here; a name is 1 to 64 ASCII letters, digits, `_` or `-`, and one that tongs writes itself (model, messages, tools, stream, stream_options, max_tokens, temperature, tool_choice, parallel_tool_calls, reasoning_effort, thinking, reasoning_budget, chat_template_kwargs) or that this entry's `budget_field` is written in is refused by name; the whole object is at most 4096 bytes; an engine named by --endpoint alone has none, and a folder's file sets no engine and so none of these";
     Vision: "vision", "true when the server takes images, false when it does not (then no image is sent to it); a server that declares it (llama-server and bloomery do, at /props) is believed over true, and false here wins over its declaration; with none, no image is sent and the read tool says how to set this";
 }
 
@@ -354,6 +358,42 @@ pub(crate) struct Engine {
     pub(crate) effort_levels: Vec<ReasoningEffort>,
     pub(crate) effort_budgets: Option<Budgets>,
     pub(crate) budget_field: Option<BudgetField>,
+    pub(crate) extra_body: ExtraFields,
+}
+
+pub(crate) fn extra_body_text(extra: &ExtraFields) -> Option<String> {
+    if extra.is_empty() {
+        return None;
+    }
+    let fields: Map<String, Value> = extra
+        .iter()
+        .map(|(name, value)| (name.as_str().to_owned(), value.clone()))
+        .collect();
+    Some(Value::Object(fields).to_string())
+}
+
+// PIN(2026-12-16): design value [u], not measured here: the fields are sent with every request and written in every
+// request's journal entry, and a provider pin or a routing object is tens of bytes.
+const EXTRA_BODY_MAX: usize = 4096;
+
+fn extra_name(name: &str) -> Result<ExtraField, &'static str> {
+    ExtraField::new(name).map_err(|error| match error {
+        WireError::BadExtraField {
+            why: ExtraFault::Owned,
+            ..
+        } => {
+            "is a request field tongs writes itself: `extra_body` adds fields to a request and replaces none (the entry's `model`, `effort_field` and `budget_field`, and the flags, say the others)"
+        }
+        WireError::BadExtraField { .. }
+        | WireError::BadBudgetField { .. }
+        | WireError::NotJson { .. }
+        | WireError::NotAnArray { .. }
+        | WireError::NotAnObject { .. }
+        | WireError::LineBreak
+        | WireError::NotFinite { .. } => {
+            "is not a request field name: use 1 to 64 ASCII letters, digits, `_` or `-`"
+        }
+    })
 }
 
 pub(crate) fn budget_pairs(budgets: Budgets) -> String {
@@ -424,6 +464,8 @@ impl Engine {
                 }
                 None => ("-".to_owned(), false),
             },
+            EngineKey::ExtraBody => extra_body_text(&self.extra_body)
+                .map_or_else(|| ("-".to_owned(), false), |text| (text, true)),
             EngineKey::Vision => self
                 .vision
                 .map_or_else(|| ("-".to_owned(), false), |flag| (flag.to_string(), true)),
@@ -1293,6 +1335,12 @@ impl Reader<'_> {
             .transpose()?;
         let budget_mode =
             effort_field.or_else(|| budget_field.as_ref().map(|_| EffortField::ReasoningBudget));
+        let extra_body = match map.get("extra_body") {
+            Some(value) => {
+                self.extra_body(value, &key.child("extra_body"), budget_field.as_ref())?
+            }
+            None => ExtraFields::new(),
+        };
         if let (Some(CompactAt::Percent(_)), None) = (compact_at, context) {
             return Err(self.bad(
                 &key.child("compact_at"),
@@ -1333,7 +1381,33 @@ impl Reader<'_> {
                 .map(|value| self.effort_budgets(value, &key.child("effort_budgets"), budget_mode))
                 .transpose()?,
             budget_field,
+            extra_body,
         })
+    }
+
+    fn extra_body(
+        &self,
+        value: &Value,
+        key: &Key,
+        budget: Option<&BudgetField>,
+    ) -> Result<ExtraFields, Error> {
+        let mut extra = ExtraFields::new();
+        for (name, at, member) in self.named(value, key, extra_name)? {
+            if budget.is_some_and(|field| field.top() == name.as_str()) {
+                return Err(self.bad(
+                    &at,
+                    "is the request field this engine's `budget_field` is written in, and a request has one field of a name: take it out of `extra_body`, or name the budget's field otherwise",
+                ));
+            }
+            extra.insert(name, member.clone());
+        }
+        if extra_body_text(&extra).is_some_and(|text| text.len() > EXTRA_BODY_MAX) {
+            return Err(self.bad(
+                key,
+                "is over 4096 bytes as compact JSON: it is sent with every request and written in each one's journal entry",
+            ));
+        }
+        Ok(extra)
     }
 
     fn effort(&self, value: &Value, key: &Key) -> Result<Effort, Error> {
@@ -1384,7 +1458,7 @@ impl Reader<'_> {
                 | WireError::NotAnObject { .. }
                 | WireError::LineBreak
                 | WireError::NotFinite { .. } => {
-                    "is not a valid budget field name: use 1 to 64 ASCII letters, digits, `_` or `-`"
+                    "is not a valid budget field name: use names of ASCII letters, digits, `_` or `-`, 1 to 64 characters in all, with a `.` between two where the field is inside an object"
                 }
             };
             self.bad(key, why)

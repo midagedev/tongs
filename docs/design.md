@@ -431,7 +431,12 @@ records the request's fields, so the journal says what each request asked for; a
 request's when the engine is declared to take it, and `Session::set_reasoning` changes it for the next call (the change is
 in the journal from the request that carries it). The render settings are the header's: they are in the first header and so
 in the digest, only a session's start can ask for them, and a reopen or a `/model` move that would need them added says so by
-name. A server may refuse a field or take and ignore it, which no wire says, so tongs sends only what the entry declares:
+name. The budget's field has a name the entry may give (`budget_field`); a name with dots is a path, written as one object
+a dot (`reasoning.max_tokens` is `"reasoning":{"max_tokens":N}`). A host may also give a session fields of its own
+(`SessionSpec::extra_fields`, `Session::set_extra_fields`; the engine key `extra_body` in `tongs`): any JSON under a name
+the wire function does not write, written after the fields above and before `stream` in the order of the names, in no
+digest, recorded in each entry's fields, and refused where a name is one tongs writes or the one the budget is written in.
+A server may refuse a field or take and ignore it, which no wire says, so tongs sends only what the entry declares:
 a value it does not declare is refused by name before the first request, and the file's top-level `effort` applies to an
 engine that declares it and to no other. A `/model` move leaves the old engine's ask behind and asks the new engine's own
 (its `effort`, else the file's). An engine's entry is the first declaration; where it declares no field (every start by
