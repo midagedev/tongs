@@ -18,22 +18,28 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 - **Break: the system text of a new session changes (its "Care" section); a session made earlier keeps the text in its
   header.** "Install software" leaves the list of what is never done unasked, and one line is added: `If the task, or
-  checking it, needs a program or a package that is missing, install it, and say in the last message what you
-  installed. What you deliver must work without what you installed, unless the task asks for it.` Why: the old rule collided with "Only running the real thing is a check" and won. In the failed trials of
-  one run the model cited it and did not install the interpreter or library its own work needed, in images that had
-  none: 8 of 23 short failed trials were files never run once for want of an interpreter
-  `[m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 87 tasks x 3, 2026-12-16]`. Measured with the
-  first sentence alone, before and after: runs whose thinking cites the rule against installing 22 of 75, then 0 of 74;
-  runs with an install command 26 of 75, then 39 of 74; runs that never executed the code they wrote 6 of 75, then 1 of
-  74. The second sentence is for what that broke: one task went from 2 of 3 passed to 0 of 3, each run having installed
-  a Python package and delivered a script that imports it, which the checker's interpreter lacks; over three batches
-  the runs that installed it passed 0 of 4 and the runs that did not 5 of 5
-  `[m: journals, 25 tasks x 3, hosted Qwen4, effort high, tongs fb595149 and c12a370b, 2026-12-17]`. The text with both
-  sentences is not yet measured `[u]`. What keeps an
-  unwanted install from running is the approval layer, as before: the default mode asks for the command, and `all` is
-  the person's own choice. The built-in text grows from 2,986 to 3,189 bytes as sent, and its ceiling from 3,000 to
-  3,200; no wire version moves (the text is the header's, not the wire function's), and
-  `tests/golden/tools/01.request.json` is re-recorded.
+  checking it, needs a program or a package that is missing, install it in the narrowest place that works (the
+  project's own environment before the system's) without upgrading or replacing what is already installed, and say in
+  the last message what you installed. What you deliver must work without what you installed, unless the task asks for
+  it; if it cannot, say what it needs.` Why: the old rule collided with "Only running the real thing is a check" and
+  won. In the failed trials of one run the model cited it and did not install the interpreter or library its own work
+  needed, in images that had none: 8 of 23 short failed trials were files never run once for want of an interpreter
+  `[m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 87 tasks x 3, 2026-12-16]`. Measured with
+  the bare first sentence alone (`install it, and say in the last message what you installed`), before and after: runs
+  whose thinking cites the rule against installing 22 of 75, then 0 of 74; runs with an install command 26 of 75, then
+  39 of 74; runs that never executed the code they wrote 6 of 75, then 1 of 74. The second sentence is for what that
+  broke: one task went from 2 of 3 passed to 0 of 3, each run having installed a Python package and delivered a script
+  that imports it, which the checker's interpreter lacks; over three batches the runs that installed it passed 0 of 4
+  and the runs that did not 5 of 5
+  `[m: journals, 25 tasks x 3, hosted Qwen4, effort high, tongs fb595149 and c12a370b, 2026-12-17]`. The scope (the
+  narrowest place, nothing upgraded or replaced) and the last clause (work that cannot do without a package says what
+  it needs) come from review, not from a run: in `--mode all`, or under an allow rule, the text is the only brake on a
+  system-wide install or an upgrade on a person's own machine. A system package is still right where nothing narrower
+  exists, as in a container with no interpreter. The final text is not yet measured `[u]`. What keeps an unwanted
+  install from running is the approval layer, as before: the default mode asks for the command, and `all` is the
+  person's own choice. The built-in text grows from 2,986 to 3,365 bytes as sent; its ceiling goes from 3,000 to 3,400
+  bytes, and the ceiling of the text with the outbox paragraph from 3,400 to 3,700. No wire version moves (the text is
+  the header's, not the wire function's), and `tests/golden/tools/01.request.json` is re-recorded.
 
 ### Run
 
