@@ -182,7 +182,7 @@ instant, so run it before `proxies.sh start`.
 | `dataset` | `TB_DATASET` is not a directory |
 | `tongs` | `$TB_BIN/<build>/tongs-linux-x86_64` is not executable or does not run on this host (the trajectory export runs it here), or its `--version` does not contain `<build>` |
 | `glibc` | the binary's symbols ask for a glibc newer than `TB_MAX_GLIBC` (read with `objdump -T`, or `readelf --version-info`), or neither tool is on `PATH` |
-| `server` | `UPSTREAM` answers neither `GET /health` nor `GET /v1/models` with a 2xx; with `TB_KEY_ENV` set, `GET <UPSTREAM>/models` with the key fails or does not list the model |
+| `server` | `UPSTREAM` answers neither `GET /health` nor `GET /v1/models` with a 2xx; with `TB_KEY_ENV` set, `GET <UPSTREAM>/models` with the key fails, answers a redirect (not followed: the key goes to `UPSTREAM` only) or does not list the model |
 | `port-ARM` | the arm's proxy port cannot be bound on `TB_BIND` |
 
 With the containerd snapshotter (`docker info` shows the driver type `io.containerd.snapshotter.v1`) the images and
@@ -352,7 +352,9 @@ tongs build, so two builds are compared on one route.
 may be `https` with a path prefix: the container's `/v1/chat/completions` reaches `<UPSTREAM>/chat/completions` when
 the prefix ends in `/v1`. TLS certificates are verified. The proxy gives the upstream 30 s to connect and 1500 s of
 silence (`proxy.py --connect-timeout`, `--read-timeout`) `[u]`. A 429 or a 5xx goes back to tongs as the upstream gave
-it, `Retry-After` included, so tongs's own waiting acts; the proxy retries nothing.
+it, `Retry-After` included, so tongs's own waiting acts; the proxy retries nothing. It follows no redirect either: a
+3xx goes back as it came, and the key is sent to `UPSTREAM` and nowhere else. `preflight.sh` does not follow one in
+its keyed check and names it as the failure.
 
 **The records.** A row of `proxy.jsonl` gains, beside `status`, `prompt_tokens`, `completion_tokens` and
 `cached_tokens`:

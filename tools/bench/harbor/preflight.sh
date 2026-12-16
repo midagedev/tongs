@@ -151,13 +151,24 @@ elif [ -n "${TB_KEY_ENV:-}" ]; then
   elif [ -z "${!TB_KEY_ENV:-}" ]; then
     fail server "TB_KEY_ENV names $TB_KEY_ENV, which is unset or empty here"
   elif SV=$(python3 - "$UP" "$TB_KEY_ENV" "$WANT_MODEL" << 'PY'
-import json, os, sys, urllib.request
+import json, os, sys, urllib.error, urllib.request
 up, name, want = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3]
 key = os.environ[name]
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # WHY: urllib sends the Authorization header on to wherever a redirect points, another host included
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 try:
     req = urllib.request.Request(up + "/models", headers={"Authorization": "Bearer " + key, "User-Agent": "tongs-bench-preflight"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as r:
         ids = [m.get("id") for m in json.load(r).get("data", []) if isinstance(m, dict)]
+except urllib.error.HTTPError as exc:
+    if 300 <= exc.code < 400:
+        to = (exc.headers.get("Location") or "nowhere named").split("?")[0][:200]
+        print(f"GET {up}/models answered {exc.code}, a redirect to {to}; not followed: the key of {name} goes to UPSTREAM only".replace(key, "[key]"))
+    else:
+        print(f"GET {up}/models with the key of {name} failed: {exc}".replace(key, "[key]"))
+    sys.exit(1)
 except Exception as exc:
     print(f"GET {up}/models with the key of {name} failed: {exc}".replace(key, "[key]"))
     sys.exit(1)
