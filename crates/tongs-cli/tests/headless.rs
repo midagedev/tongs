@@ -6533,3 +6533,141 @@ async fn the_work_folder_s_config_file_bounds_a_run_over_the_user_s_and_says_wha
     );
     Ok(())
 }
+
+fn summed_metrics(agents: &[&Value]) -> Res<[u64; 3]> {
+    let mut totals = [0_u64; 3];
+    for step in agents {
+        if !step["model_name"].is_string() {
+            return Err(format!("an agent step names its model: {step}").into());
+        }
+        for (total, key) in
+            totals
+                .iter_mut()
+                .zip(["prompt_tokens", "completion_tokens", "cached_tokens"])
+        {
+            *total += step["metrics"][key]
+                .as_u64()
+                .ok_or_else(|| format!("the fake reports `{key}`: {step}"))?;
+        }
+    }
+    Ok(totals)
+}
+
+#[tokio::test]
+async fn a_session_is_exported_as_an_atif_trajectory_from_its_journal_alone() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        Reply::Answer(
+            Answer::tool_call(ToolCallReply::new("c1", "read", r#"{"path":"a.txt"}"#))
+                .with_reasoning("the file first"),
+        ),
+        Reply::text("a.txt holds alpha."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--json"], "what is in a.txt")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
+    let id = objects(&ran.stdout)?[0]["session"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned();
+    let asked = server.requests().len();
+    let state = rig.state();
+    let words = [
+        "sessions",
+        "export",
+        &id,
+        "--state-dir",
+        &state,
+        "--format",
+        "atif",
+    ];
+    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let exported = tongs_with(DEADLINE, &args, &[], Setup::default()).await?;
+    assert_eq!(exported.code, Some(OK), "{}", exported.stderr);
+    assert_eq!(
+        server.requests().len(),
+        asked,
+        "an export asks the server nothing"
+    );
+
+    let read: Value = serde_json::from_str(&exported.stdout)?;
+    assert_eq!(read["schema_version"], "ATIF-v1.8", "{}", exported.stdout);
+    assert_eq!(read["session_id"], id.as_str());
+    assert_eq!(read["agent"]["name"], "tongs");
+    assert_eq!(read["agent"]["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        read["agent"]["tool_definitions"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "read")),
+        "the tools the run listed: {}",
+        read["agent"]
+    );
+
+    let steps = read["steps"].as_array().ok_or("no steps")?;
+    for (at, step) in steps.iter().enumerate() {
+        assert_eq!(
+            step["step_id"].as_u64(),
+            u64::try_from(at + 1).ok(),
+            "steps are numbered from 1 with no gap: {step}"
+        );
+        assert!(step["message"].is_string(), "a message is required: {step}");
+        assert!(
+            step["timestamp"]
+                .as_str()
+                .is_some_and(|at| at.len() == 20 && at.ends_with('Z')),
+            "the time in UTC: {step}"
+        );
+    }
+    let sources: Vec<&str> = steps
+        .iter()
+        .filter(|step| step["extra"]["kind"] != "note")
+        .filter_map(|step| step["source"].as_str())
+        .collect();
+    assert_eq!(
+        sources,
+        ["system", "user", "agent", "agent"],
+        "the system prompt, the prompt, the call with its result, the answer"
+    );
+    let agents: Vec<&Value> = steps
+        .iter()
+        .filter(|step| step["source"] == "agent")
+        .collect();
+    let (called, answered) = (agents[0], agents[1]);
+    assert_eq!(called["reasoning_content"], "the file first");
+    assert_eq!(
+        called["tool_calls"],
+        json!([{"tool_call_id": "c1", "function_name": "read", "arguments": {"path": "a.txt"}}])
+    );
+    let results = called["observation"]["results"]
+        .as_array()
+        .ok_or("no results")?;
+    assert_eq!(results.len(), 1, "one call, one result: {called}");
+    assert_eq!(results[0]["source_call_id"], "c1");
+    assert!(
+        results[0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("alpha")),
+        "the result is what the tool read: {called}"
+    );
+    assert_eq!(answered["message"], "a.txt holds alpha.");
+    assert!(answered.get("observation").is_none(), "{answered}");
+
+    let totals = summed_metrics(&agents)?;
+    assert!(
+        totals[0] > 0 && totals[2] <= totals[0],
+        "a prompt was counted and the cached part is within it: {totals:?}"
+    );
+    assert_eq!(
+        read["final_metrics"],
+        json!({
+            "total_prompt_tokens": totals[0],
+            "total_completion_tokens": totals[1],
+            "total_cached_tokens": totals[2],
+            "total_steps": steps.len(),
+        }),
+        "the totals are the sums of the steps' metrics"
+    );
+    Ok(())
+}
