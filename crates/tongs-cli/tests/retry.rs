@@ -17,7 +17,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::time::timeout;
-use tongs_fake::{ErrorObject, FakeServer, Reply, RetryAfter, StatusCode};
+use tongs_fake::{ErrorCode, ErrorObject, FakeServer, Reply, RetryAfter, StatusCode};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
@@ -153,8 +153,8 @@ async fn two_429s_then_the_answer_the_run_goes_on_and_json_says_what_it_waited()
     );
     assert_eq!(
         waits_of(&ran)?,
-        [(1, 5, 0, json!(429)), (2, 5, 0, json!(429))],
-        "each wait is an event: the retry's number, of five, how long, and the status"
+        [(1, 15, 0, json!(429)), (2, 15, 0, json!(429))],
+        "each wait is an event: the retry's number, of fifteen, how long, and the status"
     );
     let result = result_of(&ran)?;
     assert_eq!(
@@ -192,7 +192,7 @@ async fn a_retry_is_one_stderr_line_and_the_summary_counts_it_and_quiet_hides_bo
     let lines: Vec<&str> = ran.stderr.lines().collect();
     assert_eq!(
         lines.first().copied(),
-        Some("rate limited · retry 1 of 5 in 0s"),
+        Some("rate limited · retry 1 of 15 in 0s"),
         "the wait, in the chat's words: {}",
         ran.stderr
     );
@@ -239,12 +239,15 @@ async fn a_429_with_no_retry_after_waits_the_schedules_first_second() -> Res<()>
     Ok(())
 }
 
+// WHY: a 429 waits 30 s past its fifth retry, so its 15-retry give-up is in the core's run_api tests, on the timer seat.
 #[tokio::test]
 async fn six_refusals_end_the_run_rate_limited_with_its_exit_and_the_next_step() -> Res<()> {
     let rig = Rig::new()?;
+    let status = StatusCode::from_u16(529)?;
+    let overloaded = || refusal(status, Some(Duration::ZERO));
     let server = FakeServer::start((0..7).map(|n| {
         if n < 6 {
-            limited_now()
+            overloaded()
         } else {
             Reply::text("never sent")
         }
@@ -264,17 +267,93 @@ async fn six_refusals_end_the_run_rate_limited_with_its_exit_and_the_next_step()
     );
     let error = result["error"].as_str().ok_or("no error line")?;
     assert!(
-        error.starts_with("rate_limited: the server answered 429")
+        error.starts_with("rate_limited: the server answered 529")
             && error.contains("slow down: too many requests")
             && error.contains("after 5 retries")
             && error.contains("lower the number of requests"),
         "the named failure says what the server said, what was spent and the next step: {error}"
     );
-    let again = FakeServer::start((0..6).map(|_| limited_now())).await?;
+    let again = FakeServer::start((0..6).map(|_| overloaded())).await?;
     let plain = rig.run(&again.url(), &[]).await?;
     assert_eq!(plain.code, Some(TRY_AGAIN), "stderr: {}", plain.stderr);
     let summary = plain.stderr.lines().last().ok_or("no summary")?;
     assert!(summary.contains("retries 5 (waited 0 s)"), "{summary}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_429_past_the_fifth_retry_waits_the_step_even_when_the_server_says_0() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = FakeServer::start(
+        (0..6)
+            .map(|_| limited_now())
+            .chain([Reply::text("never sent")]),
+    )
+    .await?;
+    let began = Instant::now();
+    let ran = rig
+        .run(&server.url(), &["--timeout", "1", "--json"])
+        .await?;
+    assert_eq!(ran.code, Some(TIMED_OUT), "stderr: {}", ran.stderr);
+    assert!(
+        began.elapsed() < Duration::from_secs(15),
+        "the step was cut at the 1 s bound: {:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        chats(&server).len(),
+        6,
+        "the first request and five retries; the sixth retry was waiting"
+    );
+    let waits = waits_of(&ran)?;
+    assert_eq!(waits.len(), 6, "{waits:?}");
+    assert!(
+        waits[..5].iter().all(|wait| wait.2 == 0),
+        "the schedule's five keep the server's 0: {waits:?}"
+    );
+    let (attempt, of, after, status) = &waits[5];
+    assert_eq!((*attempt, *of, status), (6, 15, &json!(429)), "{waits:?}");
+    assert!(
+        (24_000..=36_000).contains(after),
+        "the 30 s step moved up to 20 % either way: {after} ms"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_quota_spent_429_ends_at_once_quota_spent() -> Res<()> {
+    let rig = Rig::new()?;
+    let expired = || {
+        ErrorObject::new(
+            "rate_limit_error",
+            "Your GLM Coding Plan package has expired and is temporarily unavailable.",
+        )
+        .with_code(ErrorCode::Text("1309".to_owned()))
+    };
+    let server = FakeServer::start([
+        Reply::Error {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            error: expired(),
+            retry_after: Some(RetryAfter::from(Duration::ZERO)),
+        },
+        Reply::text("never sent"),
+    ])
+    .await?;
+    let ran = rig.run(&server.url(), &["--json"]).await?;
+    assert_eq!(ran.code, Some(UNAVAILABLE), "stderr: {}", ran.stderr);
+    assert_eq!(chats(&server).len(), 1, "a spent quota is not retried");
+    let result = result_of(&ran)?;
+    assert_eq!(
+        (&result["exit"], &result["retries"], &result["stop"]),
+        (&json!("unavailable"), &json!(0), &json!("failed"))
+    );
+    let error = result["error"].as_str().ok_or("no error line")?;
+    assert!(
+        error.starts_with("quota_spent: ")
+            && error.contains("the quota or balance is spent")
+            && !error.contains("wait a while"),
+        "a spent quota has its own name and next step: {error}"
+    );
     Ok(())
 }
 

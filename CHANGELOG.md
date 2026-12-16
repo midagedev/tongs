@@ -29,6 +29,16 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   empty, the `repeat_blocked` text the model gets says to act on the plan it already has instead of calling again. When
   the limit trips is unchanged.
 
+### Retries
+
+- **A request-rate 429 waits longer; a spent quota ends at once.** A request-rate 429 (not a spent quota or balance) is
+  retried after 1, 2, 4, 8 and 16 s and then every 30 s for ten more retries, 331 s in all. `Retry-After` still wins up
+  to 60 s, except that past the fifth retry one shorter than 30 s waits the 30 s, so ten retries always cover 300 s. The
+  compaction summary request keeps the five retries. A 429 that names a spent quota or balance (z.ai code `1309`,
+  OpenAI `insufficient_quota`) is not retried, in a turn or in a compaction: the run ends `quota_spent` (exit 69) and
+  says to renew or top up. The chat row and the `waiting` event count the retries as before (`retry 1 of 15` for a
+  request-rate 429, `of 5` for the rest).
+
 ## 0.1.5 — 2026-12-16
 
 ### Config

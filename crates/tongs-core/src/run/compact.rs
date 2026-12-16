@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::error::RunError;
 use super::input::{RunEnd, Stop};
+use super::retry::spent;
 use super::session::State;
 use super::turn::{Asking, Ctx, Run, Sending};
 use crate::compaction::{self, Again, Cut, NotASummary, SummaryTry};
@@ -137,6 +138,11 @@ impl Run<'_, '_> {
                 Sending::Answered(heard) => judge(heard.0),
                 Sending::Cancelled | Sending::Failed(EngineError::Cancelled { .. }) => {
                     return Ok(Summarized::Cancelled);
+                }
+                Sending::Failed(error) if spent(&error) => {
+                    return Err(RunError::QuotaSpent {
+                        error: Box::new(error),
+                    });
                 }
                 Sending::Failed(error) => {
                     return Err(RunError::SummaryFailed { said: said(&error) });

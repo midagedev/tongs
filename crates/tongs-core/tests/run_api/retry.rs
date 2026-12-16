@@ -1,15 +1,22 @@
 #![cfg(test)]
-// RE-PIN(2026-12-12): Retries (design §6.3): a refusal before any stream (429, 502, 503, 504, 529, and a lost
-// connection once the run was answered) is sent again up to five times, after 1, 2, 4, 8 and 16 s spread by the jitter
-// seat or after `Retry-After` (seconds or a date) up to 60 s, on the timer seat (no wall time); a sixth refusal, a
-// `Retry-After` over the cap, any other status, and a stream that began end the run, and a run that got through after
-// retries journals what one with none does. Each with its FAIL-first against the old policy (2 retries, 1 s and 4 s, a
-// 30 s cap on `Retry-After`, 429 not retried, a lost connection retried on the first request): the waits are the five
-// of the schedule, the cap is 60 s and a longer wait is not waited, 429 and 529 are retried, and a connection refused
-// before the run was ever answered fails at once. Derivation: a hosted service answers a burst's excess with 429, and
-// another harness's five retries got through where the first refusal ended the run at 0.5 s.
+// RE-PIN(2026-12-16): a request-rate 429 (not a spent quota or balance) is sent again up to 15 times: the five waits of
+// the schedule, then a fixed 30 s ten times (331 s in all), a 16th refusal ends the run; past the fifth retry a
+// `Retry-After` shorter than the step waits the step and a longer one up to the cap wins, so a server that says 1 s ten
+// times is not given up on after 15 s; a 429 that names a spent quota (z.ai `1309`, OpenAI `insufficient_quota`) ends the
+// run `quota_spent` at once. FAIL-first against the old policy (five retries for every 429, a spent quota waited for):
+// the waits are 30 s past the fifth, a short hint is raised, and the named quota arm is not there.
+// RE-PIN(2026-12-12): Retries (design §6.3): a refusal before any stream (502, 503, 504, 529, and a lost connection once
+// the run was answered) is sent again up to five times, after 1, 2, 4, 8 and 16 s spread by the jitter seat or after
+// `Retry-After` (seconds or a date) up to 60 s, on the timer seat (no wall time); a sixth refusal, a `Retry-After` over
+// the cap, any other status, and a stream that began end the run, and a run that got through after retries journals what
+// one with none does. Each with its FAIL-first against the old policy (2 retries, 1 s and 4 s, a 30 s cap on
+// `Retry-After`, 429 not retried, a lost connection retried on the first request): the waits are the five of the
+// schedule, the cap is 60 s and a longer wait is not waited, 429 and 529 are retried, and a connection refused before the
+// run was ever answered fails at once. Derivation: a hosted service answers a burst's excess with 429, and another
+// harness's five retries got through where the first refusal ended the run at 0.5 s.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use tongs_core::BoxFuture;
@@ -119,6 +126,261 @@ async fn a_503_and_a_502_are_sent_again_after_1_s_then_2_s_and_each_wait_is_an_e
     assert_eq!(entries[2].at.get() - entries[1].at.get(), 3_000);
 }
 
+struct CancelOnSleep {
+    at: usize,
+    slept: AtomicUsize,
+    token: CancellationToken,
+}
+
+impl Timer for CancelOnSleep {
+    fn sleep(&self, _duration: Millis) -> BoxFuture<'_, ()> {
+        let made = self.slept.fetch_add(1, Ordering::SeqCst) + 1;
+        if made >= self.at {
+            self.token.cancel();
+            Box::pin(std::future::pending())
+        } else {
+            Box::pin(std::future::ready(()))
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_request_rate_429_waits_past_the_old_31_s_and_then_answers() {
+    let (rig, result, events) = run(vec![
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::reply(&["Hi."]),
+    ])
+    .await;
+    let end = result.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
+    assert_eq!(
+        rig.timer.slept(),
+        ms(&[1_000, 2_000, 4_000, 8_000, 16_000, 30_000]),
+        "the sixth retry waits the fixed 30 s step after the five waits"
+    );
+    assert_eq!(
+        retries(&events)
+            .iter()
+            .map(|(attempt, of, ..)| (*attempt, *of))
+            .collect::<Vec<_>>(),
+        [(1, 15), (2, 15), (3, 15), (4, 15), (5, 15), (6, 15)]
+    );
+    assert_eq!(rig.engine.seen().len(), 7, "the request went seven times");
+    assert_eq!(rig.engine.left(), 0);
+}
+
+#[tokio::test]
+async fn a_quota_spent_429_ends_at_once_with_its_own_name() {
+    let expired = || ServerError {
+        kind: None,
+        code: Some("1309".to_owned()),
+        message: "Your GLM Coding Plan package has expired and is temporarily unavailable."
+            .to_owned(),
+    };
+    let (rig, result, events) = run(vec![
+        Step::refuse(EngineError::Http {
+            status: 429,
+            error: expired(),
+            retry_after: None,
+        }),
+        Step::refuse(EngineError::Http {
+            status: 429,
+            error: expired(),
+            retry_after: None,
+        }),
+        Step::refuse(EngineError::Http {
+            status: 429,
+            error: expired(),
+            retry_after: None,
+        }),
+        Step::refuse(EngineError::Http {
+            status: 429,
+            error: expired(),
+            retry_after: None,
+        }),
+        Step::refuse(EngineError::Http {
+            status: 429,
+            error: expired(),
+            retry_after: None,
+        }),
+        Step::refuse(EngineError::Http {
+            status: 429,
+            error: expired(),
+            retry_after: None,
+        }),
+    ])
+    .await;
+    let error = result.unwrap_err();
+    assert!(
+        error.to_string().starts_with("quota_spent: "),
+        "a spent quota has its own name: {error}"
+    );
+    assert!(
+        error.to_string().contains("the quota or balance is spent"),
+        "{error}"
+    );
+    assert!(
+        !error.to_string().contains("wait a while"),
+        "a spent quota does not say to wait: {error}"
+    );
+    assert!(
+        rig.timer.slept().is_empty(),
+        "no wait: {:?}",
+        rig.timer.slept()
+    );
+    assert_eq!(rig.engine.seen().len(), 1, "the request went once");
+    let Some(Event::RunFailed { refusal }) = events.last() else {
+        panic!("run_failed last: {events:?}");
+    };
+    assert_eq!(refusal.name(), Some("quota_spent"));
+}
+
+#[tokio::test]
+async fn an_openai_insufficient_quota_429_ends_at_once_with_its_own_name() {
+    for (kind, code) in [
+        (Some("insufficient_quota"), None),
+        (None, Some("insufficient_quota")),
+    ] {
+        let error = || ServerError {
+            kind: kind.map(str::to_owned),
+            code: code.map(str::to_owned),
+            message: "You exceeded your current quota".to_owned(),
+        };
+        let (rig, result, _) = run(vec![
+            Step::refuse(EngineError::Http {
+                status: 429,
+                error: error(),
+                retry_after: None,
+            }),
+            Step::refuse(EngineError::Http {
+                status: 429,
+                error: error(),
+                retry_after: None,
+            }),
+            Step::refuse(EngineError::Http {
+                status: 429,
+                error: error(),
+                retry_after: None,
+            }),
+            Step::refuse(EngineError::Http {
+                status: 429,
+                error: error(),
+                retry_after: None,
+            }),
+            Step::refuse(EngineError::Http {
+                status: 429,
+                error: error(),
+                retry_after: None,
+            }),
+            Step::refuse(EngineError::Http {
+                status: 429,
+                error: error(),
+                retry_after: None,
+            }),
+        ])
+        .await;
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().starts_with("quota_spent: "),
+            "{kind:?}/{code:?}: {error}"
+        );
+        assert!(
+            rig.timer.slept().is_empty(),
+            "{kind:?}/{code:?}: {:?}",
+            rig.timer.slept()
+        );
+        assert_eq!(rig.engine.seen().len(), 1, "{kind:?}/{code:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_retry_after_on_a_later_429_still_wins_when_it_is_the_step_or_more_within_the_cap() {
+    let (rig, result, _) = run(vec![
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", Some(45_000))),
+        Step::refuse(http(429, "rate_limit_error", Some(60_000))),
+        Step::reply(&["Hi."]),
+    ])
+    .await;
+    result.unwrap();
+    assert_eq!(
+        rig.timer.slept(),
+        ms(&[1_000, 2_000, 4_000, 8_000, 16_000, 45_000, 60_000]),
+        "the sixth and seventh waits are the server's 45 s and 60 s, not the fixed 30 s step"
+    );
+    assert_eq!(rig.engine.seen().len(), 8);
+}
+
+#[tokio::test]
+async fn a_short_retry_after_does_not_end_the_request_after_15_s_the_step_is_waited_past_the_fifth()
+{
+    let (rig, result, events) = run((0..16)
+        .map(|_| Step::refuse(http(429, "rate_limit_error", Some(1_000))))
+        .chain([Step::reply(&["never sent"])])
+        .collect())
+    .await;
+    let error = result.unwrap_err();
+    let RunError::RateLimited { gave_up, .. } = &error else {
+        panic!("rate_limited: {error:?}");
+    };
+    assert_eq!(
+        *gave_up,
+        GaveUp::Exhausted {
+            retries: 15,
+            waited: Millis::new(305_000)
+        },
+        "the five retries the hint set, 1 s each, then ten of the step: 300 s of waiting past them"
+    );
+    let mut waits = vec![1_000; 5];
+    waits.extend([30_000; 10]);
+    assert_eq!(rig.timer.slept(), ms(&waits));
+    assert_eq!(rig.engine.left(), 1, "no seventeenth request");
+    assert_eq!(
+        retries(&events).last().map(|row| (row.0, row.1, row.2)),
+        Some((15, 15, 30_000))
+    );
+}
+
+#[tokio::test]
+async fn a_longer_429_wait_is_cut_at_once_by_the_token() {
+    let cancel = CancellationToken::new();
+    let timer = Arc::new(CancelOnSleep {
+        at: 6,
+        slept: AtomicUsize::new(0),
+        token: cancel.clone(),
+    });
+    let rig = rig().timer(timer.clone()).build(vec![
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::reply(&["never sent"]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let end = within(session.prompt(UserInput::typed("Hi."), cancel))
+        .await
+        .unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Cancelled, 1));
+    assert_eq!(
+        timer.slept.load(Ordering::SeqCst),
+        6,
+        "the sixth wait was asked for and cut"
+    );
+    assert_eq!(rig.engine.seen().len(), 6, "no seventh request went");
+    assert_eq!(rig.engine.left(), 1);
+}
+
 #[tokio::test]
 async fn a_429_is_waited_out_on_the_whole_schedule_and_the_fifth_retry_gets_through() {
     let (rig, result, events) = run(vec![
@@ -142,15 +404,25 @@ async fn a_429_is_waited_out_on_the_whole_schedule_and_the_fifth_retry_gets_thro
             .iter()
             .map(|(attempt, of, ..)| (*attempt, *of))
             .collect::<Vec<_>>(),
-        [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]
+        [(1, 15), (2, 15), (3, 15), (4, 15), (5, 15),]
     );
     assert_eq!(rig.engine.seen().len(), 6, "the request went six times");
     assert_eq!(rig.engine.left(), 0);
 }
 
 #[tokio::test]
-async fn a_sixth_refusal_ends_the_run_rate_limited_and_writes_nothing_more() {
+async fn a_sixteenth_refusal_ends_the_run_rate_limited_and_writes_nothing_more() {
     let (rig, result, events) = run(vec![
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
+        Step::refuse(http(429, "rate_limit_error", None)),
         Step::refuse(http(429, "rate_limit_error", None)),
         Step::refuse(http(429, "rate_limit_error", None)),
         Step::refuse(http(429, "rate_limit_error", None)),
@@ -175,15 +447,21 @@ async fn a_sixth_refusal_ends_the_run_rate_limited_and_writes_nothing_more() {
     assert_eq!(
         *gave_up,
         GaveUp::Exhausted {
-            retries: 5,
-            waited: Millis::new(31_000)
+            retries: 15,
+            waited: Millis::new(331_000)
         }
     );
-    assert_eq!(rig.timer.slept(), ms(&[1_000, 2_000, 4_000, 8_000, 16_000]));
-    assert_eq!(rig.engine.left(), 1, "no seventh request");
+    assert_eq!(
+        rig.timer.slept(),
+        ms(&[
+            1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000, 30_000, 30_000,
+            30_000, 30_000, 30_000, 30_000
+        ])
+    );
+    assert_eq!(rig.engine.left(), 1, "no seventeenth request");
     assert_eq!(
         error.to_string(),
-        "rate_limited: the server answered 429 (type `rate_limit_error`): \"refused\" (after 5 retries over 31 s) — wait a while \
+        "rate_limited: the server answered 429 (type `rate_limit_error`): \"refused\" (after 15 retries over 331 s) — wait a while \
          and run again, or lower the number of requests the server takes at once"
     );
     let entries = rig.entries(rig.store.list().await.unwrap()[0]).await;

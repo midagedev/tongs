@@ -33,7 +33,7 @@ pub use harness::{
 pub use input::{RunEnd, Stop, UserInput};
 pub use jitter::{FixedJitter, Jitter, RandomJitter};
 pub use price::{Cached, Price, price, prices};
-pub use retry::{GaveUp, Retries, UnreadableMark};
+pub use retry::{GaveUp, RequestRate, Retries, UnreadableMark};
 pub use session::{CommandOutcome, HydratedSnapshot, Moved, Session, Snapshot, Unrecorded};
 pub use timer::{FixedTimer, Timer, TokioTimer};
 pub use told::PathNotes;

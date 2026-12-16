@@ -11,7 +11,7 @@ use super::input::{RunEnd, Stop, TurnMode, UserInput};
 use super::price;
 use super::repeats::Repeats;
 use super::requests::{ThisRequest, reported};
-use super::retry::{Earlier, GaveUp};
+use super::retry::{Earlier, GaveUp, spent};
 use super::session::{Seats, State};
 use super::site::Made;
 use super::thought::Thought;
@@ -1276,6 +1276,7 @@ impl<'s, 'c> Run<'s, 'c> {
             Ok(Summarized::Cancelled) => Ok(Upkept::Cancelled),
             Err(
                 error @ (RunError::SummaryFailed { .. }
+                | RunError::QuotaSpent { .. }
                 | RunError::SummaryTooLong { .. }
                 | RunError::SummaryCalled { .. }
                 | RunError::SummaryEmpty
@@ -1562,6 +1563,11 @@ impl<'s, 'c> Run<'s, 'c> {
     }
 
     fn refusal_of(&self, error: EngineError) -> RunError {
+        if spent(&error) {
+            return RunError::QuotaSpent {
+                error: Box::new(error),
+            };
+        }
         let images = self.state.projection.images().count;
         if images > 0
             && self.state.sight.sees().is_some()
@@ -1604,8 +1610,14 @@ impl<'s, 'c> Run<'s, 'c> {
         asking: Asking,
     ) -> Sending {
         let seats = self.ctx.seats;
-        let rule = &seats.limits.retries;
-        let of = u32::try_from(rule.after.len()).unwrap_or(u32::MAX);
+        let summary_rule;
+        let rule = match asking {
+            Asking::Turn => &seats.limits.retries,
+            Asking::Summary => {
+                summary_rule = seats.limits.retries.summary();
+                &summary_rule
+            }
+        };
         let reread_estimate = match asking {
             Asking::Turn => self.reread_estimate(),
             Asking::Summary => None,
@@ -1636,7 +1648,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 }
                 Phase::Waiting(waiting) => {
                     self.ctx.events.send(Event::Waiting {
-                        wait: waiting.event(of),
+                        wait: waiting.event(),
                         since: seats.clock.now(),
                     });
                     match retry_wait(seats.timer.as_ref(), waiting.after(), cancel).await {
