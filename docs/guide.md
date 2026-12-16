@@ -389,14 +389,14 @@ name and the commands run as they would without it; `--sandbox off` turns it off
 
 ## 14. What the model is told
 
-A new session starts with a short built-in system text on how to work with the tools, check the work and finish. If the
+A new session starts with a short built-in system text on what to take care with, how to work with the tools, check the work and finish. If the
 work folder has an `AGENTS.md`, its text follows, as it is, under its own heading; where it has none, its `CLAUDE.md` is read instead and the first screen says so (a line in it that imports another file with `@path` is not followed), and when both are there `AGENTS.md` is read and the screen names `CLAUDE.md` as not read; no other file is read. `tongs config
 --system` prints exactly what a new session started in this folder would send, and says on standard error where each
 part came from:
 
 ```
 $ tongs config --system
-You are tongs, an agent that works in a terminal on the user's machine: on code, files and commands, and on questions about them. You work in one folder, the work folder; a relative path is inside it.
+You are tongs, an agent that works in a terminal on the user's machine, in one folder: the work folder.
 ...
 default text (built in, for a session with tools): 2467 bytes
 ```

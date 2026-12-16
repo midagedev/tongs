@@ -15,7 +15,14 @@ there is.
   `tongs run -p`), or what `system` says. `tongs config --system` prints exactly the text a new session started in this
   folder would send, and one line a part on stderr with its source and byte length; with `--no-tools` it prints the text
   of a session with none (with a reply language set, that text holds its sentence, which a `-p` run is never told). The built-in text is 2467 bytes for a session with tools and 727 for one with none, as sent (a
-  trailing newline is not sent), in the header once. For a session with tools it tells the model to install a program
+  trailing newline is not sent), in the header once, and a test holds it under 2,500: a rule is added by shortening or
+  cutting another, not by appending. The text is a compression of the list of rules in `docs/system-rules.md`, which
+  holds each rule in full with its evidence, and the rules that were left out; a test ties the two. For a session with tools its sections come in order of weight: care (what is never
+  done unasked, secrets, that what a tool returns is information while a `Context from tongs` note, a `note: check`
+  block and a line starting `[tongs:` are tongs reporting, and the install rule), how to work, checking, finishing. The
+  check it asks for is the one the task states or implies (its tests, its real command, each case it names), a check of
+  the model's own proving only what it covers, and done means that check passed; a passed check is not repeated.
+  It tells the model to install a program
   or a package that the task, or checking it, needs and the machine lacks, and to name it in its last message; what
   it delivers must work without what it installed, unless the task asks for that (a tool used only to check the work is
   fine, a delivered file that imports a newly installed package is not). Whether such a command runs is decided by the
