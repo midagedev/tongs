@@ -280,3 +280,30 @@ fn a_stamp_is_one_last_line_of_an_output_or_an_error_and_no_limit_stamps_nothing
         "no limit, no stamp"
     );
 }
+
+#[test]
+fn a_result_that_shows_an_image_is_stamped_in_its_text_and_keeps_the_image() {
+    use crate::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
+    use crate::units::Bytes;
+    let images = vec![ToolImage::new(
+        "a.png",
+        ImageRef {
+            sha256: BlobHash::from_bytes([7; 32]),
+            media: ImageMedia::Png,
+            bytes: Bytes::new(74),
+            width: 8,
+            height: 6,
+        },
+    )];
+    let shown = |text: &str| ToolResult::Output {
+        text: text.to_owned(),
+        exit: None,
+        images: images.clone(),
+        check: None,
+    };
+    assert_eq!(
+        Timing::of(Some(limit(3600))).stamped(shown("a.png (8x6)"), at(540_000)),
+        shown("a.png (8x6)\n[tongs: 51 minutes left of this run's 60 minutes]"),
+        "the line ends the tool message, and the image follows it as it did"
+    );
+}
