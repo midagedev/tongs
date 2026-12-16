@@ -46,12 +46,20 @@ fn digest(text: &str) -> String {
 // (`wc -c` of the file as written), under the 3,200 ceiling; with outbox.md 3190 + 1 + 324 = 3515, under 3,600 [d];
 // as sent with a 40-character language 3,189 + 169 = 3,358, under 3,369 [d]. FAIL-first: the old digest pin read
 // `left: "8b3aaf2d…" right: "d1ac40b7…"`.
+// RE-PIN(2026-12-17): the install line says where: in the narrowest place that works, the project's own environment
+// before the system's, with nothing already installed upgraded or replaced; and work that cannot do without a package
+// says what it needs. Source: review of the two re-pins above: in `--mode all`, or under an allow rule, "install it"
+// was the only brake on a system-wide install or an upgrade on a person's own machine, and nothing covered delivered
+// work that needs a package the task did not ask for. Derivation: 3190 + 176 = 3366 bytes (`wc -c` of the file as
+// written), under the 3,400 ceiling; with outbox.md 3366 + 1 + 324 = 3691, under 3,700 [d]; as sent with a
+// 40-character language 3,365 + 169 = 3,534, under 3,569 [d]. FAIL-first: the old digest pin read
+// `left: "847c2e07…" right: "8b3aaf2d…"`.
 #[test]
 fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
-    assert_eq!(CORE.len(), 3190, "core.md's bytes");
+    assert_eq!(CORE.len(), 3366, "core.md's bytes");
     assert_eq!(
         digest(CORE),
-        "8b3aaf2ded7030eb784080d4fd0152d15e8fa1f9902d242bca444969799a218d",
+        "847c2e07eda5abeddf4dbb47fb49e4e1f48ccc2087d74245f97a4e32f92dcf0c",
         "core.md's digest"
     );
     assert_eq!(NO_TOOLS.len(), 728, "no_tools.md's bytes");
@@ -136,10 +144,12 @@ fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
     // read once per session and kept warm in the prefix; 2,600 bytes is about 650 tokens at 4 bytes a token [u].
     // RE-PIN(2026-12-13): 3,000 bytes, about 750 tokens [d: 4 bytes a token], approved by the maintainer for the two
     // measured additions of the same day's re-pin above (2,987 bytes); no older line was cut to make room for them.
-    // RE-PIN(2026-12-17): 3,200 bytes, about 800 tokens [d: 4 bytes a token], proposed with the install line of the
-    // same day's re-pin above (3,106 bytes), which does not fit under 3,000 with no older line cut [d: 3,106 > 3,000].
-    // With a 40-character language the text as sent is 3,105 + 169 = 3,274, under 3,200 + 169 = 3,369 [d].
-    const CORE_CEILING: usize = 3_200;
+    // RE-PIN(2026-12-17): 3,400 bytes, about 850 tokens [d: 4 bytes a token], for the install line of the same day's
+    // three re-pins above (3,366 bytes, `wc -c`), which does not fit under 3,000 with no older line cut
+    // [d: 3,366 > 3,000]; the next hundred above the text. Approved by the maintainer, who said on 2026-12-17 that
+    // tuning of the system text, the notes and tool-result text may be merged after review and measurement without
+    // asking first. With a 40-character language the text as sent is 3,365 + 169 = 3,534, under 3,400 + 169 = 3,569 [d].
+    const CORE_CEILING: usize = 3_400;
     // RE-PIN(2026-12-13): the reply language. With one set, the text as sent holds a longer sentence in place of the
     // default one, and the ceiling counts the text as sent with a value of the longest length (40 characters, taken as
     // 40 bytes: the person's own words count for what they are). Derivation: the sentence is 159 bytes with an empty
@@ -262,9 +272,11 @@ fn a_session_has_a_tool_when_it_lists_one_name() {
 // RE-PIN(2026-12-13): 3,400 bytes, the core ceiling (3,000 since the same day's re-pin) and the 400 bytes the two
 // ceilings were apart before it, left for the blank line and outbox.md. FAIL-first: with core.md at 2,974 (a draft of
 // the same lines) the old value read `core.md and outbox.md are 3299 bytes; the ceiling is 3000` (2,974 + 1 + 324).
-// RE-PIN(2026-12-17): 3,600 bytes, the core ceiling (3,200 since the same day's re-pin) and the same 400 bytes.
-// core.md and outbox.md are 3,106 + 1 + 324 = 3,431 bytes [d], over the old 3,400.
-const TELLING_CEILING: usize = 3_600;
+// RE-PIN(2026-12-17): 3,700 bytes, the next hundred above the text: core.md and outbox.md are 3,366 + 1 + 324 = 3,691
+// bytes [d], over the old 3,400. The two ceilings are 300 bytes apart now, not 400: each is the smallest round value
+// that holds its text. Approved by the maintainer on 2026-12-17, as the core ceiling's re-pin of that day says. As sent
+// with a 40-character language the text is 3,690 + 169 = 3,859, under 3,700 + 169 = 3,869 [d].
+const TELLING_CEILING: usize = 3_700;
 
 // PIN(2026-12-12): outbox.md is the one paragraph a session with an outbox carries after core.md; written once, in the same
 // way as the two texts above. 324 bytes (`wc -c`), which with the 2,987 of core.md and the blank line is under the 3,400
