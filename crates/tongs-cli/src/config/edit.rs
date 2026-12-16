@@ -452,17 +452,27 @@ pub(crate) fn save_project_hook_trust(
     sha256: &str,
     trusted: bool,
 ) -> Result<(), Error> {
+    save_trust(place, "trusted_project_hooks", folder, sha256, trusted)
+}
+
+pub(crate) fn save_trust(
+    place: &Place,
+    record: &'static str,
+    folder: &str,
+    sha256: &str,
+    trusted: bool,
+) -> Result<(), Error> {
     let text = read_text(place)?;
     let quoted_hash = serde_json::to_string(sha256).map_err(|_| {
         Error::EditRefused(EditRefused::Value {
-            key: "trusted_project_hooks".to_owned(),
+            key: record.to_owned(),
             why: "could not encode sha256 as JSON",
         })
     })?;
     let literal = format!("{{ \"sha256\": {quoted_hash}, \"trusted\": {trusted} }}");
-    let parts = ["trusted_project_hooks", folder];
+    let parts = [record, folder];
     let updated = match text.as_deref() {
-        None => fresh_parts(&parts, &literal, &place.path, "trusted_project_hooks")?,
+        None => fresh_parts(&parts, &literal, &place.path, record)?,
         Some(existing) => {
             File::parse(existing, &place.path)?;
             let eol = if existing.contains("\r\n") {
@@ -480,12 +490,12 @@ pub(crate) fn save_project_hook_trust(
                 eol,
                 unit: &unit,
                 place: &place.path,
-                key: "trusted_project_hooks",
+                key: record,
             }
             .edit(open, 0, &parts, &Op::Set(literal))?;
             File::parse(&spliced, &place.path).map_err(|error| {
                 Error::EditRefused(EditRefused::Result {
-                    key: "trusted_project_hooks".to_owned(),
+                    key: record.to_owned(),
                     error: error.to_string(),
                 })
             })?;

@@ -559,6 +559,12 @@ const FLAGS: &[(&str, Link)] = &[
             "explicitly trusts this repository's hooks file by exact SHA-256 for this command alone",
         ),
     ),
+    (
+        "--trust-folder-config",
+        Link::PerCommand(
+            "applies the work folder's config keys that wait for trust when the file's exact SHA-256 matches, for this command alone",
+        ),
+    ),
     ("--max-turns", Link::Key("max_turns")),
     ("--timeout", Link::Key("timeout")),
     ("--idle-timeout", Link::Key("idle_timeout")),

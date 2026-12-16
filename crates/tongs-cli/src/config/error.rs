@@ -78,6 +78,10 @@ pub(crate) enum Error {
     Exists {
         path: PathBuf,
     },
+    NoFolderFile {
+        path: PathBuf,
+        why: Option<String>,
+    },
     Write {
         path: PathBuf,
         error: io::Error,
@@ -144,6 +148,7 @@ impl Error {
             | Self::UnknownEngine { .. }
             | Self::NoFile { .. }
             | Self::Exists { .. }
+            | Self::NoFolderFile { .. }
             | Self::EditRefused(_)
             | Self::BadReducedMotion { .. }
             | Self::BadAskBudget { .. }
@@ -304,6 +309,19 @@ impl fmt::Display for Error {
             Self::Exists { path } => write!(
                 f,
                 "config_exists: {} exists already, and `tongs config --init` never overwrites a file — edit it, or move it away and run --init again",
+                path.display()
+            ),
+            Self::NoFolderFile { path, why: None } => write!(
+                f,
+                "no_folder_config: there is no {} to trust or untrust — run the command in the folder that holds it",
+                path.display()
+            ),
+            Self::NoFolderFile {
+                path,
+                why: Some(why),
+            } => write!(
+                f,
+                "folder_config_unreadable: {} cannot be trusted: {why} — fix the file, then run the command again",
                 path.display()
             ),
             Self::Write { path, error } => write!(

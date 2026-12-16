@@ -628,7 +628,7 @@ pub(crate) fn chat(
     let project_hooks_row = hook_manager.invalid_note();
     let afloat = Afloat {
         sandbox_row: sandbox.row(),
-        folder_row: settings.folder_row(),
+        folder_rows: settings.folder_rows(),
         project_hooks_row,
         hook_start_rows,
         hook_manager,
@@ -733,7 +733,7 @@ struct Afloat<'a> {
     holder: Holder,
     tools: Tools,
     sandbox_row: Option<String>,
-    folder_row: Option<String>,
+    folder_rows: Vec<String>,
     project_hooks_row: Option<String>,
     hook_start_rows: Vec<String>,
     hook_manager: crate::hooks::project::HookManager,
@@ -821,7 +821,7 @@ impl Afloat<'_> {
         let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())
             .into_iter()
             .collect::<Vec<_>>();
-        notes.extend(self.sandbox_row.into_iter().chain(self.folder_row));
+        notes.extend(self.sandbox_row.into_iter().chain(self.folder_rows));
         notes.extend(self.project_hooks_row);
         notes.extend(self.shell_names.row());
         notes.extend(crate::skills::skipped_rows(&self.skills));

@@ -42,6 +42,7 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("stop_checks", Kind::Structured),
     ("hooks", Kind::Structured),
     ("trusted_project_hooks", Kind::Structured),
+    ("trusted_folder_configs", Kind::Structured),
     ("engines", Kind::Structured),
     ("mcpServers", Kind::Structured),
     ("permissions", Kind::Structured),

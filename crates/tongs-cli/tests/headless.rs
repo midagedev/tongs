@@ -6508,7 +6508,7 @@ async fn the_work_folder_s_config_file_bounds_a_run_over_the_user_s_and_says_wha
         .await?;
     assert!(
         ran.stderr.contains(&format!(
-            "config: {} — not applied: hooks, sandbox (a folder's file sets only ",
+            "config: {} — not applied: hooks (a folder's file does not set them",
             shown.display()
         )),
         "the keys a folder's file does not set are named in one row: {}",

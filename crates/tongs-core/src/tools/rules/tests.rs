@@ -361,3 +361,31 @@ proptest! {
         prop_assert!(allows("shell(*)", &command), "{command:?} is a command");
     }
 }
+
+#[test]
+fn joined_rules_keep_both_lists_in_order_the_first_one_s_first() {
+    let strings = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| (*item).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let user = Rules::parse(&strings(&["read"]), &strings(&["shell(rm *)"]), &BUILTIN)
+        .expect("the user's rules parse");
+    let folder = Rules::parse(
+        &strings(&["shell(cargo test)"]),
+        &strings(&["edit"]),
+        &BUILTIN,
+    )
+    .expect("the folder's rules parse");
+    let joined = user.joined(&folder);
+    let sources = |sense| {
+        joined
+            .of(sense)
+            .iter()
+            .map(|rule| rule.source.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sources(Sense::Allow), ["read", "shell(cargo test)"]);
+    assert_eq!(sources(Sense::Deny), ["shell(rm *)", "edit"]);
+}

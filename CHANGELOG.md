@@ -23,6 +23,14 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   a file that cannot be read is not applied and the row says why; neither stops a session. `tongs config` prints the
   file as `folder_config`, and the source of a value it set reads `.tongs/config.json:KEY`. `skills_off` adds up over
   the two files. `docs/config.md` "A folder's config file".
+- **The keys of a folder's config file that run a command or widen a session wait for trust.** `checks`,
+  `stop_checks`, `mcpServers`, `permissions.allow`, `add_dirs`, `shell_env` and `sandbox` in `.tongs/config.json`
+  apply once the file is trusted at its exact SHA-256: `tongs config trust`, run in the folder, prints the file and
+  records the digest under `trusted_folder_configs` in your file; `tongs config untrust` declines it;
+  `--trust-folder-config SHA256` trusts it for one chat or run. Until then the start names the keys and the way to
+  trust them in one row, and `tongs config` prints `folder_trust`. `permissions.deny` and `permissions.frozen` only
+  narrow a session and apply at once; a `!` glob, which would thaw a path you froze, is left out and named. Engines,
+  the look, notifications, memory and the trust records stay in your own file; hooks live in `.tongs/hooks.json`.
 
 ### Tools
 

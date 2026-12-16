@@ -2,6 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use tongs_core::hooks::sha256_hex;
+
 use super::error::Error;
 use super::file::File;
 use super::path::{self, Place};
@@ -38,13 +40,18 @@ const FOLDER_MAX_BYTES: u64 = 256 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FolderFile {
     pub(crate) path: PathBuf,
+    pub(crate) key: String,
     pub(crate) read: Result<FolderRead, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FolderRead {
     pub(crate) file: File,
+    pub(crate) trusted: File,
+    pub(crate) held: Vec<String>,
     pub(crate) left: Vec<String>,
+    pub(crate) sha256: String,
+    pub(crate) text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,7 +87,13 @@ impl Loaded {
             if self.place.as_ref().is_some_and(|place| place.path == path) {
                 return None;
             }
-            read_folder(&path).map(|read| FolderFile { path, read })
+            // WHY: trust is recorded under the folder's canonical path, the key repository hooks use, so a folder
+            // reached through a link or a relative path is the same folder.
+            let key = fs::canonicalize(folder)
+                .unwrap_or_else(|_| folder.to_path_buf())
+                .to_string_lossy()
+                .into_owned();
+            read_folder(&path).map(|read| FolderFile { path, key, read })
         });
         self
     }
@@ -132,8 +145,16 @@ fn read_folder(path: &Path) -> Option<Result<FolderRead, String>> {
             })
         })
         .and_then(|text| {
+            let sha256 = sha256_hex(text.as_bytes());
             File::parse_folder(&text, path)
-                .map(|(file, left)| FolderRead { file, left })
+                .map(|parse| FolderRead {
+                    file: parse.file,
+                    trusted: parse.trusted,
+                    held: parse.held,
+                    left: parse.left,
+                    sha256,
+                    text: text.clone(),
+                })
                 .map_err(|error| error.to_string())
         });
     Some(read)

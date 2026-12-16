@@ -136,6 +136,7 @@ fn the_example_of_the_design_is_shown_line_by_line() {
 config_path /home/u/.config/tongs/config.json
 config_file found
 folder_config absent
+folder_trust -
 engine local
 engine_source default
 endpoint http://127.0.0.1:8080
@@ -216,6 +217,7 @@ stop_checks_source -
 hooks -
 hooks_source -
 trusted_project_hooks -
+trusted_folder_configs -
 effort -
 effort_source -
 effort_field -
@@ -478,6 +480,7 @@ fn a_file_with_nothing_in_it_shows_what_is_not_set() {
 config_path /home/u/.config/tongs/config.json
 config_file found
 folder_config absent
+folder_trust -
 engine -
 engine_source -
 endpoint -
@@ -558,6 +561,7 @@ stop_checks_source -
 hooks -
 hooks_source -
 trusted_project_hooks -
+trusted_folder_configs -
 effort -
 effort_source -
 effort_field -
@@ -588,7 +592,9 @@ fn no_file_shows_what_is_not_set() {
         &KeptHere::Places(Vec::new()),
     );
     assert!(
-        text.starts_with("config_path -\nconfig_file absent\nfolder_config absent\nengine -\n"),
+        text.starts_with(
+            "config_path -\nconfig_file absent\nfolder_config absent\nfolder_trust -\nengine -\n"
+        ),
         "{text}"
     );
 }
@@ -929,7 +935,7 @@ fn show_reads_the_file_the_flag_names_and_prints_its_path_first() {
     assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
     assert!(
         out.starts_with(&format!(
-            "config_path {}\nconfig_file found\nfolder_config absent\nengine local\n",
+            "config_path {}\nconfig_file found\nfolder_config absent\nfolder_trust -\nengine local\n",
             path.display()
         )),
         "{out}"

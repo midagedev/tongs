@@ -492,7 +492,7 @@ fn tongs_config_prints_to_stdout_and_exits_zero_with_no_file() {
     assert_eq!(ran.err, "");
     assert!(
         ran.out.starts_with(
-            "config_path /home/test/.config/tongs/config.json\nconfig_file absent\nfolder_config absent\nengine -\n"
+            "config_path /home/test/.config/tongs/config.json\nconfig_file absent\nfolder_config absent\nfolder_trust -\nengine -\n"
         ),
         "{}",
         ran.out

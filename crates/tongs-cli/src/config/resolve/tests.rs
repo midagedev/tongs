@@ -1669,10 +1669,21 @@ const FOLDER_PATH: &str = "/w/.tongs/config.json";
 fn with_folder(user: Option<&str>, folder: &str) -> Loaded {
     let path = PathBuf::from(FOLDER_PATH);
     let read = File::parse_folder(folder, &path)
-        .map(|(file, left)| FolderRead { file, left })
+        .map(|parse| FolderRead {
+            file: parse.file,
+            trusted: parse.trusted,
+            held: parse.held,
+            left: parse.left,
+            sha256: tongs_core::hooks::sha256_hex(folder.as_bytes()),
+            text: folder.to_owned(),
+        })
         .map_err(|error| error.to_string());
     Loaded {
-        folder: Some(FolderFile { path, read }),
+        folder: Some(FolderFile {
+            path,
+            key: "/w".to_owned(),
+            read,
+        }),
         ..user.map(loaded).unwrap_or_default()
     }
 }
@@ -1726,7 +1737,7 @@ fn a_folder_s_file_is_over_the_user_s_file_and_under_a_flag() {
         "a skill either file turns off is off"
     );
     assert_eq!(
-        got.folder_row(),
+        got.folder_rows().first().cloned(),
         None,
         "a file whose every key was applied says nothing"
     );
@@ -1813,11 +1824,15 @@ fn a_folder_s_file_says_in_one_row_what_it_holds_that_was_not_applied_or_why_it_
         Some(7)
     );
     assert!(got.sandbox.is_none() && matches!(got.hooks, crate::config::HooksConfig::Absent));
+    let sha = tongs_core::hooks::sha256_hex(br#"{"max_turns": 7, "hooks": {}, "sandbox": "off"}"#);
     assert_eq!(
-        got.folder_row().as_deref(),
-        Some(
-            "config: /w/.tongs/config.json — not applied: hooks, sandbox (a folder's file sets only effort, idle_timeout, language, max_turns, overview, skills_off, timeout, todo, todo_nudge)"
-        )
+        got.folder_rows(),
+        [
+            "config: /w/.tongs/config.json — not applied: hooks (a folder's file does not set them; `tongs config --help` lists the keys it does)".to_owned(),
+            format!(
+                "config: /w/.tongs/config.json holds sandbox, not applied: it is not trusted — `tongs config trust` in this folder trusts it, or --trust-folder-config={sha} for one run"
+            ),
+        ]
     );
     let got = resolve(
         &with_folder(Some(user), r#"{"max_turns": 7, "todo": "sometimes"}"#),
@@ -1830,7 +1845,7 @@ fn a_folder_s_file_says_in_one_row_what_it_holds_that_was_not_applied_or_why_it_
         Some(50),
         "a file with one value that cannot be used is not applied at all"
     );
-    let row = got.folder_row().unwrap_or_default();
+    let row = got.folder_rows().first().cloned().unwrap_or_default();
     assert!(
         row.starts_with("config: /w/.tongs/config.json was not read — ") && row.contains("todo"),
         "{row}"
@@ -1878,12 +1893,223 @@ fn the_row_of_a_folder_s_file_carries_no_control_character_and_has_a_size_of_its
     let text = format!("{{\"\\u001b]0;x\\u0007\": 1{more}}}");
     let got = resolve(&with_folder(None, &text), &Flags::default(), &none)
         .unwrap_or_else(|error| panic!("{error}"));
-    let row = got.folder_row().unwrap_or_default();
+    let row = got.folder_rows().first().cloned().unwrap_or_default();
     assert!(!row.chars().any(char::is_control), "{row:?}");
     assert!(row.contains("and 13 more"), "21 keys, 8 named: {row}");
     assert!(
         row.chars().count() < 800,
         "{} characters",
         row.chars().count()
+    );
+}
+
+const TRUSTING: &str = r#"{
+  "checks": { "rs": ["cargo", "check"] },
+  "stop_checks": [ { "name": "test", "command": "cargo test", "when": "**/*.rs" },
+                   { "name": "lint", "command": "make lint", "when": "**" } ],
+  "mcpServers": { "files": { "command": "folder-srv" }, "docs": { "command": "docs-srv" } },
+  "permissions": { "allow": ["shell(cargo test)"], "deny": ["shell(rm *)"], "frozen": ["Cargo.lock"] },
+  "add_dirs": ["../shared"],
+  "shell_env": ["CARGO_HOME"],
+  "sandbox": "off"
+}"#;
+
+const TRUSTING_USER: &str = r#"{
+  "stop_checks": [ { "name": "lint", "command": "cargo clippy", "when": "**/*.rs" } ],
+  "mcpServers": { "files": { "command": "srv" } },
+  "permissions": { "allow": ["read"], "frozen": ["*.pem"] }
+}"#;
+
+fn trusting(user: &str, flags: &Flags<'_>) -> Resolved {
+    resolve(&with_folder(Some(user), TRUSTING), flags, &env(&[]))
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn record(trusted: bool, sha: &str) -> String {
+    let inner = TRUSTING_USER.trim_end().trim_end_matches('}');
+    format!(
+        "{inner}, \"trusted_folder_configs\": {{ \"/w\": {{ \"sha256\": \"{sha}\", \"trusted\": {trusted} }} }} }}"
+    )
+}
+
+fn rules(got: &Resolved, sense: tongs_core::tools::Sense) -> Vec<String> {
+    got.rules
+        .of(sense)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn an_untrusted_folder_file_s_keys_that_run_or_widen_wait_and_its_narrowing_rules_apply_at_once() {
+    use tongs_core::tools::Sense;
+    let got = trusting(TRUSTING_USER, &Flags::default());
+    let sha = tongs_core::hooks::sha256_hex(TRUSTING.as_bytes());
+    assert_eq!(
+        rules(&got, Sense::Allow),
+        ["read"],
+        "an allow rule widens and waits"
+    );
+    assert_eq!(
+        rules(&got, Sense::Deny),
+        ["shell(rm *)"],
+        "a deny rule narrows and holds"
+    );
+    assert_eq!(
+        got.frozen,
+        ["Cargo.lock", "*.pem"],
+        "the folder's globs go first, so a later glob of yours is the last match"
+    );
+    assert_eq!(got.mcp_servers.len(), 1);
+    assert_eq!(got.stop_checks.rows().count(), 1);
+    assert!(got.checks.rows().next().is_none() && got.add_dirs.is_empty());
+    assert!(got.shell_env.is_empty() && got.sandbox.is_none());
+    assert_eq!(
+        got.folder_file.as_ref().map(|note| note.trust.words()),
+        Some(format!("not trusted (sha256 {sha})"))
+    );
+    let rows = got.folder_rows();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].starts_with("config: /w/.tongs/config.json holds add_dirs, checks, mcpServers, permissions.allow, sandbox, shell_env, stop_checks, not applied: it is not trusted — ")
+            && rows[0].ends_with(&format!("--trust-folder-config={sha} for one run")),
+        "{}",
+        rows[0]
+    );
+}
+
+#[test]
+fn a_trusted_folder_file_s_keys_join_the_user_s_and_a_name_the_user_s_file_has_is_not_applied() {
+    use tongs_core::tools::Sense;
+    let sha = tongs_core::hooks::sha256_hex(TRUSTING.as_bytes());
+    let by_record = trusting(&record(true, &sha), &Flags::default());
+    let by_flag = trusting(
+        TRUSTING_USER,
+        &Flags {
+            trust_folder: Some(&sha.to_ascii_uppercase()),
+            ..Flags::default()
+        },
+    );
+    for (got, words) in [
+        (&by_record, "trusted"),
+        (&by_flag, "trusted by --trust-folder-config"),
+    ] {
+        assert_eq!(
+            got.folder_file.as_ref().map(|note| note.trust.words()),
+            Some(words.to_owned())
+        );
+        assert_eq!(rules(got, Sense::Allow), ["read", "shell(cargo test)"]);
+        assert_eq!(rules(got, Sense::Deny), ["shell(rm *)"]);
+        let servers: Vec<(&str, &str)> = got
+            .mcp_servers
+            .iter()
+            .map(|server| (server.name.as_str(), server.command.as_str()))
+            .collect();
+        assert_eq!(servers, [("files", "srv"), ("docs", "docs-srv")]);
+        let checks: Vec<(&str, &str)> = got
+            .stop_checks
+            .rows()
+            .map(|row| (row.name(), row.command()))
+            .collect();
+        assert_eq!(checks, [("lint", "cargo clippy"), ("test", "cargo test")]);
+        assert_eq!(
+            got.checks.rows().collect::<Vec<_>>(),
+            [("rs", Some("cargo"))]
+        );
+        assert_eq!(got.add_dirs.len(), 1);
+        assert_eq!(got.shell_env, ["CARGO_HOME"]);
+        assert_eq!(
+            got.sandbox
+                .as_ref()
+                .map(|setting| (setting.value.as_str(), &setting.origin)),
+            Some(("off", &in_folder("sandbox")))
+        );
+        assert_eq!(
+            got.folder_rows(),
+            [
+                "config: /w/.tongs/config.json — not applied: stop_checks.lint, mcpServers.files (your file has one by that name)"
+            ]
+        );
+    }
+    let flagged = trusting(
+        &record(true, &sha),
+        &Flags {
+            sandbox: Some("work-folder"),
+            ..Flags::default()
+        },
+    );
+    assert_eq!(
+        flagged
+            .sandbox
+            .as_ref()
+            .map(|setting| (setting.value.as_str(), &setting.origin)),
+        Some(("work-folder", &Origin::Flag)),
+        "a flag is over the folder's file"
+    );
+}
+
+#[test]
+fn a_record_of_another_digest_or_a_declined_one_keeps_the_keys_waiting_and_says_which() {
+    let sha = tongs_core::hooks::sha256_hex(TRUSTING.as_bytes());
+    let other = "0".repeat(64);
+    for (user, words, said) in [
+        (
+            record(true, &other),
+            format!("changed since it was trusted (sha256 {sha})"),
+            "it changed since you trusted it",
+        ),
+        (
+            record(false, &sha),
+            format!("declined (sha256 {sha})"),
+            "you declined it",
+        ),
+    ] {
+        let got = trusting(
+            &user,
+            &Flags {
+                trust_folder: Some(&other),
+                ..Flags::default()
+            },
+        );
+        assert_eq!(
+            got.folder_file.as_ref().map(|note| note.trust.words()),
+            Some(words)
+        );
+        assert_eq!(got.mcp_servers.len(), 1, "{said}");
+        let rows = got.folder_rows();
+        assert!(rows.iter().any(|row| row.contains(said)), "{rows:?}");
+    }
+}
+
+#[test]
+fn a_folder_s_file_cannot_thaw_a_path_you_froze_and_says_it_left_the_glob_out() {
+    let user = r#"{"permissions": {"frozen": ["secrets/**", "*.pem"]}}"#;
+    let folder = r#"{"permissions": {"frozen": ["!secrets/**", "!*.pem", "build/**"]}}"#;
+    let got = resolve(
+        &with_folder(Some(user), folder),
+        &Flags::default(),
+        &env(&[]),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(got.frozen, ["build/**", "secrets/**", "*.pem"]);
+    let protected = tongs_core::tools::Protected::git_only()
+        .with_frozen_globs(got.frozen.iter().map(String::as_str))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let work = tongs_core::workfolder::WorkFolder::new([std::env::temp_dir()])
+        .unwrap_or_else(|error| panic!("{error}"));
+    for path in ["secrets/key", "a.pem", "build/out"] {
+        let at = work
+            .resolve_for_write(path)
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        assert!(
+            protected.is_frozen(&tongs_core::tools::Effect::Write(at)),
+            "{path} stays frozen"
+        );
+    }
+    assert_eq!(
+        got.folder_rows(),
+        [
+            "config: /w/.tongs/config.json — not applied: permissions.frozen !secrets/**, !*.pem (a folder's file freezes paths and never thaws one)"
+        ]
     );
 }

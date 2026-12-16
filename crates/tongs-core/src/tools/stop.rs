@@ -62,6 +62,20 @@ impl StopChecks {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
+
+    #[must_use]
+    pub fn joined(&self, other: &Self) -> (Self, Vec<String>) {
+        let mut rows = self.rows.clone();
+        let mut clashed = Vec::new();
+        for row in &other.rows {
+            if rows.iter().any(|kept| kept.name == row.name) {
+                clashed.push(row.name.clone());
+            } else {
+                rows.push(Arc::clone(row));
+            }
+        }
+        (Self { rows }, clashed)
+    }
 }
 
 fn kept_time(timeout: Millis) -> Result<(), StopCheckError> {
@@ -381,5 +395,23 @@ mod tests {
         unpaid.not_started("test");
         assert!(unpaid.is_unstarted("test"));
         assert!(!unpaid.is_unstarted("build"));
+    }
+
+    #[test]
+    fn joined_checks_keep_the_first_one_s_row_of_a_name_and_name_the_ones_left_out() {
+        let first = StopChecks::none()
+            .with("build", "cargo check", "**/*.rs", Millis::new(120_000))
+            .expect("first");
+        let second = StopChecks::none()
+            .with("build", "make", "**", Millis::new(60_000))
+            .and_then(|checks| checks.with("lint", "cargo clippy", "**/*.rs", Millis::new(60_000)))
+            .expect("second");
+        let (joined, clashed) = first.joined(&second);
+        let rows: Vec<(&str, &str)> = joined
+            .rows()
+            .map(|row| (row.name.as_str(), row.command.as_str()))
+            .collect();
+        assert_eq!(rows, [("build", "cargo check"), ("lint", "cargo clippy")]);
+        assert_eq!(clashed, ["build"]);
     }
 }

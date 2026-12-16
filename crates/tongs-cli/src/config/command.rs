@@ -22,7 +22,7 @@ use crate::chat;
 use crate::effort::EffortField;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
-use crate::printed::inert;
+use crate::printed::{as_written, inert};
 use crate::starter_skills::{self, Wrote};
 use crate::state_dir::{self, Os};
 use crate::system::{self, Base, Carry, Listing, Parts};
@@ -36,6 +36,10 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
     (
         "folder_config",
         "the current folder's .tongs/config.json, or absent; in parentheses the keys it holds that were not applied, or why it was not read",
+    ),
+    (
+        "folder_trust",
+        "- when the folder's file holds no key that waits for trust; else trusted, trusted by --trust-folder-config, not trusted, changed since it was trusted, or declined, with the file's sha256",
     ),
     ("engine", "the chosen engine's name"),
     (
@@ -274,6 +278,10 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
         "trusted_project_hooks",
         "stored per-folder repository hook trust decisions (`-` when none, else comma-separated `FOLDER=trusted|declined`)",
     ),
+    (
+        "trusted_folder_configs",
+        "stored per-folder trust decisions for a folder's .tongs/config.json (`-` when none, else comma-separated `FOLDER=trusted|declined`)",
+    ),
     ("effort_source", "where `effort` came from; - when none"),
     (
         "effort_field",
@@ -375,7 +383,7 @@ pub(crate) fn show(
         return show_system(args, env, here, os, out, err);
     }
     if let Some(edit) = &args.edit {
-        return edited(edit, args, env, os, out, err);
+        return edited(edit, args, env, here, os, out, err);
     }
     let text = if args.init {
         initialized(args, env, os)?
@@ -406,6 +414,7 @@ fn edited(
     edit: &ConfigEdit,
     args: &ConfigArgs,
     env: Env<'_>,
+    here: Here<'_>,
     os: Os,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -461,7 +470,86 @@ fn edited(
                 .map_err(Failure::Output)?;
             Ok(Exit::Ok)
         }
+        ConfigEdit::Trust { trusted } => trust_folder(*trusted, args, env, here, os, out),
     }
+}
+
+fn trust_folder(
+    trusted: bool,
+    args: &ConfigArgs,
+    env: Env<'_>,
+    here: Here<'_>,
+    os: Os,
+    out: &mut dyn Write,
+) -> Result<Exit, Failure> {
+    let refused = Failure::ConfigFile;
+    let folder = here().map_err(|error| Failure::CurrentDir {
+        error,
+        asker: Asker::Config,
+    })?;
+    let loaded = load::load(os, args.config.as_deref(), env)
+        .map_err(refused)?
+        .in_folder(Some(&folder));
+    let path = folder.join(load::FOLDER_FILE);
+    let Some(file) = loaded.folder() else {
+        let why = loaded
+            .place()
+            .is_some_and(|place| place.path == path)
+            .then(|| {
+                "it is the config file --config names, yours, which needs no trust".to_owned()
+            });
+        return Err(refused(Error::NoFolderFile { path, why }));
+    };
+    let read = file.read.as_ref().map_err(|why| {
+        refused(Error::NoFolderFile {
+            path: file.path.clone(),
+            why: Some(why.clone()),
+        })
+    })?;
+    let place = path::resolve(os, args.config.as_deref(), env)
+        .map_err(|error| refused(Error::NoPlace(error)))?;
+    // WHY: the file is shown, as it is, before the decision is written, so a trust is never recorded for text
+    // that was not put in front of the person.
+    if trusted {
+        for row in read.text.lines() {
+            writeln!(out, "  {}", as_written(row)).map_err(Failure::Output)?;
+        }
+        out.flush().map_err(Failure::Output)?;
+    }
+    edit::save_trust(
+        &place,
+        "trusted_folder_configs",
+        &file.key,
+        &read.sha256,
+        trusted,
+    )
+    .map_err(refused)?;
+    let held = if read.held.is_empty() {
+        "no key that waits for trust".to_owned()
+    } else {
+        named(&read.held)
+    };
+    let said = if trusted {
+        format!(
+            "trusted {} at sha256 {}: {held} now apply in this folder; a change to the file needs `tongs config trust` again",
+            file.path.display(),
+            read.sha256
+        )
+    } else {
+        format!(
+            "declined {} at sha256 {}: {held} do not apply in this folder",
+            file.path.display(),
+            read.sha256
+        )
+    };
+    writeln!(out, "{}", inert(&said)).map_err(Failure::Output)?;
+    writeln!(
+        out,
+        "recorded under trusted_folder_configs in {}",
+        place.path.display()
+    )
+    .map_err(Failure::Output)?;
+    Ok(Exit::Ok)
 }
 
 fn read_setting(
@@ -851,6 +939,18 @@ fn look_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     );
 }
 
+fn folder_lines(out: &mut String, loaded: &Loaded, resolved: &Resolved) {
+    line(out, "folder_config", &folder_words(loaded));
+    line(
+        out,
+        "folder_trust",
+        &resolved
+            .folder_file
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |note| note.trust.words()),
+    );
+}
+
 fn folder_words(loaded: &Loaded) -> String {
     let Some(folder) = loaded.folder() else {
         return "absent".to_owned();
@@ -888,7 +988,7 @@ fn report(
             "absent"
         },
     );
-    line(&mut out, "folder_config", &folder_words(loaded));
+    folder_lines(&mut out, loaded, resolved);
     optional(
         &mut out,
         "engine",
@@ -978,7 +1078,7 @@ fn report(
     checks_line(&mut out, resolved);
     stop_checks_lines(&mut out, resolved);
     hooks_lines(&mut out, resolved);
-    trusted_project_hooks_line(&mut out, resolved);
+    trust_lines(&mut out, resolved);
     granted_lines(&mut out, &rows, resolved);
     rule_lines(&mut out, &resolved.rules);
     list_lines(&mut out, "frozen", &resolved.frozen);
@@ -1076,20 +1176,36 @@ fn hooks_lines(out: &mut String, resolved: &Resolved) {
     optional(out, "hooks_source", origin.as_deref());
 }
 
-fn trusted_project_hooks_line(out: &mut String, resolved: &Resolved) {
-    if resolved.trusted_project_hooks.is_empty() {
-        optional(out, "trusted_project_hooks", None);
+fn trust_line(
+    out: &mut String,
+    key: &str,
+    stored: &std::collections::BTreeMap<String, crate::config::TrustedProjectHook>,
+) {
+    if stored.is_empty() {
+        optional(out, key, None);
         return;
     }
-    let entries: Vec<String> = resolved
-        .trusted_project_hooks
+    let entries: Vec<String> = stored
         .iter()
         .map(|(folder, entry)| {
             let state = if entry.trusted { "trusted" } else { "declined" };
             format!("{folder}={state}")
         })
         .collect();
-    line(out, "trusted_project_hooks", &entries.join(","));
+    line(out, key, &entries.join(","));
+}
+
+fn trust_lines(out: &mut String, resolved: &Resolved) {
+    trust_line(
+        out,
+        "trusted_project_hooks",
+        &resolved.trusted_project_hooks,
+    );
+    trust_line(
+        out,
+        "trusted_folder_configs",
+        &resolved.trusted_folder_configs,
+    );
 }
 
 fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {

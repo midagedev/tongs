@@ -605,6 +605,14 @@ impl Rules {
     }
 
     #[must_use]
+    pub fn joined(&self, other: &Self) -> Self {
+        Self {
+            allow: self.allow.iter().chain(&other.allow).cloned().collect(),
+            deny: self.deny.iter().chain(&other.deny).cloned().collect(),
+        }
+    }
+
+    #[must_use]
     pub fn denying(&self, plan: &Plan) -> Option<&Rule> {
         self.deny.iter().find(|rule| rule.matches(plan))
     }

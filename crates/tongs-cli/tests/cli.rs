@@ -1173,6 +1173,7 @@ fn example_report(config: &str, project: &str) -> String {
 config_path {config}
 config_file found
 folder_config absent
+folder_trust -
 engine local
 engine_source default
 endpoint http://127.0.0.1:8080
@@ -1251,6 +1252,7 @@ stop_checks_source -
 hooks -
 hooks_source -
 trusted_project_hooks -
+trusted_folder_configs -
 effort -
 effort_source -
 effort_field -
@@ -1422,7 +1424,7 @@ async fn init_writes_a_starter_the_binary_reads_back_and_never_writes_over_a_fil
     assert_eq!(before.code, Some(0), "{}", before.stderr);
     assert!(
         before.stdout.starts_with(&format!(
-            "config_path {}\nconfig_file absent\nfolder_config absent\nengine -\n",
+            "config_path {}\nconfig_file absent\nfolder_config absent\nfolder_trust -\nengine -\n",
             place.display()
         )),
         "no file is no config, and not an error: {}",
@@ -1456,7 +1458,7 @@ async fn init_writes_a_starter_the_binary_reads_back_and_never_writes_over_a_fil
     );
     assert!(
         after.stdout.contains(
-            "config_file found\nfolder_config absent\nengine local\nengine_source default\n"
+            "config_file found\nfolder_config absent\nfolder_trust -\nengine local\nengine_source default\n"
         ) && after
             .stdout
             .contains("endpoint http://127.0.0.1:8080\nendpoint_source engines.local.endpoint\n"),
@@ -2126,5 +2128,98 @@ async fn tongs_config_prints_the_folder_s_file_and_the_values_it_set_with_their_
             ran.stdout
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn config_trust_prints_the_folder_s_file_records_its_digest_and_untrust_declines_it()
+-> Res<()> {
+    let tmp = Tmp::new()?;
+    let home = tmp.path().join("home");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(work.join(".tongs"))?;
+    let text = "{\n  \"stop_checks\": [ { \"name\": \"test\", \"command\": \"cargo test\", \"when\": \"**\" } ]\n}\n";
+    std::fs::write(work.join(".tongs").join("config.json"), text)?;
+    let home_text = home.display().to_string();
+    let run = |words: &'static [&'static str]| {
+        let (work, home_text) = (work.clone(), home_text.clone());
+        async move {
+            let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+            tongs_with(
+                DEADLINE,
+                &args,
+                &[("HOME", home_text.as_str())],
+                common::Setup {
+                    dir: Some(&work),
+                    stdin: None,
+                },
+            )
+            .await
+        }
+    };
+    let before = run(&["config"]).await?;
+    assert_eq!(before.code, Some(0), "{}", before.stderr);
+    assert!(
+        before
+            .stdout
+            .contains("\nfolder_trust not trusted (sha256 "),
+        "{}",
+        before.stdout
+    );
+    let trust = run(&["config", "trust"]).await?;
+    assert_eq!(trust.code, Some(0), "{}", trust.stderr);
+    assert!(
+        trust
+            .stdout
+            .contains("  \"stop_checks\": [ { \"name\": \"test\", \"command\": \"cargo test\""),
+        "the file is shown before it is trusted: {}",
+        trust.stdout
+    );
+    assert!(
+        trust
+            .stdout
+            .contains("stop_checks now apply in this folder"),
+        "{}",
+        trust.stdout
+    );
+    let after = run(&["config"]).await?;
+    assert!(
+        after.stdout.contains("\nfolder_trust trusted\n"),
+        "{}",
+        after.stdout
+    );
+    assert!(
+        after.stdout.contains("\ntrusted_folder_configs ") && after.stdout.contains("=trusted\n"),
+        "{}",
+        after.stdout
+    );
+    let untrust = run(&["config", "untrust"]).await?;
+    assert_eq!(untrust.code, Some(0), "{}", untrust.stderr);
+    let declined = run(&["config"]).await?;
+    assert!(
+        declined.stdout.contains("\nfolder_trust declined (sha256 "),
+        "{}",
+        declined.stdout
+    );
+    std::fs::write(
+        work.join(".tongs").join("config.json"),
+        text.replace("cargo test", "make"),
+    )?;
+    let changed = run(&["config"]).await?;
+    assert!(
+        changed
+            .stdout
+            .contains("\nfolder_trust changed since it was trusted (sha256 "),
+        "{}",
+        changed.stdout
+    );
+    std::fs::remove_file(work.join(".tongs").join("config.json"))?;
+    let none = run(&["config", "trust"]).await?;
+    assert_eq!(none.code, Some(78), "{}", none.stderr);
+    assert!(
+        none.stderr.contains("no_folder_config: there is no "),
+        "{}",
+        none.stderr
+    );
     Ok(())
 }

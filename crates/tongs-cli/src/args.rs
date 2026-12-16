@@ -101,7 +101,7 @@ pub(crate) struct Flag {
     pub(crate) about: &'static str,
 }
 
-pub(crate) const RUN_FLAGS: [Flag; 41] = [
+pub(crate) const RUN_FLAGS: [Flag; 42] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -295,6 +295,12 @@ pub(crate) const RUN_FLAGS: [Flag; 41] = [
         about: "with a PROMPT: trust this repository's hooks file when its exact SHA-256 matches SHA256 (64 hex characters); headless runs skip untrusted repository hooks without prompting",
     },
     Flag {
+        name: "--trust-folder-config",
+        short: None,
+        value: Some("SHA256"),
+        about: "with a PROMPT: apply the work folder's .tongs/config.json keys that wait for trust (checks, stop_checks, mcpServers, permissions.allow, add_dirs, shell_env, sandbox) when the file's exact SHA-256 matches SHA256, for this run",
+    },
+    Flag {
         name: "--inbox",
         short: None,
         value: Some("FILE"),
@@ -350,7 +356,7 @@ pub(crate) const RUN_FLAGS: [Flag; 41] = [
     },
 ];
 
-pub(crate) const CHAT_FLAGS: [Flag; 34] = [
+pub(crate) const CHAT_FLAGS: [Flag; 35] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -434,6 +440,12 @@ pub(crate) const CHAT_FLAGS: [Flag; 34] = [
         short: None,
         value: Some("SHA256"),
         about: "trust this repository's hooks file when its exact SHA-256 matches SHA256 (64 hex characters) without prompting at startup",
+    },
+    Flag {
+        name: "--trust-folder-config",
+        short: None,
+        value: Some("SHA256"),
+        about: "apply the work folder's .tongs/config.json keys that wait for trust (checks, stop_checks, mcpServers, permissions.allow, add_dirs, shell_env, sandbox) when the file's exact SHA-256 matches SHA256, for this chat",
     },
     Flag {
         name: "--allow-all",
@@ -824,6 +836,7 @@ pub(crate) enum ConfigEdit {
     Get { key: String },
     Set { key: String, value: String },
     Unset { key: String },
+    Trust { trusted: bool },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1028,6 +1041,7 @@ pub(crate) struct Agent {
     pub(crate) skills: SkillsUse,
     pub(crate) hooks: HooksUse,
     pub(crate) trust_project_hooks: Option<String>,
+    pub(crate) trust_folder_config: Option<String>,
     pub(crate) sandbox: Option<String>,
     pub(crate) shell_env: Vec<String>,
     pub(crate) effort: Option<Effort>,
@@ -1095,6 +1109,7 @@ impl Agent {
             effort: self.effort,
             add_dirs: &self.add_dirs,
             freeze: &self.freeze,
+            trust_folder: self.trust_folder_config.as_deref(),
             ..Flags::default()
         }
     }
@@ -1126,6 +1141,7 @@ pub(crate) struct ChatArgs {
     pub(crate) skills: SkillsUse,
     pub(crate) hooks: HooksUse,
     pub(crate) trust_project_hooks: Option<String>,
+    pub(crate) trust_folder_config: Option<String>,
     pub(crate) all: AllPermit,
     pub(crate) mode: Option<ApprovalMode>,
     pub(crate) theme: Option<String>,
@@ -1169,6 +1185,7 @@ impl ChatArgs {
             effort: self.effort,
             add_dirs: &self.add_dirs,
             freeze: &self.freeze,
+            trust_folder: self.trust_folder_config.as_deref(),
             ..Flags::default()
         }
     }
@@ -1705,7 +1722,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
     Ok(given)
 }
 
-const AGENT_ONLY: [&str; 27] = [
+const AGENT_ONLY: [&str; 28] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1723,6 +1740,7 @@ const AGENT_ONLY: [&str; 27] = [
     "--no-skills",
     "--no-hooks",
     "--trust-project-hooks",
+    "--trust-folder-config",
     "--sandbox",
     "--shell-env",
     "--effort",
@@ -1782,11 +1800,19 @@ fn add_dirs_of(given: &Given) -> Result<Vec<AddDir>, ArgError> {
 }
 
 fn trust_project_hooks_of(given: &Given) -> Result<Option<String>, ArgError> {
+    sha256_of(given, "--trust-project-hooks")
+}
+
+fn trust_folder_config_of(given: &Given) -> Result<Option<String>, ArgError> {
+    sha256_of(given, "--trust-folder-config")
+}
+
+fn sha256_of(given: &Given, flag: &'static str) -> Result<Option<String>, ArgError> {
     given
-        .text("--trust-project-hooks")?
+        .text(flag)?
         .map(|raw| {
             normalize_sha256(&raw).ok_or(ArgError::BadValue {
-                flag: "--trust-project-hooks",
+                flag,
                 given: raw,
                 expected: "a 64-character hex SHA-256 digest",
             })
@@ -1914,6 +1940,7 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         skills: SkillsUse::of(given),
         hooks: HooksUse::of(given),
         trust_project_hooks: trust_project_hooks_of(given)?,
+        trust_folder_config: trust_folder_config_of(given)?,
         sandbox: given.text("--sandbox")?,
         shell_env: shell_env_of(given)?,
         effort: effort_of(given)?,
@@ -2092,6 +2119,7 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         skills: SkillsUse::of(&given),
         hooks: HooksUse::of(&given),
         trust_project_hooks: trust_project_hooks_of(&given)?,
+        trust_folder_config: trust_folder_config_of(&given)?,
         all,
         mode,
         theme: given.text("--theme")?,
@@ -2389,6 +2417,8 @@ fn parse_config_edit(args: &[OsString]) -> Result<Option<ConfigArgs>, ArgError> 
         Some("get") => ("get", "KEY"),
         Some("set") => ("set", "KEY VALUE"),
         Some("unset") => ("unset", "KEY"),
+        Some("trust") => ("trust", ""),
+        Some("untrust") => ("untrust", ""),
         Some(_) | None => return Ok(None),
     };
     let mut flags: Vec<OsString> = Vec::new();
@@ -2423,6 +2453,8 @@ fn parse_config_edit(args: &[OsString]) -> Result<Option<ConfigArgs>, ArgError> 
     let edit = match (verb, words.as_slice()) {
         ("get", [key]) => ConfigEdit::Get { key: key.clone() },
         ("unset", [key]) => ConfigEdit::Unset { key: key.clone() },
+        ("trust", []) => ConfigEdit::Trust { trusted: true },
+        ("untrust", []) => ConfigEdit::Trust { trusted: false },
         ("set", [key, value]) => ConfigEdit::Set {
             key: key.clone(),
             value: value.clone(),

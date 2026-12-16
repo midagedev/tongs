@@ -45,6 +45,7 @@ path could not be put back).
 | `--no-skills` | do not discover Agent Skills, omit the `# Skills` block, and do not register the `skill` tool |
 | `--no-hooks` | do not run lifecycle hooks from the config file |
 | `--trust-project-hooks SHA256` | trust this repository's hooks file when its exact SHA-256 matches `SHA256` without prompting at startup |
+| `--trust-folder-config SHA256` | apply the work folder's `.tongs/config.json` keys that wait for trust (`checks`, `stop_checks`, `mcpServers`, `permissions.allow`, `add_dirs`, `shell_env`, `sandbox`) when the file's exact SHA-256 matches `SHA256`, for this chat; `tongs config trust` records the trust instead ([config.md](config.md#a-folders-config-file)) |
 | `--allow-all` | let mode `all` be chosen in this chat (via `/mode all` or `--mode all`) |
 | `--mode MODE` | start the chat in mode `ask` (the default), `edits`, `plan` or `all` (`all` still requires `--allow-all`; command-line flag only; not with `--no-tools`; overrides a reopened session's saved mode) |
 | `--no-project-file` | do not read `AGENTS.md`, `CLAUDE.md` or project skills (`.tongs/skills`, `.agents/skills`, `.claude/skills`) into a new session |
@@ -103,6 +104,7 @@ path could not be put back).
 | `--no-skills` | with a PROMPT: as `tongs chat --no-skills` |
 | `--no-hooks` | with a PROMPT: as `tongs chat --no-hooks` |
 | `--trust-project-hooks SHA256` | with a PROMPT: trust this repository's hooks file when its exact SHA-256 matches `SHA256`; headless runs skip untrusted repository hooks without prompting |
+| `--trust-folder-config SHA256` | with a PROMPT: apply the work folder's `.tongs/config.json` keys that wait for trust when the file's exact SHA-256 matches `SHA256`, for this run; an untrusted file's start row prints the digest ([config.md](config.md#a-folders-config-file)) |
 | `--inbox FILE` | with a PROMPT: a file whoever started the run appends messages to, one JSON line each; the run reads them between requests, and goes on instead of ending when one is waiting |
 | `--outbox FILE` | with a PROMPT: give the model of a new session a `tell` tool that appends one JSON line to this file, for whoever started the run; not with `--no-tools` |
 | `--output-schema FILE` | with a PROMPT: validate the final answer against the JSON Schema in FILE (two-phase: tools run unconstrained, then the final answer is validated with at most one bounded repair turn; exits 79 as `schema_mismatch` on mismatch) |
@@ -162,6 +164,7 @@ its bytes.
 | `-h, --help` | the help text |
 
 `tongs config get KEY`, `tongs config set KEY VALUE` and `tongs config unset KEY` read, write and remove one key of the file: see `docs/config.md`, "Changing a setting".
+`tongs config trust` and `tongs config untrust`, run in a work folder, record your decision on that folder's `.tongs/config.json`: see `docs/config.md`, "A folder's config file".
 
 ### `tongs doctor`
 

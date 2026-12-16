@@ -328,7 +328,7 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("usage: tongs run (PROMPT | - | -p TEXT | --script FILE) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]\n");
     out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n");
     out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--idle-timeout SECONDS] [--json [--json-deltas WORD] | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
-    out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--no-skills] [--no-hooks] [--trust-project-hooks SHA256] [--sandbox NAME]\n");
+    out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--no-skills] [--no-hooks] [--trust-project-hooks SHA256] [--trust-folder-config SHA256] [--sandbox NAME]\n");
     out.push_str("                 [--shell-env NAME]... [--effort WORD] [--language NAME] [--add-dir PATH]... [--freeze GLOB]... [--freeze-detect-only]\n");
     out.push_str("                 [--inbox FILE] [--outbox FILE] [--output-schema FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
@@ -450,7 +450,7 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str(
         "                  [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all] [--mode MODE]\n",
     );
-    out.push_str("                  [--system SETTING] [--no-memory] [--no-skills] [--no-hooks] [--trust-project-hooks SHA256] [--shell-env NAME]...\n");
+    out.push_str("                  [--system SETTING] [--no-memory] [--no-skills] [--no-hooks] [--trust-project-hooks SHA256] [--trust-folder-config SHA256] [--shell-env NAME]...\n");
     out.push_str("                  [--effort WORD] [--language NAME] [--add-dir PATH]... [--freeze GLOB]... [--freeze-detect-only]\n");
     out.push_str("                  [--inbox FILE] [--outbox FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
@@ -632,7 +632,9 @@ pub(crate) fn config(version: &str) -> String {
     out.push_str("       tongs config --system [--no-tools] [--config FILE] [--engine NAME]\n");
     out.push_str("       tongs config get KEY [--config FILE]\n");
     out.push_str("       tongs config set KEY VALUE [--config FILE]\n");
-    out.push_str("       tongs config unset KEY [--config FILE]\n\n");
+    out.push_str("       tongs config unset KEY [--config FILE]\n");
+    out.push_str("       tongs config trust [--config FILE]\n");
+    out.push_str("       tongs config untrust [--config FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CONFIG_FLAGS);
     out.push_str("\noutput: one `key value` line a setting, `-` for one that is not set. Nothing secret is printed: a key is shown\n");
@@ -640,6 +642,10 @@ pub(crate) fn config(version: &str) -> String {
     out.push_str("The file's shape is checked, not its values: a reuse fact or an address is checked when a command uses it.\n");
     columns(&mut out, "  ", &lines());
     out.push('\n');
+    paragraph(
+        &mut out,
+        "a folder's file: `.tongs/config.json` in the work folder is read over this file and under a flag. It sets at once `effort`, `idle_timeout`, `language`, `max_turns`, `overview`, `skills_off`, `timeout`, `todo`, `todo_nudge`, `permissions.deny` and `permissions.frozen` (a bound this file sets is a ceiling it only lowers; rules and skills turned off add up). Its `checks`, `stop_checks`, `mcpServers`, `permissions.allow`, `add_dirs`, `shell_env` and `sandbox` run a command or widen a session, so they apply only once the file is trusted at its exact SHA-256: `tongs config trust`, run in that folder, prints the file and records the digest under `trusted_folder_configs`; `tongs config untrust` records it declined; --trust-folder-config SHA256 trusts it for one chat or run. A change to the file needs trust again. Any other key it holds is not applied, and the session's start names it.",
+    );
     config_file(&mut out);
     exit_codes(&mut out);
     out

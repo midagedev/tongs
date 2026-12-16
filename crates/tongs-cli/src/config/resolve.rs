@@ -11,11 +11,11 @@ use tongs_tui::{Notify, Show, ShowKey};
 use super::ask_budget::AskBudget;
 use super::error::Error;
 use super::file::{
-    CompactAt, Engine, FOLDER_KEYS, File, HooksConfig, McpServer, Name, TrustedProjectHook,
+    CompactAt, Engine, File, HooksConfig, McpServer, Name, TrustedProjectHook, normalize_sha256,
 };
 use super::history::History;
 use super::keyboard_probe::KeyboardProbe;
-use super::load::{FOLDER_FILE, FolderFile, Loaded};
+use super::load::{FOLDER_FILE, FolderFile, FolderRead, Loaded};
 use super::memory::Memory;
 use super::overview::Overview;
 use super::path::Place;
@@ -112,6 +112,7 @@ pub(crate) struct Flags<'a> {
     pub(crate) add_dirs: &'a [AddDir],
     pub(crate) freeze: &'a [String],
     pub(crate) folder: Option<&'a Path>,
+    pub(crate) trust_folder: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -361,6 +362,7 @@ pub(crate) struct Resolved {
     pub(crate) stop_checks: StopChecks,
     pub(crate) hooks: HooksConfig,
     pub(crate) trusted_project_hooks: BTreeMap<String, TrustedProjectHook>,
+    pub(crate) trusted_folder_configs: BTreeMap<String, TrustedProjectHook>,
     pub(crate) config_place: Option<Place>,
     pub(crate) reduced_motion: bool,
     pub(crate) reduced_motion_origin: Option<Origin>,
@@ -427,6 +429,69 @@ pub(crate) fn named(keys: &[String]) -> String {
 pub(crate) struct FolderNote {
     pub(crate) path: PathBuf,
     pub(crate) state: Result<Vec<String>, String>,
+    pub(crate) held: Vec<String>,
+    pub(crate) trust: FolderTrust,
+    pub(crate) clashed: Vec<String>,
+    pub(crate) thaws: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FolderTrust {
+    Nothing,
+    ByFlag,
+    Trusted,
+    Waiting { sha256: String, changed: bool },
+    Declined { sha256: String },
+}
+
+impl FolderTrust {
+    const fn applies(&self) -> bool {
+        matches!(self, Self::ByFlag | Self::Trusted)
+    }
+
+    fn of(
+        read: &FolderRead,
+        key: &str,
+        flag: Option<&str>,
+        stored: &BTreeMap<String, TrustedProjectHook>,
+    ) -> Self {
+        if read.held.is_empty() {
+            return Self::Nothing;
+        }
+        if flag.and_then(normalize_sha256).as_deref() == Some(read.sha256.as_str()) {
+            return Self::ByFlag;
+        }
+        let sha256 = read.sha256.clone();
+        match stored.get(key) {
+            Some(entry) if entry.sha256 == read.sha256 && entry.trusted => Self::Trusted,
+            Some(entry) if entry.sha256 == read.sha256 => Self::Declined { sha256 },
+            Some(_) => Self::Waiting {
+                sha256,
+                changed: true,
+            },
+            None => Self::Waiting {
+                sha256,
+                changed: false,
+            },
+        }
+    }
+
+    pub(crate) fn words(&self) -> String {
+        match self {
+            Self::Nothing => "-".to_owned(),
+            Self::ByFlag => "trusted by --trust-folder-config".to_owned(),
+            Self::Trusted => "trusted".to_owned(),
+            Self::Waiting {
+                sha256,
+                changed: false,
+            } => format!("not trusted (sha256 {sha256})"),
+            Self::Waiting {
+                sha256,
+                changed: true,
+            } => format!("changed since it was trusted (sha256 {sha256})"),
+            Self::Declined { sha256 } => format!("declined (sha256 {sha256})"),
+        }
+    }
 }
 
 impl FolderNote {
@@ -438,27 +503,136 @@ impl FolderNote {
                 .as_ref()
                 .map(|read| read.left.clone())
                 .map_err(Clone::clone),
+            held: file
+                .read
+                .as_ref()
+                .map(|read| read.held.clone())
+                .unwrap_or_default(),
+            trust: FolderTrust::Nothing,
+            clashed: Vec::new(),
+            thaws: Vec::new(),
         }
     }
 
-    fn row(&self) -> Option<String> {
+    fn rows(&self) -> Vec<String> {
         let path = self.path.display();
-        let row = match &self.state {
-            Ok(left) if left.is_empty() => return None,
-            Ok(left) => format!(
-                "config: {path} — not applied: {} (a folder's file sets only {})",
-                named(left),
-                FOLDER_KEYS.join(", ")
-            ),
-            Err(why) => format!("config: {path} was not read — {why}"),
+        let left = match &self.state {
+            Err(why) => {
+                return vec![inert(&format!("config: {path} was not read — {why}")).into_owned()];
+            }
+            Ok(left) => left,
         };
-        Some(inert(&row).into_owned())
+        let mut rows = Vec::new();
+        if !left.is_empty() {
+            rows.push(format!(
+                "config: {path} — not applied: {} (a folder's file does not set them; `tongs config --help` lists the keys it does)",
+                named(left)
+            ));
+        }
+        let held = named(&self.held);
+        match &self.trust {
+            FolderTrust::Waiting { sha256, changed } => rows.push(format!(
+                "config: {path} holds {held}, not applied: {} — `tongs config trust` in this folder trusts it, or --trust-folder-config={sha256} for one run",
+                if *changed {
+                    "it changed since you trusted it"
+                } else {
+                    "it is not trusted"
+                }
+            )),
+            FolderTrust::Declined { .. } => rows.push(format!(
+                "config: {path} holds {held}, not applied: you declined it (`tongs config trust` in this folder trusts it)"
+            )),
+            FolderTrust::Nothing | FolderTrust::ByFlag | FolderTrust::Trusted => {}
+        }
+        if !self.thaws.is_empty() {
+            rows.push(format!(
+                "config: {path} — not applied: permissions.frozen {} (a folder's file freezes paths and never thaws one)",
+                named(&self.thaws)
+            ));
+        }
+        if !self.clashed.is_empty() {
+            rows.push(format!(
+                "config: {path} — not applied: {} (your file has one by that name)",
+                named(&self.clashed)
+            ));
+        }
+        rows.into_iter()
+            .map(|row| inert(&row).into_owned())
+            .collect()
     }
 }
 
+fn with_folder(mut got: Resolved, loaded: &Loaded, flags: &Flags<'_>) -> Resolved {
+    let Some(folder) = loaded.folder() else {
+        return got;
+    };
+    let mut note = FolderNote::of(folder);
+    if let Ok(read) = &folder.read {
+        got.rules = got.rules.joined(&read.file.rules);
+        // WHY: a folder's file freezes and never thaws: a `!` glob would carve a path out of a freeze of yours,
+        // since the last match wins, so it is named and left out, and the folder's globs go first.
+        let (thaws, freezes): (Vec<&String>, Vec<&String>) = read
+            .file
+            .frozen
+            .iter()
+            .partition(|glob| glob.starts_with('!'));
+        note.thaws = thaws.into_iter().cloned().collect();
+        got.frozen = freezes
+            .into_iter()
+            .cloned()
+            .chain(std::mem::take(&mut got.frozen))
+            .collect();
+        note.trust = FolderTrust::of(
+            read,
+            &folder.key,
+            flags.trust_folder,
+            &got.trusted_folder_configs,
+        );
+        if note.trust.applies() {
+            note.clashed = trusted_into(&mut got, &read.trusted, &folder.path);
+        }
+    }
+    got.folder_file = Some(note);
+    got
+}
+
+fn trusted_into(got: &mut Resolved, folder: &File, path: &Path) -> Vec<String> {
+    got.checks = std::mem::take(&mut got.checks).overridden_by(&folder.checks);
+    let (stop_checks, clashed) = got.stop_checks.joined(&folder.stop_checks);
+    got.stop_checks = stop_checks;
+    let mut clashed: Vec<String> = clashed
+        .into_iter()
+        .map(|name| format!("stop_checks.{name}"))
+        .collect();
+    for server in &folder.mcp_servers {
+        if got.mcp_servers.iter().any(|kept| kept.name == server.name) {
+            clashed.push(format!("mcpServers.{}", server.name));
+        } else {
+            got.mcp_servers.push(server.clone());
+        }
+    }
+    got.rules = got.rules.joined(&folder.rules);
+    got.add_dirs = adddir::merged(&got.add_dirs, &folder.add_dirs);
+    got.shell_env = names_merged(&got.shell_env, &folder.shell_env);
+    let by_hand = got
+        .sandbox
+        .as_ref()
+        .is_some_and(|setting| !matches!(setting.origin, Origin::File(_)));
+    if let Some(level) = folder.sandbox.filter(|_| !by_hand) {
+        got.sandbox = Some(Setting {
+            value: level.word().to_owned(),
+            origin: Origin::file(path, "sandbox".to_owned()),
+        });
+    }
+    clashed
+}
+
 impl Resolved {
-    pub(crate) fn folder_row(&self) -> Option<String> {
-        self.folder_file.as_ref().and_then(FolderNote::row)
+    pub(crate) fn folder_rows(&self) -> Vec<String> {
+        self.folder_file
+            .as_ref()
+            .map(FolderNote::rows)
+            .unwrap_or_default()
     }
 
     pub(crate) fn address(&self) -> Option<Address> {
@@ -880,6 +1054,12 @@ fn hooks_of(loaded: &Loaded, flags: &Flags<'_>) -> HooksConfig {
         .map_or(HooksConfig::Absent, |(_, file)| file.hooks.clone())
 }
 
+fn trusted_folder_configs_of(loaded: &Loaded) -> BTreeMap<String, TrustedProjectHook> {
+    loaded.found().map_or_else(BTreeMap::new, |(_, file)| {
+        file.trusted_folder_configs.clone()
+    })
+}
+
 fn trusted_project_hooks_of(loaded: &Loaded) -> BTreeMap<String, TrustedProjectHook> {
     loaded.found().map_or_else(BTreeMap::new, |(_, file)| {
         file.trusted_project_hooks.clone()
@@ -900,6 +1080,12 @@ fn endpoint_from_env(flags: &Flags<'_>, env: Env<'_>) -> Result<(Option<String>,
 }
 
 pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Result<Resolved, Error> {
+    let mut got = resolve_user(loaded, flags, env)?;
+    got.trusted_folder_configs = trusted_folder_configs_of(loaded);
+    Ok(with_folder(got, loaded, flags))
+}
+
+fn resolve_user(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Result<Resolved, Error> {
     let (from_env, endpoint_var_ignored) = endpoint_from_env(flags, env)?;
     let by_hand = flags.endpoint.is_some() || from_env.is_some();
     let chosen = choose(loaded, flags, by_hand)?;
@@ -1018,7 +1204,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         engines,
         config_path: loaded.place().map(|place| place.path.clone()),
         folder: flags.folder.map(Path::to_path_buf),
-        folder_file: loaded.folder().map(FolderNote::of),
+        ..Resolved::default()
     })
 }
 

@@ -1443,10 +1443,20 @@ fn a_folder_s_file_keeps_its_nine_keys_and_names_every_other_key_it_holds() {
       "overview": "off", "todo": "off", "todo_nudge": "once", "skills_off": ["browser-check"],
       "hooks": { "Stop": [] }, "sandbox": "off", "engines": 3, "no_such_key": true
     }"#;
-    let (file, left) = File::parse_folder(text, path).unwrap_or_else(|error| panic!("{error}"));
+    let parse = File::parse_folder(text, path).unwrap_or_else(|error| panic!("{error}"));
+    let (file, left) = (parse.file, parse.left);
+    assert_eq!(
+        parse.held,
+        ["sandbox"],
+        "a key that widens a session waits for trust"
+    );
+    assert_eq!(
+        parse.trusted.sandbox.map(tongs_core::tools::Sandbox::word),
+        Some("off")
+    );
     assert_eq!(
         left,
-        ["engines", "hooks", "no_such_key", "sandbox"],
+        ["engines", "hooks", "no_such_key"],
         "a key a folder's file does not set is named, known or not, and its value is not read"
     );
     assert_eq!(file.max_turns.map(std::num::NonZeroU32::get), Some(7));

@@ -169,6 +169,10 @@ pub(crate) const TOP: Shape = Shape {
             "an object mapping canonical repository folder paths to `{\"sha256\": \"<64-hex>\", \"trusted\": true|false}`: remembers your trust decision for repository hook files (`.tongs/hooks.json` or compatible read-only files), managed by the startup prompt and `/hooks trust` or `/hooks untrust`; any change to a hooks file changes its SHA-256 and asks again",
         ),
         (
+            "trusted_folder_configs",
+            "an object mapping canonical work folder paths to `{\"sha256\": \"<64-hex>\", \"trusted\": true|false}`: remembers your trust decision for a folder's `.tongs/config.json`, written by `tongs config trust` and `tongs config untrust`; until that file is trusted at its exact SHA-256, its keys that run a command or widen a session (`checks`, `stop_checks`, `mcpServers`, `permissions.allow`, `add_dirs`, `shell_env`, `sandbox`) are not applied, and any change to the file changes its SHA-256 and needs trust again",
+        ),
+        (
             "effort",
             "off, low, medium, high, xhigh or max: how much the model is asked to reason, for tongs chat and tongs run PROMPT, sent the way the engine's `effort_field` says; it applies to an engine that declares it takes the value (the engine's own `effort` wins over this one, and `--effort` over both); a value the engine does not declare is refused by name when the session starts, never dropped",
         ),
@@ -621,6 +625,7 @@ pub(crate) struct File {
     pub(crate) stop_checks: StopChecks,
     pub(crate) hooks: HooksConfig,
     pub(crate) trusted_project_hooks: BTreeMap<String, TrustedProjectHook>,
+    pub(crate) trusted_folder_configs: BTreeMap<String, TrustedProjectHook>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -651,6 +656,24 @@ const TRUSTED_PROJECT_HOOK: Shape = Shape {
     ],
 };
 
+pub(crate) const TRUSTED_KEYS: [&str; 7] = [
+    "add_dirs",
+    "checks",
+    "mcpServers",
+    "permissions.allow",
+    "sandbox",
+    "shell_env",
+    "stop_checks",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FolderParse {
+    pub(crate) file: File,
+    pub(crate) trusted: File,
+    pub(crate) held: Vec<String>,
+    pub(crate) left: Vec<String>,
+}
+
 pub(crate) const FOLDER_KEYS: [&str; 9] = [
     "effort",
     "idle_timeout",
@@ -664,7 +687,7 @@ pub(crate) const FOLDER_KEYS: [&str; 9] = [
 ];
 
 impl File {
-    pub(crate) fn parse_folder(text: &str, path: &Path) -> Result<(Self, Vec<String>), Error> {
+    pub(crate) fn parse_folder(text: &str, path: &Path) -> Result<FolderParse, Error> {
         let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
         let value = json::parse(text).map_err(|error| Error::Json {
             path: path.to_path_buf(),
@@ -672,13 +695,56 @@ impl File {
         })?;
         let reader = Reader { path };
         let Value::Object(map) = value else {
-            return reader.file(&value).map(|file| (file, Vec::new()));
+            return reader.file(&value).map(|file| FolderParse {
+                file,
+                trusted: Self::default(),
+                held: Vec::new(),
+                left: Vec::new(),
+            });
         };
-        let (kept, left): (Map<String, Value>, Map<String, Value>) = map
-            .into_iter()
-            .partition(|(key, _)| FOLDER_KEYS.contains(&key.as_str()));
-        let file = reader.file(&Value::Object(kept))?;
-        Ok((file, left.into_iter().map(|(key, _)| key).collect()))
+        let mut kept = Map::new();
+        let mut trusted = Map::new();
+        let mut left = Vec::new();
+        for (key, value) in map {
+            match (key.as_str(), value) {
+                (name, value) if FOLDER_KEYS.contains(&name) => {
+                    kept.insert(key, value);
+                }
+                // WHY: deny rules and frozen globs only narrow a session, so they hold at once; allow rules widen
+                // it and wait for trust with the other keys that do.
+                ("permissions", Value::Object(mut rules)) => {
+                    if let Some(allow) = rules.remove("allow") {
+                        let mut only = Map::new();
+                        only.insert("allow".to_owned(), allow);
+                        trusted.insert(key.clone(), Value::Object(only));
+                    }
+                    kept.insert(key, Value::Object(rules));
+                }
+                ("permissions", value) => {
+                    kept.insert(key, value);
+                }
+                (name, value) if TRUSTED_KEYS.contains(&name) => {
+                    trusted.insert(key, value);
+                }
+                _ => left.push(key),
+            }
+        }
+        let held = trusted
+            .iter()
+            .map(|(key, _)| {
+                if key == "permissions" {
+                    "permissions.allow".to_owned()
+                } else {
+                    key.clone()
+                }
+            })
+            .collect();
+        Ok(FolderParse {
+            file: reader.file(&Value::Object(kept))?,
+            trusted: reader.file(&Value::Object(trusted))?,
+            held,
+            left,
+        })
     }
 
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
@@ -962,7 +1028,8 @@ impl Reader<'_> {
             checks,
             stop_checks: self.opt_stop_checks(map, &root_key)?,
             hooks: self.opt_hooks(map, &root_key)?,
-            trusted_project_hooks: self.opt_trusted_project_hooks(map, &root_key)?,
+            trusted_project_hooks: self.opt_trust(map, &root_key, "trusted_project_hooks")?,
+            trusted_folder_configs: self.opt_trust(map, &root_key, "trusted_folder_configs")?,
         })
     }
 
@@ -984,15 +1051,16 @@ impl Reader<'_> {
         }
     }
 
-    fn opt_trusted_project_hooks(
+    fn opt_trust(
         &self,
         map: &Map<String, Value>,
         root_key: &Key,
+        name: &str,
     ) -> Result<BTreeMap<String, TrustedProjectHook>, Error> {
-        let Some(value) = map.get("trusted_project_hooks") else {
+        let Some(value) = map.get(name) else {
             return Ok(BTreeMap::new());
         };
-        let key = root_key.child("trusted_project_hooks");
+        let key = root_key.child(name);
         let members = self.members(value, &key)?;
         let mut out = BTreeMap::new();
         for (folder, entry) in members {

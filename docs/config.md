@@ -84,6 +84,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `stop_checks` | a list of checks, each a command tongs runs before a model's turn ends when a file its glob names changed or a `shell` or MCP call ran (see below) | structured |
 | `hooks` | lifecycle hooks run at eight session boundaries, or `"off"` (`docs/hooks.md`) | structured |
 | `trusted_project_hooks` | per-folder SHA-256 trust decisions for repository hook files (`docs/hooks.md`) | structured |
+| `trusted_folder_configs` | per-folder SHA-256 trust decisions for a folder's `.tongs/config.json` ([a folder's config file](#a-folders-config-file)) | structured |
 | `show.speed` | `all`, `off` or a list of `decode`, `prompt` and `first_token` | shown |
 | `show.meter` | `true` or `false`: the reuse meter row after a turn | shown |
 | `show.thinking` | `full`, `line` or `off` (`true` and `false` are `line` and `off`): how the model's reasoning is drawn | shown |
@@ -250,7 +251,7 @@ outcome of a tool call. Those are not choices.
   of the rest stay exactly as they were, a key a comment line only mentions is not a key, and a file that does not exist
   yet is made. The file is checked again as the typed parser reads it before anything is written, and replaced by a
   rename of a finished file, so a refusal leaves the old file. A key that holds several values (`engines` or
-  `engines.NAME` as a whole, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `hooks`, `trusted_project_hooks`, `show` as a
+  `engines.NAME` as a whole, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `hooks`, `trusted_project_hooks`, `trusted_folder_configs`, `show` as a
   whole), an unknown key (whose refusal names the closest valid keys), a file whose top level is not one object and a
   file that is a symbolic link are refused by name.
 - A VALUE is read as JSON when it is a boolean or a whole number and as text otherwise; `show.speed` and
@@ -284,6 +285,7 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--no-skills` | `skills` |
 | `--no-hooks` | `hooks` |
 | `--trust-project-hooks` | none |
+| `--trust-folder-config` | none |
 | `--max-turns` | `max_turns` |
 | `--timeout` | `timeout` |
 | `--idle-timeout` | `idle_timeout` |
@@ -344,25 +346,52 @@ file to commit. It has the same form as yours, and `tongs chat`, `tongs run` and
 take the lower of the two files when both set one: a bound in your file is a ceiling the folder's file tightens and
 never raises.
 
-**It sets nine keys and no others**: `effort`, `idle_timeout`, `language`, `max_turns`, `overview`, `skills_off`,
-`timeout`, `todo` and `todo_nudge`. Each is a choice that runs no command and opens nothing: a repository you cloned
-cannot, through this file, start a program, reach another server, widen what a session may touch or turn the sandbox
-off. What it can do is cost time and tokens: raise `effort`, and raise a bound your file does not set above the
-built-in default (set the bound in your file to cap it). `language` is up to 40 characters that go into the system
-text, as a folder's `AGENTS.md` does. An `effort` the engine does not declare is left out without a row, as it is from
-your file. Every other key stays in your file. Hooks have a file of their own in a folder, `.tongs/hooks.json`, which runs
-nothing until you trust it ([hooks.md](hooks.md)).
+**At once it sets eleven keys**: `effort`, `idle_timeout`, `language`, `max_turns`, `overview`, `skills_off`,
+`timeout`, `todo`, `todo_nudge`, and in `permissions` its `deny` rules and `frozen` globs, which add to yours (its
+globs go before yours, and a `!` glob, which would thaw a path, is left out and named). Each of these runs no command
+and opens nothing, and the rules and globs only narrow a session: a repository you cloned cannot,
+through them, start a program, reach another server, widen what a session may touch or turn the sandbox off. What they
+can do is get in the way (a deny rule can refuse a tool you use) and cost time and tokens: raise `effort`, and raise a bound your file does not set above the built-in default
+(set the bound in your file to cap it). `language` is up to 40 characters that go into the system text, as a folder's
+`AGENTS.md` does. An `effort` the engine does not declare is left out without a row, as it is from your file.
 
-A key the folder's file holds that is not one of the nine is not applied, and its value is not read: the session's
-start says so in one row, `config: PATH — not applied: KEY, KEY (a folder's file sets only …)`, and goes on. A file
-that is not JSON, or holds a value one of the nine keys cannot take, is not applied at all, and the row says why
-(`config: PATH was not read — …`); so is one that is a link, a folder or a device and not a regular file, or is over
-256 KiB, and such a path is never opened. `tongs run --quiet` prints no start row, this one included. Neither stops a session: a file somebody else wrote does not decide whether tongs
-starts. `tongs config` prints the file as `folder_config` (`absent` when there is none), and the `_source` of a value
-it set reads `.tongs/config.json:KEY`.
+**Once you trust it, it sets seven more**: `checks`, `stop_checks`, `mcpServers`, `permissions.allow`, `add_dirs`,
+`shell_env` and `sandbox`. These run a command or widen a session, so they wait until you have read the file and
+said yes to its exact content:
 
-Not there yet: a folder's file for the keys that run a command or widen a session (checks, stop checks, MCP servers,
-permission rules, added folders), which need the same trust step hooks have.
+```
+$ cd the-repository
+$ tongs config trust
+  {
+    "stop_checks": [ { "name": "test", "command": "cargo test", "when": "**/*.rs" } ]
+  }
+trusted /…/the-repository/.tongs/config.json at sha256 4f1c…: stop_checks now apply in this folder; a change to the file needs `tongs config trust` again
+recorded under trusted_folder_configs in ~/.config/tongs/config.json
+```
+
+`tongs config trust` prints the whole file, as it is, before it records the digest in your file, under `trusted_folder_configs`
+keyed by the folder's canonical path; `tongs config untrust` records it declined. `--trust-folder-config SHA256`
+trusts the file for one chat or run without recording anything, as `--trust-project-hooks` does for hooks. A change to
+the file changes its digest, and the seven keys wait again. When trusted, they join yours: checks for an extension and
+the `sandbox` level are the folder's over yours (a flag still wins), stop checks, MCP servers, allow rules, added
+folders and variables add to yours, and a stop check or an MCP server with the name of one of yours is not applied.
+
+Every other key stays in your file: engines, the look, notifications, memory, hooks. Hooks have a file of their own
+in a folder, `.tongs/hooks.json`, with the same kind of trust step ([hooks.md](hooks.md)).
+
+**What the start says.** Nothing stops a session: a file somebody else wrote does not decide whether tongs starts.
+Each case is one row instead:
+
+- a key the folder's file does not set: `config: PATH — not applied: KEY, KEY (…)`, and its value is not read;
+- keys that wait for trust: `config: PATH holds checks, mcpServers, not applied: it is not trusted — …`, with the
+  commands that trust it (or `it changed since you trusted it`, or `you declined it`);
+- a stop check or an MCP server whose name one of yours has: `config: PATH — not applied: mcpServers.NAME (…)`;
+- a file that is not JSON, holds a value a key cannot take, is a link, a folder or a device and not a regular file,
+  or is over 256 KiB: `config: PATH was not read — …`, and none of it applies; such a path is never opened.
+
+`tongs run --quiet` prints no start row, these included. `tongs config` prints the file as `folder_config` (`absent`
+when there is none) and its trust as `folder_trust`, and the `_source` of a value it set reads
+`.tongs/config.json:KEY`.
 
 ## The config file
 
@@ -437,6 +466,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `stop_checks` | (experimental in 0.1.0: its default may change) a list of the checks tongs runs before a model's turn ends, each with the keys of a stop check below: when a file the row's `when` glob names is written or edited, or a `shell` or MCP call ran, the row's command runs with `sh -c` in the work folder, under the sandbox, the environment and the permission of a `shell` call (`tongs chat` and `tongs run PROMPT`) |
 | `hooks` | lifecycle hooks run at eight session boundaries, with the keys of hooks below, or `"off"` (`tongs chat` and `tongs run PROMPT`; `--no-hooks` wins; `docs/hooks.md`) |
 | `trusted_project_hooks` | an object mapping canonical work folder paths to `{"sha256": "<64-hex>", "trusted": true|false}`: remembers per-folder SHA-256 trust decisions for repository hook files (`.tongs/hooks.json` or compatible read-only files), written by the startup prompt and `/hooks trust` / `/hooks untrust`; any change to a hooks file asks again (`docs/hooks.md`) |
+| `trusted_folder_configs` | an object mapping canonical work folder paths to `{"sha256": "<64-hex>", "trusted": true|false}`: your trust decision for that folder's `.tongs/config.json`, written by `tongs config trust` and `tongs config untrust`; the keys of that file that wait for trust apply only while the file's SHA-256 is the trusted one |
 | `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it (`effort_field`, `effort_levels`); an engine's own `effort` wins, `--effort` wins over both |
 | `ask_budget` | `on` (the default) or `off`: whether a start of `tongs chat` or `tongs run PROMPT` whose engine's entry declares no `effort_field`, whose server declares no thinking budget at `/props` and for whose engine no fact is kept may send the one request that asks the server whether it refuses `reasoning_budget`; `$TONGS_ASK_BUDGET` wins; no flag (`tongs run -p`, `--script` and `tongs config` never ask) |
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |

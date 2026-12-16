@@ -930,7 +930,7 @@ impl Afloat<'_> {
             self.basis.config.endpoint(),
             self.basis.settings.show,
         ));
-        notes.extend(self.basis.settings.folder_row());
+        notes.extend(self.basis.settings.folder_rows());
         notes.extend(crate::skills::skipped_rows(&self.skills));
         notes.extend(servers.start_rows());
         if !self.agent.tooling.no_tools() {
