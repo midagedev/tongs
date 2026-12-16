@@ -29,18 +29,30 @@ impl Deadline {
     pub const fn left(self, now: UnixMillis) -> Millis {
         Millis::new(self.at.get().saturating_sub(now.get()))
     }
+
+    fn ends_at_utc(self) -> String {
+        let second_of_day = self.at.get() / 1000 % 86_400;
+        format!(
+            "{:02}:{:02}:{:02}",
+            second_of_day / 3600,
+            second_of_day / 60 % 60,
+            second_of_day % 60
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Told {
     Nothing,
     Start,
+    Half,
     Short,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stand {
     Ample,
+    HalfUsed,
     Short,
 }
 
@@ -48,6 +60,8 @@ impl Stand {
     const fn of(left: Millis, total: Millis) -> Self {
         if left.get().saturating_mul(4) <= total.get() {
             Self::Short
+        } else if left.get().saturating_mul(2) <= total.get() {
+            Self::HalfUsed
         } else {
             Self::Ample
         }
@@ -57,16 +71,21 @@ impl Stand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Say {
     Start,
+    Half,
     Short,
 }
 
 impl Told {
     const fn owed(self, stand: Stand) -> (Self, Option<Say>) {
         match (self, stand) {
-            (Self::Nothing, Stand::Ample | Stand::Short) => (Self::Start, Some(Say::Start)),
-            (Self::Start, Stand::Short) => (Self::Short, Some(Say::Short)),
+            (Self::Nothing, Stand::Ample | Stand::HalfUsed | Stand::Short) => {
+                (Self::Start, Some(Say::Start))
+            }
             (Self::Start, Stand::Ample) => (Self::Start, None),
-            (Self::Short, Stand::Ample | Stand::Short) => (Self::Short, None),
+            (Self::Start, Stand::HalfUsed) => (Self::Half, Some(Say::Half)),
+            (Self::Start | Self::Half, Stand::Short) => (Self::Short, Some(Say::Short)),
+            (Self::Half, Stand::Ample | Stand::HalfUsed) => (Self::Half, None),
+            (Self::Short, Stand::Ample | Stand::HalfUsed | Stand::Short) => (Self::Short, None),
         }
     }
 }
@@ -96,7 +115,8 @@ impl Timing {
         let (told, say) = told.owed(Stand::of(left, deadline.total()));
         let note = say.map(|say| {
             let text = match say {
-                Say::Start => start_note(deadline.total()),
+                Say::Start => start_note(deadline),
+                Say::Half => half_note(left, deadline.total()),
                 Say::Short => short_note(left, deadline.total()),
             };
             NoteEntry::of(NoteKind::Deadline, text)
@@ -127,18 +147,28 @@ fn span(of: Millis) -> String {
     }
 }
 
-// PIN(2026-12-13): design value, design §7.6 (the `deadline` row of the notes' table).
-fn start_note(total: Millis) -> String {
+// PIN(2026-12-17): design value, design §7.6 (the `deadline` row): with no clock a model made up the time used, too high, in 13 of 25 long runs [m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 2026-12-16].
+fn start_note(deadline: Deadline) -> String {
     format!(
-        "{NOTE_LEAD}this run has {}. When time is short you will be told once; have a usable result in place before then.",
+        "{NOTE_LEAD}this run has {}, and ends at {} UTC (`date -u` shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end.",
+        span(deadline.total()),
+        deadline.ends_at_utc()
+    )
+}
+
+// PIN(2026-12-17): design value, design §7.6 (the `deadline` row of the notes' table).
+fn half_note(left: Millis, total: Millis) -> String {
+    format!(
+        "{NOTE_LEAD}half of this run's time is used: {} left of its {}.",
+        span(left),
         span(total)
     )
 }
 
-// PIN(2026-12-13): design value, design §7.6 (the `deadline` row of the notes' table).
+// PIN(2026-12-17): design value, design §7.6 (the `deadline` row): "Finish with what works now" stopped a run with 13 minutes left that had reckoned 8 would do [m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 2026-12-16].
 fn short_note(left: Millis, total: Millis) -> String {
     format!(
-        "{NOTE_LEAD}the time of this run is short, with {} left of its {}. Finish with what works now: make sure what is in place is usable, then say what is done and what is not.",
+        "{NOTE_LEAD}a quarter of this run's time is left: {} of its {}. Start nothing that cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is not.",
         span(left),
         span(total)
     )

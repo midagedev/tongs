@@ -16,11 +16,16 @@ use tongs_core::units::Millis;
 
 use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec};
 
-const START: &str = "Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then.";
+const START: &str = "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC (`date -u` shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end.";
 
-const SHORT: &str = "Context from tongs, not from the user: the time of this run is short, with 2 minutes left of its 10 minutes. Finish with what works now: make sure what is in place is usable, then say what is done and what is not.";
+const HALF: &str = "Context from tongs, not from the user: half of this run's time is used: 4 minutes left of its 10 minutes.";
 
-const SHORT_LEAD: &str = "Context from tongs, not from the user: the time of this run is short";
+const HALF_LEAD: &str = "Context from tongs, not from the user: half of this run's time is used";
+
+const SHORT: &str = "Context from tongs, not from the user: a quarter of this run's time is left: 2 minutes of its 10 minutes. Start nothing that cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is not.";
+
+const SHORT_LEAD: &str =
+    "Context from tongs, not from the user: a quarter of this run's time is left";
 
 fn ten_minutes(rig: &Rig) -> Deadline {
     Deadline::counted_from(rig.clock.now(), Millis::new(600_000))
@@ -108,7 +113,7 @@ async fn it_is_told_once_more_when_a_quarter_of_the_time_is_left_and_the_note_co
     assert_eq!(
         notes(&rig, &session).await,
         [NoteKind::Deadline, NoteKind::Deadline],
-        "the start and the short note"
+        "the start and the short note: the first reading after the start was already short, so no half note"
     );
     let seen = rig.engine.seen();
     assert!(
@@ -117,8 +122,8 @@ async fn it_is_told_once_more_when_a_quarter_of_the_time_is_left_and_the_note_co
         seen[0].last
     );
     assert!(
-        seen[1].last.contains(SHORT),
-        "the second request ends with the short note: {}",
+        seen[1].last.contains(SHORT) && !seen[1].last.contains(HALF_LEAD),
+        "the second request ends with the short note, and no half note came before it: {}",
         seen[1].last
     );
     let (first, second) = (&seen[0].body, &seen[1].body);
@@ -152,7 +157,67 @@ async fn it_is_told_once_more_when_a_quarter_of_the_time_is_left_and_the_note_co
 }
 
 #[tokio::test]
-async fn it_is_never_told_a_third_time_nor_the_short_note_twice() {
+async fn it_is_told_when_half_is_used_then_when_a_quarter_is_left_one_note_a_boundary() {
+    let dir = TempDir::new("deadline-half");
+    for name in ["r1.txt", "r2.txt", "r3.txt", "r4.txt"] {
+        dir.file(name, "hello\n");
+    }
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        reading_for("r1", 100_000),
+        reading_for("r2", 210_000),
+        reading_for("r3", 20_000),
+        reading_for("r4", 130_000),
+        Step::reply(&["Done."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session.set_deadline(Some(ten_minutes(&rig))).unwrap();
+    let end = session
+        .prompt(UserInput::typed("Read them."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 5));
+    assert_eq!(
+        notes(&rig, &session).await,
+        [NoteKind::Deadline, NoteKind::Deadline, NoteKind::Deadline],
+        "the start, the half and the short note"
+    );
+    let counts: Vec<(usize, usize, usize)> = (0..5)
+        .map(|n| {
+            (
+                times_in(&rig, n, "this run has 10 minutes"),
+                times_in(&rig, n, HALF_LEAD),
+                times_in(&rig, n, SHORT_LEAD),
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [(1, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 0), (1, 1, 1)],
+        "nothing at 100 s, the half note at 310 s, nothing at 330 s, the short note at 460 s"
+    );
+    let seen = rig.engine.seen();
+    assert!(
+        seen[2].last.contains(HALF),
+        "the third request ends with the half note and the time left then: {}",
+        seen[2].last
+    );
+    assert!(
+        seen[4].last.contains(SHORT),
+        "the fifth request ends with the short note: {}",
+        seen[4].last
+    );
+    for pair in seen.windows(2) {
+        let (first, second) = (&pair[0].body, &pair[1].body);
+        assert_eq!(
+            second.get(..first.len() - 2),
+            Some(&first[..first.len() - 2]),
+            "an earlier message is never edited: the prompt cache is a prefix"
+        );
+    }
+}
+
+#[tokio::test]
+async fn it_is_never_told_again_after_the_short_note_nor_the_short_note_twice() {
     let dir = TempDir::new("deadline-twice");
     dir.file("r1.txt", "hello\n");
     dir.file("r2.txt", "hello\n");
@@ -176,10 +241,11 @@ async fn it_is_never_told_a_third_time_nor_the_short_note_twice() {
     assert_eq!(
         (
             times_in(&rig, 2, "this run has 10 minutes"),
+            times_in(&rig, 2, HALF_LEAD),
             times_in(&rig, 2, SHORT_LEAD)
         ),
-        (1, 1),
-        "the third request holds each note once, as the second did"
+        (1, 0, 1),
+        "the third request holds the start and the short note once each, as the second did, and no half note"
     );
 }
 
@@ -380,7 +446,7 @@ async fn a_session_opened_again_is_told_by_its_new_limit_and_the_earlier_note_st
     let seen = rig.engine.seen();
     assert!(
         seen[1].last.contains(
-            "Context from tongs, not from the user: this run has 5 minutes. When time is short you will be told once; have a usable result in place before then.\\n\\ntwo"
+            "Context from tongs, not from the user: this run has 5 minutes, and ends at 06:51:40 UTC (`date -u` shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end.\\n\\ntwo"
         ),
         "the second run's request carries its own start note before its prompt: {}",
         seen[1].last

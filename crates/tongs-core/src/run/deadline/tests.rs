@@ -48,11 +48,13 @@ fn the_deadline_is_counted_from_a_reading_and_read_against_later_ones() {
 }
 
 #[test]
-fn a_quarter_or_less_is_short_and_more_than_a_quarter_is_not() {
+fn half_or_less_is_half_used_a_quarter_or_less_is_short_and_more_than_half_is_ample() {
     let total = Millis::new(600_000);
     for (left, want) in [
         (600_000, Stand::Ample),
-        (150_001, Stand::Ample),
+        (300_001, Stand::Ample),
+        (300_000, Stand::HalfUsed),
+        (150_001, Stand::HalfUsed),
         (150_000, Stand::Short),
         (1, Stand::Short),
         (0, Stand::Short),
@@ -72,14 +74,20 @@ fn a_quarter_or_less_is_short_and_more_than_a_quarter_is_not() {
 
 #[test]
 fn what_was_told_moves_forward_by_the_table_and_never_back() {
-    use Stand::{Ample, Short};
-    use Told::{Nothing, Short as ToldShort, Start};
+    use Stand::{Ample, HalfUsed, Short};
+    use Told::{Half, Nothing, Short as ToldShort, Start};
     let table = [
         (Nothing, Ample, Start, Some(Say::Start)),
+        (Nothing, HalfUsed, Start, Some(Say::Start)),
         (Nothing, Short, Start, Some(Say::Start)),
-        (Start, Short, ToldShort, Some(Say::Short)),
         (Start, Ample, Start, None),
+        (Start, HalfUsed, Half, Some(Say::Half)),
+        (Start, Short, ToldShort, Some(Say::Short)),
+        (Half, Ample, Half, None),
+        (Half, HalfUsed, Half, None),
+        (Half, Short, ToldShort, Some(Say::Short)),
         (ToldShort, Ample, ToldShort, None),
+        (ToldShort, HalfUsed, ToldShort, None),
         (ToldShort, Short, ToldShort, None),
     ];
     for (told, stand, after, say) in table {
@@ -105,22 +113,36 @@ fn a_session_without_a_limit_is_owed_nothing_at_any_time() {
 }
 
 #[test]
-fn a_limit_tells_the_start_once_the_short_once_and_nothing_else() {
+fn a_limit_tells_the_start_the_half_and_the_short_once_each_and_nothing_else() {
     let mut timing = Timing::of(Some(limit(600)));
     let (next, note) = timing.owes(at(0));
     assert_eq!(
         text_of(note),
-        "Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then."
+        "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC (`date -u` shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end."
     );
     timing = next;
-    for now in [1_000, 60_000, 449_999] {
+    for now in [1_000, 60_000, 299_999] {
         let (same, note) = timing.owes(at(now));
         assert_eq!((same, note), (timing, None), "nothing at {now} ms");
+    }
+    let (next, note) = timing.owes(at(300_000));
+    assert_eq!(
+        text_of(note),
+        "Context from tongs, not from the user: half of this run's time is used: 5 minutes left of its 10 minutes."
+    );
+    timing = next;
+    for now in [300_001, 400_000, 449_999] {
+        let (same, note) = timing.owes(at(now));
+        assert_eq!(
+            (same, note),
+            (timing, None),
+            "nothing at {now} ms: the half was said"
+        );
     }
     let (next, note) = timing.owes(at(450_000));
     assert_eq!(
         text_of(note),
-        "Context from tongs, not from the user: the time of this run is short, with 2 minutes left of its 10 minutes. Finish with what works now: make sure what is in place is usable, then say what is done and what is not."
+        "Context from tongs, not from the user: a quarter of this run's time is left: 2 minutes of its 10 minutes. Start nothing that cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is not."
     );
     timing = next;
     for now in [450_001, 500_000, 600_000, 900_000] {
@@ -128,7 +150,25 @@ fn a_limit_tells_the_start_once_the_short_once_and_nothing_else() {
         assert_eq!(
             (same, note),
             (timing, None),
-            "nothing at {now} ms: the two were said"
+            "nothing at {now} ms: the three were said"
+        );
+    }
+}
+
+#[test]
+fn a_first_later_reading_already_short_skips_the_half_note_for_good() {
+    let (after_start, _) = Timing::of(Some(limit(600))).owes(at(0));
+    let (after_short, note) = after_start.owes(at(460_000));
+    assert!(
+        text_of(note)
+            .contains("a quarter of this run's time is left: 2 minutes of its 10 minutes."),
+        "the short note, and no half note before it or with it"
+    );
+    for now in [460_000, 470_000, 900_000] {
+        assert_eq!(
+            after_short.owes(at(now)),
+            (after_short, None),
+            "nothing at {now} ms: a half note never follows the short one"
         );
     }
 }
@@ -138,19 +178,44 @@ fn a_run_that_starts_short_is_told_the_start_first_and_the_short_note_at_the_nex
     let timing = Timing::of(Some(limit(600)));
     let (after_start, first) = timing.owes(at(500_000));
     assert!(
-        text_of(first).contains("this run has 10 minutes"),
+        text_of(first).contains("this run has 10 minutes, and ends at 05:56:40 UTC"),
         "the start is always the first note, and never the two in one"
     );
     let (after_short, second) = after_start.owes(at(500_000));
     assert_eq!(
         text_of(second),
-        "Context from tongs, not from the user: the time of this run is short, with 100 seconds left of its 10 minutes. Finish with what works now: make sure what is in place is usable, then say what is done and what is not.",
+        "Context from tongs, not from the user: a quarter of this run's time is left: 100 seconds of its 10 minutes. Start nothing that cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is not.",
         "the short note follows at the next boundary, with the time left then"
     );
     assert_eq!(
         after_short.owes(at(500_000)).1,
         None,
         "and nothing after the two"
+    );
+}
+
+#[test]
+fn the_end_is_the_utc_time_of_day_of_the_deadline_s_instant_on_whichever_day_it_falls() {
+    const DAY: u64 = 86_400_000;
+    for (now, total, want) in [
+        (0, 0, "00:00:00"),
+        (0, 3_661_000, "01:01:01"),
+        (20_453 * DAY + 86_399_999, 0, "23:59:59"),
+        (20_453 * DAY + 86_100_000, 600_000, "00:05:00"),
+        (20_453 * DAY + 43_200_000, 2 * DAY + 5_000, "12:00:05"),
+    ] {
+        let deadline = Deadline::counted_from(UnixMillis::new(now), Millis::new(total));
+        assert_eq!(deadline.ends_at_utc(), want, "{total} ms from {now}");
+    }
+    let late = Deadline::counted_from(
+        UnixMillis::new(20_453 * DAY + 86_100_000),
+        Millis::new(600_000),
+    );
+    assert!(
+        start_note(late).contains(
+            "this run has 10 minutes, and ends at 00:05:00 UTC (`date -u` shows the time now)."
+        ),
+        "a run that crosses midnight ends at a time of the next day"
     );
 }
 

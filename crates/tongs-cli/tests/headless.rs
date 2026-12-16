@@ -2462,9 +2462,10 @@ async fn a_choice_of_show_and_the_bounds_of_the_run_change_no_request_byte() -> 
     );
     let timed = body_under(r#", "timeout": 600"#).await?;
     let opening = r#""role":"user","content":""#;
+    let start = start_note_in(&timed, "10 minutes");
     assert_eq!(
         timed,
-        plain.replacen(opening, &format!("{opening}{START_600}\\n\\n"), 1),
+        plain.replacen(opening, &format!("{opening}{start}\\n\\n"), 1),
         "a timeout adds the start note ahead of the first message and changes no other byte of the request"
     );
     Ok(())
@@ -3988,7 +3989,25 @@ async fn a_second_run_on_the_session_writes_no_second_note_and_the_first_request
     Ok(())
 }
 
-const START_600: &str = "Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then.";
+fn start_note_in(sent: &str, span: &str) -> String {
+    let lead = format!("Context from tongs, not from the user: this run has {span}, and ends at ");
+    let end = sent
+        .split_once(lead.as_str())
+        .and_then(|(_, rest)| rest.get(..8))
+        .filter(|time| {
+            time.bytes().enumerate().all(|(at, byte)| {
+                if at == 2 || at == 5 {
+                    byte == b':'
+                } else {
+                    byte.is_ascii_digit()
+                }
+            })
+        })
+        .unwrap_or("no end time in the note");
+    format!(
+        "{lead}{end} UTC (`date -u` shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end."
+    )
+}
 
 #[tokio::test]
 async fn a_run_with_a_timeout_starts_with_the_limit_as_its_first_note_and_a_run_without_one_is_told_nothing_of_time()
@@ -4006,8 +4025,9 @@ async fn a_run_with_a_timeout_starts_with_the_limit_as_its_first_note_and_a_run_
         "the system text and one user message: {sent:?}"
     );
     let place = "Context from tongs, not from the user: the work folder is ";
+    let start = start_note_in(&sent[1].1, "10 minutes");
     assert!(
-        sent[1].1.starts_with(&format!("{START_600}\n\n{place}"))
+        sent[1].1.starts_with(&format!("{start}\n\n{place}"))
             && sent[1]
                 .1
                 .ends_with(&format!("{}\n\nlook around", notes::UNATTENDED)),
@@ -4027,6 +4047,10 @@ async fn a_run_with_a_timeout_starts_with_the_limit_as_its_first_note_and_a_run_
         .await?;
     assert_eq!(second.code, Some(OK), "stderr: {}", second.stderr);
     let (one, two) = (messages_in(&server, 0)?, messages_in(&again, 0)?);
+    let start = two
+        .last()
+        .map(|(_, text)| start_note_in(text, "5 minutes"))
+        .unwrap_or_default();
     assert_eq!(
         two.get(..one.len()),
         Some(one.as_slice()),
@@ -4036,10 +4060,7 @@ async fn a_run_with_a_timeout_starts_with_the_limit_as_its_first_note_and_a_run_
         two[one.len()..],
         [
             ("assistant".to_owned(), "done.".to_owned()),
-            (
-                "user".to_owned(),
-                "Context from tongs, not from the user: this run has 5 minutes. When time is short you will be told once; have a usable result in place before then.\n\ntwo".to_owned()
-            )
+            ("user".to_owned(), format!("{start}\n\ntwo"))
         ],
         "a resumed session is told its new limit: it is that run's own clock, and the earlier note spoke of another"
     );
