@@ -12,25 +12,27 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## Unreleased
+## 0.1.5 — 2026-12-16
 
 ### Config
 
 - **A folder can hold a config file: `.tongs/config.json` in the work folder.** It is over your config file and under
-  a flag, and it sets nine keys: `effort`, `idle_timeout`, `language`, `max_turns`, `overview`, `skills_off`,
-  `timeout`, `todo` and `todo_nudge`. None of them runs a command or widens what a session may touch, so the file
-  needs no trust step; a bound your file sets is a ceiling the folder's file can only tighten. A key it holds that is not one of the nine is not applied and is named in one row at the start;
-  a file that cannot be read is not applied and the row says why; neither stops a session. `tongs config` prints the
-  file as `folder_config`, and the source of a value it set reads `.tongs/config.json:KEY`. `skills_off` adds up over
-  the two files. `docs/config.md` "A folder's config file".
-- **The keys of a folder's config file that run a command or widen a session wait for trust.** `checks`,
-  `stop_checks`, `mcpServers`, `permissions.allow`, `add_dirs`, `shell_env` and `sandbox` in `.tongs/config.json`
-  apply once the file is trusted at its exact SHA-256: `tongs config trust`, run in the folder, prints the file and
-  records the digest under `trusted_folder_configs` in your file; `tongs config untrust` declines it;
-  `--trust-folder-config SHA256` trusts it for one chat or run. Until then the start names the keys and the way to
-  trust them in one row, and `tongs config` prints `folder_trust`. `permissions.deny` and `permissions.frozen` only
-  narrow a session and apply at once; a `!` glob, which would thaw a path you froze, is left out and named. Engines,
-  the look, notifications, memory and the trust records stay in your own file; hooks live in `.tongs/hooks.json`.
+  a flag, and what it may set comes in two kinds.
+  - **At once:** `effort`, `idle_timeout`, `language`, `max_turns`, `overview`, `skills_off`, `timeout`, `todo`,
+    `todo_nudge`, and `permissions.deny` and `permissions.frozen`, which add to yours. None of them runs a command or
+    widens what a session may touch. A bound your file sets is a ceiling the folder's file can only tighten;
+    `skills_off`, deny rules and frozen globs add up; a `!` glob, which would thaw a path you froze, is left out and
+    named.
+  - **Once trusted:** `checks`, `stop_checks`, `mcpServers`, `permissions.allow`, `add_dirs`, `shell_env` and
+    `sandbox`, which run a command or widen a session, apply only while the file's exact SHA-256 is trusted.
+    `tongs config trust`, run in the folder, prints the file and then records the digest under
+    `trusted_folder_configs` in your file; `tongs config untrust` declines it; `--trust-folder-config SHA256` trusts it
+    for one chat or run. A change to the file needs trust again.
+  - Nothing in it stops a session: a key it may not set, keys waiting for trust, a name that clashes with one of yours
+    and a file that cannot be read are each one row at the start. `tongs config` prints `folder_config` and
+    `folder_trust`, and the source of a value the file set reads `.tongs/config.json:KEY`. Engines, the look,
+    notifications, memory and the trust records stay in your own file; hooks stay in `.tongs/hooks.json`.
+    `docs/config.md` "A folder's config file".
 
 ### Tools
 
