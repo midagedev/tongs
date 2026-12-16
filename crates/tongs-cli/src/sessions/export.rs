@@ -15,6 +15,9 @@ mod atif;
 
 type Tools = HashMap<String, String>;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NoSteps;
+
 pub(crate) fn document(
     session: SessionId,
     head: &HeadName,
@@ -22,14 +25,14 @@ pub(crate) fn document(
     turns: u32,
     entries: &[Arc<Entry>],
     format: ExportFormat,
-) -> String {
+) -> Result<String, NoSteps> {
     let mut out = String::new();
     match format {
         ExportFormat::Markdown => markdown(&mut out, session, head, folder, turns, entries),
         ExportFormat::Json => json_document(&mut out, session, head, folder, turns, entries),
-        ExportFormat::Atif => atif::document(&mut out, session, head, folder, turns, entries),
+        ExportFormat::Atif => atif::document(&mut out, session, head, folder, turns, entries)?,
     }
-    out
+    Ok(out)
 }
 
 fn markdown(
@@ -487,7 +490,8 @@ mod tests {
             1,
             &path(),
             ExportFormat::Markdown,
-        );
+        )
+        .unwrap();
         assert!(
             text.starts_with(
                 "# Session 00000000000000000000000000000000\n\n- head: main\n- folder: /work\n- entries: 5\n- turns: 1\n"
@@ -527,7 +531,8 @@ mod tests {
             1,
             &path(),
             ExportFormat::Json,
-        );
+        )
+        .unwrap();
         let read: Value = text
             .parse()
             .unwrap_or_else(|error| panic!("the document is one JSON object ({error}): {text}"));
@@ -582,7 +587,8 @@ mod tests {
                 })),
             )],
             ExportFormat::Markdown,
-        );
+        )
+        .unwrap();
         assert!(
             text.contains("## Compaction summary\n\nearlier, the model read main.rs\n"),
             "a compaction header is its summary: {text}"

@@ -124,14 +124,14 @@ async fn document_of(store: &DirStore, args: &SessionsExportArgs) -> Result<Stri
         | EntryBody::Todo(_)
         | EntryBody::HookEffect(_) => None,
     });
-    Ok(export::document(
-        args.id,
-        &head,
-        folder,
-        turns,
-        &path,
-        args.format,
-    ))
+    export::document(args.id, &head, folder, turns, &path, args.format).map_err(
+        |export::NoSteps| {
+            Failure::Args(ArgError::Export(Box::new(ExportWords::NoSteps {
+                session: args.id,
+                head: head.to_string(),
+            })))
+        },
+    )
 }
 
 const fn has_turns(card: &SessionCard) -> bool {

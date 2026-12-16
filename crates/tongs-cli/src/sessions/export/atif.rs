@@ -11,7 +11,7 @@ use tongs_core::entry::{
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::{Reused, Usage};
 
-use super::{Tools, image_json, json_tool_entry, utc};
+use super::{NoSteps, Tools, image_json, json_tool_entry, utc};
 
 pub(crate) const SCHEMA_VERSION: &str = "ATIF-v1.8";
 const AGENT_NAME: &str = "tongs";
@@ -25,8 +25,10 @@ struct Trajectory {
     step_of_entry: HashMap<EntryId, usize>,
     step_of_call: HashMap<String, usize>,
     tool_definitions: Option<Value>,
+    tool_definitions_text: Option<String>,
     model: Option<String>,
     totals: Totals,
+    compactions: Totals,
 }
 
 #[derive(Default)]
@@ -43,10 +45,13 @@ pub(super) fn document(
     folder: Option<&str>,
     turns: u32,
     entries: &[Arc<Entry>],
-) {
+) -> Result<(), NoSteps> {
     let mut trajectory = Trajectory::default();
-    for entry in entries {
-        trajectory.take(entry);
+    for at in 0..entries.len() {
+        trajectory.take(entries, at);
+    }
+    if trajectory.steps.is_empty() {
+        return Err(NoSteps);
     }
     let mut agent = Object::new();
     agent.insert("name".to_owned(), json!(AGENT_NAME));
@@ -57,12 +62,23 @@ pub(super) fn document(
         trajectory.model.map(Value::String),
     );
     put(&mut agent, "tool_definitions", trajectory.tool_definitions);
+    put(
+        &mut agent,
+        "extra",
+        trajectory
+            .tool_definitions_text
+            .map(|text| json!({"tool_definitions_text": text})),
+    );
     let mut final_metrics = Object::new();
     let Totals {
         prompt,
         completion,
         cached,
     } = trajectory.totals;
+    let compactions = trajectory.compactions.metrics();
+    if !compactions.is_empty() {
+        final_metrics.insert("extra".to_owned(), json!({"compaction": compactions}));
+    }
     put(
         &mut final_metrics,
         "total_prompt_tokens",
@@ -93,6 +109,7 @@ pub(super) fn document(
     });
     // WHY: a `Value` writes itself in the pretty form, as `to_string_pretty` would, and nothing can fail.
     writeln!(out, "{value:#}").ok();
+    Ok(())
 }
 
 fn put(object: &mut Object, key: &str, value: Option<Value>) {
@@ -111,18 +128,34 @@ fn add(total: &mut Option<u64>, tokens: u64) {
     *total = Some(total.unwrap_or(0).saturating_add(tokens));
 }
 
-fn usage_json(usage: Usage) -> Object {
-    let mut metrics = Object::new();
-    if let Reused::Reported { prompt, cached } = usage.reused {
-        metrics.insert("prompt_tokens".to_owned(), json!(prompt.get()));
-        metrics.insert("cached_tokens".to_owned(), json!(cached.get()));
+impl Totals {
+    fn count(&mut self, usage: Usage) {
+        if let Reused::Reported { prompt, cached } = usage.reused {
+            add(&mut self.prompt, prompt.get());
+            add(&mut self.cached, cached.get());
+        }
+        if let Some(completion) = usage.completion {
+            add(&mut self.completion, completion.get());
+        }
     }
-    put(
-        &mut metrics,
-        "completion_tokens",
-        usage.completion.map(|tokens| json!(tokens.get())),
-    );
-    metrics
+
+    fn metrics(&self) -> Object {
+        let mut metrics = Object::new();
+        put(&mut metrics, "prompt_tokens", self.prompt.map(Value::from));
+        put(&mut metrics, "cached_tokens", self.cached.map(Value::from));
+        put(
+            &mut metrics,
+            "completion_tokens",
+            self.completion.map(Value::from),
+        );
+        metrics
+    }
+}
+
+fn usage_json(usage: Usage) -> Object {
+    let mut counted = Totals::default();
+    counted.count(usage);
+    counted.metrics()
 }
 
 fn tool_call(call: &tongs_core::engine::Call) -> Value {
@@ -179,9 +212,12 @@ impl Trajectory {
         self.steps.push(step);
     }
 
-    fn take(&mut self, entry: &Entry) {
+    fn take(&mut self, path: &[Arc<Entry>], at: usize) {
+        let Some(entry) = path.get(at) else {
+            return;
+        };
         match &entry.body {
-            EntryBody::Header(header) => self.header(entry, header),
+            EntryBody::Header(header) => self.header(path, at, entry, header),
             EntryBody::User(user) => self.user(entry, user),
             EntryBody::Assistant(assistant) => self.assistant(entry, assistant),
             EntryBody::Tool(tool) => self.tool(entry, tool),
@@ -219,12 +255,22 @@ impl Trajectory {
         }
     }
 
-    fn header(&mut self, entry: &Entry, header: &HeaderEntry) {
-        if let Some(tools) = &header.tools {
-            self.tool_definitions = serde_json::from_str(tools.as_json()).ok();
-        }
+    fn header(&mut self, path: &[Arc<Entry>], at: usize, entry: &Entry, header: &HeaderEntry) {
+        let tools = header
+            .tools
+            .as_ref()
+            .map(tongs_core::wire::ToolSpecs::as_json);
+        let read = tools.map(serde_json::from_str::<Value>);
+        // WHY: tools that do not read as JSON are kept as their text, so no definition is dropped unseen.
+        self.tool_definitions_text = match read {
+            Some(Err(_)) => tools.map(str::to_owned),
+            Some(Ok(_)) | None => None,
+        };
+        self.tool_definitions = read.and_then(Result::ok);
         let why = match &header.why {
-            Why::Compaction(compaction) => return self.compaction(entry, compaction),
+            Why::Compaction(compaction) => {
+                return self.compaction(path, at, entry, compaction);
+            }
             Why::Start => "start",
             Why::System => "system",
             Why::Tools | Why::Settings | Why::Wire => return,
@@ -234,7 +280,42 @@ impl Trajectory {
         self.close(entry, step);
     }
 
-    fn compaction(&mut self, entry: &Entry, compaction: &Compaction) {
+    fn kept(&self, path: &[Arc<Entry>], at: usize, compaction: &Compaction) -> Option<Object> {
+        let tail = path
+            .get(..at)?
+            .iter()
+            .position(|entry| entry.id == compaction.tail_start)?;
+        let step_of = |entry: &Arc<Entry>| {
+            self.step_of_entry
+                .get(&entry.id)
+                .map(|step| step.saturating_add(1))
+        };
+        let mut kept = Object::new();
+        put(
+            &mut kept,
+            "kept_from_step",
+            path.get(tail).and_then(step_of).map(Value::from),
+        );
+        let mut opening: Vec<usize> = tongs_core::compaction::opening(path, tail)
+            .and_then(|range| path.get(range))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(step_of)
+            .collect();
+        opening.dedup();
+        if !opening.is_empty() {
+            kept.insert("kept_opening_steps".to_owned(), json!(opening));
+        }
+        Some(kept)
+    }
+
+    fn compaction(
+        &mut self,
+        path: &[Arc<Entry>],
+        at: usize,
+        entry: &Entry,
+        compaction: &Compaction,
+    ) {
         let mut step = self.open(entry, "system", "Context compaction performed");
         step.insert(
             "observation".to_owned(),
@@ -247,13 +328,8 @@ impl Trajectory {
             "context_management".to_owned(),
             json!({"type": "compaction", "boundary": "truncate"}),
         );
-        put(
-            &mut extra,
-            "kept_from_step",
-            self.step_of_entry
-                .get(&compaction.tail_start)
-                .map(|at| json!(at.saturating_add(1))),
-        );
+        extra.extend(self.kept(path, at, compaction).unwrap_or_default());
+        self.compactions.count(compaction.usage);
         let usage = usage_json(compaction.usage);
         if !usage.is_empty() {
             extra.insert("usage".to_owned(), Value::Object(usage));
@@ -313,15 +389,8 @@ impl Trajectory {
                 Value::Array(answer.calls.iter().map(tool_call).collect()),
             );
         }
-        let usage = assistant.usage;
-        if let Reused::Reported { prompt, cached } = usage.reused {
-            add(&mut self.totals.prompt, prompt.get());
-            add(&mut self.totals.cached, cached.get());
-        }
-        if let Some(completion) = usage.completion {
-            add(&mut self.totals.completion, completion.get());
-        }
-        let metrics = usage_json(usage);
+        self.totals.count(assistant.usage);
+        let metrics = usage_json(assistant.usage);
         if !metrics.is_empty() {
             step.insert("metrics".to_owned(), Value::Object(metrics));
         }
@@ -400,17 +469,20 @@ mod tests {
     use tongs_core::digest::PrefixDigest;
     use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ToolName};
     use tongs_core::entry::{
-        AssistantEntry, CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder, HeadName,
-        HeaderEntry, NoteEntry, NoteKind, Origin, Sent, ToolEntry, ToolResult, UserEntry, Why,
+        AssistantEntry, CommandEnd, CommandEntry, Compaction, CutEntry, Entry, EntryBody,
+        ErrorName, Folder, HeadName, HeaderEntry, HookEntry, NoteEntry, NoteKind, Origin, Sent,
+        ToolEntry, ToolResult, UserEntry, Why,
     };
+    use tongs_core::hooks::{HookEvent, HookOrigin};
     use tongs_core::ids::{EntryId, SessionId};
+    use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
     use tongs_core::outcome::{Reused, Usage, Verdict};
-    use tongs_core::units::{Tokens, UnixMillis};
+    use tongs_core::units::{Bytes, Tokens, UnixMillis};
     use tongs_core::wire::{RequestFields, ToolSpecs, WireProfile};
 
     use super::SCHEMA_VERSION;
     use crate::args::ExportFormat;
-    use crate::sessions::export::document;
+    use crate::sessions::export::{NoSteps, document};
 
     const TOOLS: &str =
         r#"[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}}]"#;
@@ -514,7 +586,8 @@ mod tests {
             2,
             entries,
             ExportFormat::Atif,
-        );
+        )
+        .unwrap();
         assert!(
             text.ends_with("}\n"),
             "one object, ended by a newline: {text}"
@@ -768,8 +841,323 @@ mod tests {
         );
         assert_eq!(
             read["final_metrics"],
-            json!({"total_steps": 5}),
-            "the totals are of the agent steps' metrics, and a summary's request is not one"
+            json!({
+                "total_steps": 5,
+                "extra": {"compaction": {
+                    "prompt_tokens": 50,
+                    "cached_tokens": 0,
+                    "completion_tokens": 5,
+                }},
+            }),
+            "the totals are of the agent steps' metrics, and a summary's request is counted beside them"
         );
+    }
+
+    fn result(call: &str, result: ToolResult) -> EntryBody {
+        EntryBody::Tool(ToolEntry {
+            call: CallId::new(call),
+            result,
+        })
+    }
+
+    fn picture() -> ImageRef {
+        ImageRef {
+            sha256: BlobHash::of(b"picture"),
+            media: ImageMedia::Png,
+            bytes: Bytes::new(74),
+            width: 8,
+            height: 6,
+        }
+    }
+
+    fn picture_json() -> Value {
+        json!({"sha256": BlobHash::of(b"picture").to_string(), "media": "image/png", "bytes": 74})
+    }
+
+    #[test]
+    fn every_way_a_call_ends_is_named_and_what_it_said_is_the_content() {
+        let calls = [
+            ("c1", "{}"),
+            ("c2", "{}"),
+            ("c3", "{}"),
+            ("c4", "{}"),
+            ("c5", "{}"),
+            ("c6", "{}"),
+            ("c7", "{}"),
+        ];
+        let read = trajectory(&[
+            entry(1, header("", Why::Start)),
+            entry(2, answer("", "", &calls, SILENT)),
+            entry(
+                3,
+                result(
+                    "c1",
+                    ToolResult::Output {
+                        text: "a picture".to_owned(),
+                        exit: None,
+                        images: vec![ToolImage::new("Image 1", picture())],
+                        check: None,
+                    },
+                ),
+            ),
+            entry(
+                4,
+                result(
+                    "c2",
+                    ToolResult::Error {
+                        name: ErrorName::new("not_found").unwrap(),
+                        message: "no such file".to_owned(),
+                    },
+                ),
+            ),
+            entry(
+                5,
+                result(
+                    "c3",
+                    ToolResult::Rejected {
+                        why: Some("not this one".to_owned()),
+                    },
+                ),
+            ),
+            entry(6, result("c4", ToolResult::Rejected { why: None })),
+            entry(7, result("c5", ToolResult::Cancelled)),
+            entry(8, result("c6", ToolResult::Interrupted)),
+            entry(9, result("c7", ToolResult::NotRun)),
+        ]);
+        assert_eq!(
+            read["steps"][1]["observation"]["results"],
+            json!([
+                {
+                    "source_call_id": "c1",
+                    "content": "a picture",
+                    "extra": {"result": "output", "images": [picture_json()]},
+                },
+                {
+                    "source_call_id": "c2",
+                    "content": "no such file",
+                    "extra": {"result": "error", "error": "not_found"},
+                },
+                {"source_call_id": "c3", "content": "not this one", "extra": {"result": "rejected"}},
+                {"source_call_id": "c4", "extra": {"result": "rejected"}},
+                {"source_call_id": "c5", "extra": {"result": "cancelled"}},
+                {"source_call_id": "c6", "extra": {"result": "interrupted"}},
+                {"source_call_id": "c7", "extra": {"result": "not_run"}},
+            ]),
+            "the words of a result are its content whatever the JSON form calls them, and the rest is in `extra`"
+        );
+    }
+
+    #[test]
+    fn a_users_image_and_origin_a_hook_and_a_cut_answer_are_steps_with_their_kind() {
+        let read = trajectory(&[
+            entry(1, header("", Why::Start)),
+            entry(
+                2,
+                EntryBody::User(UserEntry {
+                    text: "look".to_owned(),
+                    origin: Origin::Attachment,
+                    image: Some(picture()),
+                }),
+            ),
+            entry(
+                3,
+                EntryBody::User(UserEntry {
+                    text: "a note".to_owned(),
+                    origin: Origin::Note,
+                    image: None,
+                }),
+            ),
+            entry(
+                4,
+                EntryBody::Hook(HookEntry {
+                    event: HookEvent::PreTool,
+                    hook: "guard".to_owned(),
+                    origin: HookOrigin::User,
+                    tool: Some(ToolName::new("write")),
+                    stop_return: None,
+                    text: "not in this folder".to_owned(),
+                }),
+            ),
+            entry(
+                5,
+                EntryBody::Cut(CutEntry {
+                    partial: id(9),
+                    answer: Answer {
+                        text: "half an ans".to_owned(),
+                        reasoning: "thinking".to_owned(),
+                        calls: Vec::new(),
+                        finish: None,
+                    },
+                    calls: 2,
+                }),
+            ),
+        ]);
+        let steps = read["steps"].as_array().unwrap();
+        assert_eq!(steps[1]["source"], "user");
+        assert_eq!(
+            steps[1]["extra"],
+            json!({"origin": "attachment", "images": [picture_json()]})
+        );
+        assert_eq!(steps[2]["extra"], json!({"origin": "note"}));
+        assert_eq!(steps[3]["source"], "system");
+        assert_eq!(steps[3]["message"], "not in this folder");
+        assert_eq!(
+            steps[3]["extra"],
+            json!({"kind": "hook", "hook_event": "pre_tool", "hook": "guard", "tool": "write"})
+        );
+        assert_eq!(steps[4]["source"], "agent");
+        assert_eq!(steps[4]["message"], "half an ans");
+        assert_eq!(steps[4]["reasoning_content"], "thinking");
+        assert_eq!(
+            steps[4]["extra"],
+            json!({"kind": "cut", "calls_dropped": 2})
+        );
+        for key in ["metrics", "model_name", "tool_calls"] {
+            assert!(
+                steps[4].get(key).is_none(),
+                "a cut answer has no `{key}`: {}",
+                steps[4]
+            );
+        }
+        assert!(
+            read["agent"].get("model_name").is_none(),
+            "no answer, no model"
+        );
+    }
+
+    #[test]
+    fn the_model_an_answer_names_goes_before_the_one_the_engine_serves() {
+        let mut named = answer("hi", "", &[], SILENT);
+        if let EntryBody::Assistant(assistant) = &mut named {
+            assistant.model = Some(ModelName::new("answered"));
+        }
+        let read = trajectory(&[
+            entry(1, header("", Why::Start)),
+            entry(2, answer("hi", "", &[], SILENT)),
+            entry(3, named),
+        ]);
+        assert_eq!(read["steps"][1]["model_name"], "served");
+        assert_eq!(read["steps"][2]["model_name"], "answered");
+        assert_eq!(read["agent"]["model_name"], "answered", "the last answer's");
+    }
+
+    #[test]
+    fn a_tail_that_starts_at_an_answer_keeps_the_opening_of_its_turn_as_the_projection_does() {
+        let path = [
+            entry(1, header("be brief", Why::Start)),
+            entry(2, user("old")),
+            entry(3, answer("old answer", "", &[], SILENT)),
+            entry(4, user("read both")),
+            entry(5, answer("", "", &[("c1", "{}")], SILENT)),
+            entry(6, output("c1", "alpha")),
+            entry(7, answer("", "", &[("c2", "{}")], SILENT)),
+            entry(8, output("c2", "beta")),
+            entry(
+                9,
+                header(
+                    "be brief",
+                    Why::Compaction(Compaction {
+                        summary: "the model read a".to_owned(),
+                        tail_start: id(7),
+                        instruction: "summarize".to_owned(),
+                        usage: SILENT,
+                    }),
+                ),
+            ),
+        ];
+        let kept: Vec<u64> = tongs_core::projection::projected_from(&path)
+            .iter()
+            .map(|entry| entry.at.get() / 1_000)
+            .collect();
+        assert_eq!(
+            kept,
+            [4, 7, 8, 9],
+            "what the next request is built from: the turn's prompt, then the tail"
+        );
+        let read = trajectory(&path);
+        let step = &read["steps"][6];
+        assert_eq!(step["extra"]["why"], "compaction", "{read}");
+        assert_eq!(read["steps"][3]["message"], "read both");
+        assert_eq!(
+            step["extra"]["kept_opening_steps"],
+            json!([4]),
+            "the prompt of the tail's turn is kept though it is before the tail"
+        );
+        assert_eq!(
+            step["extra"]["kept_from_step"], 6,
+            "the tail starts at the second call's step"
+        );
+        assert!(step["extra"].get("usage").is_none(), "{step}");
+        assert_eq!(read["final_metrics"], json!({"total_steps": 7}));
+    }
+
+    #[test]
+    fn nothing_says_a_step_was_kept_where_nothing_was_compacted_or_the_tail_is_not_on_the_path() {
+        let read = trajectory(&session());
+        for step in read["steps"].as_array().unwrap() {
+            for key in ["kept_from_step", "kept_opening_steps", "context_management"] {
+                assert!(step["extra"].get(key).is_none(), "`{key}` in {step}");
+            }
+        }
+        let read = trajectory(&[
+            entry(1, header("", Why::Start)),
+            entry(
+                2,
+                header(
+                    "",
+                    Why::Compaction(Compaction {
+                        summary: "earlier".to_owned(),
+                        tail_start: id(77),
+                        instruction: "summarize".to_owned(),
+                        usage: SILENT,
+                    }),
+                ),
+            ),
+        ]);
+        assert_eq!(
+            read["steps"][1]["extra"],
+            json!({
+                "kind": "header",
+                "why": "compaction",
+                "context_management": {"type": "compaction", "boundary": "truncate"},
+            })
+        );
+    }
+
+    #[test]
+    fn the_tools_are_the_last_headers_and_a_header_with_none_ends_the_list() {
+        let mut bare = header("be brief", Why::Tools);
+        if let EntryBody::Header(header) = &mut bare {
+            header.tools = None;
+        }
+        let read = trajectory(&[entry(1, header("be brief", Why::Start)), entry(2, bare)]);
+        assert!(
+            read["agent"].get("tool_definitions").is_none() && read["agent"].get("extra").is_none(),
+            "the last header lists no tool: {}",
+            read["agent"]
+        );
+        assert_eq!(
+            read["steps"].as_array().map(Vec::len),
+            Some(1),
+            "a header that changes the tools alone is not a step"
+        );
+    }
+
+    #[test]
+    fn a_path_with_no_step_is_refused_and_nothing_is_written() {
+        for path in [Vec::new(), vec![entry(1, header("be brief", Why::Tools))]] {
+            assert_eq!(
+                document(
+                    SessionId::from_bytes([0; 16]),
+                    &HeadName::main(),
+                    None,
+                    0,
+                    &path,
+                    ExportFormat::Atif,
+                ),
+                Err(NoSteps),
+                "ATIF needs one step at least"
+            );
+        }
     }
 }

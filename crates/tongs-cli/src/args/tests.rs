@@ -2476,6 +2476,16 @@ fn export_refuses_by_name_what_it_cannot_do() {
             && !unknown_head.contains("unknown_head: unknown_head:"),
         "unknown_head carries its name prefix once: {unknown_head}"
     );
+    let no_steps = ArgError::Export(Box::new(ExportWords::NoSteps {
+        session: SESSION.parse().expect("valid session id"),
+        head: "main".to_owned(),
+    }))
+    .to_string();
+    assert!(
+        no_steps.starts_with("no_steps: the path of head `main` of session ")
+            && no_steps.contains(" — write it with `--format json`"),
+        "no_steps reads `name: what — next step`: {no_steps}"
+    );
     let several = sessions(&format!("sessions export {SESSION} extra"))
         .unwrap_err()
         .to_string();

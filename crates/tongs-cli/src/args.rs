@@ -1448,6 +1448,10 @@ pub(crate) enum ExportWords {
         head: String,
         heads: Vec<String>,
     },
+    NoSteps {
+        session: SessionId,
+        head: String,
+    },
 }
 
 impl ExportWords {
@@ -1457,6 +1461,7 @@ impl ExportWords {
             Self::Several { .. } => "several_session_ids",
             Self::NotSession(_) => "not_hex",
             Self::UnknownHead { .. } => "unknown_head",
+            Self::NoSteps { .. } => "no_steps",
         }
     }
 }
@@ -1489,6 +1494,10 @@ impl fmt::Display for ExportWords {
                 f,
                 "session {session} has no head `{head}` — it has {}; pick one of them, or leave --head out for the active one",
                 heads.join(", ")
+            ),
+            Self::NoSteps { session, head } => write!(
+                f,
+                "the path of head `{head}` of session {session} has no entry that is an ATIF step, and a trajectory needs one — write it with `--format json` or `--format md`"
             ),
         }
     }
