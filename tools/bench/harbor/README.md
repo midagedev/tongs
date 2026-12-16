@@ -105,6 +105,9 @@ that file when the agent gave none) and the file its other installed agents writ
 | `TB_EFFORT` | tongs arm: `tongs run --effort` (`off`, `low`, `medium`, `high`, `xhigh`, `max`) | not passed: the build's own default |
 | `TB_ATIF` | tongs arm: `0` turns off the trajectory export | on, nothing passed |
 | `NCA` | Harbor's `--n-concurrent-agents` | not passed |
+| `TB_SETUP_MULT` | Harbor's `--agent-setup-timeout-multiplier` | `2` |
+| `TB_BUILD_MULT` | Harbor's `--environment-build-timeout-multiplier` | not passed |
+| `TB_OVERLAY` | `0` leaves out `--extra-docker-compose overlay-integrity.yaml`; `launch.sh` says so | on |
 | `TB_MIN_FREE_GB` | `preflight.sh`: the free space the Docker data root must have, in GiB | none, required by `preflight.sh` |
 | `TB_HARBOR_VERSION` | `preflight.sh`: what `harbor --version` must print | `0.28.0` |
 | `TB_PLATFORM` | `preflight.sh`: the Docker server's platform | `linux/amd64` |
@@ -161,32 +164,49 @@ return; they do not wait, retry or grade.
 ## The public leaderboard's conditions
 
 The board's Qwen4 row is 87 tasks, about three attempts a task, effort `high`
-`[r: docs/records/2026-12-16-harness-leaderboard.md]`. The tongs arm under those three conditions, 261 trials `[d]`:
+`[r: docs/records/2026-12-16-harness-leaderboard.md]`. Its own trial configs say how it runs them
+`[r: harness-leaderboard trial config, 2026-12-16]`: the dataset `github.com/harbor-framework/terminal-bench-2-1` at
+`d49e28f1`, 89 tasks without `qemu-startup` and `qemu-alpine-ssh`; `timeout_multiplier` 1.0,
+`agent_setup_timeout_multiplier` 3.0, `environment_build_timeout_multiplier` 3.0, `n_attempts` 3, no retries, no
+compose overlay, the network on; the agent option `thinking: "high"`, and a metering proxy that sets
+`reasoning_effort: high` on every call; the server SGLang with `Qwen/Qwen4-35B-A3B-FP8`, a context of 1,048,576 and no
+sampling field set. The tongs arm under those conditions, 261 trials `[d]`:
 
     export TB_ROOT=/srv/tb TB_BIND=<bridge gateway> UPSTREAM=http://<server>:<port> TB_MIN_FREE_GB=<GiB>
     tools/bench/harbor/preflight.sh <build>
     tools/bench/harbor/proxies.sh start board87-<build>
-    TB_ATTEMPTS=3 TB_EFFORT=high NCA=1 tools/bench/harbor/launch.sh board87-<build> tongs 2 @board87.json:board87 <build>
+    TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=1 tools/bench/harbor/launch.sh board87-<build> tongs 2 @board87.json:board87 <build>
     # ended when $TB_ROOT/jobs/board87-<build>/tongs.rc exists
     tools/bench/harbor/proxies.sh stop board87-<build>
 
 - `board87.json` is the 89 names of `split.json` without `qemu-alpine-ssh` and `qemu-startup`. The board's
   `terminal-bench-2.1` rows hold exactly those 87 task names `[r: harness-leaderboard, /api/sql, 2026-12-16: SELECT
-  DISTINCT task FROM scored WHERE benchmark='terminal-bench-2.1']`. Why the board leaves the two out is not written
-  there.
+  DISTINCT task FROM scored WHERE benchmark='terminal-bench-2.1']`, and its trial configs leave out the same two. Why
+  is not written in either. Whether the board's commit `d49e28f1` is the digest `split.json` pins was not compared.
 - `TB_EFFORT=high` adds `--ak reasoning_effort=high`, so the adapter runs `tongs run --effort high`. On a stand-in
   server that declares nothing, build `e5e29fc9` then sent `reasoning_budget: 16384` in each request, and `4096` with no
   `--effort` `[m: the requests a local stand-in server recorded, 2026-12-16]`; what it sends to the run's server was not
   read. Build `b32c9e1` of the 2026-12-13 run sent no budget, so an unset `TB_EFFORT` is not that run's condition on a
   newer build.
-- `-n 2` and `NCA=1` are the 2026-12-13 run's, not the board's: the board's concurrency and its timeout multipliers are
-  not known here `[u]`.
+- `-n 2` and `NCA=1` are the 2026-12-13 run's, not the board's: the board's concurrency is not known here `[u]`.
 
-What stays manual: a server with the board's model build (the board's is FP8; the 2026-12-13 run's was `UD-Q4_K_XL`);
-fetching and pinning the dataset and pulling the 87 task images; choosing `TB_MIN_FREE_GB`; freeing the GPU; stopping
+What such a run on the 2026-12-13 rig still does not share with the board:
+
+| | the board | this rig |
+|---|---|---|
+| model build and server | `Qwen/Qwen4-35B-A3B-FP8` on SGLang | the `UD-Q4_K_XL` GGUF on bloomery-serve (`docs/benchmarks.md`) |
+| where trials run | Hugging Face sandboxes | Docker on one host |
+| network | on, no overlay | `overlay-integrity.yaml` stays on: the benchmark's own sites do not resolve. `TB_OVERLAY=0` removes it; the command above keeps it, as a stated difference |
+| effort | `reasoning_effort: high` set on every call by the board's proxy | `tongs run --effort high`, a thinking budget (`reasoning_budget: 16384` on the stand-in above); the proxies here forward requests unchanged |
+| context and sampling | 1,048,576, no sampling field set | whatever the server is started with; nothing here sets or checks it |
+
+Afterwards, the board's scanner can be run on the trial folders: `uv tool run --from atif-scan==0.7.3 atif-scan --format
+json` `[r: the scout's reading of PyPI, 2026-12-16; not run here]`. No script here runs it.
+
+What stays manual: a server with the board's model build; fetching and pinning the dataset and pulling the 87 task images; choosing `TB_MIN_FREE_GB`; freeing the GPU; stopping
 or resuming a batch that ends part-way (`launch.sh` starts a job once); exporting the trajectory of a trial Harbor
-cancelled; the other arms' effort; and the reading of the results (tasks every arm attempted, the bootstrap, atif-scan,
-a row on the board). No run under these conditions has been made with these files.
+cancelled; the other arms' effort; and the reading of the results (tasks every arm attempted, the bootstrap, the atif-scan
+run, a row on the board). No run under these conditions has been made with these files.
 
 `<arm>.pid` holds the pid of the detached wrapper shell, which leads its own process group with `harbor` under it. Stop
 a job with a signal to the group, `kill -- -"$(cat <arm>.pid)"`. A signal to the pid alone ends the wrapper and leaves

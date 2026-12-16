@@ -17,6 +17,9 @@
 #   TB_PORT_TONGS TB_PORT_PI TB_PORT_OPENCODE       the arm's proxy port, default 18201 18202 18203 (the same names in proxies.sh)
 #   TB_PI_VERSION TB_OPENCODE_VERSION               default 1.9.1 and 1.19.6
 #   TB_ATTEMPTS  -k, attempts per task              default 1
+#   TB_SETUP_MULT  --agent-setup-timeout-multiplier, default 2
+#   TB_BUILD_MULT  --environment-build-timeout-multiplier, default: not passed
+#   TB_OVERLAY   0 leaves out --extra-docker-compose overlay-integrity.yaml. Default: on
 #   CAP_MARGIN   tongs --timeout = the trial's agent cap minus this many seconds, default 20
 #   TB_EFFORT    tongs arm only: tongs run --effort (off|low|medium|high|xhigh|max). Default: not passed, tongs's own default applies
 #   TB_ATIF      tongs arm only: 0 turns off the ATIF trajectory the adapter writes after each run. Default: on, nothing passed
@@ -56,10 +59,16 @@ fi
 INC=(); for t in $TASKS; do INC+=(-i "$t"); done
 if [ ${#INC[@]} -eq 0 ]; then echo "launch.sh: the task list is empty; refusing (harbor would run every task of the dataset)" >&2; exit 64; fi
 NCARGS=(); if [ -n "${NCA:-}" ]; then NCARGS=(--n-concurrent-agents "$NCA"); fi
+if [ -n "${TB_BUILD_MULT:-}" ]; then NCARGS+=(--environment-build-timeout-multiplier "$TB_BUILD_MULT"); fi
+case ${TB_OVERLAY:-} in
+  ''|1) OVERLAY=(--extra-docker-compose "$HERE/overlay-integrity.yaml");;
+  0) OVERLAY=(); echo "launch.sh: TB_OVERLAY=0: the task containers run without overlay-integrity.yaml (the benchmark's sites resolve)" >&2;;
+  *) echo "launch.sh: TB_OVERLAY is 0 or 1, not '$TB_OVERLAY'" >&2; exit 64;;
+esac
 CMD=(env "HOME=$ROOT/home" HARBOR_TELEMETRY=0 LOCAL_KEY=sk-local "PYTHONPATH=$HERE"
-     "$HARBOR" run -p "$DS" -k "${TB_ATTEMPTS:-1}" -n "$NC" --max-retries 0 --timeout-multiplier 1.0 --agent-setup-timeout-multiplier 2 -y
+     "$HARBOR" run -p "$DS" -k "${TB_ATTEMPTS:-1}" -n "$NC" --max-retries 0 --timeout-multiplier 1.0 --agent-setup-timeout-multiplier "${TB_SETUP_MULT:-2}" -y
      --api-key-name LOCAL_KEY --api-format openai_chat_completions
-     --extra-docker-compose "$HERE/overlay-integrity.yaml"
+     ${OVERLAY[@]+"${OVERLAY[@]}"}
      ${NCARGS[@]+"${NCARGS[@]}"}
      --jobs-dir "$J" --job-name "$BATCH-$ARM" --base-url "http://host.docker.internal:${PORT[$ARM]}/v1"
      "${AG[@]}" "${INC[@]}" "$@")
