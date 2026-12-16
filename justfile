@@ -14,6 +14,7 @@ check:
     tools/check-shape.sh
     tools/check-size.sh --self-test
     python3 tools/bench/harbor/report.py --self-test
+    python3 tools/bench/harbor/tongs_command.py --self-test
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace

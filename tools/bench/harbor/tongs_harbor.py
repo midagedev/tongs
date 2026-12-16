@@ -56,13 +56,8 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from harbor.models.model_api_format import ModelApiFormat
 
-_BIN = "/usr/local/bin/tongs"
-_LOGS = "/logs/agent"  # Harbor's agent log mount: whatever lands here is in <trial>/agent on the host
-_OUT = "tongs.jsonl"  # --json stdout: the events and the last `result` object
-_ERR = "tongs.stderr"
-_RC = "tongs.rc"
-_STATE_NAME = "tongs-state"
-_STATE = f"{_LOGS}/{_STATE_NAME}"
+from tongs_command import BIN as _BIN, ERR as _ERR, LOGS as _LOGS, OUT as _OUT, RC as _RC, STATE_NAME as _STATE_NAME, run_command
+
 # Harbor reads <trial>/agent/trajectory.json (trial.py, _sync_agent_output); the other two say how the export ended
 _ATIF = "trajectory.json"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")  # the container writes the id: it becomes an argument of a host command
@@ -70,8 +65,6 @@ _ATIF_RC = "tongs-atif.rc"  # 0, or why not: no_session, invalid_session_id, sev
 _ATIF_ERR = "tongs-atif.stderr"
 # exits tongs documents for a run that happened: the verifier, not the exit, decides the score
 _RAN = {0, 79, 80, 81}
-# names tongs's shell already receives, or that must never reach it
-_SKIP_ENV = "PATH HOME LANG LC_ALL TERM TMPDIR USER PWD OLDPWD SHLVL _ HOSTNAME"
 
 
 class TongsOptions(InstalledAgentOptions):
@@ -198,27 +191,12 @@ class Tongs(BaseInstalledAgent):
 
     def _command(self, access: ResolvedModelConnection, key_env: str, instruction_path: str, timeout_sec: int | None = None) -> str:
         o = self.options
-        endpoint = access.execution_base_url
-        flags = [
-            "run", "-", "--endpoint", endpoint, "--model", o.wire_model or self.model_name.split("/", 1)[-1],
-            "--key-env", key_env, "--state-dir", _STATE,  # per trial, under the log mount: no notes leak between trials
-            "--mode", o.mode, "--sandbox", o.sandbox, "--json", "--json-deltas", "off",
-        ]
         cli = self.build_cli_flags()  # --max-turns / --reuse / --effort when set
         if timeout_sec is not None:
             cli = f"{cli} --timeout {timeout_sec}".strip()
-        extra = o.extra_args or ""
-        head = " ".join(shlex.quote(f) for f in flags)
-        # The task image's own ENV (PYTHONPATH, DEBIAN_FRONTEND, JAVA_HOME ...) reaches the model's commands under docker exec
-        # for every other harness; tongs starts `shell` with PATH HOME LANG LC_ALL TERM TMPDIR USER only. Pass every other name.
-        pass_env = (
-            f'SE=""; for n in $(env | sed -n "s/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p"); do '
-            f'case " {_SKIP_ENV} {key_env} " in *" $n "*) ;; *) SE="$SE --shell-env $n";; esac; done; '
-        )
-        return (
-            f"mkdir -p {_STATE}; {pass_env}"
-            f"{_BIN} {head} {cli} {extra} $SE < {shlex.quote(instruction_path)} "
-            f"> {_LOGS}/{_OUT} 2> {_LOGS}/{_ERR}; echo $? > {_LOGS}/{_RC}"
+        return run_command(
+            endpoint=access.execution_base_url, model=o.wire_model or self.model_name.split("/", 1)[-1], key_env=key_env,
+            mode=o.mode, sandbox=o.sandbox, cli=cli, extra=o.extra_args or "", instruction_path=instruction_path,
         )
 
     def _agent_cap_sec(self) -> float:

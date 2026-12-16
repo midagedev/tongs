@@ -28,6 +28,7 @@ live tests. The one thing both run is `report.py --self-test`, on batches it mak
 | file | what it is |
 |---|---|
 | `tongs_harbor.py` | The Harbor installed-agent adapter for tongs (`tongs_harbor:Tongs`): uploads a tongs binary from the host, runs `tongs run - --json` on the task's instruction, maps tongs's exit to Harbor's error classes, reads tokens from the last `result` event and writes the session as `trajectory.json`. Its `--ak` options are in its first lines. |
+| `tongs_command.py` | The command line the adapter runs in a task container, built without a Harbor import so `--self-test` runs anywhere: it holds that the command is unchanged, byte for byte, by a change that should not change it. |
 | `tb_arms.py` | The three arms as Harbor agent classes: `TongsArm`, `PiArm`, `OpenCodeArm`. Pi and OpenCode are Harbor's built-in adapters with one shared `apt-get install` step in front, the same command the tongs arm runs for `apt_extra` (`apt_step`, below). |
 | `measured_harbor.py` | Wraps an agent class so `resmon.sh` runs beside the harness in the container. |
 | `resmon.sh` | The in-container sampler (POSIX sh and awk): the container's cgroup memory, CPU and OOM counters and the harness's process tree, one JSON line every 2 s to `<trial>/agent/resmon.jsonl`. |
