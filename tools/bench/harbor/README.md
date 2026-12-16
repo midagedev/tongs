@@ -314,7 +314,9 @@ container and the provider's rate limit. No value was measured, so none is given
   number was measured `[u]`: no request was weighed, and 32 MiB is eight times a 1M-token context at 4 bytes a token;
   120 s is above the 90 s after which the pooled client tongs uses drops an idle connection itself.
 - No header is written anywhere. The key's text is replaced by `[key]` in every row, body file and summary, and in the
-  bytes sent back to the container, so an upstream that echoes the header it got does not hand the key over.
+  bytes sent back to the container, so an upstream that echoes the header it got does not hand the key over. The replacement looks for the key's own
+  text, so the proxy does not start with a key that has a character outside printable ASCII, or a space, a quote or a
+  backslash: a JSON file would hold such a key in an escaped form the replacement does not find.
 - With a key the proxies pin the model: `proxies.sh` passes `proxy.py --pin-model` the id `preflight.sh` looks for
   (`TB_WIRE_MODEL`, else `TB_MODEL` after its first slash), and a chat request that names another model, or none, is
   answered 400 and recorded as `refused`. A chat request that carries `models`, `plugins`, `transforms` or `route` is

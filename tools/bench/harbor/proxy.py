@@ -22,7 +22,8 @@ or adds a paid step. A chat body the proxy judged this way goes upstream written
 cannot read a second `model` the proxy did not.
 It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz (as
 the harness sent it, before the merge) and <out>/resp-NNNN.json.gz. Headers are never written anywhere, and the key's text is
-replaced by [key] in everything written. A 429 or a 5xx goes back to the harness as the upstream gave it.
+replaced by [key] in everything written. A key must be printable ASCII with no space, quote or backslash, or the proxy does
+not start: any other character is written to a JSON file in an escaped form the replacement would not find. A 429 or a 5xx goes back to the harness as the upstream gave it.
 
 Time fields are epoch milliseconds (t0 request seen, t_hdr upstream headers, t_fb first body bytes, t1 last byte);
 ttfb_s and total_s are seconds from t0 to the first body bytes and to the end. cost is the upstream's usage.cost and
@@ -530,6 +531,10 @@ def main():
         key = ""
     if not key and not a.no_key:
         print("proxy: no key (--key-fd or --key-env missing or empty); pass --no-key for a server that needs none", file=sys.stderr)
+        sys.exit(64)
+    # WHY: json.dumps writes a quote, a backslash or a non-ASCII character escaped, so scrub() would not find such a key
+    if any(not ("!" <= c <= "~") or c in "\"\\'" for c in key):
+        print("proxy: the key has a character that is not printable ASCII, or a space, quote or backslash; refusing to start", file=sys.stderr)
         sys.exit(64)
     merge = parse_merge(a.merge_body) if a.merge_body is not None else None
     st = State(a.out, a.upstream, key, merge, a.connect_timeout, a.read_timeout, a.max_body_bytes, a.client_timeout, a.pin_model)
