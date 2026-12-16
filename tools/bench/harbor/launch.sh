@@ -1,0 +1,45 @@
+#!/bin/bash
+# launch.sh BATCH ARM NC "task task ..." [BUILD] [extra harbor args...]
+#   Starts ONE Harbor job (one arm: tongs, pi or opencode) detached. BATCH is the folder and job-name prefix (carry the tongs commit in it,
+#   e.g. sealed20-b32c9e1). NC is Harbor's -n. BUILD names the tongs build: the binary is $TB_BIN/BUILD/tongs-linux-x86_64 (and
+#   tongs-linux-aarch64 for an arm64 container) and `tongs --version` must contain BUILD; the tongs arm refuses to start without it.
+#   env NCA=<k>: Harbor --n-concurrent-agents k (at most k agent.run() phases of this job at once; env/setup/verify of the other trials overlap them).
+#   Writes $TB_ROOT/jobs/BATCH/<ARM>.{cmd,pid,log,rc}; cmd is the exact command, rc is the sentinel (written at exit).
+#   Needs the arm's proxy up (proxies.sh start BATCH).
+# Environment (README.md has the table):
+#   TB_ROOT      work root on the Docker host, required: jobs/, proxy/, home/ (the HOME the job runs with) are made under it
+#   TB_DATASET   the pinned dataset directory       default $TB_ROOT/ds-pinned/terminal-bench-2-1
+#   TB_HARBOR    the harbor executable              default $TB_ROOT/venv/bin/harbor
+#   TB_BIN       parent of the BUILD directories    default $TB_ROOT/bin
+#   TB_MODEL     -m, provider/model                 default local/qwen4
+#   TB_PORT_TONGS TB_PORT_PI TB_PORT_OPENCODE       the arm's proxy port, default 18201 18202 18203 (the same names in proxies.sh)
+#   TB_PI_VERSION TB_OPENCODE_VERSION               default 1.9.1 and 1.19.6
+#   CAP_MARGIN   tongs --timeout = the trial's agent cap minus this many seconds, default 20
+set -u
+if [ $# -lt 4 ]; then echo 'usage: launch.sh BATCH ARM NC "task task ..." [BUILD] [extra harbor args...]' >&2; exit 64; fi
+BATCH=$1 ARM=$2 NC=$3 TASKS=$4 BUILD=${5:-}; shift 5 2>/dev/null || shift $#
+ROOT=${TB_ROOT:?set TB_ROOT to the work root (jobs/, proxy/ and home/ are made under it)}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+DS=${TB_DATASET:-$ROOT/ds-pinned/terminal-bench-2-1}; HARBOR=${TB_HARBOR:-$ROOT/venv/bin/harbor}; BIN=${TB_BIN:-$ROOT/bin}; MODEL=${TB_MODEL:-local/qwen4}
+J=$ROOT/jobs/$BATCH; mkdir -p "$J" "$ROOT/home"
+declare -A PORT=([tongs]=${TB_PORT_TONGS:-18201} [pi]=${TB_PORT_PI:-18202} [opencode]=${TB_PORT_OPENCODE:-18203})
+case $ARM in
+  tongs)    if [ -z "$BUILD" ]; then echo "launch.sh: the tongs arm needs BUILD" >&2; exit 64; fi
+            AG=(-a tb_arms:TongsArm -m "$MODEL" --ak "binary_dir=$BIN/$BUILD" --ak "expect=$BUILD" --ak "apt_extra=curl,git,build-essential" --ak "cap_margin_sec=${CAP_MARGIN:-20}");;
+  pi)       AG=(-a tb_arms:PiArm -m "$MODEL" --ak "version=${TB_PI_VERSION:-1.9.1}");;
+  opencode) AG=(-a tb_arms:OpenCodeArm -m "$MODEL" --ak "version=${TB_OPENCODE_VERSION:-1.19.6}");;
+  *) echo "unknown arm $ARM"; exit 64;;
+esac
+INC=(); for t in $TASKS; do INC+=(-i "$t"); done
+NCARGS=(); if [ -n "${NCA:-}" ]; then NCARGS=(--n-concurrent-agents "$NCA"); fi
+CMD=(env "HOME=$ROOT/home" HARBOR_TELEMETRY=0 LOCAL_KEY=sk-local "PYTHONPATH=$HERE"
+     "$HARBOR" run -p "$DS" -k 1 -n "$NC" --max-retries 0 --timeout-multiplier 1.0 --agent-setup-timeout-multiplier 2 -y
+     --api-key-name LOCAL_KEY --api-format openai_chat_completions
+     --extra-docker-compose "$HERE/overlay-integrity.yaml"
+     "${NCARGS[@]}"
+     --jobs-dir "$J" --job-name "$BATCH-$ARM" --base-url "http://host.docker.internal:${PORT[$ARM]}/v1"
+     "${AG[@]}" "${INC[@]}" "$@")
+echo "${CMD[*]}" > "$J/$ARM.cmd"
+# shellcheck disable=SC2016 # the inner shell expands these, not this one
+setsid nohup bash -c 'log=$1 rc=$2; shift 2; "$@" > "$log" 2>&1 < /dev/null; echo $? > "$rc"' _ "$J/$ARM.log" "$J/$ARM.rc" "${CMD[@]}" > /dev/null 2>&1 < /dev/null &
+echo $! > "$J/$ARM.pid"; echo "launched $ARM pid=$(cat "$J/$ARM.pid") cmd in $J/$ARM.cmd"

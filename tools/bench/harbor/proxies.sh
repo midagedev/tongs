@@ -1,0 +1,30 @@
+#!/bin/bash
+# proxies.sh start|stop|status BATCH : one recording proxy (proxy.py) per arm, bound to the Docker bridge's gateway address on the host
+# (containers reach it as host.docker.internal), forwarding to the model server. Output per arm: $TB_ROOT/proxy/BATCH/<arm>/
+# (proxy.jsonl + req/resp bodies, which hold every prompt and answer: never commit them). Pids: .../pids.
+# Environment:
+#   TB_ROOT    work root, required (the same as launch.sh)
+#   TB_BIND    the address the proxies listen on, required for start: the gateway of the bridge the task containers use
+#              (`docker network inspect bridge` names it)
+#   UPSTREAM   the model server, required for start: http://host:port
+#   TB_PYTHON  the python that runs proxy.py (standard library only), default python3
+#   TB_PORT_TONGS TB_PORT_PI TB_PORT_OPENCODE   default 18201 18202 18203 (the same names in launch.sh)
+set -u
+if [ $# -lt 2 ]; then echo "usage: proxies.sh start|stop|status BATCH" >&2; exit 64; fi
+ROOT=${TB_ROOT:?set TB_ROOT to the work root}; BATCH=$2
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+declare -A PORT=([tongs]=${TB_PORT_TONGS:-18201} [pi]=${TB_PORT_PI:-18202} [opencode]=${TB_PORT_OPENCODE:-18203})
+D=$ROOT/proxy/$BATCH; mkdir -p "$D" "$ROOT/home"
+case $1 in
+ start)
+  BIND=${TB_BIND:?set TB_BIND to the docker bridge gateway address}; UP=${UPSTREAM:?set UPSTREAM to the model server, http://host:port}
+  for a in tongs pi opencode; do
+    mkdir -p "$D/$a"
+    HOME=$ROOT/home setsid nohup "${TB_PYTHON:-python3}" "$HERE/proxy.py" --bind "$BIND" --port "${PORT[$a]}" --out "$D/$a" --upstream "$UP" --no-key > "$D/$a/proxy.log" 2>&1 < /dev/null &
+    echo "$a ${PORT[$a]} $!" >> "$D/pids"
+  done; sleep 1; cat "$D/pids";;
+ stop)
+  while read -r a _ pid; do [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null && echo "stopped $a $pid"; done < "$D/pids"; : > "$D/pids.stopped"; mv "$D/pids" "$D/pids.stopped.$(date +%s)";;
+ status)
+  while read -r a port pid; do if kill -0 "$pid" 2>/dev/null; then echo "$a $port pid=$pid alive rows=$(wc -l < "$D/$a/proxy.jsonl" 2>/dev/null)"; else echo "$a $port pid=$pid DEAD"; fi; done < "$D/pids";;
+esac
