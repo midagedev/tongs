@@ -260,13 +260,17 @@ impl Trajectory {
             .tools
             .as_ref()
             .map(tongs_core::wire::ToolSpecs::as_json);
-        let read = tools.map(serde_json::from_str::<Value>);
-        // WHY: tools that do not read as JSON are kept as their text, so no definition is dropped unseen.
-        self.tool_definitions_text = match read {
-            Some(Err(_)) => tools.map(str::to_owned),
-            Some(Ok(_)) | None => None,
+        let definitions = tools.and_then(|text| {
+            serde_json::from_str::<Vec<Value>>(text)
+                .ok()
+                .filter(|list| list.iter().all(Value::is_object))
+        });
+        // WHY: ATIF takes a list of objects alone, so tools that are not one are kept as text and none is dropped unseen.
+        self.tool_definitions_text = match definitions {
+            Some(_) => None,
+            None => tools.map(str::to_owned),
         };
-        self.tool_definitions = read.and_then(Result::ok);
+        self.tool_definitions = definitions.map(Value::Array);
         let why = match &header.why {
             Why::Compaction(compaction) => {
                 return self.compaction(path, at, entry, compaction);
@@ -1140,6 +1144,25 @@ mod tests {
             read["steps"].as_array().map(Vec::len),
             Some(1),
             "a header that changes the tools alone is not a step"
+        );
+    }
+
+    #[test]
+    fn tools_that_are_not_a_list_of_objects_are_kept_as_their_text_and_not_as_definitions() {
+        let mut odd = header("be brief", Why::Start);
+        if let EntryBody::Header(header) = &mut odd {
+            header.tools = Some(ToolSpecs::from_json(r#"[{"type":"function"}, "read"]"#).unwrap());
+        }
+        let read = trajectory(&[entry(1, odd)]);
+        assert!(
+            read["agent"].get("tool_definitions").is_none(),
+            "ATIF's list holds objects alone: {}",
+            read["agent"]
+        );
+        assert_eq!(
+            read["agent"]["extra"],
+            json!({"tool_definitions_text": r#"[{"type":"function"}, "read"]"#}),
+            "what the header holds is written as it is, and nothing is dropped"
         );
     }
 
