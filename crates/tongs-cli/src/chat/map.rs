@@ -422,7 +422,10 @@ impl Mapper {
                 out.push(refusal_of(refusal));
             }
             Event::Lagged { dropped } => out.push(UiEvent::Refusal {
-                reason: format!("lagged: {dropped} events came faster than the screen and were not shown"),
+                reason: named_last(
+                    &format!("{dropped} events came faster than the screen and were not shown"),
+                    "lagged",
+                ),
                 next_step: "the journal holds every entry: reopen the session with --session ID to read it whole"
                     .to_owned(),
             }),
@@ -746,11 +749,12 @@ pub(crate) fn move_read_event(
 }
 
 pub(crate) fn unreadable(error: &ServerError, next_step: &str) -> UiEvent {
+    let words = match error.kind.as_deref() {
+        Some(kind) => format!("the engine could not read the model's call: {kind}"),
+        None => "the engine could not read the model's call".to_owned(),
+    };
     UiEvent::Refusal {
-        reason: format!(
-            "unreadable_call: the engine could not read the model's call ({})",
-            error.kind.as_deref().unwrap_or("no type")
-        ),
+        reason: named_last(&words, "unreadable_call"),
         next_step: next_step.to_owned(),
     }
 }
@@ -795,7 +799,65 @@ pub(crate) fn refusal_texts(refusal: &Refusal) -> (String, String) {
         (None, _, Some(next)) => next.to_owned(),
         (None, _, None) => "the journal holds what happened".to_owned(),
     };
-    (said_of(refusal), next_step)
+    (words_of(refusal), next_step)
+}
+
+// WHY: the name leads the machine's line (journal, `--json`, `tongs run`); a person's row leads with the words and ends
+// with `(name)`, which the chat draws dim.
+pub(crate) fn named_last(words: &str, name: &str) -> String {
+    if words.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{words} ({name})")
+    }
+}
+
+fn words_of(refusal: &Refusal) -> String {
+    match refusal.name() {
+        Some(name) => named_last(&in_words(name, refusal.what()), name),
+        None => refusal.what().to_owned(),
+    }
+}
+
+fn in_words(name: &str, what: &str) -> String {
+    match name {
+        "nothing_to_compact" => nothing_to_compact_words(what),
+        "busy" | "nothing_to_resume" => this_chat(what),
+        _ => what.to_owned(),
+    }
+}
+
+fn nothing_to_compact_words(what: &str) -> String {
+    let words = this_chat(what);
+    match words.strip_prefix("this chat sends ") {
+        Some(rest) if rest.starts_with("fewer than two turns") => {
+            format!("nothing to compact yet: this chat has {rest}")
+        }
+        Some(rest) => format!("nothing to compact: this chat has {rest}"),
+        None => words,
+    }
+}
+
+const SESSION_ID_DIGITS: usize = 32;
+
+// WHY: the chat's own session needs no id: `session ` and its 32 hex digits read `this chat`.
+fn this_chat(what: &str) -> String {
+    let mut out = String::with_capacity(what.len());
+    let mut rest = what;
+    while let Some(at) = rest.find("session ") {
+        let after = &rest[at + "session ".len()..];
+        out.push_str(&rest[..at]);
+        let digits = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+        if digits == SESSION_ID_DIGITS {
+            out.push_str("this chat");
+            rest = &after[SESSION_ID_DIGITS..];
+        } else {
+            out.push_str("session ");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 const COMPACT_NEXT: &str =
@@ -842,8 +904,8 @@ pub(crate) const fn core_mode(mode: UiMode) -> ApprovalMode {
 pub(crate) fn mode_refused(error: ModeError) -> UiEvent {
     match error {
         ModeError::AllWithheld => UiEvent::ModeRefused {
-            reason: "mode_all_withheld: mode all is not allowed in this chat".to_owned(),
-            next_step: "start the chat with --allow-all to be able to choose it".to_owned(),
+            reason: "mode all is not allowed in this chat".to_owned(),
+            next_step: "start the chat with --allow-all to choose it".to_owned(),
         },
     }
 }
@@ -856,9 +918,12 @@ pub(crate) fn mode_reopened(reopened: Reopened) -> Option<UiEvent> {
             mode.word()
         )))),
         Reopened::Downgraded { from } => Some(UiEvent::ModeRefused {
-            reason: format!(
-                "mode_downgraded: this session was left in mode {}, which this chat does not allow, so it is in mode ask",
-                from.word()
+            reason: named_last(
+                &format!(
+                    "this session was left in mode {}, which this chat does not allow, so it is in mode ask",
+                    from.word()
+                ),
+                "mode_downgraded",
             ),
             next_step: "start the chat with --allow-all to go on in it".to_owned(),
         }),
@@ -873,9 +938,12 @@ pub(crate) enum Chat {
 
 pub(crate) fn mode_not_recorded(mode: ApprovalMode, why: &dyn fmt::Display, chat: Chat) -> UiEvent {
     UiEvent::ModeRefused {
-        reason: format!(
-            "mode_not_recorded: the switch to mode {} could not be written to this session's journal: {why}",
-            mode.word()
+        reason: named_last(
+            &format!(
+                "the switch to mode {} could not be written to this session's journal: {why}",
+                mode.word()
+            ),
+            "mode_not_recorded",
         ),
         next_step: match chat {
             Chat::GoesOn => "the switch holds for this chat; a reopen of this session may start in the mode it had before",
@@ -1109,23 +1177,12 @@ pub(crate) fn reason_of_refusal(refusal: &Refusal) -> Reason {
     if refusal.name() == Some(Bar::PLAN_MODE) || refusal.name() == Some(Bar::DENIED_BY_HOOK) {
         return Reason::Unsaid;
     }
-    if refusal.name() == Some(FROZEN_ERROR_NAME) {
-        return Reason::Said {
-            line: refusal.what().lines().next().unwrap_or_default().to_owned(),
-        };
-    }
-    if let Some(words) = refusal.name().and_then(todo_reason) {
-        return Reason::Said {
-            line: words.to_owned(),
-        };
-    }
-    Reason::Said {
-        line: said_of(refusal)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .to_owned(),
-    }
+    let first = refusal.what().lines().next().unwrap_or_default();
+    let line = match refusal.name() {
+        Some(FROZEN_ERROR_NAME) | None => first.to_owned(),
+        Some(name) => todo_reason(name).map_or_else(|| named_last(first, name), str::to_owned),
+    };
+    Reason::Said { line }
 }
 
 fn said_of(refusal: &Refusal) -> String {
@@ -1204,7 +1261,7 @@ pub(crate) fn ui_image(image: &ImageRef) -> UiImage {
 
 fn compaction_stopped() -> UiEvent {
     UiEvent::Refusal {
-        reason: "compaction_stopped: the summary request was stopped".to_owned(),
+        reason: named_last("the summary request was stopped", "compaction_stopped"),
         next_step: "nothing was changed; /compact asks again".to_owned(),
     }
 }
@@ -1232,16 +1289,22 @@ pub(crate) fn run_end(stop: CoreStop, turns: u32) -> UiEvent {
             };
         }
         CoreStop::SlipLimit => (
-            "slip_limit: twice in a row the model's calls could not be used",
+            named_last(
+                "twice in a row the model's calls could not be used",
+                "slip_limit",
+            ),
             "say what to do differently, or try another model",
         ),
         CoreStop::RepeatLimit => (
-            "repeat_limit: the model repeated a call whose result it already had",
+            named_last(
+                "the model repeated a call whose result it already had",
+                "repeat_limit",
+            ),
             "say what to do differently",
         ),
     };
     UiEvent::Refusal {
-        reason: reason.to_owned(),
+        reason,
         next_step: next_step.to_owned(),
     }
 }

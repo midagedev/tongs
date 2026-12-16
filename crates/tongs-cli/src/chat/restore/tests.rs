@@ -603,7 +603,7 @@ fn failed_rows(events: &[UiEvent]) -> Vec<(Option<&str>, bool)> {
             if let ToolOutcome::Failed { name } = outcome {
                 Some((
                     Some(name.as_str()),
-                    matches!(reason, Reason::Said { line } if line.starts_with(&format!("{name}: "))),
+                    matches!(reason, Reason::Said { line } if line.ends_with(&format!(" ({name})"))),
                 ))
             } else {
                 Some((None, !matches!(reason, Reason::Unsaid)))
@@ -646,7 +646,7 @@ async fn a_reopened_failed_call_says_under_its_row_what_it_failed_by() {
     assert_eq!(rows.len(), 1, "one call, one row: {events:?}");
     let (Some(name), true) = rows[0] else {
         panic!(
-            "2026-12-13: a reopened failed call's row says `<name>: <what>` under it, as the live row did; before it said nothing: {rows:?}"
+            "2026-12-13: a reopened failed call's row says `<what> (<name>)` under it, as the live row does; before it said nothing: {rows:?}"
         )
     };
     assert!(
@@ -870,10 +870,10 @@ fn a_reopened_plan_mode_row_and_every_other_result_say_nothing_under_the_row() {
     assert_eq!(
         reason_of(&failed, "edit"),
         Reason::Said {
-            line: "no_match: the text to replace is not in src/a.rs; read the file again"
+            line: "the text to replace is not in src/a.rs; read the file again (no_match)"
                 .to_owned()
         },
-        "the name is put back before the model's text: the row is `<name>: <what>`"
+        "the name is put back after the model's text: the row is `<what> (<name>)`"
     );
     let frozen = ToolResult::Error {
         name: ErrorName::new(FROZEN_ERROR_NAME).unwrap(),
