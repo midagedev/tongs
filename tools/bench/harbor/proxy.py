@@ -9,8 +9,9 @@ real key (the harnesses only ever hold a dummy). The key comes from one of: --ke
 descriptor, so it never sits in an environment), --key-env NAME, or --no-key (a server that needs none: no Authorization
 header is sent). With a key, only POST .../chat/completions and GET .../models are forwarded: whoever can reach the proxy
 spends the key, and a task container can. Any other request is answered 404 here and recorded as refused.
-It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz and
-<out>/resp-NNNN.json.gz. Headers are never written anywhere, and the key's text is
+--merge-body puts the fields of one JSON object at the top level of every chat request before it goes upstream.
+It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz (as
+the harness sent it, before the merge) and <out>/resp-NNNN.json.gz. Headers are never written anywhere, and the key's text is
 replaced by [key] in everything written. A 429 or a 5xx goes back to the harness as the upstream gave it.
 
 Time fields are epoch milliseconds (t0 request seen, t_hdr upstream headers, t_fb first body bytes, t1 last byte).
@@ -35,6 +36,9 @@ def now_ms():
     return int(time.time() * 1000)
 
 
+MERGE_REFUSED = ("model", "messages", "tools", "stream")
+
+
 def parse_upstream(s):
     """`api.example`, `https://api.example/api/v1`, `http://127.0.0.1:8080` -> (scheme, host, port, path prefix)."""
     if "://" not in s:
@@ -52,16 +56,40 @@ def upstream_path(prefix, path):
     return prefix + path
 
 
+def parse_merge(text):
+    """--merge-body: a JSON object, or @FILE holding one. Refused when it names a field the harness owns."""
+    if text.startswith("@"):
+        try:
+            with open(text[1:]) as f:
+                text = f.read()
+        except OSError as e:
+            sys.exit("proxy: --merge-body: %s" % e)
+    try:
+        merge = json.loads(text)
+    except ValueError as e:
+        sys.exit("proxy: --merge-body is not JSON: %s" % e)
+    if not isinstance(merge, dict) or not merge:
+        sys.exit("proxy: --merge-body must be a JSON object with at least one field")
+    owned = sorted(set(merge) & set(MERGE_REFUSED))
+    if owned:
+        sys.exit("proxy: --merge-body may not name %s: the harness owns %s" % (", ".join(owned), ", ".join(MERGE_REFUSED)))
+    return merge
+
+
 class State:
-    def __init__(self, out, upstream, key, connect_timeout=30, read_timeout=1500):
+    def __init__(self, out, upstream, key, merge=None, connect_timeout=30, read_timeout=1500):
         self.out = out
         self.scheme, self.host, self.port, self.prefix = parse_upstream(upstream)
         self.key = key
+        self.merge = merge
         self.connect_timeout, self.read_timeout = connect_timeout, read_timeout
         self.lock = threading.Lock()
         self.n = 0
         os.makedirs(out, exist_ok=True)
         self.log = open(os.path.join(out, "proxy.jsonl"), "a", buffering=1)
+        if merge is not None:
+            with open(os.path.join(out, "merge.json"), "w") as f:
+                f.write(self.scrub(json.dumps({"merged_into": "every POST .../chat/completions body, top level", "fields": merge}, indent=1)) + "\n")
 
     def scrub(self, text):
         """Nothing written carries the key, whatever echoed it."""
@@ -146,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length) if length else b""
         row = {"id": rid, "t0": t0, "method": self.command, "path": self.path.split("?")[0], "req_bytes": len(body),
                "ua": (self.headers.get("User-Agent") or "")[:80]}
-        info, _ = summarize_request(body) if body else ({}, None)
+        info, parsed = summarize_request(body) if body else ({}, None)
         row["req"] = info
         if body:
             with gzip.open(os.path.join(st.out, "req-%04d.json.gz" % rid), "wb") as f:
@@ -158,6 +186,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if st.merge is not None and self.command == "POST" and row["path"].rstrip("/").endswith("/chat/completions") and isinstance(parsed, dict):
+            row["merged"] = sorted(st.merge)
+            replaced = sorted(k for k in st.merge if k in parsed)
+            if replaced:
+                row["merge_replaced"] = replaced
+            parsed.update(st.merge)
+            body = json.dumps(parsed, separators=(",", ":")).encode()
         hdrs = {}
         for k, v in self.headers.items():
             if k.lower() not in HOP:
@@ -337,6 +372,7 @@ def main():
     ap.add_argument("--bind", default="127.0.0.1", help="listen address; a container reaches the host only on 0.0.0.0 or the docker bridge address")
     ap.add_argument("--out", required=True)
     ap.add_argument("--upstream", required=True, help="host, or scheme://host[:port][/prefix]")
+    ap.add_argument("--merge-body", default=None, help="a JSON object, or @FILE, merged at the top level of every chat request body")
     ap.add_argument("--connect-timeout", type=float, default=30, help="seconds to reach the upstream")
     ap.add_argument("--read-timeout", type=float, default=1500, help="seconds the upstream may stay silent")
     ap.add_argument("--key-env", default=None, help="read the key from this environment variable")
@@ -355,11 +391,13 @@ def main():
     if not key and not a.no_key:
         print("proxy: no key (--key-fd or --key-env missing or empty); pass --no-key for a server that needs none", file=sys.stderr)
         sys.exit(64)
-    st = State(a.out, a.upstream, key, a.connect_timeout, a.read_timeout)
+    merge = parse_merge(a.merge_body) if a.merge_body is not None else None
+    st = State(a.out, a.upstream, key, merge, a.connect_timeout, a.read_timeout)
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
     srv.st = st
-    print("proxy up %d -> %s://%s:%d%s key=%s" % (a.port, st.scheme, st.host, st.port, st.prefix, "replaced" if key else "none"), flush=True)
+    print("proxy up %d -> %s://%s:%d%s key=%s merge=%s" % (a.port, st.scheme, st.host, st.port, st.prefix, "replaced" if key else "none",
+                                                          ",".join(sorted(merge)) if merge else "none"), flush=True)
     srv.serve_forever()
 
 
