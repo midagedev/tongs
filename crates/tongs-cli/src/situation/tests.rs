@@ -161,6 +161,53 @@ fn the_place_note_says_the_folder_the_platform_the_utc_date_and_the_repository_i
     );
 }
 
+fn limits_of(cpu_max: &'static str, memory_max: &'static str) -> Limits {
+    Limits::read_with(|file| match file {
+        "cpu.max" => Some(cpu_max.to_owned()),
+        "memory.max" => Some(memory_max.to_owned()),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_place_note_says_a_cgroup_s_limits_with_the_system_and_nothing_when_there_are_none() {
+    let date = ymd(2026, 12, 12);
+    let note = |limits| {
+        place_text(
+            "/w",
+            System::of("linux", "x86_64").limited(limits),
+            date,
+            Git::Outside,
+            Listing::Tools,
+            &Also::default(),
+        )
+    };
+    assert_eq!(
+        note(limits_of("200000 100000", "4294967296")),
+        "Context from tongs, not from the user: the work folder is /w; the system is linux x86_64, and a cgroup limits tongs and its commands to 2 CPUs and 4 GB of memory, whatever `nproc` or `free` say; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository."
+    );
+    assert_eq!(
+        note(limits_of("100000 100000", "max")),
+        "Context from tongs, not from the user: the work folder is /w; the system is linux x86_64, and a cgroup limits tongs and its commands to 1 CPU, whatever `nproc` says; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository."
+    );
+    assert_eq!(
+        note(limits_of("max 100000", "max")),
+        "Context from tongs, not from the user: the work folder is /w; the system is linux x86_64; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository.",
+        "with no limit the note is the words it was before it knew of limits"
+    );
+    assert_eq!(
+        note(limits_of("max 100000", "max")),
+        note(Limits::default())
+    );
+}
+
+#[test]
+fn off_linux_no_cgroup_file_is_read_and_no_limit_is_known() {
+    if !cfg!(target_os = "linux") {
+        assert_eq!(Limits::here(), Limits::default());
+    }
+}
+
 #[test]
 fn the_place_note_names_the_extra_variables_the_shell_has_and_never_a_value_and_only_when_it_has_any()
  {

@@ -1,3 +1,5 @@
+mod limits;
+
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,6 +13,7 @@ use tongs_core::workfolder::WorkFolder;
 use crate::civil::Date;
 use crate::config::Memory;
 use crate::system::Listing;
+use limits::Limits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attention {
@@ -131,13 +134,24 @@ pub(crate) struct Also {
 pub(crate) struct System {
     os: &'static str,
     arch: &'static str,
+    limits: Limits,
 }
 
 impl System {
-    pub(crate) const HERE: Self = Self::of(std::env::consts::OS, std::env::consts::ARCH);
+    pub(crate) fn here() -> Self {
+        Self::of(std::env::consts::OS, std::env::consts::ARCH).limited(Limits::here())
+    }
 
-    pub(crate) const fn of(os: &'static str, arch: &'static str) -> Self {
-        Self { os, arch }
+    pub(crate) fn of(os: &'static str, arch: &'static str) -> Self {
+        Self {
+            os,
+            arch,
+            limits: Limits::default(),
+        }
+    }
+
+    pub(crate) const fn limited(self, limits: Limits) -> Self {
+        Self { limits, ..self }
     }
 }
 
@@ -165,9 +179,13 @@ pub(crate) fn place_text(
             also.folders.join(", ")
         )
     };
-    let System { os, arch } = system;
+    let System { os, arch, limits } = system;
+    let limited = match limits.clause() {
+        Some(clause) => format!(", and {clause}"),
+        None => String::new(),
+    };
     format!(
-        "{NOTE_LEAD}the work folder is {folder}; {folders}the system is {os} {arch}; {shell}today is {date} (UTC); {}.",
+        "{NOTE_LEAD}the work folder is {folder}; {folders}the system is {os} {arch}{limited}; {shell}today is {date} (UTC); {}.",
         git.clause()
     )
 }
@@ -225,7 +243,7 @@ pub(crate) async fn notes(
             NoteKind::Place => {
                 let place = place_text(
                     &here.folder,
-                    System::HERE,
+                    System::here(),
                     here.today.date(),
                     Git::look(Path::new(&here.folder)).await,
                     here.listing,
