@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::deadline::Stamp;
 use super::error::RunError;
 use super::repeats::{Check, Repeats};
 use super::turn::{Run, VerifyError};
@@ -250,7 +251,7 @@ impl Run<'_, '_> {
         repeats.model_turn();
         let start = Answering::Open(Open::Slipping);
         let mut post_additions: Vec<(ToolName, HookText)> = Vec::new();
-        self.time_stamp_due = rest.len() == 0;
+        self.time_stamp = Stamp::of_turn(rest.len() == 0);
         let (mut last, mut came) = self
             .next(
                 assistant.id,
@@ -262,7 +263,7 @@ impl Run<'_, '_> {
             )
             .await?;
         while let Some(call) = rest.next() {
-            self.time_stamp_due = rest.len() == 0;
+            self.time_stamp = self.time_stamp.at_call(rest.len() == 0);
             (last, came) = self
                 .next(
                     assistant.id,
@@ -274,7 +275,7 @@ impl Run<'_, '_> {
                 )
                 .await?;
         }
-        self.time_stamp_due = false;
+        self.time_stamp = Stamp::Settled;
         if matches!(came, Answering::Open(_) | Answering::Halted(Halt::Rejected))
             && !cancel.is_cancelled()
         {
@@ -305,13 +306,13 @@ impl Run<'_, '_> {
         named: impl Fn() -> Result<Named, NameError>,
     ) -> Result<Arc<Entry>, RunError> {
         let TurnCalls { first, mut rest } = calls;
-        self.time_stamp_due = rest.len() == 0;
+        self.time_stamp = Stamp::of_turn(rest.len() == 0);
         let mut last = self.failed(&first, named()?, None, false).await?;
         while let Some(call) = rest.next() {
-            self.time_stamp_due = rest.len() == 0;
+            self.time_stamp = self.time_stamp.at_call(rest.len() == 0);
             last = self.failed(&call, named()?, None, false).await?;
         }
-        self.time_stamp_due = false;
+        self.time_stamp = Stamp::Settled;
         Ok(last)
     }
 
@@ -1203,7 +1204,8 @@ impl Run<'_, '_> {
         } else {
             Durability::Written
         };
-        let result = if std::mem::take(&mut self.time_stamp_due) {
+        let result = if self.time_stamp.falls_on(&result) {
+            self.time_stamp = Stamp::Settled;
             let now = self.ctx.seats.clock.now();
             self.state.timing.stamped(result, now)
         } else {

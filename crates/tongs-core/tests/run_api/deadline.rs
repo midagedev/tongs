@@ -13,7 +13,7 @@ use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
 use tongs_core::events::Event;
 use tongs_core::hooks::{HookEvent, HookReport, Hooks, PostToolInput, PostToolVerdict};
 use tongs_core::run::{Deadline, Session, SessionSpec, Stop, UserInput};
-use tongs_core::tools::AllowAll;
+use tongs_core::tools::{AllowAll, Decision, Scripted as Answers};
 use tongs_core::units::Millis;
 
 use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec};
@@ -528,6 +528,7 @@ async fn results(rig: &Rig, session: &Session) -> Vec<String> {
             EntryBody::Tool(tool) => Some(match &tool.result {
                 ToolResult::Output { text, .. } => text.clone(),
                 ToolResult::Error { name, message } => format!("{name}: {message}"),
+                ToolResult::Rejected { why: Some(why) } => format!("rejected: {why}"),
                 other => format!("{other:?}"),
             }),
             _ => None,
@@ -740,5 +741,84 @@ async fn a_post_tool_hook_reads_an_output_and_a_refusal_without_the_stamp_the_jo
             "not_found: {}\n[tongs: 51 minutes left of this run's 60 minutes]",
             read[0].1
         )
+    );
+}
+
+fn writing(id: &'static str) -> (&'static str, serde_json::Value) {
+    (id, serde_json::json!({"path": "w.txt", "content": "x"}))
+}
+
+fn not_today() -> Result<Decision, tongs_core::tools::ApprovalError> {
+    Ok(Decision::RejectOnce {
+        why: "not today".to_owned(),
+    })
+}
+
+const REJECTED_STAMPED: &str =
+    "rejected: not today\n[tongs: 51 minutes left of this run's 60 minutes]";
+
+#[tokio::test]
+async fn a_turn_a_rejection_stopped_has_the_time_left_on_the_rejection_and_the_next_request_reads_it()
+ {
+    let dir = TempDir::new("deadline-stamp-rejected");
+    dir.file("r1.txt", "hello\n");
+    let answers = Arc::new(Answers::new(vec![not_today()]));
+    let (id, arguments) = writing("w1");
+    let rig = rig().tools(Arc::clone(&answers) as _).build(vec![
+        Step::reply(&[])
+            .call("r1", "read", &serde_json::json!({"path": "r1.txt"}))
+            .call(id, "write", &arguments)
+            .call("r2", "read", &serde_json::json!({"path": "r1.txt"}))
+            .paced(0, 0, 540_000),
+        Step::reply(&["Understood."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session.set_deadline(Some(an_hour(&rig))).unwrap();
+    let end = session
+        .prompt(UserInput::typed("Write."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 2), "the run goes on");
+    assert_eq!(
+        results(&rig, &session).await,
+        ["r1.txt (1 lines)\nhello\n", REJECTED_STAMPED, "NotRun"],
+        "the rejection is the turn's last result that has text"
+    );
+    assert_eq!(
+        times_in(&rig, 1, STAMP_LEAD),
+        1,
+        "the request after the turn holds its time left, once"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_whose_every_call_is_rejected_has_the_time_left_once() {
+    let dir = TempDir::new("deadline-stamp-all-rejected");
+    let answers = Arc::new(Answers::new(vec![not_today(), not_today()]));
+    let ((first, first_arguments), (second, second_arguments)) = (writing("w1"), writing("w2"));
+    let rig = rig().tools(Arc::clone(&answers) as _).build(vec![
+        Step::reply(&[])
+            .call(first, "write", &first_arguments)
+            .paced(0, 0, 540_000),
+        Step::reply(&[])
+            .call(first, "write", &first_arguments)
+            .call(second, "write", &second_arguments),
+        Step::reply(&["Understood."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session.set_deadline(Some(an_hour(&rig))).unwrap();
+    let end = session
+        .prompt(UserInput::typed("Write."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 3));
+    assert_eq!(
+        results(&rig, &session).await,
+        [REJECTED_STAMPED, REJECTED_STAMPED, "NotRun"],
+        "one call and it is rejected; two, and the first one's rejection ends the turn"
+    );
+    assert_eq!(
+        (times_in(&rig, 1, STAMP_LEAD), times_in(&rig, 2, STAMP_LEAD)),
+        (1, 2)
     );
 }

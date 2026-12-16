@@ -138,10 +138,39 @@ impl Timing {
                 name,
                 message: ending_with(message, &stamp),
             },
-            ToolResult::Rejected { .. }
-            | ToolResult::Cancelled
-            | ToolResult::NotRun
-            | ToolResult::Interrupted => result,
+            ToolResult::Rejected { why } => ToolResult::Rejected {
+                why: Some(ending_with(why.unwrap_or_default(), &stamp)),
+            },
+            ToolResult::Cancelled | ToolResult::NotRun | ToolResult::Interrupted => result,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stamp {
+    Settled,
+    Owed,
+    Due,
+}
+
+impl Stamp {
+    pub(crate) const fn of_turn(last_call: bool) -> Self {
+        if last_call { Self::Due } else { Self::Owed }
+    }
+
+    pub(crate) const fn at_call(self, last_call: bool) -> Self {
+        match self {
+            Self::Settled => Self::Settled,
+            Self::Owed | Self::Due => Self::of_turn(last_call),
+        }
+    }
+
+    // WHY: the calls after a rejection are not run and their results hold no text, so the rejection is the turn's last result that can carry the line.
+    pub(crate) const fn falls_on(self, result: &ToolResult) -> bool {
+        match self {
+            Self::Settled => false,
+            Self::Due => true,
+            Self::Owed => matches!(result, ToolResult::Rejected { .. }),
         }
     }
 }

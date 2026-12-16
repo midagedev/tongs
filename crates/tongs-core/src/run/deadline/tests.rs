@@ -262,8 +262,19 @@ fn a_stamp_is_one_last_line_of_an_output_or_an_error_and_no_limit_stamps_nothing
         },
         "a refusal is read as a result is"
     );
+    assert_eq!(
+        limited.stamped(
+            ToolResult::Rejected {
+                why: Some("no".to_owned())
+            },
+            at(540_000)
+        ),
+        ToolResult::Rejected {
+            why: Some(format!("no\n{stamp}"))
+        },
+        "a rejection has text, and the run goes on after it"
+    );
     for result in [
-        ToolResult::Rejected { why: None },
         ToolResult::Cancelled,
         ToolResult::NotRun,
         ToolResult::Interrupted,
@@ -271,7 +282,7 @@ fn a_stamp_is_one_last_line_of_an_output_or_an_error_and_no_limit_stamps_nothing
         assert_eq!(
             limited.stamped(result.clone(), at(540_000)),
             result,
-            "a result with no text of its own ends a run and is left as it is"
+            "a result with no text of its own is left as it is"
         );
     }
     assert_eq!(
@@ -305,5 +316,24 @@ fn a_result_that_shows_an_image_is_stamped_in_its_text_and_keeps_the_image() {
         Timing::of(Some(limit(3600))).stamped(shown("a.png (8x6)"), at(540_000)),
         shown("a.png (8x6)\n[tongs: 51 minutes left of this run's 60 minutes]"),
         "the line ends the tool message, and the image follows it as it did"
+    );
+}
+
+#[test]
+fn the_stamp_falls_on_the_last_call_or_on_a_rejection_before_it_and_once_a_turn() {
+    let output = ToolResult::output("x");
+    let rejected = ToolResult::Rejected {
+        why: Some("no".to_owned()),
+    };
+    assert!(Stamp::of_turn(true).falls_on(&output), "one call");
+    assert!(!Stamp::of_turn(false).falls_on(&output), "a call follows");
+    assert!(
+        Stamp::of_turn(false).falls_on(&rejected),
+        "the calls after a rejection are not run"
+    );
+    assert!(Stamp::of_turn(false).at_call(true).falls_on(&output));
+    assert!(
+        !Stamp::Settled.at_call(true).falls_on(&ToolResult::NotRun),
+        "a turn the rejection stamped is not stamped again"
     );
 }
