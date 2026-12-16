@@ -16,6 +16,24 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ### Run
 
+- **A run with a time limit sends different `deadline` notes: this changes what a request sends.** `tongs run PROMPT
+  --timeout N` (or the file's `timeout`) used to tell the model the limit at the start and once more when a quarter of
+  it was left. Now the start note also gives a clock, a note is added at half, and the quarter's is reworded:
+  - the start: ``this run has {total}, and ends at {HH:MM:SS} UTC (`date -u` shows the time now). You will be told when
+    half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable
+    result in place before the end.``
+  - at half, new: `half of this run's time is used: {left} left of its {total}.` It is skipped when the first reading
+    after the start is already in the last quarter, and a turn boundary gets one note at most.
+  - at a quarter: `a quarter of this run's time is left: {left} of its {total}. Start nothing that cannot finish in that
+    time; make sure what is in place is usable before the end, then say what is done and what is not.`
+
+  Why: between the two notes the model had no clock and made up the time used, too high, in 13 of 25 long runs: "About
+  55 minutes have elapsed; wrap it up" at 815 s of a 2,380 s limit, after which it stopped unsolved, and "I've used ~13
+  min" at 127 s of 880 s. And the quarter note's "Finish with what works now" stopped a run with 13 minutes left that
+  had worked out itself that 8 would do `[m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1,
+  2026-12-16]`. A run without a limit sends what it did, byte for byte; the wire function writes no byte differently, so
+  no wire version moves, and a session's earlier notes stay in its journal as they were written. The notes are still
+  appended, never edited into an earlier message.
 - **`tongs run` takes 500 model turns by default; it was 100.** `--max-turns` and the config file's `max_turns` work
   as before, and so does the last request at the limit (`turn_limit`, exit 79). The default is the harness's own
   (`Limits::default()` of `tongs-core`), so a host that sets no limit and a line of `tongs run --script` get 500 too;
