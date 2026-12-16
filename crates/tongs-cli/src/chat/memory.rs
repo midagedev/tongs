@@ -45,13 +45,19 @@ mod tests {
             memory_event(Ok("notes".to_owned())),
             UiEvent::MemoryListed { text } if text == "notes"
         ));
-        let UiEvent::Note { reason, next_step } = memory_event(Err(MemoryError::NotText {
+        let UiEvent::Note {
+            id,
+            reason,
+            next_step,
+        } = memory_event(Err(MemoryError::NotText {
             file: "/s/user.md".to_owned(),
-        })) else {
+        }))
+        else {
             panic!("a refusal is a note row");
         };
+        assert_eq!(id.as_deref(), Some("memory_not_text"));
         assert!(
-            reason.starts_with("memory_not_text: /s/user.md is not UTF-8 text"),
+            reason.starts_with("/s/user.md is not UTF-8 text"),
             "{reason}"
         );
         assert!(!next_step.is_empty(), "it says what to do");

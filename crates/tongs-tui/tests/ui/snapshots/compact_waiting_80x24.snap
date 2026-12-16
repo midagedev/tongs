@@ -24,7 +24,7 @@ Updated the docs to say so.
 
 ▗╺ waiting: summary (3s) ───────────────────────────────────────────────────────
 ›
-  esc stop  ^T tree      qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% warm · parser
+  esc stop  ^T tree               qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% warm
 --
 cursor (2, 22)
 
@@ -40,7 +40,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
 21: [0..2) accent [3..4) Rgb(255, 196, 107) [4..10) accent [10..12) faint [20..24) ash [25..27) Rgb(232, 98, 44) [27..29) Rgb(194, 65, 42) [29..31) Rgb(160, 64, 42) [31..69) faint [69..72) Rgb(160, 64, 42) [72..74) Rgb(194, 65, 42) [74..76) Rgb(232, 98, 44) [76..78) accent [78..79) Rgb(255, 196, 107) [79..80) Rgb(255, 235, 200)
 22: [0..2) faint
-23: [6..10) ash [15..19) ash [25..39) ash [39..42) faint [45..46) faint [46..60) ash [60..63) faint [63..66) accent [66..71) ash [71..74) faint [74..80) ash
+23: [6..10) ash [15..19) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -54,4 +54,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
 21: [0..2) accent [3..4) Rgb(156, 58, 0) [4..10) accent [10..12) faint [20..24) ash [25..27) Rgb(186, 82, 26) [27..29) Rgb(194, 94, 53) [29..31) Rgb(196, 122, 94) [31..69) faint [69..72) Rgb(196, 122, 94) [72..74) Rgb(194, 94, 53) [74..76) Rgb(186, 82, 26) [76..78) accent [78..79) Rgb(156, 58, 0) [79..80) hot
 22: [0..2) faint
-23: [6..10) ash [15..19) ash [25..39) ash [39..42) faint [45..46) faint [46..60) ash [60..63) faint [63..66) accent [66..71) ash [71..74) faint [74..80) ash
+23: [6..10) ash [15..19) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash

@@ -715,27 +715,30 @@ async fn a_reopened_outside_and_read_only_folder_refusal_emits_add_dir_notes() {
         .unwrap();
     let tree = Journal::view(&*store, session.id()).await.unwrap();
     let events = events_of(&tree);
-    let notes: Vec<(&str, &str)> = events
+    let notes: Vec<(&str, &str, &str)> = events
         .iter()
         .filter_map(|event| {
-            if let UiEvent::Note { reason, next_step } = event {
-                Some((reason.as_str(), next_step.as_str()))
+            if let UiEvent::Note {
+                id: Some(id),
+                reason,
+                next_step,
+            } = event
+            {
+                Some((id.as_str(), reason.as_str(), next_step.as_str()))
             } else {
                 None
             }
         })
         .collect();
     assert!(
-        notes.iter().any(|(reason, next)| {
-            reason.starts_with("outside_work_folder:")
-                && next.contains("--add-dir")
-                && next.contains("add_dirs")
+        notes.iter().any(|(id, _, next)| {
+            *id == "outside_work_folder" && next.contains("--add-dir") && next.contains("add_dirs")
         }),
         "replayed outside_work_folder refusal must emit a Note naming --add-dir and add_dirs: {notes:?}"
     );
     assert!(
-        notes.iter().any(|(reason, next)| {
-            reason.starts_with("read_only_folder:")
+        notes.iter().any(|(id, _, next)| {
+            *id == "read_only_folder"
                 && next.contains(":ro")
                 && next.contains("--add-dir")
                 && next.contains("add_dirs")
@@ -994,8 +997,8 @@ fn empty_rows(events: &[UiEvent]) -> Vec<&UiEvent> {
     events
         .iter()
         .filter(|event| {
-            if let UiEvent::Note { reason, .. } = event {
-                reason.starts_with("empty_answer: ")
+            if let UiEvent::Note { id, .. } = event {
+                id.as_deref() == Some("empty_answer")
             } else if let UiEvent::Noted { text } = event {
                 text.contains("neither text nor a tool call")
             } else {
@@ -1087,12 +1090,14 @@ async fn a_call_a_dead_run_left_started_shows_as_interrupted() {
     let tree = Journal::view(&*store, session.id()).await.unwrap();
     let text = drawn(&tree);
     assert!(text.contains("write a note"), "the prompt:\n{text}");
+    let flat = text.replace('\n', " ");
     assert!(
-        text.contains("interrupted: write note.txt was running when its run ended"),
-        "the call is named interrupted:\n{text}"
+        flat.contains("write note.txt was running when its run ended")
+            && flat.contains("(interrupted)"),
+        "the call is named interrupted, the name last (RE-PIN 2026-12-16):\n{text}"
     );
     assert!(
-        text.replace('\n', " ").contains("its effect is unknown"),
+        flat.contains("its effect is unknown"),
         "with what to do:\n{text}"
     );
 }
@@ -2462,39 +2467,5 @@ async fn plain_stdout_user_prompt_renders_identical_cleaned_row_to_json_context(
     assert_eq!(
         plain_reopened, json_reopened,
         "reopened plain stdout and JSON stdout rows must match identically"
-    );
-}
-
-#[test]
-fn skill_prompt_display_restores_typed_slash_form_without_touching_plain_prompts() {
-    assert_eq!(
-        super::skill_prompt_display("Use the skill explain.").as_deref(),
-        Some("/explain"),
-        "bare skill prompt restores as /explain"
-    );
-    assert_eq!(
-        super::skill_prompt_display("Use the skill commit. fix typo").as_deref(),
-        Some("/commit fix typo"),
-        "skill prompt with arguments restores as /commit <args>"
-    );
-    assert_eq!(
-        super::skill_prompt_display("Use the skill Bad_Name."),
-        None,
-        "invalid skill name stays verbatim"
-    );
-    assert_eq!(
-        super::skill_prompt_display("Use the skill commit. "),
-        None,
-        "trailing blank argument is not rewritten to /commit with trailing space"
-    );
-    assert_eq!(
-        super::skill_prompt_display(&format!("Use the skill {}.", "a".repeat(65))),
-        None,
-        "overlong skill name past SkillName limit stays verbatim"
-    );
-    assert_eq!(
-        super::skill_prompt_display("plain question"),
-        None,
-        "ordinary prompts stay verbatim"
     );
 }

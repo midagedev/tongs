@@ -30,7 +30,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ▗▗ 3s ──────────────────────────────────────────────────────────────────────────────────────────────
 ›
-  esc stop  ^T tree                                     qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
+  esc stop  ^T tree                                              qwen3.8-27b q4 · 44k/131k ctx (33%)
 --
 cursor (2, 28)
 
@@ -45,7 +45,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [0..1) Rgb(232, 98, 44) [2..3) accent+bold [4..15) code [15..19) ash
 27: [0..2) ash [3..5) ash [6..8) Rgb(232, 98, 44) [8..10) Rgb(194, 65, 42) [10..12) Rgb(160, 64, 42) [12..61) faint [61..64) Rgb(160, 64, 42) [64..66) Rgb(194, 65, 42) [66..68) Rgb(232, 98, 44) [68..70) accent [70..71) Rgb(255, 196, 107) [71..72) Rgb(255, 235, 200) [72..73) accent [73..74) Rgb(194, 65, 42) [74..100) faint
 28: [0..2) faint
-29: [6..10) ash [15..19) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
+29: [6..10) ash [15..19) ash [65..79) ash [79..82) faint [85..86) faint [86..100) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -58,4 +58,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [0..1) Rgb(186, 82, 26) [2..3) accent+bold [4..15) code [15..19) ash
 27: [0..2) ash [3..5) ash [6..8) Rgb(186, 82, 26) [8..10) Rgb(194, 94, 53) [10..12) Rgb(196, 122, 94) [12..61) faint [61..64) Rgb(196, 122, 94) [64..66) Rgb(194, 94, 53) [66..68) Rgb(186, 82, 26) [68..70) accent [70..71) Rgb(156, 58, 0) [71..72) hot [72..73) accent [73..74) Rgb(194, 94, 53) [74..100) faint
 28: [0..2) faint
-29: [6..10) ash [15..19) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
+29: [6..10) ash [15..19) ash [65..79) ash [79..82) faint [85..86) faint [86..100) ash

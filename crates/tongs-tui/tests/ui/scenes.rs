@@ -1075,6 +1075,20 @@ fn slash_session(s: &mut Script) {
 // `short::the_row_over_the_rule_says_how_many_rows_of_an_answer_are_above_until_the_next_key` and the tests in
 // `slash/tests.rs`, `sessions.rs` and `tree.rs` that read the heads, the words and the blank price were red against
 // the code before.
+//
+// RE-PIN(2026-12-16, finishing round): 71 existing snapshots changed, written again by `INSTA_UPDATE=always` on the
+// build host and read against the files they replace, row by row. (1) The session's title leaves the hint row (it is the
+// tab's title and `/sessions`'s): the gauge ends at the right edge without `· parser`, the style columns of the row move
+// with it: every snapshot that draws the hint row (`mode_*`, `mention_*`, `shell_*`, `history_search_*`, `todo_*`,
+// `slash_*`, `compaction*`, `compact_waiting_*`, `earlier_reading_*`, `short_slash_*`, `prices_unknown_*`). (2) Under the
+// echo of its command a card's head is its words alone, `the commands you can type`, `skills loaded for this session`
+// (cut at a word with `…` where they do not fit: `slash_help_20x3`): `slash_help_*`, `slash_skills_{100x30,40x12}`.
+// (3) A resumed session with no reuse rule says no `engine state unknown`: `prices_unknown_*`, one row fewer.
+// (4) A note says its words first and ends with its name, dim, where it led with `refused: cannot_see:`:
+// `tool_blind_image_*`, where a row fewer moves the screen by one at 40x12. (5) The approval card's `always` row keeps
+// the tail of a path that does not fit (`in …rser` where `in ~/sr…` was): `approval_40x12`, `short_approval_40x8`. No
+// other row differs. FAIL-first: these snapshot tests, and the tests that read the heads, the notes and the path in
+// `state/tests/way_out.rs`, `slash/tests.rs`, `status.rs`, `approval.rs` and `width.rs`, were red against the code before.
 
 pub(crate) fn slash_help() -> Vec<Msg> {
     let mut s = Script::new();
@@ -1618,7 +1632,8 @@ pub(crate) fn tool_blind_image() -> Vec<Msg> {
     )
     .wait(80);
     s.ev(UiEvent::Note {
-        reason: "cannot_see: shot.png is a png image, 1280×800, 94 KiB; this engine takes no images (vision false, declared by /props)".to_owned(),
+        id: Some("cannot_see".to_owned()),
+        reason: "shot.png is a png image, 1280×800, 94 KiB; this engine takes no images (vision false, declared by /props)".to_owned(),
         next_step: "ask for an engine that takes images, or work from the file's name and size".to_owned(),
     })
     .wait(160);

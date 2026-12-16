@@ -334,11 +334,12 @@ That second row is the price card. It says what the next request will cost befor
 - **warm** means it keeps at least as much as it may read again, and **cold** means it may read more than it keeps. A
   cold card follows a request this chat sent the engine for another session, or a switch to an engine that holds
   nothing of it;
-- **engine state unknown** means tongs cannot price the next request, and shows no number. Without a reuse rule (no
-  `--reuse`, no `reuse` in the config) the card says this.
+- With no reuse rule (no `--reuse`, no `reuse` in the config) tongs cannot price the next request, so the card is its
+  head row alone (`↺ resumed · 1 turn`): no number is shown and no state is guessed.
 
 `Ctrl-O` lists the sessions of this folder inside the chat, and `Ctrl-T` opens the conversation as a tree: edit an
-earlier message and it branches there. Each place shows what the next request would read again. A session of another
+earlier message and it branches there. Each place shows what the next request would read again. With no reuse rule (see the price card above) tongs cannot
+price a place, and the list and the tree show no price rather than a question mark. A session of another
 folder opens only on purpose, with `tongs chat --session ID --here`.
 
 ## 11. Scripts: `tongs run`

@@ -68,6 +68,37 @@ fn the_first_prompt_names_the_session_and_the_marks_follow_the_run_without_a_wri
     );
 }
 
+// WHY: red against a title that read `Use the skill rex.` for a message the person typed as `/rex look at src`.
+#[test]
+fn a_skill_command_names_the_tab_as_typed_and_the_sentence_it_sends_reads_back_as_what_was_typed() {
+    let mut rig = opened();
+    frame(&mut rig);
+    rig.chat.skills(
+        vec![tongs_tui::SkillCommand {
+            name: "rex".to_owned(),
+            description: "look around".to_owned(),
+        }],
+        tongs_tui::SkillListing::default(),
+    );
+    rig.typed("/rex look at src");
+    rig.key(Key::plain(KeyCode::Enter));
+    let prompts = rig.prompts();
+    let [(sent, _)] = prompts.as_slice() else {
+        panic!("one prompt was sent: {prompts:?}")
+    };
+    assert_eq!(
+        tongs_core::skills::typed_form(sent).as_deref(),
+        Some("/rex look at src"),
+        "the chat's sentence and the core's reading of it are one shape: {sent:?}"
+    );
+    let bytes = frame(&mut rig);
+    assert!(
+        has(&bytes, "\x1b]2;● tongs · /rex look at src\x1b\\".as_bytes()),
+        "the tab is named by what was typed: {:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
 #[test]
 fn a_waiting_approval_marks_the_title_with_a_question_mark() {
     let mut rig = opened();

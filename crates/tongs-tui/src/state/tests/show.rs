@@ -612,7 +612,8 @@ fn everything_chosen_away_still_leaves_a_refusal_a_host_note_and_the_rest_of_the
     event(
         &mut s,
         UiEvent::Note {
-            reason: "history_not_saved".to_owned(),
+            id: Some("history_not_saved".to_owned()),
+            reason: "the prompt history was not saved".to_owned(),
             next_step: "check the state directory".to_owned(),
         },
     );

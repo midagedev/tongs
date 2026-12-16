@@ -4,7 +4,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 tongs
 
 › /help
-/help
+the commands you…
   /help
     list these
     commands

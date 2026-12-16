@@ -83,13 +83,13 @@ and gets back one line of counts, so its plan lists no effect. It is neither mor
   mode (`--no-tools` excludes `--mode`). The config file has no `mode` key and cannot set a starting mode. On a
   reopened session (`--session`, `-c`), `--mode` overrides the session's saved mode.
 - **`all` has one gate:** the chat must have been started with `tongs chat --allow-all`. Without the flag, `/mode all`
-  is refused as `mode_all_withheld` and `--mode all` is refused before the chat starts (exit 64). `--allow-all` alone
+  is refused with a row that names `--allow-all` as the way out, and `--mode all` is refused before the chat starts (exit 64). `--allow-all` alone
   only permits the choice: without `--mode`, a new chat still starts in `ask`, and the config file cannot permit `all`.
   Starting with `tongs chat --allow-all --mode all` opens directly in `all`, shows `mode all` on the first frame, and
   records the mode in the journal before the first judged call. A session opened inside a running chat (Ctrl-O, `/new`)
   keeps the mode the chat is in. One session is the exception when `--mode` is not given: a session that was left in
   `all` and is reopened (`--session`, `-c`) in a chat started with `--allow-all` is in `all` again, and the chat says so
-  (`mode_restored`). Without the flag it comes back in `ask` (`mode_downgraded`).
+  (a start row). Without the flag it comes back in `ask` (`mode_downgraded`).
 - **The status line always says the mode, in words.** It is the right end of the rule above the composer: `mode ask`,
   or the word alone (`ask`) on a row narrower than 40 cells. On a narrow row the mode word comes first, the words at
   the left are cut to fit beside it, and the breadcrumb takes what is left. The one exception is an approval card's
@@ -126,7 +126,8 @@ Which mode a session is in when it opens:
 
 - **The session the chat starts with** (`--session ID`, `-c`) is put back in the mode it was left in unless `--mode`
   overrides it, and a row says so
-  when that is not `ask` (`mode_restored: this session was left in mode edits and is in it again`). A session left in
+  when that is not `ask` (a dim row, not a refusal: `this session was left in mode edits and is in it again — Shift-Tab or
+  /mode changes it`). A session left in
   `all` is in `all` only if this chat was started with `--allow-all`; otherwise it is in `ask` with a row
   (`mode_downgraded`). The downgrade is not a switch and nothing is written for it: a call judged in that chat writes
   `ask`, and a chat with no call leaves the journal at `all`, which `--allow-all` brings back.

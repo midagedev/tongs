@@ -23,11 +23,20 @@ is built.
   Alt-Enter and Ctrl-J work everywhere.
 - **The chat names its tab.** The terminal's window or tab title is `tongs · <folder>` until you send a first prompt and
   `tongs · <session name>` after it, the name being the one `/sessions` lists (cut to 48 columns with `…`; control
-  characters never reach the title). A `● ` leads it while a run works and a `? ` while an approval waits for you, so a
+  characters never reach the title); a session started with a skill command is named as it was typed (`/rex look at
+  src`), not by the sentence the model was sent. The title is on the tab and in `/sessions` and the tree, not on the
+  hint row. A `● ` leads it while a run works and a `? ` while an approval waits for you, so a
   tab shows which chat needs you; it is written only when the state or the name changes, never per token. A session
   opened with `/new`, `/sessions`, `/tree` or `-c` renames it. The terminal's own title is saved when the chat first sets
   one and put back where the terminal is given back (exit, a signal, a panic, the editor's hand-over). `tongs run`
   writes none, and `show.title false` writes nothing at all.
+- **A row leads with words; its name ends it.** What the chat says to a person is a sentence that tells what happened
+  and what to do, then `—` and the next step, and the internal name last and dim in parentheses (`nothing to compact
+  yet: … — keep talking, or compact later (nothing_to_compact)`). The name is what the journal, `--json` and the lines
+  of `tongs run` lead with, so a search for it finds both. `refused:` opens a row only where the chat declined what you
+  asked (a mode it may not enter, a command while a turn runs); a note or a start row (an empty answer, a prompt the
+  history did not take, a folder or sandbox row at the start) is not a refusal and has no such lead. A session that is
+  this chat's is named "this chat", not by its id.
 - **One sign for whose turn it is.** On a terminal 41 columns wide or more, the first three cells of the status line are
   Gleed's eyes and a space while a turn runs. The eyes wink, in the ember's colour, while the model works: the open
   eyes, the left one shut and open again, then the right one. They are narrowed and still when the chat waits for you
@@ -70,30 +79,34 @@ is built.
   the window is read as seen. In tmux the reports need `set -g focus-events on`, and `osc9` does not
   arrive at all (tmux drops it without a word): use `bell` there. Focus reports are off while your editor has
   the terminal.
-- **Thinking you can read.** While the model reasons, its text is drawn as it arrives: dim, italic, two cells in under a
-  head row `· thinking… (12s) · ~340 tokens`, wrapped at words, in a section of ten rows that the newest text scrolls up
-  through (the oldest rows leave the top), on a terminal with more than 24 rows; four rows at 24 or fewer, two at 12 or
-  fewer, and the head row alone at 6 or fewer. The clock appears once a second has passed and is the one every live
+- **Thinking you can read.** While the model reasons, its text is drawn as it arrives: dim, italic, two cells in under one
+  head row `· thinking 12s · ~340 tokens  ^E all`, wrapped at words. There is no box and no frame of fixed height: the
+  rows are the thought's own and grow with it, up to a room of ten rows on a terminal with more than 24 rows, four at 24
+  or fewer, two at 12 or fewer, and none (the head row alone) at 6 or fewer. A thought longer than its room shows the one
+  row being written under the head, and `^E all` (named on the head row and in the hint row) opens every row the screen
+  has in place; the next press folds it (`^E fold`). The clock appears once a second has passed and is the one every live
   row reads. The token figure is about the text that has arrived, at four bytes a token, and is marked with `~` because a
   tokenizer and a language change the ratio; the server's own count is not used, since it arrives only when the turn ends.
-  A thought with no text yet shows the clock alone. On a narrow terminal the token figure gives way before the clock, and
-  the clock before the word; a figure is shown whole or not at all. When the thought ends, its last ten rows stay in the
-  scrollback under `· thought for 3s · ~340 tokens`, which says `(+K earlier lines)` when earlier rows were left out,
-  between the tool rows as they are, with no blank row around it. A reopened session shows the same figure, counted from
-  the thought's text in the journal, and no clock, as before. `show.thinking` in the config file chooses: `full` (the
-  default) is this; `line` is one row a thought, the line being written while it runs (`● thinking (12s) · ~340 tokens ·
-  Let me look at the failing test`) and its first line once it has ended (`· thought for 3s · ~340 tokens: Let me look at
-  the failing test… (+2 more)`; the first line, because it is what the thought set out to do and the title of its entry
-  in `/inspect`); `off` draws
-  nothing (`true` and `false` in an older file are `line` and `off`). `/thinking` moves to the next value for this chat
-  only. When the screen is short the thinking rows give up their rows first, before an approval card, the input line,
-  the status rule and the tool rows. The whole thought is always in `/inspect` (Ctrl-X). `Ctrl-E` with nothing typed
-  opens a thought cut by the screen's height in place, with every row the screen has, and the next press folds it (the
-  hint row says `^E all` and then `^E fold`); with no live thought it opens `/inspect` on the newest one.
+  A thought with no text yet shows the clock alone. On a narrow terminal the token figure gives way first, then the
+  clock, then the key, and the word stays; a figure is shown whole or not at all. When the thought ends it folds to one
+  row in the scrollback, `· thought for 3s · ~340 tokens: Look at the failing test first. (+2 more)`, the row `line` mode
+  writes, between the tool rows as they are, with no blank row around it; a thought opened with `^E` keeps all its rows
+  under `· thought for 3s · ~340 tokens`. A reopened session shows the same figure, counted from the thought's text in
+  the journal, and no clock, as before. `show.thinking` in the config file chooses: `full` (the default) is this; `line`
+  is one row a thought, the line being written while it runs (`● thinking (12s) · ~340 tokens · Let me look at the
+  failing test`) and its first line once it has ended (`· thought for 3s · ~340 tokens: Let me look at the failing
+  test… (+2 more)`; the first line, because it is what the thought set out to do and the title of its entry in
+  `/inspect`); `off` draws nothing (`true` and `false` in an older file are `line` and `off`). `/thinking` moves to the
+  next value for this chat only. When the screen is short the thinking rows give up their rows first, before an approval
+  card, the input line, the status rule and the tool rows. The whole thought is always in `/inspect` (Ctrl-X). `Ctrl-E`
+  with nothing typed opens a thought cut by the screen's height in place, with every row the screen has, and the next
+  press folds it (the hint row says `^E all` and then `^E fold`); with no live thought it opens `/inspect` on the newest
+  one.
 - **Approval before effect.** A write or edit shows the diff it would make with line numbers, and a command shows
   itself; `y` allows once, `a`
   allows the same again without asking, for the branch you are on (that exact command; that tool writing in the work
-  folder; that one tool of that MCP server), `n` rejects. Nothing is written or run before the answer, unless the mode
+  folder; that one tool of that MCP server), `n` rejects. A path that does not fit the card keeps its end, cut at a
+  folder (`in …/parser/work`), and `v` shows it whole. Nothing is written or run before the answer, unless the mode
   (`edits`, `all`) or an allow rule of your config lets that call through (`docs/permissions.md`).
 - **Lookups fold, read ranges show, and edits leave their change.** A `read` call with a line range shows it after the
   path with an en dash (`✓ read grep.rs:120–180`, 1-based inclusive); an open `read` shows the path plus the line count
@@ -145,27 +158,43 @@ is built.
   `Ctrl-O` lists this folder's sessions and `tongs sessions` lists all of them with their folder,
   `tongs chat --session ID` opens one again where it stopped, and `tongs chat -c` (`--continue`) opens the one of this
   folder used last. A session of another folder is opened only on purpose, with `--here`.
+  When the chat ends after a message, it prints `resume this session with:` and, on the next row, the command that
+  opens the session again (`tongs chat --session ID`, with `--work`, `--config`, `--state-dir` and `--here` where the
+  chat was started with them). A command wider than the terminal is continued with `\` at the end of the row (`` ` ``
+  in PowerShell) so that copying the rows gives the command; the id is never cut.
 - **Slash commands.** A line that starts with `/` and a word of letters is a command, not a message; `//` sends the
-  text with one slash dropped (`//help` sends `/help`), and a path such as `/usr/bin` is a message. Type `/` and the
-  hint row lists them; Tab writes out the one that matches. The rules are in `docs/commands.md`.
+  text with one slash dropped (`//help` sends `/help`), and a path such as `/usr/bin` is a message.
+  Type `/` and a list under the input line shows the commands, `/help` and `/quit` first (eight rows on a terminal of
+  24 rows or more, five below that); Tab writes out the one that matches, `Esc` closes the list, and the next character
+  brings it back. The idle hint row opens on `/ commands  ^D quit` and lists the other keys as the width allows. A
+  command that answers in the transcript is echoed above its card as typed, dim (`› /stats`); one that opens a menu is
+  not, and `/new` says `new session · the old one stays in /sessions` in one dim row. Typed alone, `exit`, `quit` and
+  `:q` leave like `/quit` and `help` shows `/help`; `?` on an empty composer opens the same card. Any other line is a
+  message, as before. The rules are in `docs/commands.md`.
 
   `/mode`, and `/model` when the config file names more than one engine, answer with a menu over the status rule while the
   chat is idle. `↑` and `↓` move the cursor (`▸`; the mode or engine in force keeps a `✓` when the cursor is elsewhere) and
   stop at the first and the last option, `⏎` chooses (what `/mode NAME` or `/model NAME` does, and the menu is gone),
-  `Esc` closes it, and Shift-Tab still cycles the mode, which moves the cursor with it. These keys are the menu's while
+  `Esc` or `Ctrl-C` closes it and leaves nothing in the transcript, and Shift-Tab still cycles the mode, which moves
+  the cursor with it. `/mode` lists `all` only when the chat was started with `--allow-all` (or is already in `all`). These keys are the menu's while
   the input line is empty, and the hint row names them (`↑↓ move  ⏎ choose  esc close`); once you type, the keys are the
-  input's again and the menu stays until something is written or `Esc` is pressed, and then goes into the transcript whole.
+  input's again and the menu stays until something is written, which puts it into the transcript whole, or `Esc` is
+  pressed, which leaves nothing of it.
   On a short terminal (a phone with its keyboard open) one priority shares the rows: the input line, the selected option
   and the status rule stay, the other options become a window with a `… N more` line above and below, the hint row and
   the menu's title go first, and under three rows only the input line is drawn. The cursor's row is the selected one, a
   band across the width where the terminal draws surfaces, in `/mode`, `/model` and `/theme` alike. `/theme` is the same
-  menu: its title is `theme <scheme> (<dark|light>)` and its hint row says `↑↓ move  tab dark/light  ⏎ choose  esc cancel`
+  menu: its title is `theme <scheme> (<dark|light>)` and its hint row says `↑↓ move  tab dark/light  ⏎ choose  esc close`
   (`Tab` flips dark and light; `Esc` puts the palette back). The context's gauge is the hint row's `ctx (NN%)`, in the
   warn tone from 85 %; on a terminal too short for the hint row (under eight rows) the status rule's five-cell bar
   stands in for it.
 
-  The other answers (`/help`, `/config`, `/stats`, `/mcp`, `/memory`, `/skills`, `/hooks`) stay in the transcript, where they are read and
-  scrolled. When the screen has fewer rows than an answer has above the input, a dim line over the status rule says how
+  The other answers (`/help`, `/config`, `/stats`, `/mcp`, `/memory`, `/skills`, `/hooks`) stay in the transcript, where
+  they are read and scrolled, and each opens with a dim head row that says what the card is. Under the echo of its
+  command the head is the words alone (`speed of the last run and of this session`; on a narrow screen cut at a word
+  with `…`); where a turn wrote rows between the command and the answer, the head names the command first (`/stats ·
+  speed of the last run and of this session`; on a narrow screen the command alone), so the answer is still tied to what
+  asked for it. When the screen has fewer rows than an answer has above the input, a dim line over the status rule says how
   many rows of it are above the top of the screen (`↑ 44 lines above`), until the next key. The session list (`Ctrl-O`)
   and the tree (`Ctrl-T`) count what they cannot show the same way, with `… N more` above and below.
 
@@ -195,7 +224,9 @@ is built.
 
   Loaded Agent Skills can also be invoked directly as `/<name>` or `/<name> <text>`, which sends a user message asking
   the model to use that skill (a built-in command always wins on a name clash, and `//<name>` sends `/<name>` as plain
-  text). When skills are loaded, the first screen shows their count in the dim start rows (`skills: 5 (2 project, 3 yours)`).
+  text). When skills are loaded, the first screen shows their count in one dim start row (`skills: 5 (2 project)`); a skill that was skipped (a broken link, a
+  missing SKILL.md, a malformed header) is counted in the same row (`skills: 5 (2 project, 3 skipped: /skills)`) and
+  named, with its reason, by `/skills`, not in a row each.
   When lifecycle hooks are configured, the first screen shows their count the same way (`hooks: 3 (2 before tools, 1 at stop)`),
   and `/hooks` lists each hook with its event, matcher, command, and whether it failed in the last run (`docs/hooks.md`).
 
@@ -255,7 +286,10 @@ is built.
     request's wait, which is the one you sat through. Under 60 columns the speed parts are left out and `done in` stays.
     The chat shows no rate while a turn streams: tongs counts no tokens as they arrive, and a guess would not be a
     measurement.
-  - `/stats` lists each request of the last run and the session's totals. `tongs run` adds the same parts to its summary
+  - `/stats` lists each request of the last run (`request 1: took 55s · read 4.3k new, 0 reused · wrote 37 tokens ·
+    47.2 tok/s · pp 2.1k tok/s · first token 0.4s`: the time, the prompt tokens read new and those reused from the
+    engine's cache, the tokens written, then the speed parts above) and the session's totals (`total 55s · …`). A row
+    that does not fit breaks between figures, never inside one. `tongs run` adds the same parts to its summary
     line, and `--json` adds a `speed` object to the `result` and to each `turn_ended` event (`decode_tps`,
     `decode_source`, `decode_sample`, `prompt_tps`, `prompt_source`, `prompt_sample`, `first_token_ms`; a figure not
     measured is `null`, a source is `server` or `clock`). The figures are kept in the journal entry, so a reopened session still has them.
@@ -264,7 +298,7 @@ is built.
   told and you are not asked) or `all`. Your own `!` lines and `/model NAME` are not the model's calls: they run in
   every mode. Shift-Tab goes `ask`, `edits`, `plan`, `ask`; `/mode NAME` sets any, and `--mode NAME` (command-line flag
   only) sets the starting mode of a chat. `all` needs `tongs chat --allow-all` (either `/mode all`, or `--mode all`
-  beside `--allow-all`) and is never entered by a key. A switch is written to the session at once, or when the run or move that
+  beside `--allow-all`) and is never entered by a key. The `/mode` menu lists `all` only then. A switch is written to the session at once, or when the run or move that
   holds the session ends, so a reopened one is in it (a session left in `all` is in `all` again only if the chat is
   started with the flag; otherwise `ask`). A write or a move into `.git`, the config file or the state directory (or a
   move of a folder that holds the config file or the state directory) asks in every mode but `all`. `tongs run PROMPT`
@@ -284,9 +318,13 @@ is built.
   the model reads the answer as far as it got, a line saying you stopped it, and your message. `r` on the node in
   `/tree` sends the stopped request again instead. A tool call the stopped answer had begun is not carried; the model is
   told it did not run. A tool call that was running is ended and the model is told it was cancelled. On an approval
-  card `Esc` rejects that one call and the run goes on; `Ctrl-C` stops the run. Ctrl-D quits on an empty composer, and
-  so does Ctrl-C on an idle one (with text in it, Ctrl-C clears it). Ctrl-Y copies the answer so far, or the last one,
-  as an OSC 52 sequence; it rings the bell when there is none.
+  card `Esc` rejects that one call and the run goes on; `Ctrl-C` stops the run. Ctrl-D quits at once on an empty
+  composer. Ctrl-C on an idle chat with an empty composer says `Ctrl-C again to quit` on the hint row, and a second press
+  within a second quits (any other key takes the question back); with text in the composer it clears the text, and in a
+  menu or a view it closes only that menu or view. The hint row of an approval card says `←→ choose  ⏎ confirm  esc
+  reject`. Ctrl-Y copies the answer so far, or the last one, as an OSC 52 sequence and says so in a dim row (`asked
+  the terminal to copy the answer · 17 characters`); with no answer yet it rings the bell and the row says `nothing to
+  copy yet: no answer has been written`.
 - **`tongs run`**: `tongs run "PROMPT"` runs one task with the chat's tools and nobody to ask, for scripts and CI (see
   `docs/run.md`, "Scripts and CI"). `tongs run --script FILE` runs a script, one line of counts and a verdict per model turn, for
   checking a server's cache behaviour, and `tongs run -p "TEXT"` runs one prompt with no tools.

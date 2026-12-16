@@ -153,10 +153,10 @@ fails by name when one of them disagrees with it.
     cancels it too. What you send meanwhile waits as behind a turn: it goes out when the switch has ended on the new
     engine, and comes back to the composer as typed when the switch failed or was stopped.
   - **When it fails.** A server that is loading its model, is busy or refuses the key is named in the row
-    (`connect_failed: NAME: loading: …`, `busy`, `key_refused`), with its next step, and the switch does not wait for it
-    as the chat's start does. A connection that fails (`connect_failed:`), an engine whose settings are refused
-    (`engine_unusable:`), a name the host holds no engine for (`unknown_engine:`) or a session that cannot be moved
-    (`switch_failed:`) leaves the chat on the engine it was on, and the refusal row says so (`the chat stays on NAME`). A
+    (`NAME: loading: … (connect_failed)`, `busy`, `key_refused`), with its next step, and the switch does not wait for it
+    as the chat's start does. A connection that fails (`connect_failed`), an engine whose settings are refused
+    (`engine_unusable`), a name the host holds no engine for (`unknown_engine`) or a session that cannot be moved
+    (`switch_failed`) leaves the chat on the engine it was on, and the refusal row says so (`the chat stays on NAME`). A
     switch that does not end after its cancel is dropped at the end of the grace the chat's other tasks have
     (`dropped:`); the session's next call repairs its journal.
   - **Permission modes.** The mode does not judge it and it does not change the mode: `/model NAME` works in `ask`,
@@ -180,7 +180,8 @@ fails by name when one of them disagrees with it.
     as it does for any engine that holds nothing.
 - `/mode` lists the four modes, `ask`, `edits`, `plan` and `all`, with what each means and a mark on the one in force.
   `/mode NAME` asks the chat to switch to it, and the status line shows the answer: the chat is the one that knows
-  whether it may. `/mode all` is refused as `mode_all_withheld` unless the chat was started with `--allow-all`; a word
+  whether it may. `/mode all` is refused (`refused: mode all is not allowed in this chat`, with `--allow-all` as the way out) unless the
+  chat was started with `--allow-all`; a word
   that is no mode is refused by name and the line stays in the composer; a chat with no tools (`--no-tools`) has no
   mode and says so. Shift-Tab is the same switch by key: `ask`, `edits`, `plan`, `ask`, never `all`. A switch applies
   from the next tool call: a card already open stays the question it was. Nothing is sent to the model. What the modes
@@ -255,7 +256,7 @@ and owned there, and the chat adds nothing to it.
   next message you send goes on from that turn: after your kept message it is one user message with it (as the projection
   merges any two in a row), after a tool loop's results it follows them, and the call and its result go on as they were.
   A reopened session draws the same rows. With nothing before that turn (it is the only one) there is nothing to compact:
-  the row is `nothing_to_compact`, and its next step names the ways out, which are a branch from an earlier turn, `/new`,
+  the row says there is nothing to compact and ends with `(nothing_to_compact)`, and its next step names the ways out, which are a branch from an earlier turn, `/new`,
   or a server with a larger `context`; it does not send you back to `/compact`. The same holds after a refused tool loop
   once a message follows it: the next message opens a turn of its own, and the kept turn still starts where the loop's
   first unread tool result is, so the compaction summarizes what stands before the loop and never the loop itself. What
@@ -375,7 +376,7 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
 
 - **Which editor.** The chat reads `$VISUAL`, then `$EDITOR`, once at its start (the first one that holds a word
   decides, even if it is unusable; an empty or white-space value is unset). With neither set, the key and the command
-  say so by name (`no_editor`) and the composer is unchanged: no editor is guessed. The value is a command line split
+  say so in words, ending with `(no_editor)`, and the composer is unchanged: no editor is guessed. The value is a command line split
   by one rule, and no shell runs it: white space outside quotes separates words; `'...'` is literal; `"..."` takes
   `\"` and `\\` as escapes and nothing else; outside quotes a backslash makes the next character literal; quotes join to
   the text next to them and `""` is an empty word; nothing is expanded (`$`, `~`, `*`, `;`, `|` and `&` are
@@ -448,10 +449,10 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   |---|---|
   | saved, text changed | none: the composer holds the new text |
   | saved, text the same | none (an editor that returns at once, as `code` does without `--wait`, is this row: give it its wait flag) |
-  | the file is empty | `edit_empty` |
+  | the file the editor saved is empty | `edit_empty` |
   | over 1 MiB | `edit_too_large` |
   | not UTF-8 | `edit_not_text` |
-  | the editor exited non-zero (even if it saved) | `editor_failed`, with the status |
+  | the editor exited non-zero (even if it saved) | `NAME ended with status N (editor_failed)` |
   | the editor ended by a signal | `editor_killed`, with the signal where the system says it |
   | the program is not found or cannot be run | `editor_not_started`, with the system's reason |
   | the folder or file cannot be made, written or read | `edit_file` |

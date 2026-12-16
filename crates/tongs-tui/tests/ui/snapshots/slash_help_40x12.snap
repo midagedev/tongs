@@ -8,7 +8,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery
 
 › /help
-/help · the commands you can type
+the commands you can type
   /help           list these commands
   /quit           leave the chat
                   (Ctrl-D)

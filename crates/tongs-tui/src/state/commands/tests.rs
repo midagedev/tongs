@@ -143,6 +143,24 @@ fn a_command_beside_a_running_turn_answers_in_the_transcript_and_does_not_end_th
 }
 
 #[test]
+fn an_unknown_hooks_action_is_said_in_words_and_ends_with_its_name() {
+    let mut s = opened_state(100, 24);
+    run_line(&mut s, "/hooks bogus");
+    let rows = commit(&mut s)
+        .iter()
+        .map(|line| line.plain().trim_end().to_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        rows.contains("`/hooks bogus` is not a hooks command")
+            && rows.trim_end().ends_with("(unknown_hooks_action)")
+            && !rows.contains("unknown_hooks_action:")
+            && !rows.contains("refused: unknown_hooks_action"),
+        "words first, the name last: {rows}"
+    );
+}
+
+#[test]
 fn sessions_and_tree_are_what_their_keys_are() {
     let mut by_key = state(100, 24);
     let mut by_command = state(100, 24);

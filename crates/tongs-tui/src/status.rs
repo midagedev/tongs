@@ -489,6 +489,25 @@ pub(crate) fn refusal_pieces(
     pieces
 }
 
+// WHY: a note is information the person did not ask to be refused anything: its words lead, the next step (when it has
+// one) follows, and its id, when it has one, ends the row dim. No `refused:`.
+pub(crate) fn note_pieces(
+    id: Option<&str>,
+    reason: &str,
+    next_step: &str,
+    palette: Palette,
+) -> Vec<(String, crate::style::Style)> {
+    let mut pieces = vec![(reason.to_owned(), palette.style(Role::Warn))];
+    if !next_step.is_empty() {
+        pieces.push(("—".to_owned(), palette.style(Role::Dim)));
+        pieces.push((next_step.to_owned(), palette.style(Role::Text)));
+    }
+    if let Some(id) = id {
+        pieces.push((format!("({id})"), palette.style(Role::Dim)));
+    }
+    pieces
+}
+
 fn words_and_id(reason: &str) -> Option<(&str, &str)> {
     let body = reason.strip_suffix(')')?;
     let at = body.rfind(" (")?;
@@ -623,6 +642,37 @@ mod tests {
                 ("(nothing_to_compact)".to_owned(), p.style(Role::Dim)),
             ],
             "words, a dash, the next step, then the id dim and last; no `refused:` lead"
+        );
+    }
+
+    #[test]
+    fn a_note_leads_with_its_words_and_ends_with_its_id_and_is_never_called_a_refusal() {
+        let p = palette();
+        assert_eq!(
+            note_pieces(
+                Some("empty_answer"),
+                "the model answered with no text and no call",
+                "say it another way",
+                p
+            ),
+            vec![
+                (
+                    "the model answered with no text and no call".to_owned(),
+                    p.style(Role::Warn)
+                ),
+                ("—".to_owned(), p.style(Role::Dim)),
+                ("say it another way".to_owned(), p.style(Role::Text)),
+                ("(empty_answer)".to_owned(), p.style(Role::Dim)),
+            ],
+            "the words, a dash, the next step, then the id dim and last"
+        );
+        assert_eq!(
+            note_pieces(None, "hooks: 2 in this repository, not trusted", "", p),
+            vec![(
+                "hooks: 2 in this repository, not trusted".to_owned(),
+                p.style(Role::Warn)
+            )],
+            "an information row with no next step and no id is its words, with no dash and no invented next step"
         );
     }
 

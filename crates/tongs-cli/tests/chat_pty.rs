@@ -601,9 +601,11 @@ fn journals(state: &Path) -> Res<String> {
     Ok(all)
 }
 
+// WHY: one constant, the crate's, so a change of the idle row's first keys is not a change in every test that waits for
+// an idle chat; a unit test of the crate holds it equal to the row.
 fn idle_hint(text: &str) -> bool {
     text.lines()
-        .any(|line| line.trim_start().starts_with("/ commands  ^D quit"))
+        .any(|line| line.trim_start().starts_with(tongs_tui::IDLE_HINT))
 }
 
 fn selected(text: &str, said: &str) -> bool {
@@ -1411,10 +1413,15 @@ fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card
     fs::remove_dir_all(state.join("sessions").join("facts"))?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &reopen)?;
     chat.expect("resumed · 2 turns")?;
-    chat.until("the card without a fact", |text| {
-        text.contains("engine state unknown")
-    })?;
-    assert!(!chat.text().contains("(~ "), "{}", chat.text());
+    chat.turn_over()?;
+    // RE-PIN(2026-12-16): the card said `engine state unknown` on its second row. FAIL-first: red against that row.
+    assert!(
+        !chat.text().contains("engine state unknown")
+            && !chat.text().contains("tokens kept")
+            && !chat.text().contains("(~ "),
+        "the card without a fact is its head alone: {}",
+        chat.text()
+    );
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
@@ -5916,9 +5923,14 @@ fn history_write_reports(chat: &mut Chat) -> Res<(usize, usize)> {
         bytes.get(given..).unwrap_or_default(),
         b"history_not_saved: ",
     );
-    let shown = one_line(&chat.text())
-        .matches("refused: io: cannot append to the prompt history")
-        .count();
+    // RE-PIN(2026-12-16): the row read `refused: io: cannot append to the prompt history …`; it is words first with the
+    // name last and nothing was refused. The stderr line keeps the name first (`io: cannot append …`), so a row is a
+    // mention that the name does not lead.
+    let text = one_line(&chat.text());
+    let shown = text.matches("cannot append to the prompt history").count()
+        - text
+            .matches("io: cannot append to the prompt history")
+            .count();
     Ok((shown, said))
 }
 
@@ -8407,9 +8419,12 @@ fn whole_stats_card(text: &str) -> bool {
         .is_some_and(|at| card[at..].split_whitespace().nth(3).is_some())
 }
 
+// WHY: under the echo of the command the card's head says what the card is, not the command again.
+const STATS_HEAD: &str = "speed of the last run and of this session";
+
 fn stats_card(text: &str) -> String {
     let rows: Vec<&str> = text.lines().map(str::trim).collect();
-    let Some(from) = rows.iter().rposition(|row| row.starts_with("/stats")) else {
+    let Some(from) = rows.iter().rposition(|row| row.starts_with(STATS_HEAD)) else {
         return String::new();
     };
     rows.iter()
@@ -8479,7 +8494,7 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     );
     assert!(
         card.starts_with(
-            "/stats · speed of the last run and of this session last run 1 request request 1: took "
+            "speed of the last run and of this session last run 1 request request 1: took "
         ) && card.contains(" session 1 request total "),
         "{card}"
     );

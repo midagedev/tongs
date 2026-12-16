@@ -24,7 +24,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ▗▗ 1s ───────────────────────────────────────────────────────────── mode edits ─
 ›
-  esc stop  ^T tree                 qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
+  esc stop  ^T tree                          qwen3.8-27b q4 · 44k/131k ctx (33%)
 --
 cursor (2, 22)
 
@@ -39,7 +39,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [0..1) Rgb(255, 196, 107) [2..15) accent+bold [16..19) code [19..23) ash
 21: [0..2) ash [3..5) ash [6..8) accent [8..10) Rgb(232, 98, 44) [10..12) Rgb(194, 65, 42) [12..14) Rgb(160, 64, 42) [14..34) faint [34..37) Rgb(160, 64, 42) [37..39) Rgb(194, 65, 42) [39..41) Rgb(232, 98, 44) [41..43) accent [43..44) Rgb(255, 196, 107) [44..45) Rgb(255, 235, 200) [45..46) accent [46..47) Rgb(194, 65, 42) [47..67) faint [68..73) ash [73..78) accent+bold [78..80) faint
 22: [0..2) faint
-23: [6..10) ash [15..19) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
+23: [6..10) ash [15..19) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -52,4 +52,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [0..1) Rgb(156, 58, 0) [2..15) accent+bold [16..19) code [19..23) ash
 21: [0..2) ash [3..5) ash [6..8) accent [8..10) Rgb(186, 82, 26) [10..12) Rgb(194, 94, 53) [12..14) Rgb(196, 122, 94) [14..34) faint [34..37) Rgb(196, 122, 94) [37..39) Rgb(194, 94, 53) [39..41) Rgb(186, 82, 26) [41..43) accent [43..44) Rgb(156, 58, 0) [44..45) hot [45..46) accent [46..47) Rgb(194, 94, 53) [47..67) faint [68..73) ash [73..78) accent+bold [78..80) faint
 22: [0..2) faint
-23: [6..10) ash [15..19) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
+23: [6..10) ash [15..19) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash

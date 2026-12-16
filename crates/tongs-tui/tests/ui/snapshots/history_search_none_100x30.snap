@@ -30,7 +30,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ╺╺ ─────────────────────────────────────────────────────────────────────────────────────────────────
 › draft
-  search zzz  no match  esc back                        qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
+  search zzz  no match  esc back                                 qwen3.8-27b q4 · 44k/131k ctx (33%)
 --
 cursor (7, 28)
 
@@ -45,7 +45,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [0..2) accent+bg:badge+bold [2..5) bg:badge
 27: [0..2) ash [3..76) faint [76..79) Rgb(160, 64, 42) [79..81) Rgb(194, 65, 42) [81..82) Rgb(232, 98, 44) [82..100) faint
 28: [0..2) accent+bold
-29: [2..8) ash [12..22) ash [28..32) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
+29: [2..8) ash [12..22) ash [28..32) ash [65..79) ash [79..82) faint [85..86) faint [86..100) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -58,4 +58,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [0..2) accent+bg:badge+bold [2..5) bg:badge
 27: [0..2) ash [3..76) faint [76..79) Rgb(196, 122, 94) [79..81) Rgb(194, 94, 53) [81..82) Rgb(186, 82, 26) [82..100) faint
 28: [0..2) accent+bold
-29: [2..8) ash [12..22) ash [28..32) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
+29: [2..8) ash [12..22) ash [28..32) ash [65..79) ash [79..82) faint [85..86) faint [86..100) ash

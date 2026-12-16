@@ -303,7 +303,7 @@ fn label(entry: &Entry) -> String {
             Why::Settings => "settings changed".to_owned(),
             Why::Wire => "wire profile changed".to_owned(),
         },
-        EntryBody::User(user) => cap(first_line(&user.text)),
+        EntryBody::User(user) => title_of(&user.text),
         EntryBody::Assistant(assistant) => {
             let answer = &assistant.answer;
             if !first_line(&answer.text).is_empty() {
@@ -341,9 +341,14 @@ fn label(entry: &Entry) -> String {
     }
 }
 
+// WHY: a skill command goes to the model as a sentence (`Use the skill rex.`); the person typed `/rex`, and that is what a
+// title and a label say.
 #[must_use]
 pub fn title_of(text: &str) -> String {
-    cap(first_line(text))
+    match crate::skills::typed_form(text) {
+        Some(typed) => cap(first_line(&typed)),
+        None => cap(first_line(text)),
+    }
 }
 
 pub(crate) fn cap_first_line(text: &str) -> String {

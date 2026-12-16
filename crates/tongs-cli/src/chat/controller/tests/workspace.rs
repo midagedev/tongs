@@ -125,3 +125,31 @@ fn a_run_that_ends_and_a_shell_line_that_ends_each_ask_for_the_branch_once() {
         "a shell line's end reads the branch again: {asked:?}"
     );
 }
+
+// WHY: red against a start row drawn as a refusal (`refused: git_head_unreadable: …`, with a next step made up for a
+// row that had none).
+#[test]
+fn a_start_note_is_said_in_words_with_its_name_last_and_is_never_called_a_refusal() {
+    let mut rig = Rig::new();
+    let mut open = opening(Began::New);
+    open.notes = vec![
+        "hooks: 2 in this repository, not trusted (/hooks trust)".to_owned(),
+        "git_head_unreadable: the git head of this folder could not be used, so the status line shows no branch — check the permissions of the .git folder".to_owned(),
+    ];
+    rig.chat.open(open);
+    rig.chat.actions();
+    let shown = rig.run_until_quiet();
+    let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        !flat.contains("refused:") && !flat.contains("the journal holds what happened"),
+        "nothing was asked and nothing refused, and no next step is made up:\n{shown}"
+    );
+    assert!(
+        flat.contains("the git head of this folder could not be used, so the status line shows no branch — check the permissions of the .git folder (git_head_unreadable)"),
+        "words, the next step, the name last:\n{shown}"
+    );
+    assert!(
+        flat.contains("2 in this repository, not trusted (/hooks trust) (hooks)"),
+        "a row with no next step is its words and its name:\n{shown}"
+    );
+}

@@ -263,8 +263,10 @@ fn the_prompts_read_back_are_what_up_recalls_and_a_skipped_line_is_a_row() {
     );
     let screen = rig.draw();
     assert!(
-        screen.contains("history_unreadable: 1 line of the prompt history could not be read"),
-        "{screen}"
+        screen.contains("1 line of the prompt history could not be read")
+            && screen.contains("(history_unreadable)")
+            && !screen.contains("history_unreadable:"),
+        "words first, the name last (RE-PIN 2026-12-16: the row led with the name):\n{screen}"
     );
     rig.key(Key::plain(KeyCode::Up));
     let recalled = rig.draw();
@@ -286,9 +288,12 @@ fn a_write_that_kept_every_prompt_is_silent_and_one_that_dropped_a_long_one_is_a
     assert!(!quiet.contains("history_not_saved"), "{quiet}");
     wake(&mut rig, Wake::Remembered(Ok(1)));
     let row = rig.draw();
+    let row = row.replace('\n', " ");
     assert!(
-        row.contains("history_not_saved: 1 prompt over 4096 bytes"),
-        "{row:?}"
+        row.contains("the history did not take 1 prompt over 4096 bytes")
+            && row.contains("(history_not_saved)")
+            && !row.contains("history_not_saved:"),
+        "words first, the name last (RE-PIN 2026-12-16: the row led with the name): {row:?}"
     );
 }
 
@@ -349,8 +354,8 @@ fn a_history_that_could_not_be_read_ends_the_reading_row_and_says_why_once() {
         "a read that failed is no longer being read: {screen}"
     );
     assert!(
-        screen.contains("io: cannot"),
-        "the reason is a row: {screen}"
+        screen.contains("cannot read the prompt history") && screen.contains("(io)"),
+        "the reason is a row, words first and the name last (RE-PIN 2026-12-16): {screen}"
     );
     rig.key(Key::plain(KeyCode::Up));
     assert!(

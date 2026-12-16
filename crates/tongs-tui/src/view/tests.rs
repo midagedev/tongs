@@ -907,7 +907,7 @@ fn hint_row(state: &State, width: u16, offer: Option<&Offer>) -> String {
 fn status_in(state: &State, row: &str) -> String {
     gauge_forms(state)
         .iter()
-        .map(|(form, _)| form.plain())
+        .map(Line::plain)
         .filter(|text| row.trim_end().ends_with(text.as_str()))
         .max_by_key(String::len)
         .unwrap_or_default()
@@ -918,7 +918,7 @@ fn the_completion_row_never_costs_the_status_line_any_of_its_text() {
     let mut s = state(100, Motion::Full);
     s.model = Some("qwen3.8-27b q4".to_owned());
     s.context = Some((Tokens(44_000), Some(Tokens(131_072))));
-    let full = gauge_forms(&s)[0].0.plain();
+    let full = gauge_forms(&s)[0].plain();
     assert_eq!(
         full, "qwen3.8-27b q4 · 44k/131k ctx (33%)",
         "the status line the test reads"
@@ -958,10 +958,7 @@ fn the_completion_row_never_costs_the_status_line_any_of_its_text() {
 fn meter_forms(used: u64, window: Option<u64>) -> Vec<String> {
     let mut s = state(100, Motion::Full);
     s.context = Some((Tokens(used), window.map(Tokens)));
-    gauge_forms(&s)
-        .iter()
-        .map(|(form, _)| form.plain())
-        .collect()
+    gauge_forms(&s).iter().map(Line::plain).collect()
 }
 
 #[test]
@@ -999,7 +996,7 @@ fn the_meter_shows_nothing_until_a_request_reports_one() {
     );
     let mut s = state(100, Motion::Full);
     s.model = Some("qwen3.8-27b q4".to_owned());
-    let forms: Vec<String> = gauge_forms(&s).iter().map(|(f, _)| f.plain()).collect();
+    let forms: Vec<String> = gauge_forms(&s).iter().map(Line::plain).collect();
     assert_eq!(
         forms,
         ["qwen3.8-27b q4"],

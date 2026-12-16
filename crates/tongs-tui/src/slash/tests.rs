@@ -977,42 +977,47 @@ mod answers {
         }
     }
 
-    fn answers(width: u16) -> [(&'static str, Vec<Line>); 5] {
+    fn answers(echoed: bool, width: u16) -> [(&'static str, &'static str, Vec<Line>); 5] {
         let palette = palette();
         [
             (
-                "/help · the commands you can type",
-                help_rows(width, palette),
+                "help",
+                "the commands you can type",
+                help_rows(echoed, width, palette),
             ),
             (
-                "/stats · speed of the last run and of this session",
-                stats_rows(&empty(), width, palette),
+                "stats",
+                "speed of the last run and of this session",
+                stats_rows(&empty(), echoed, width, palette),
             ),
             (
-                "/mcp · MCP servers and how each started",
-                mcp_rows(&McpListing::Servers(Vec::new()), width, palette),
+                "mcp",
+                "MCP servers and how each started",
+                mcp_rows(&McpListing::Servers(Vec::new()), echoed, width, palette),
             ),
             (
-                "/skills · skills loaded for this session",
-                skills_rows(&SkillListing::default(), width, palette),
+                "skills",
+                "skills loaded for this session",
+                skills_rows(&SkillListing::default(), echoed, width, palette),
             ),
             (
-                "/hooks · commands that run at set moments of a chat",
-                hooks_rows(&HookListing::default(), width, palette),
+                "hooks",
+                "commands that run at set moments of a chat",
+                hooks_rows(&HookListing::default(), echoed, width, palette),
             ),
         ]
     }
 
     #[test]
-    fn every_answer_opens_with_a_head_that_names_its_command_and_what_it_shows() {
+    fn an_answer_with_no_echo_above_opens_with_its_command_and_what_it_shows() {
         for width in [100, 66, 40, 20] {
-            for (full, rows) in answers(width) {
-                let name = full.split(' ').next().unwrap_or_default();
+            for (word, about, rows) in answers(false, width) {
+                let full = format!("/{word} · {about}");
                 let head = rows.first().map(Line::plain).unwrap_or_default();
                 let wanted = if full.chars().count() <= usize::from(width) {
                     full
                 } else {
-                    name
+                    format!("/{word}")
                 };
                 assert_eq!(
                     head, wanted,
@@ -1027,9 +1032,39 @@ mod answers {
         }
     }
 
+    // RE-PIN(2026-12-16): the head was `/help · the commands you can type` under the echo `› /help`, the command said twice.
+    // FAIL-first: red against that head (`/help · …` led the card at every width).
+    #[test]
+    fn an_answer_under_the_echo_of_its_command_opens_with_its_words_alone() {
+        for width in [100, 66, 40, 20] {
+            for (word, about, rows) in answers(true, width) {
+                let head = rows.first().map(Line::plain).unwrap_or_default();
+                assert!(
+                    !head.starts_with(&format!("/{word}")),
+                    "{width} columns: the command is in the echo above, not in the head: {head:?}"
+                );
+                if about.chars().count() <= usize::from(width) {
+                    assert_eq!(head, about, "{width} columns: the words whole");
+                } else {
+                    assert!(
+                        head.ends_with('…') && about.starts_with(head.trim_end_matches('…')),
+                        "{width} columns: the words give way at a word, and say they are cut: {head:?}"
+                    );
+                    assert!(
+                        !head.trim_end_matches('…').ends_with(' ')
+                            && about
+                                .get(head.trim_end_matches('…').len()..)
+                                .is_some_and(|rest| rest.starts_with(' ')),
+                        "{width} columns: cut between words, not inside one: {head:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_stats_card_says_each_count_in_words_a_person_uses() {
-        let rows = plain(&stats_rows(&typical(), 100, palette()));
+        let rows = plain(&stats_rows(&typical(), false, 100, palette()));
         assert_eq!(
             rows,
             [
@@ -1063,7 +1098,7 @@ mod answers {
             "first token 0.4s",
         ];
         for width in [80, 60, 40] {
-            let rows = plain(&stats_rows(&typical(), width, palette()));
+            let rows = plain(&stats_rows(&typical(), false, width, palette()));
             for row in &rows {
                 assert!(
                     row.chars().count() <= usize::from(width),

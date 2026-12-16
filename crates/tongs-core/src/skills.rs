@@ -544,6 +544,24 @@ impl SkillError {
     }
 }
 
+const COMMAND_PROMPT_LEAD: &str = "Use the skill ";
+
+// WHY: the session's title, its tree label and the replay of its first row say what was typed (`/commit fix typo`),
+// read back from the sentence the chat sent (`Use the skill commit. fix typo`); any other text is `None`.
+#[must_use]
+pub fn typed_form(prompt: &str) -> Option<String> {
+    let rest = prompt.strip_prefix(COMMAND_PROMPT_LEAD)?;
+    let (name, tail) = rest.split_once('.')?;
+    SkillName::new(name).ok()?;
+    if tail.is_empty() {
+        Some(format!("/{name}"))
+    } else {
+        tail.strip_prefix(' ')
+            .filter(|after| !after.trim().is_empty())
+            .map(|after| format!("/{name} {after}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -978,5 +996,39 @@ Before doing a task that matches a skill's description, call the `skill` tool wi
         );
 
         fs::remove_dir_all(base).expect("clean temp dir");
+    }
+
+    #[test]
+    fn typed_form_restores_typed_slash_form_without_touching_plain_prompts() {
+        assert_eq!(
+            typed_form("Use the skill explain.").as_deref(),
+            Some("/explain"),
+            "bare skill prompt restores as /explain"
+        );
+        assert_eq!(
+            typed_form("Use the skill commit. fix typo").as_deref(),
+            Some("/commit fix typo"),
+            "skill prompt with arguments restores as /commit <args>"
+        );
+        assert_eq!(
+            typed_form("Use the skill Bad_Name."),
+            None,
+            "invalid skill name stays verbatim"
+        );
+        assert_eq!(
+            typed_form("Use the skill commit. "),
+            None,
+            "trailing blank argument is not rewritten to /commit with trailing space"
+        );
+        assert_eq!(
+            typed_form(&format!("Use the skill {}.", "a".repeat(65))),
+            None,
+            "overlong skill name past SkillName limit stays verbatim"
+        );
+        assert_eq!(
+            typed_form("plain question"),
+            None,
+            "ordinary prompts stay verbatim"
+        );
     }
 }

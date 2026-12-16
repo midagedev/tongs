@@ -5,7 +5,7 @@ source: crates/tongs-tui/tests/ui/short.rs
  1|│  $ rm -rf target && cargo build
  2|│    --release
  3|│    in ~/src/parser
- 4|│  a always allows this command in ~/sr…
+ 4|│  a always allows this command in …rser
  5|╰─ y allow once   a always   n reject
  6|waiting: approval (2s) ─────────────────
  7|›

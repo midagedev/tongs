@@ -769,21 +769,33 @@ pub(crate) fn message_row(from: &Sender, text: &str) -> UiEvent {
 pub(crate) fn empty_row(reask: Reask) -> UiEvent {
     let (reason, next_step) = match reask {
         Reask::Asked => (
-            "empty_answer: the model answered with no text and no call",
+            "the model answered with no text and no call",
             "tongs asks it once more",
         ),
         Reask::Twice => (
-            "empty_answer: the model answered with no text and no call, twice",
+            "the model answered with no text and no call, twice",
             "say it another way, or try another model",
         ),
         Reask::Barred => (
-            "empty_answer: the model answered with no text and no call",
+            "the model answered with no text and no call",
             "this run does not ask again",
         ),
     };
     UiEvent::Note {
+        id: Some("empty_answer".to_owned()),
         reason: reason.to_owned(),
         next_step: next_step.to_owned(),
+    }
+}
+
+// WHY: a start note says what the person should know as the chat opens; nothing was asked, so nothing was refused. Its
+// name, when the row has one, ends it, and a row with no next step gets none made up.
+pub(crate) fn start_note(row: &str) -> UiEvent {
+    let said = Refusal::of(&row);
+    UiEvent::Note {
+        id: said.name().map(str::to_owned),
+        reason: said.what().to_owned(),
+        next_step: said.next_step().unwrap_or_default().to_owned(),
     }
 }
 
@@ -879,7 +891,8 @@ const ASK_AGAIN_NEXT: &str =
 
 pub(crate) fn note_of(refusal: &Refusal, otherwise: &str) -> UiEvent {
     UiEvent::Note {
-        reason: said_of(refusal),
+        id: refusal.name().map(str::to_owned),
+        reason: refusal.what().to_owned(),
         next_step: refusal.next_step().unwrap_or(otherwise).to_owned(),
     }
 }
@@ -1188,13 +1201,6 @@ pub(crate) fn reason_of_refusal(refusal: &Refusal) -> Reason {
     Reason::Said { line }
 }
 
-fn said_of(refusal: &Refusal) -> String {
-    match refusal.name() {
-        Some(name) => format!("{name}: {}", refusal.what()),
-        None => refusal.what().to_owned(),
-    }
-}
-
 pub(crate) const IMAGE_REFUSALS: [&str; 7] = [
     "cannot_see",
     "unsupported_image_format",
@@ -1229,16 +1235,13 @@ pub(crate) fn folder_note_replayed(name: &str, message: &str) -> UiEvent {
     let what = message
         .rsplit_once("; ")
         .map_or(message, |(before, _)| before);
-    let reason = if what
+    let reason = what
         .strip_prefix(name)
-        .is_some_and(|rest| rest.starts_with(": "))
-    {
-        what.to_owned()
-    } else {
-        format!("{name}: {what}")
-    };
+        .and_then(|rest| rest.strip_prefix(": "))
+        .unwrap_or(what);
     UiEvent::Note {
-        reason,
+        id: Some(name.to_owned()),
+        reason: reason.to_owned(),
         next_step: next.to_owned(),
     }
 }

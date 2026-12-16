@@ -600,8 +600,9 @@ Each key maps to an array of at most 16 hook objects, run sequentially in config
 - **`context` and `compact_at`**, in an engine's entry, are for `tongs chat` and `tongs run PROMPT`. `context` is the
   server's context window in tokens (1 to 1000000000). With none written, the chat reads the window the server loaded
   from its `/props` (`llama-server` and `bloomery-serve` both declare it there), from Ollama's `/api/ps` or `/api/show`,
-  or from LM Studio's `/api/v1/models`, and says so at the start, as a row that names the number and where it came from
-  (and again after a `/model` switch); a server that names none leaves the window unknown, and it is never guessed.
+  or from LM Studio's `/api/v1/models`, and uses it for the meter and for compaction without a start row (the status line's meter shows it and `tongs doctor`
+  names the number and where it was read); a server that names none leaves the window unknown, said in one start row (and
+  again after a `/model` switch), and it is never guessed.
   A `context` in the file is your own word, except above what the server loaded: then the start is one warning with
   both numbers (and for Ollama the server setting to change), and tongs plans against the loaded number, which is the
   one the server refuses requests over. A `context` below the loaded number stands, and the chat names both.

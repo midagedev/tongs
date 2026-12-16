@@ -59,8 +59,11 @@ impl Plan {
     }
 }
 
-const TITLE_CELLS: u16 = 24;
 const MIN_KEYS: usize = 2;
+
+// WHY: the binary's terminal tests wait for an idle chat by this text; a test in this crate holds it equal to the row's
+// first keys.
+pub const IDLE_HINT: &str = "/ commands  ^D quit";
 
 fn settle_rows(state: &State) -> Vec<Line> {
     state.settle.as_ref().map_or_else(Vec::new, |settle| {
@@ -393,20 +396,25 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
         palette.style(Role::Dim),
     );
     let branch = line.clone();
-    line.push_text(" · ", palette.style(Role::Faint));
-    match editing.price.cost() {
-        Cost::Warm(Tail::Nothing) => line.push_text("warm", palette.style(Role::Accent)),
-        Cost::Warm(Tail::Reads(reread)) => line.push_text(
-            &format!("warm, re-reads {}", at_most(reread.tokens)),
-            palette.style(Role::Accent),
-        ),
-        Cost::Cold(reread) => line.push_text(
-            &format!("re-reads {}", at_most(reread.tokens)),
-            palette.style(Role::Cold),
-        ),
-        Cost::Unknown => line.push_text("price unknown", palette.style(Role::Dim)),
+    // WHY: a price the engine did not state is not said (the session list and the tree do the same), so no price is a
+    // rule that ends at its branch.
+    let priced = match editing.price.cost() {
+        Cost::Warm(Tail::Nothing) => Some(("warm".to_owned(), Role::Accent)),
+        Cost::Warm(Tail::Reads(reread)) => Some((
+            format!("warm, re-reads {}", at_most(reread.tokens)),
+            Role::Accent,
+        )),
+        Cost::Cold(reread) => Some((format!("re-reads {}", at_most(reread.tokens)), Role::Cold)),
+        Cost::Unknown => None,
+    };
+    let mut forms = Vec::with_capacity(3);
+    if let Some((price, role)) = priced {
+        line.push_text(" · ", palette.style(Role::Faint));
+        line.push_text(&price, palette.style(role));
+        forms.push(line);
     }
-    first_fitting([line, branch, turn], width)
+    forms.extend([branch, turn]);
+    first_fitting(forms, width)
 }
 
 fn draw_status(state: &State, plan: Plan, buf: &mut Buffer, y: u16) {
@@ -664,7 +672,8 @@ enum Meter {
     Count,
 }
 
-fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
+// WHY: the session's title is the tab's and `/sessions`'s; the gauge does not say it again beside the keys.
+fn gauge_forms(state: &State) -> Vec<Line> {
     let palette = state.palette;
     let warm = state.last_usage.as_ref().map(|reuse| {
         let pct = percent_warm(reuse.reused.0, reuse.reread.0);
@@ -729,35 +738,16 @@ fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
         }
         line
     };
-    let title = state
-        .title
-        .as_deref()
-        .map(|title| Line::styled(&clean(title), palette.style(Role::Dim)))
-        .filter(|title| title.width() <= TITLE_CELLS);
-    let mut forms = Vec::new();
-    if title.is_some() {
-        let all = join(vec![model.clone(), ctx(Meter::Whole), warm.clone(), title]);
-        forms.push((all, true));
-    }
-    forms.extend([
-        (
-            join(vec![model.clone(), ctx(Meter::Whole), warm.clone()]),
-            false,
-        ),
-        (
-            join(vec![model.clone(), ctx(Meter::Share), warm.clone()]),
-            false,
-        ),
-        (
-            join(vec![model.clone(), ctx(Meter::Count), warm.clone()]),
-            false,
-        ),
-        (join(vec![model, warm.clone()]), false),
-        (join(vec![ctx(Meter::Count), warm.clone()]), false),
-        (join(vec![warm]), false),
-    ]);
-    forms.retain(|(form, _)| !form.is_empty());
-    forms.dedup_by(|(b, _), (a, _)| a == b);
+    let mut forms = vec![
+        join(vec![model.clone(), ctx(Meter::Whole), warm.clone()]),
+        join(vec![model.clone(), ctx(Meter::Share), warm.clone()]),
+        join(vec![model.clone(), ctx(Meter::Count), warm.clone()]),
+        join(vec![model, warm.clone()]),
+        join(vec![ctx(Meter::Count), warm.clone()]),
+        join(vec![warm]),
+    ];
+    forms.retain(|form| !form.is_empty());
+    forms.dedup();
     forms
 }
 
@@ -780,7 +770,7 @@ fn draw_completion(state: &State, buf: &mut Buffer, y: u16, offer: &Offer) {
 
 fn draw_forms(state: &State, buf: &mut Buffer, y: u16, forms: Vec<Form>) {
     let width = buf.width();
-    for (gauge, _) in gauge_forms(state) {
+    for gauge in gauge_forms(state) {
         let beside = forms
             .iter()
             .filter(|form| form.beside_status)
@@ -949,8 +939,7 @@ fn draw_hint(state: &State, buf: &mut Buffer, y: u16, popup_open: bool) {
     };
     let fits = |left: &Line, gauge: &Line| left.width() + gauge.width() + 2 <= width;
     let floor = MIN_KEYS.min(pairs.len());
-    for (gauge, every_key) in &forms {
-        let floor = if *every_key { pairs.len() } else { floor };
+    for gauge in &forms {
         if let Some(left) = (floor..=pairs.len())
             .rev()
             .map(keys)

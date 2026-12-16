@@ -30,7 +30,7 @@ Updated the docs to say so.
 
 done in 3s ─────────────────────────────────────────────────────────────────────────────────────────
 ›
-  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions              qwen3.8-27b q4 · parser
+  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                       qwen3.8-27b q4
 --
 cursor (2, 28)
 
@@ -48,7 +48,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 13: [0..22) accent+bold [22..25) faint [25..37) ash [37..40) faint [40..48) ash
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
-29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [55..63) ash [77..91) ash [91..94) faint [94..100) ash
+29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [55..63) ash [86..100) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -64,4 +64,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 13: [0..22) accent+bold [22..25) faint [25..37) ash [37..40) faint [40..48) ash
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
-29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [55..63) ash [77..91) ash [91..94) faint [94..100) ash
+29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [55..63) ash [86..100) ash

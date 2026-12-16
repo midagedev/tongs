@@ -153,6 +153,40 @@ pub(crate) fn truncate_boundary(text: &str, max: u16) -> String {
     out
 }
 
+// WHY: a path that does not fit keeps its tail, cut at a separator (`…/tools/work`): the folder a person is judging is
+// the last of it, and a cut inside a name reads as another name.
+pub(crate) fn path_tail(path: &str, max: u16) -> String {
+    if display_width(path) <= max {
+        return path.to_owned();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let whole = path.char_indices().find_map(|(at, c)| {
+        let at_separator = matches!(c, '/' | '\\') && at + c.len_utf8() < path.len();
+        let tail = path.get(at..)?;
+        (at_separator && display_width(tail) < max).then(|| format!("…{tail}"))
+    });
+    whole.unwrap_or_else(|| format!("…{}", suffix_within(path, max - 1)))
+}
+
+// WHY: a row that ends in a path (`edit writing in /a/b/work`) gives up the head of that path before anything else; a row
+// that does not is returned whole, for its own cut.
+pub(crate) fn fit_ending_path(text: &str, max: u16) -> String {
+    if display_width(text) <= max {
+        return text.to_owned();
+    }
+    let (lead, last) = match text.rsplit_once(' ') {
+        Some((lead, last)) => (format!("{lead} "), last),
+        None => (String::new(), text),
+    };
+    let room = max.saturating_sub(display_width(&lead));
+    if last.contains(['/', '\\']) && room >= 2 {
+        return format!("{lead}{}", path_tail(last, room));
+    }
+    text.to_owned()
+}
+
 #[must_use]
 pub(crate) fn suffix_within(text: &str, max: u16) -> &str {
     if is_printable_ascii(text) {
@@ -217,6 +251,63 @@ pub(crate) fn wrap_words(text: &str, width: u16) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_that_does_not_fit_keeps_its_tail_cut_at_a_separator() {
+        let path = "/srv/builds/nightly/2026-12-16/4081/checkout/parser/tools/work";
+        assert_eq!(path_tail(path, 80), path, "whole where it fits");
+        assert_eq!(path_tail(path, 19), "…/parser/tools/work");
+        assert_eq!(
+            path_tail(path, 18),
+            "…/tools/work",
+            "one cell short of the next folder: the tail before it, not half of it"
+        );
+        assert_eq!(
+            path_tail(path, 5),
+            "…work",
+            "a last name too long keeps its own end"
+        );
+        assert_eq!(path_tail(path, 1), "…");
+        assert_eq!(path_tail(path, 0), "");
+        assert_eq!(
+            path_tail("C:\\Users\\me\\proj", 9),
+            "…\\me\\proj",
+            "a Windows path is cut at its own separator"
+        );
+        assert_eq!(
+            path_tail("/a/한글/폴더", 8),
+            "…/폴더",
+            "wide names count two cells each"
+        );
+        for max in 1..=40u16 {
+            assert!(
+                display_width(&path_tail(path, max)) <= max,
+                "never wider than asked at {max}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_ending_in_a_path_gives_up_the_head_of_the_path_first() {
+        let row = "edit writing in /srv/builds/nightly/2026-12-16/4081/checkout/parser/tools/work";
+        assert_eq!(fit_ending_path(row, 200), row);
+        assert_eq!(
+            fit_ending_path(row, 40),
+            "edit writing in …/parser/tools/work",
+            "the sentence stays whole and the path loses its head"
+        );
+        assert_eq!(
+            fit_ending_path("this exact command", 10),
+            "this exact command",
+            "no path: the row is returned whole, for its own cut"
+        );
+        for max in 20..=60u16 {
+            assert!(
+                display_width(&fit_ending_path(row, max)) <= max,
+                "never wider than asked at {max}, where the sentence before the path fits"
+            );
+        }
+    }
 
     #[test]
     fn the_invisible_format_list_names_each_group_edge_and_leaves_the_joiners_and_letters_out() {

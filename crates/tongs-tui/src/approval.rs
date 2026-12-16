@@ -5,7 +5,9 @@ use crate::msg::{Decision, Key, KeyCode};
 use crate::sessions::{hints, put_pair};
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
-use crate::width::{clean, display_width, prefix_within, suffix_within, wrap_words};
+use crate::width::{
+    clean, display_width, fit_ending_path, prefix_within, suffix_within, wrap_words,
+};
 
 pub(crate) const ARM_MS: u64 = 400;
 
@@ -764,7 +766,12 @@ fn command_parts(text: &str, inner: u16, palette: Palette) -> Vec<Line> {
         .collect()
 }
 
-fn command_rows(text: &str, folder: Option<&str>, inner: u16, palette: Palette) -> Vec<Line> {
+fn command_rows(
+    text: &str,
+    folder: Option<&str>,
+    (inner, whole): (u16, bool),
+    palette: Palette,
+) -> Vec<Line> {
     let mut rows = Vec::new();
     for (i, part) in command_parts(text, inner, palette).iter().enumerate() {
         let mut line = Line::styled(if i == 0 { "$ " } else { "  " }, palette.style(Role::Faint));
@@ -773,7 +780,14 @@ fn command_rows(text: &str, folder: Option<&str>, inner: u16, palette: Palette) 
     }
     if let Some(folder) = folder {
         let mut line = Line::styled("  in ", palette.style(Role::Dim));
-        line.push_text(&clean(folder), palette.style(Role::Dim));
+        let folder = clean(folder);
+        // WHY: the whole view wraps what the card cuts, and a card that cuts a path keeps its tail, at a `/`.
+        let shown = if whole {
+            folder
+        } else {
+            fit_ending_path(&folder, inner.saturating_sub(line.width()))
+        };
+        line.push_text(&shown, palette.style(Role::Dim));
         rows.push(line);
     }
     rows
@@ -792,7 +806,7 @@ fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
 }
 
 fn body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Line> {
-    hung_body(approval, cols, (inner, inner), palette)
+    hung_body(approval, cols, (inner, inner), false, palette)
         .into_iter()
         .map(|row| row.line)
         .collect()
@@ -802,6 +816,7 @@ fn hung_body(
     approval: &Approval,
     cols: u16,
     (inner, command_inner): (u16, u16),
+    whole: bool,
     palette: Palette,
 ) -> Vec<Hung> {
     let flush = |rows: Vec<Line>| rows.into_iter().map(Hung::flush).collect::<Vec<_>>();
@@ -811,7 +826,7 @@ fn hung_body(
             rows.extend(flush(command_rows(
                 command,
                 folder.as_deref(),
-                command_inner,
+                (command_inner, whole),
                 palette,
             )));
         }
@@ -819,7 +834,7 @@ fn hung_body(
             rows.extend(flush(command_rows(
                 arguments,
                 Some(&format!("MCP server {server}")),
-                command_inner,
+                (command_inner, whole),
                 palette,
             )));
         }
@@ -917,18 +932,35 @@ fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
 fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
     let inner = whole_inner(width);
     let rooms = (inner, inner.saturating_sub(COMMAND_MARK_CELLS));
-    let mut rows: Vec<Line> = hung_body(approval, width, rooms, palette)
+    let mut rows: Vec<Line> = hung_body(approval, width, rooms, true, palette)
         .iter()
         .flat_map(|row| wrap_cells(&row.line, &row.hang, inner))
         .collect();
     if let Some(always) = &approval.always {
-        let mut line = Line::styled("a", palette.style(Role::Hot));
-        line.push_text(" always allows ", palette.style(Role::Dim));
-        line.push_text(&clean(always), palette.style(Role::Dim));
         rows.push(Line::new());
-        rows.extend(wrap_cells(&line, &Line::new(), inner));
+        rows.extend(wrap_cells(
+            &always_line(always, None, palette),
+            &Line::new(),
+            inner,
+        ));
     }
     rows
+}
+
+// WHY: the card's body rows start under `│  `.
+const BODY_LEAD: u16 = 3;
+
+// WHY: in the card the row is cut to the width and a path in it keeps its tail (`…/work`); the whole view wraps it whole.
+fn always_line(always: &str, room: Option<u16>, palette: Palette) -> Line {
+    let mut line = Line::styled("a", palette.style(Role::Hot));
+    line.push_text(" always allows ", palette.style(Role::Dim));
+    let words = clean(always);
+    let words = match room {
+        Some(room) => fit_ending_path(&words, room.saturating_sub(line.width())),
+        None => words,
+    };
+    line.push_text(&words, palette.style(Role::Dim));
+    line
 }
 
 fn whole_frame(rows: u16) -> (u16, usize) {
@@ -1004,12 +1036,10 @@ pub(crate) fn approval_rows(
         };
     }
     let mut body = body(approval, width, card_inner(width), palette);
-    let always = approval.always.as_ref().map(|always| {
-        let mut line = Line::styled("a", palette.style(Role::Hot));
-        line.push_text(" always allows ", palette.style(Role::Dim));
-        line.push_text(&clean(always), palette.style(Role::Dim));
-        line
-    });
+    let always = approval
+        .always
+        .as_ref()
+        .map(|always| always_line(always, Some(width.saturating_sub(BODY_LEAD)), palette));
     let room = usize::from(rows - 2);
     let first = matches!(approval.ask, Ask::Mcp { .. }) && room >= ALWAYS_FIRST_ROOM;
     let always_fits = always.is_some() && (body.len() < room || first);
@@ -1152,6 +1182,71 @@ mod tests {
 
     fn plain(lines: &[Line]) -> Vec<String> {
         lines.iter().map(Line::plain).collect()
+    }
+
+    const DEEP: &str = "/srv/builds/nightly/2026-12-16/4081/checkout/parser/tools/work";
+
+    fn deep() -> Approval {
+        Approval::new(
+            2,
+            "edit".to_owned(),
+            Ask::Command {
+                command: "touch notes.txt".to_owned(),
+                folder: Some(DEEP.to_owned()),
+            },
+            Some(format!("edit writing in {DEEP}")),
+            Mono(0),
+        )
+    }
+
+    // WHY: red against the card that cut both rows with `…` inside a name (`…/nightly/2026-1…`, `…/checkout/par…`).
+    #[test]
+    fn a_card_cuts_a_long_path_at_a_folder_and_keeps_its_tail() {
+        let rows = plain(&approval_rows(&deep(), 8, 66, palette()));
+        assert_eq!(
+            rows,
+            [
+                "╭─ edit wants to run",
+                "│  $ touch notes.txt",
+                "│    in …/nightly/2026-12-16/4081/checkout/parser/tools/work",
+                "│  a always allows edit writing in …/checkout/parser/tools/work",
+                "╰─ y allow once   a always   n reject",
+            ],
+            "the folder is what a person judges: the tail that fits stays whole folders, cut at a `/`"
+        );
+        for width in [30, 40, 50, 66, 100] {
+            for row in plain(&approval_rows(&deep(), 8, width, palette())) {
+                assert!(
+                    display_width(&row) <= width,
+                    "{width} columns: {row:?} fits"
+                );
+            }
+        }
+        for width in [50, 66, 100] {
+            let rows = plain(&approval_rows(&deep(), 8, width, palette()));
+            for row in rows.iter().filter(|row| row.contains(" in ")) {
+                assert!(
+                    row.ends_with("/work")
+                        && row
+                            .split_once("in …")
+                            .is_none_or(|(_, tail)| tail.starts_with('/')),
+                    "{width} columns: the path ends at its folder and a cut is at a `/`: {row:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_whole_view_shows_the_path_whole_where_the_card_cuts_it() {
+        let rows: Vec<String> = whole_rows(&deep(), 66, palette())
+            .iter()
+            .map(Line::plain)
+            .collect();
+        let joined: String = rows.concat();
+        assert!(
+            joined.contains(DEEP) && !joined.contains('…'),
+            "the whole view loses nothing: {rows:?}"
+        );
     }
 
     #[test]

@@ -288,6 +288,7 @@ fn a_walk_that_failed_says_why_and_the_next_mention_tries_again() {
     let effects = event(
         &mut s,
         UiEvent::Note {
+            id: None,
             reason: "x".to_owned(),
             next_step: "y".to_owned(),
         },
@@ -322,6 +323,7 @@ fn a_new_mention_refreshes_the_list_and_the_old_one_answers_meanwhile() {
     event(
         &mut s,
         UiEvent::Note {
+            id: None,
             reason: "x".to_owned(),
             next_step: "y".to_owned(),
         },

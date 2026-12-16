@@ -8,5 +8,5 @@ source: crates/tongs-tui/tests/ui/short.rs
  4|    all   nothing asks
  5|─────────────────────────────────────────────────────────────────── mode edits ─
  6|›
- 7|  ↑↓ move  ⏎ choose  esc close      qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
+ 7|  ↑↓ move  ⏎ choose  esc close               qwen3.8-27b q4 · 44k/131k ctx (33%)
 cursor (2, 6)

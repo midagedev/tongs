@@ -204,11 +204,49 @@ pub(crate) fn refusal_rows(
     )
 }
 
+pub(crate) fn note_rows(
+    id: Option<&str>,
+    reason: &str,
+    next_step: &str,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    wrap_pieces(
+        &crate::status::note_pieces(id, reason, next_step, palette),
+        width,
+    )
+}
+
 pub(crate) fn info_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     wrap_pieces(&[(text.to_owned(), palette.style(Role::Dim))], width)
 }
 
-pub(crate) fn card_head(word: &str, about: &str, width: u16, palette: Palette) -> Line {
+pub(crate) fn copied_row(chars: Option<usize>, width: u16, palette: Palette) -> Line {
+    let mut line = Line::styled("· ", palette.style(Role::Faint));
+    let said = match chars {
+        Some(chars) => format!(
+            "asked the terminal to copy the answer · {} characters",
+            format_tokens(Tokens(u64::try_from(chars).unwrap_or(u64::MAX)))
+        ),
+        None => "nothing to copy yet: no answer has been written".to_owned(),
+    };
+    line.push_text(&said, palette.style(Role::Dim));
+    line.truncated(width)
+}
+
+// WHY: a card that follows the typed command's echo (`› /help`) says what the card is, in words; the command is not said
+// twice. A card with no echo directly above it (a turn wrote rows in between) keeps the command to tie it to its ask.
+pub(crate) fn card_head(
+    word: &str,
+    about: &str,
+    echoed: bool,
+    width: u16,
+    palette: Palette,
+) -> Line {
+    let words = Line::styled(&truncate_boundary(about, width), palette.style(Role::Dim));
+    if echoed {
+        return words;
+    }
     let name = Line::styled(&format!("/{word}"), palette.style(Role::Text).bold());
     let mut full = name.clone();
     full.push_text(" · ", palette.style(Role::Faint));
@@ -622,13 +660,10 @@ pub(crate) fn resume_card(
         ),
         palette.style(Role::Text),
     );
-    let unknown = |head: Line| {
-        let mut line = Line::styled("  ", palette.style(Role::Text));
-        line.push_text("engine state unknown", palette.style(Role::Dim));
-        vec![head.truncated(width), line.truncated(width)]
-    };
+    // WHY: with no reuse rule every resume had no state to report, so the row said so every time; a state the engine did
+    // not state is not said (the price in the session list and the tree is left out the same way).
     let (Some(kept), Some(will_reread)) = (warm, will_reread) else {
-        return unknown(head);
+        return vec![head.truncated(width)];
     };
     let price = Price {
         reread: Some(will_reread),
@@ -638,7 +673,7 @@ pub(crate) fn resume_card(
     let (state, role, short) = match price.cost() {
         Cost::Warm(_) => ("engine warm", Role::Accent, "warm"),
         Cost::Cold(_) => ("engine cold", Role::Cold, "cold"),
-        Cost::Unknown => return unknown(head),
+        Cost::Unknown => return vec![head.truncated(width)],
     };
     let kept = format_tokens(kept);
     let reread = at_most(will_reread);
@@ -2301,10 +2336,22 @@ mod tests {
 
     #[test]
     fn a_card_head_names_the_command_and_gives_up_its_words_before_its_name() {
-        let head = |width| card_head("stats", "speed of the last run", width, palette()).plain();
-        assert_eq!(head(60), "/stats · speed of the last run");
-        assert_eq!(head(29), "/stats");
-        assert_eq!(head(4).chars().last(), Some('…'), "cut, and says so");
+        let head = |echoed, width| {
+            card_head("stats", "speed of the last run", echoed, width, palette()).plain()
+        };
+        assert_eq!(head(false, 60), "/stats · speed of the last run");
+        assert_eq!(head(false, 29), "/stats");
+        assert_eq!(head(false, 4).chars().last(), Some('…'), "cut, and says so");
+        assert_eq!(
+            head(true, 60),
+            "speed of the last run",
+            "under the echo of the command the head is words alone"
+        );
+        assert_eq!(
+            head(true, 14),
+            "speed of the…",
+            "and gives way at a word, not inside one"
+        );
     }
 
     #[test]
@@ -2440,10 +2487,12 @@ mod tests {
             .iter()
             .map(Line::plain)
             .collect();
+        // RE-PIN(2026-12-16): the card read `↺ resumed · 3 turns` over `  engine state unknown` on every resume of an
+        // engine with no reuse rule. FAIL-first: red against that second row.
         assert_eq!(
             unknown,
-            ["↺ resumed · 3 turns", "  engine state unknown"],
-            "no reuse fact, no number"
+            ["↺ resumed · 3 turns"],
+            "no reuse fact: the head alone, no number and no word about what is not known"
         );
     }
 

@@ -72,5 +72,5 @@ pub use style::{Attrs, Color, Depth, Palette, Role, Scheme, Style, Theme, Tint, 
 pub use text::{Line, Span};
 pub use todo::{Mark, TodoChange, TodoEdit, TodoItem, TodoList, TodoSwitch, TwoDoing};
 pub use ui::Ui;
-pub use view::view;
+pub use view::{IDLE_HINT, view};
 pub use width::is_terminal_hazard;

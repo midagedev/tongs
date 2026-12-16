@@ -169,6 +169,43 @@ async fn a_view_gives_each_node_its_label_turn_waiting_calls_tokens_and_heads() 
     );
 }
 
+// WHY: red against the label and the title that read `Use the skill rex.` for a message typed as `/rex`.
+#[tokio::test]
+async fn a_skill_command_names_its_node_and_its_session_as_typed() {
+    let mut p = PathBuilder::new();
+    let h = p.path(header("s"));
+    let command = p.path(user("Use the skill rex. look at src"));
+    let answer = p.path(assistant("Looked.", &[]));
+    let plain = p.path(user("Use the skill of the house: be brief."));
+    let tree = tree_of(vec![h, command, answer, plain]).await;
+    let view = TreeView::new(session(), tree, Bytes::new(0)).unwrap();
+    let labels: Vec<&str> = view
+        .nodes()
+        .iter()
+        .map(|node| node.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "start",
+            "/rex look at src",
+            "Looked.",
+            "Use the skill of the house: be brief."
+        ],
+        "the node says what was typed; a sentence that only starts alike is not rewritten"
+    );
+    assert_eq!(
+        view.card().title,
+        "/rex look at src",
+        "the session is named by the first thing typed, as typed"
+    );
+    assert_eq!(
+        tongs_core::tree::title_of("Use the skill rex."),
+        "/rex",
+        "the title a chat gives before the journal has read the message"
+    );
+}
+
 #[tokio::test]
 async fn the_resume_card_reads_the_title_activity_heads_turns_verdict_and_open_marks() {
     let Branched { tree, .. } = branched().await;

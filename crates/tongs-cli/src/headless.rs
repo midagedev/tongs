@@ -727,8 +727,17 @@ impl Sink<'_> {
                 if let Some(entry) = self.open.iter_mut().find(|open| open.id == *id) {
                     entry.filtered = Some(filter.hook.clone());
                 }
-            } else if let UiEvent::Note { reason, next_step } = &ui {
-                self.stderr_line(&format!("{reason} — {next_step}"))?;
+            } else if let UiEvent::Note {
+                id,
+                reason,
+                next_step,
+            } = &ui
+            {
+                // WHY: the machine's line leads with the name (`empty_answer: …`); the chat draws it last.
+                let said = id
+                    .as_ref()
+                    .map_or_else(|| reason.clone(), |id| format!("{id}: {reason}"));
+                self.stderr_line(&format!("{said} — {next_step}"))?;
             } else if let UiEvent::ToolFinished {
                 id,
                 outcome,

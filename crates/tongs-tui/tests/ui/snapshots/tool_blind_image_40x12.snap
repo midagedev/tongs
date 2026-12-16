@@ -4,12 +4,11 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 › what does the build screenshot show?
 
 ! read shot.p…  failed: cannot_see  3 ms
-refused: cannot_see: shot.png is a png
-image, 1280×800, 94 KiB; this engine
-takes no images (vision false, declared
-by /props) — ask for an engine that
-takes images, or work from the file's
-name and size
+shot.png is a png image, 1280×800, 94
+KiB; this engine takes no images (vision
+false, declared by /props) — ask for an
+engine that takes images, or work from
+the file's name and size (cannot_see)
 
 working (0s) ───────────────────────────
 ›
@@ -21,11 +20,12 @@ cursor (2, 10)
 TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 1: [0..2) error+bold [2..6) bold [7..14) code [14..40) error+bold
- 2: [0..8) error+bold [9..20) error+bold [21..29) error+bold [30..32) error+bold [33..34) error+bold [35..38) error+bold
- 3: [0..6) error+bold [7..16) error+bold [17..19) error+bold [20..24) error+bold [25..29) error+bold [30..36) error+bold
- 4: [0..5) error+bold [6..8) error+bold [9..15) error+bold [16..23) error+bold [24..30) error+bold [31..39) error+bold
- 5: [0..2) error+bold [3..10) error+bold [11..12) ash
+ 0: [0..2) accent+bg:badge+bold [2..38) bg:badge
+ 2: [0..2) error+bold [2..6) bold [7..14) code [14..40) error+bold
+ 3: [0..8) warn [9..11) warn [12..13) warn [14..17) warn [18..24) warn [25..34) warn [35..37) warn
+ 4: [0..4) warn [5..9) warn [10..16) warn [17..22) warn [23..25) warn [26..32) warn [33..40) warn
+ 5: [0..6) warn [7..15) warn [16..18) warn [19..26) warn [27..28) ash
+ 7: [25..37) ash
  9: [0..5) accent [5..6) Rgb(255, 196, 107) [6..7) Rgb(255, 235, 200) [8..12) ash [13..15) Rgb(232, 98, 44) [15..17) Rgb(194, 65, 42) [17..19) Rgb(160, 64, 42) [19..27) faint [27..30) Rgb(160, 64, 42) [30..32) Rgb(194, 65, 42) [32..34) Rgb(232, 98, 44) [34..36) accent [36..37) Rgb(255, 196, 107) [37..38) Rgb(255, 235, 200) [38..39) accent [39..40) Rgb(194, 65, 42)
 10: [0..2) faint
 11: [6..10) ash [15..19) ash
@@ -34,11 +34,12 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
- 1: [0..2) error+bold [2..6) bold [7..14) code [14..40) error+bold
- 2: [0..8) error+bold [9..20) error+bold [21..29) error+bold [30..32) error+bold [33..34) error+bold [35..38) error+bold
- 3: [0..6) error+bold [7..16) error+bold [17..19) error+bold [20..24) error+bold [25..29) error+bold [30..36) error+bold
- 4: [0..5) error+bold [6..8) error+bold [9..15) error+bold [16..23) error+bold [24..30) error+bold [31..39) error+bold
- 5: [0..2) error+bold [3..10) error+bold [11..12) ash
+ 0: [0..2) accent+bg:badge+bold [2..38) bg:badge
+ 2: [0..2) error+bold [2..6) bold [7..14) code [14..40) error+bold
+ 3: [0..8) warn [9..11) warn [12..13) warn [14..17) warn [18..24) warn [25..34) warn [35..37) warn
+ 4: [0..4) warn [5..9) warn [10..16) warn [17..22) warn [23..25) warn [26..32) warn [33..40) warn
+ 5: [0..6) warn [7..15) warn [16..18) warn [19..26) warn [27..28) ash
+ 7: [25..37) ash
  9: [0..5) accent [5..6) Rgb(156, 58, 0) [6..7) hot [8..12) ash [13..15) Rgb(186, 82, 26) [15..17) Rgb(194, 94, 53) [17..19) Rgb(196, 122, 94) [19..27) faint [27..30) Rgb(196, 122, 94) [30..32) Rgb(194, 94, 53) [32..34) Rgb(186, 82, 26) [34..36) accent [36..37) Rgb(156, 58, 0) [37..38) hot [38..39) accent [39..40) Rgb(194, 94, 53)
 10: [0..2) faint
 11: [6..10) ash [15..19) ash

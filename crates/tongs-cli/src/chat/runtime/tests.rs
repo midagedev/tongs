@@ -416,11 +416,22 @@ async fn a_prompt_over_the_bound_whose_write_the_loop_did_not_read_is_said_by_th
         format!("history_not_saved: 2 prompts over {ENTRY_MAX} bytes"),
         "the line is the row's own words: {line:?}"
     );
-    let Some(tongs_tui::UiEvent::Note { reason, .. }) = crate::chat::composing::kept_event(Ok(2))
+    let Some(tongs_tui::UiEvent::Note { id, reason, .. }) =
+        crate::chat::composing::kept_event(Ok(2))
     else {
         panic!("the loop's read of the same end is a row");
     };
-    assert_eq!(reason, line, "the row and the line say the same");
+    // RE-PIN(2026-12-16): the row's reason was the line itself (`history_not_saved: 2 prompts over N bytes`). The id is its
+    // own field now and the words are a sentence round the same figures: the row and the line still say the same.
+    let figures = line
+        .strip_prefix("history_not_saved: ")
+        .expect("the line leads with its id");
+    assert_eq!(id.as_deref(), Some("history_not_saved"));
+    assert_eq!(
+        reason,
+        format!("the history did not take {figures}"),
+        "the row and the line say the same figures"
+    );
 }
 
 #[test]

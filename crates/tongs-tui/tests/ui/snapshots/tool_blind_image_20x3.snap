@@ -6,7 +6,6 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   show?
 
 !   failed: cannot_…
-refused: cannot_see:
 shot.png is a png
 image, 1280×800, 94
 KiB; this engine
@@ -17,6 +16,7 @@ declared by /props)
 that takes images,
 or work from the
 file's name and size
+(cannot_see)
 
   ↑ 12 lines above
 working (0s) ───────

@@ -14,7 +14,7 @@ use self::window::Window;
 use crate::approval::{Approval, Arm, CardView, transcript_diff_rows};
 use crate::cards::{
     ForkNote, HookTags, MoveRead, Opening, Took, ToolEnd, apply_read_range, check_rows,
-    compaction_rows, fold_row, fork_rows, header, hook_action_rows, hook_failed_rows,
+    compaction_rows, copied_row, fold_row, fork_rows, header, hook_action_rows, hook_failed_rows,
     hook_note_row, info_rows, is_open_ended_read_range, move_read_row, note_row, opening_form,
     prompt_echo, reasoning_done, refusal_rows, resume_card, splash, split_read_range, stopped_line,
     switched_line, thought_head, thought_room, thought_rows, tool_done, tool_done_annotated,
@@ -41,7 +41,9 @@ use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
 use crate::show::{Row, Show, ShowKey, Thinking};
 use crate::slash;
-use crate::slash::rows::{engine_rows, hooks_rows, mcp_rows, memory_rows, skills_rows, stats_rows};
+use crate::slash::rows::{
+    config_rows, engine_rows, hooks_rows, mcp_rows, memory_rows, skills_rows, stats_rows, text_rows,
+};
 use crate::speed::{Figures, StatsCard};
 use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
@@ -1458,32 +1460,37 @@ impl State {
     }
 
     fn mcp_listed(&mut self, listing: &McpListing) {
-        let rows = mcp_rows(listing, self.cols, self.palette);
+        let rows = mcp_rows(listing, self.echo_above(), self.cols, self.palette);
         self.put_notice(rows);
     }
 
     fn stats_listed(&mut self, card: &StatsCard) {
-        let rows = stats_rows(card, self.cols, self.palette);
+        let rows = stats_rows(card, self.echo_above(), self.cols, self.palette);
         self.put_notice(rows);
     }
 
     fn config_listed(&mut self, text: &str) {
-        let rows = memory_rows(text, self.cols, self.palette);
+        let rows = config_rows(text, self.echo_above(), self.cols, self.palette);
+        self.put_notice(rows);
+    }
+
+    fn set_done(&mut self, text: &str) {
+        let rows = text_rows(text, self.cols, self.palette);
         self.put_notice(rows);
     }
 
     fn memory_listed(&mut self, text: &str) {
-        let rows = memory_rows(text, self.cols, self.palette);
+        let rows = memory_rows(text, self.echo_above(), self.cols, self.palette);
         self.put_notice(rows);
     }
 
     fn skills_listed(&mut self, listing: &SkillListing) {
-        let rows = skills_rows(listing, self.cols, self.palette);
+        let rows = skills_rows(listing, self.echo_above(), self.cols, self.palette);
         self.put_notice(rows);
     }
 
     fn hooks_listed(&mut self, listing: &HookListing) {
-        let rows = hooks_rows(listing, self.cols, self.palette);
+        let rows = hooks_rows(listing, self.echo_above(), self.cols, self.palette);
         self.put_notice(rows);
     }
 
@@ -1579,6 +1586,7 @@ impl State {
             .filter(|p| !p.is_empty());
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for each UiEvent")]
     fn on_event(&mut self, event: UiEvent) -> Vec<Effect> {
         match event {
             UiEvent::Opened {
@@ -1589,7 +1597,8 @@ impl State {
             } => self.session_opened(&model, &engine, &folder, held),
             UiEvent::McpListed { listing } => self.mcp_listed(&listing),
             UiEvent::StatsListed { card } => self.stats_listed(&card),
-            UiEvent::ConfigListed { text } | UiEvent::SetDone { text } => self.config_listed(&text),
+            UiEvent::ConfigListed { text } => self.config_listed(&text),
+            UiEvent::SetDone { text } => self.set_done(&text),
             UiEvent::ShowIs { show } => self.apply_show(show),
             UiEvent::SchemeIs { scheme } => self.palette = self.palette.with_scheme(scheme),
             UiEvent::WorkspaceInfo {
@@ -1598,8 +1607,12 @@ impl State {
             } => self.apply_workspace(git_branch, project_file),
             UiEvent::SetRefused { reason, next_step }
             | UiEvent::TodoRefused { reason, next_step }
-            | UiEvent::Note { reason, next_step }
             | UiEvent::ModeRefused { reason, next_step } => self.say_refusal(&(reason, next_step)),
+            UiEvent::Note {
+                id,
+                reason,
+                next_step,
+            } => self.say_note(&(id, reason, next_step)),
             UiEvent::MemoryListed { text } => self.memory_listed(&text),
             UiEvent::Todo { change } => self.todo_changed(change),
             UiEvent::Skills { skills } => self.skills = skills,
@@ -2046,7 +2059,7 @@ impl State {
             ),
         };
         let rows = refusal_rows(
-            &format!("edit_unavailable: the editor does not open while {what}"),
+            &format!("the editor does not open while {what} (edit_unavailable)"),
             next,
             self.cols,
             self.palette,
@@ -2102,17 +2115,19 @@ impl State {
         rings.then_some(Effect::Notice(notice))
     }
 
-    fn copy(&self) -> Vec<Effect> {
-        let answer = match &self.mode {
-            Mode::Running(run) => &run.answer,
-            Mode::Idle { .. } => &self.last_answer,
+    fn copy(&mut self) -> Vec<Effect> {
+        let text = match &self.mode {
+            Mode::Running(run) => run.answer.clone(),
+            Mode::Idle { .. } => self.last_answer.clone(),
         };
-        if answer.is_empty() {
+        if text.is_empty() {
+            let row = copied_row(None, self.cols, self.palette);
+            self.put_notice(vec![row]);
             vec![Effect::Bell]
         } else {
-            vec![Effect::Copy {
-                text: answer.clone(),
-            }]
+            let row = copied_row(Some(text.chars().count()), self.cols, self.palette);
+            self.put_notice(vec![row]);
+            vec![Effect::Copy { text }]
         }
     }
 
@@ -4480,32 +4495,20 @@ mod tests {
                 title: "fix parser".to_owned(),
             },
         );
-        // PIN(2026-12-16): 130 columns, was 100: the idle row names `/ commands  ^D quit` first and its six keys are 63
-        // cells, so the title, which needs every key beside it, needs the wider row. The check itself is unchanged.
-        s.cols = 130;
-        assert!(
-            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm · fix parser"),
-            "the session's title last: {:?}",
-            hint(&s)
-        );
-        s.cols = 100;
+        // RE-PIN(2026-12-16): the title ended the row (`… · 68% warm · fix parser`) at 130 columns and up, and the status rule
+        // above says it too. FAIL-first: red against the old row at 130 and 200 columns.
+        for cols in [100, 130, 200] {
+            s.cols = cols;
+            assert!(
+                hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm"),
+                "the row says the model and the meters; the title is the status rule's, at {cols} columns: {:?}",
+                hint(&s)
+            );
+        }
         event(
             &mut s,
             UiEvent::SessionTitled {
                 title: "cargo test가 실패해. 원인을 찾아 고쳐 줘".to_owned(),
-            },
-        );
-        s.cols = 200;
-        assert!(
-            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm"),
-            "a title over the status line's budget is left out, never cut mid-word, however wide the row: {:?}",
-            hint(&s)
-        );
-        s.cols = 100;
-        event(
-            &mut s,
-            UiEvent::SessionTitled {
-                title: "fix parser".to_owned(),
             },
         );
         s.cols = 80;
@@ -4989,9 +4992,11 @@ mod tests {
             .find(|r| r.starts_with("editing "))
             .cloned()
             .unwrap_or_default();
+        // RE-PIN(2026-12-16): the rule read `… branch from turn 1 · price unknown ─`, a word on every edit of an engine that
+        // states no reuse rule. FAIL-first: red against `price unknown` (the rule held it where this holds the dash).
         assert!(
-            rule.starts_with("editing turn 2 · branch from turn 1 · price unknown ─"),
-            "the state whole: {rule}"
+            rule.starts_with("editing turn 2 · branch from turn 1 ─"),
+            "no price is said where the engine stated none: {rule}"
         );
         assert!(
             rule.ends_with(" add test and then a good deal more and more ─"),
@@ -6360,6 +6365,7 @@ mod tests {
     }
 
     mod compaction;
+    mod copy;
     mod edit_diff;
     mod editor;
     mod fold;

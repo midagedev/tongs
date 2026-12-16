@@ -613,7 +613,11 @@ pub enum UiEvent {
         entries: Vec<String>,
     },
     HistoryFailed,
+    // WHY: not a refusal: `id` is the name the machine's line leads with (the chat ends its row with it), and an empty
+    // `next_step` is none.
     Note {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         reason: String,
         next_step: String,
     },

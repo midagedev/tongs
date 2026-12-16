@@ -8,5 +8,5 @@ source: crates/tongs-tui/tests/ui/short.rs
  4|
  5|────────────────────────────────────────────────────────────────────────────────
  6|› /
- 7|  /help  /quit  /sessions  …        qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
+ 7|  /help  /quit  /sessions  /tree  /new  …    qwen3.8-27b q4 · 44k/131k ctx (33%)
 cursor (3, 6)

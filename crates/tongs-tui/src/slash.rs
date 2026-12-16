@@ -11,7 +11,7 @@ pub(crate) enum Shape {
 }
 
 macro_rules! table {
-    ($($variant:ident: $word:literal, $shape:expr, $help:literal, $asks:literal;)+) => {
+    ($($variant:ident: $word:literal, $shape:expr, $echoed:literal, $help:literal, $asks:literal;)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Name {
             $(
@@ -42,6 +42,13 @@ macro_rules! table {
                     $(Name::$variant => $help,)+
                 }
             }
+
+            #[must_use]
+            pub(crate) const fn echoed(self) -> bool {
+                match self {
+                    $(Name::$variant => $echoed,)+
+                }
+            }
         }
 
         #[cfg(test)]
@@ -61,67 +68,67 @@ macro_rules! table {
 }
 
 table! {
-    Help: "help", Shape::NoArgument,
+    Help: "help", Shape::NoArgument, true,
         "list these commands",
         "nothing: its rows are drawn in the transcript, never journaled and never sent";
-    Quit: "quit", Shape::NoArgument,
+    Quit: "quit", Shape::NoArgument, false,
         "leave the chat (Ctrl-D)",
         "the chat ended, as Ctrl-D on an empty composer ends it";
-    Sessions: "sessions", Shape::NoArgument,
+    Sessions: "sessions", Shape::NoArgument, false,
         "the saved sessions of this folder; Enter opens one (Ctrl-O)",
         "the saved sessions listed, as Ctrl-O asks it";
-    Tree: "tree", Shape::NoArgument,
+    Tree: "tree", Shape::NoArgument, false,
         "the conversation's tree; Enter goes to a node (Ctrl-T)",
         "the tree asked for as Ctrl-T asks it: opened, or the reason there is none";
-    New: "new", Shape::NoArgument,
+    New: "new", Shape::NoArgument, false,
         "a new session in this folder, here; this one stays saved",
         "a new session in this folder, once no turn is running and no card is waiting";
-    Edit: "edit", Shape::NoArgument,
+    Edit: "edit", Shape::NoArgument, false,
         "write the message in your editor (Ctrl-G)",
         "the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent";
-    Compact: "compact", Shape::NoArgument,
+    Compact: "compact", Shape::NoArgument, false,
         "summarize the conversation so far to free context",
         "the engine asked for a summary of the earlier turns, once no turn is running: one compaction entry replaces them in what is sent, and the transcript keeps every row";
-    Model: "model", Shape::OptionalWord("NAME"),
+    Model: "model", Shape::OptionalWord("NAME"), false,
         "the model and engine in use; a name switches to another engine of the config",
         "nothing for the bare command: it is answered from what the screen holds; a name connects to that engine of the config file and moves the session onto it, between turns";
-    Mode: "mode", Shape::OptionalWord("NAME"),
+    Mode: "mode", Shape::OptionalWord("NAME"), false,
         "how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles)",
         "the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed";
-    Mcp: "mcp", Shape::NoArgument,
+    Mcp: "mcp", Shape::NoArgument, true,
         "the MCP servers of the config file and how each started",
         "the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript";
-    Memory: "memory", Shape::NoArgument,
+    Memory: "memory", Shape::NoArgument, true,
         "the notes earlier sessions saved, and the files they are in",
         "the notes files read now: the chat answers with each file's path and lines, in the transcript";
-    Todo: "todo", Shape::Words("change"),
+    Todo: "todo", Shape::Words("change"), true,
         "the todo list with numbers; add TEXT, done N, drop N or clear change it between runs",
         "nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message";
-    Skills: "skills", Shape::NoArgument,
+    Skills: "skills", Shape::NoArgument, true,
         "the Agent Skills loaded for this session",
         "the loaded, unlisted, skipped and shadowed skills: the chat answers with their list, which the UI draws in the transcript";
-    Hooks: "hooks", Shape::Words("trust"),
+    Hooks: "hooks", Shape::Words("trust"), true,
         "the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks",
         "the configured hooks and whether any failed in the last run, or repository hooks trusted/untrusted and persisted to your config file";
-    Stats: "stats", Shape::NoArgument,
+    Stats: "stats", Shape::NoArgument, true,
         "last run and session speed: tokens a second, prompt processing, first token",
         "the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript";
-    Server: "server", Shape::NoArgument,
+    Server: "server", Shape::NoArgument, true,
         "what the server reports now: health, slots, cache and metrics",
         "the server's status read now: the chat answers with its rows, apart from what was typed and never sent";
-    Config: "config", Shape::NoArgument,
+    Config: "config", Shape::NoArgument, true,
         "the settings in force, each with where it came from",
         "the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript";
-    Set: "set", Shape::TwoWords("KEY", "VALUE"),
+    Set: "set", Shape::TwoWords("KEY", "VALUE"), true,
         "change what is shown, for this chat only (a bare /set names the keys); the config file is not written",
         "the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file";
-    Theme: "theme", Shape::OptionalWord("NAME"),
+    Theme: "theme", Shape::OptionalWord("NAME"), false,
         "the colour palette in use; a name switches it for this chat",
         "nothing: the palette changes in this chat's screen at once, or a bare /theme lists the palettes";
-    Thinking: "thinking", Shape::NoArgument,
+    Thinking: "thinking", Shape::NoArgument, true,
         "how the model's reasoning is shown: whole, one row a thought, or not at all (show.thinking); each press is the next",
         "the next value of show.thinking for this chat only, as /set thinking VALUE makes it: the chat answers with the choice in a row, and nothing is written to the config file";
-    Inspect: "inspect", Shape::NoArgument,
+    Inspect: "inspect", Shape::NoArgument, false,
         "inspect reasoning and tool activity from this session (Ctrl-X)",
         "nothing: opens the inspector overlay over this session's recorded thoughts and tool runs";
 }
@@ -179,6 +186,37 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    const fn name(&self) -> Name {
+        match self {
+            Command::Help => Name::Help,
+            Command::Sessions => Name::Sessions,
+            Command::Tree => Name::Tree,
+            Command::New => Name::New,
+            Command::Edit => Name::Edit,
+            Command::Compact => Name::Compact,
+            Command::Model(_) => Name::Model,
+            Command::Mode(_) => Name::Mode,
+            Command::Mcp => Name::Mcp,
+            Command::Memory => Name::Memory,
+            Command::Todo(_) => Name::Todo,
+            Command::Skills => Name::Skills,
+            Command::Hooks(_) => Name::Hooks,
+            Command::Stats => Name::Stats,
+            Command::Server => Name::Server,
+            Command::Config => Name::Config,
+            Command::Set(_) => Name::Set,
+            Command::Theme(_) => Name::Theme,
+            Command::Thinking => Name::Thinking,
+            Command::Inspect => Name::Inspect,
+            Command::Quit => Name::Quit,
+        }
+    }
+
+    // WHY: a bare `/set` is refused and keeps its text in the composer, so it draws no echo of its own.
+    pub(crate) const fn echoed(&self) -> bool {
+        self.name().echoed() && !matches!(self, Command::Set(None))
+    }
+
     fn build(name: Name, argument: Option<&str>) -> Command {
         match name {
             Name::Help => Command::Help,

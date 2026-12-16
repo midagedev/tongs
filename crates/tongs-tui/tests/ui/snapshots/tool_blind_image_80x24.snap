@@ -4,9 +4,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 › what does the build screenshot show?
 
 ! read shot.png  failed: cannot_see  3 ms
-refused: cannot_see: shot.png is a png image, 1280×800, 94 KiB; this engine
-takes no images (vision false, declared by /props) — ask for an engine that
-takes images, or work from the file's name and size
+shot.png is a png image, 1280×800, 94 KiB; this engine takes no images (vision
+false, declared by /props) — ask for an engine that takes images, or work from
+the file's name and size (cannot_see)
 
 
 
@@ -34,8 +34,9 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bg:badge+bold [2..38) bg:badge
  2: [0..2) error+bold [2..6) bold [7..15) code [15..41) error+bold
- 3: [0..8) error+bold [9..20) error+bold [21..29) error+bold [30..32) error+bold [33..34) error+bold [35..38) error+bold [39..45) error+bold [46..55) error+bold [56..58) error+bold [59..63) error+bold [64..68) error+bold [69..75) error+bold
- 4: [0..5) error+bold [6..8) error+bold [9..15) error+bold [16..23) error+bold [24..30) error+bold [31..39) error+bold [40..42) error+bold [43..50) error+bold [51..52) ash
+ 3: [0..8) warn [9..11) warn [12..13) warn [14..17) warn [18..24) warn [25..34) warn [35..37) warn [38..42) warn [43..47) warn [48..54) warn [55..60) warn [61..63) warn [64..70) warn [71..78) warn
+ 4: [0..6) warn [7..15) warn [16..18) warn [19..26) warn [27..28) ash
+ 5: [25..37) ash
 21: [0..2) accent [3..8) accent [8..9) Rgb(255, 196, 107) [9..10) Rgb(255, 235, 200) [11..15) ash [16..18) Rgb(232, 98, 44) [18..20) Rgb(194, 65, 42) [20..22) Rgb(160, 64, 42) [22..30) faint [30..33) Rgb(160, 64, 42) [33..35) Rgb(194, 65, 42) [35..37) Rgb(232, 98, 44) [37..39) accent [39..40) Rgb(255, 196, 107) [40..41) Rgb(255, 235, 200) [41..42) accent [42..43) Rgb(194, 65, 42) [43..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash
@@ -46,8 +47,9 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bg:badge+bold [2..38) bg:badge
  2: [0..2) error+bold [2..6) bold [7..15) code [15..41) error+bold
- 3: [0..8) error+bold [9..20) error+bold [21..29) error+bold [30..32) error+bold [33..34) error+bold [35..38) error+bold [39..45) error+bold [46..55) error+bold [56..58) error+bold [59..63) error+bold [64..68) error+bold [69..75) error+bold
- 4: [0..5) error+bold [6..8) error+bold [9..15) error+bold [16..23) error+bold [24..30) error+bold [31..39) error+bold [40..42) error+bold [43..50) error+bold [51..52) ash
+ 3: [0..8) warn [9..11) warn [12..13) warn [14..17) warn [18..24) warn [25..34) warn [35..37) warn [38..42) warn [43..47) warn [48..54) warn [55..60) warn [61..63) warn [64..70) warn [71..78) warn
+ 4: [0..6) warn [7..15) warn [16..18) warn [19..26) warn [27..28) ash
+ 5: [25..37) ash
 21: [0..2) accent [3..8) accent [8..9) Rgb(156, 58, 0) [9..10) hot [11..15) ash [16..18) Rgb(186, 82, 26) [18..20) Rgb(194, 94, 53) [20..22) Rgb(196, 122, 94) [22..30) faint [30..33) Rgb(196, 122, 94) [33..35) Rgb(194, 94, 53) [35..37) Rgb(186, 82, 26) [37..39) accent [39..40) Rgb(156, 58, 0) [40..41) hot [41..42) accent [42..43) Rgb(194, 94, 53) [43..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash

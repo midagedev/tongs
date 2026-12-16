@@ -421,18 +421,28 @@ fn each_refusal_that_is_about_an_image_is_a_failed_row_with_its_text_under_it() 
                 images,
                 ..
             },
-            UiEvent::Note { reason, next_step },
+            UiEvent::Note {
+                id,
+                reason,
+                next_step,
+            },
         ] = ended.as_slice()
         else {
             panic!("{name}: a failed row, then the note: {ended:?}");
         };
         assert_eq!(row, name, "the row names the failure");
         assert!(images.is_empty(), "a refusal shows no picture");
+        // RE-PIN(2026-12-16): the reason led with the name (`{name}: shot.png is …`); the name is its own field now, so the
+        // chat draws the words first and the name last. FAIL-first: red against the name inside the reason.
+        assert_eq!(
+            id.as_deref(),
+            Some(name),
+            "{name}: the name travels beside the words"
+        );
         assert_eq!(
             (reason.as_str(), next_step.as_str()),
             (
-                format!("{name}: shot.png is a png image, 8×6, 74 B; this engine takes no images")
-                    .as_str(),
+                "shot.png is a png image, 8×6, 74 B; this engine takes no images",
                 "ask for another"
             ),
             "{name}: the text says what the file is and what to do, in the refusal's own words"
@@ -632,6 +642,7 @@ fn an_answer_that_held_nothing_is_one_row_whose_words_say_what_the_run_does_next
         )
     };
     let note = |reason: &str, next_step: &str| UiEvent::Note {
+        id: Some("empty_answer".to_owned()),
         reason: reason.to_owned(),
         next_step: next_step.to_owned(),
     };
@@ -639,21 +650,21 @@ fn an_answer_that_held_nothing_is_one_row_whose_words_say_what_the_run_does_next
         (
             Reask::Asked,
             note(
-                "empty_answer: the model answered with no text and no call",
+                "the model answered with no text and no call",
                 "tongs asks it once more",
             ),
         ),
         (
             Reask::Twice,
             note(
-                "empty_answer: the model answered with no text and no call, twice",
+                "the model answered with no text and no call, twice",
                 "say it another way, or try another model",
             ),
         ),
         (
             Reask::Barred,
             note(
-                "empty_answer: the model answered with no text and no call",
+                "the model answered with no text and no call",
                 "this run does not ask again",
             ),
         ),
@@ -2225,6 +2236,7 @@ fn folder_refusals_emit_a_note_carrying_the_add_dir_and_add_dirs_next_step() {
                 ..
             },
             UiEvent::Note {
+                id,
                 reason: note_reason,
                 next_step,
             },
@@ -2234,10 +2246,11 @@ fn folder_refusals_emit_a_note_carrying_the_add_dir_and_add_dirs_next_step() {
         };
         assert_eq!(row, name, "{name}: row names the failure");
         assert!(
-            note_reason.starts_with(name)
+            id.as_deref() == Some(name)
+                && !note_reason.starts_with(name)
                 && next_step.contains("--add-dir")
                 && next_step.contains("add_dirs"),
-            "{name}: note keeps reason ({note_reason}) and both --add-dir and add_dirs ({next_step})"
+            "{name}: note keeps the name beside its words ({id:?}, {note_reason}) and both --add-dir and add_dirs ({next_step})"
         );
     }
     let mut ro_mapper = Mapper::new(None);
@@ -2267,17 +2280,49 @@ fn folder_refusals_emit_a_note_carrying_the_add_dir_and_add_dirs_next_step() {
         "outside_work_folder",
         "outside_work_folder: /dir; name/a.txt is outside the work folder (/work); use a path inside it, or tell the user the folder must be granted with `--add-dir PATH`.",
     );
-    let UiEvent::Note { reason, next_step } = replayed else {
+    let UiEvent::Note {
+        id,
+        reason,
+        next_step,
+    } = replayed
+    else {
         panic!("replayed folder refusal must produce a Note: {replayed:?}");
     };
+    assert_eq!(id.as_deref(), Some("outside_work_folder"));
     assert_eq!(
-        reason, "outside_work_folder: /dir; name/a.txt is outside the work folder (/work)",
+        reason, "/dir; name/a.txt is outside the work folder (/work)",
         "replayed reason splits at the last semicolon so a path containing `; ` is not truncated"
     );
     assert!(
         next_step.contains("--add-dir") && next_step.contains("add_dirs"),
         "replayed next_step names --add-dir and add_dirs: {next_step}"
     );
+}
+
+#[test]
+fn a_start_row_is_a_note_with_its_name_beside_its_words_and_no_next_step_made_up() {
+    let UiEvent::Note {
+        id,
+        reason,
+        next_step,
+    } = super::start_note("sandbox_off: commands run unconfined — pass --sandbox to confine them")
+    else {
+        panic!("a start row is a note, not a refusal");
+    };
+    assert_eq!(id.as_deref(), Some("sandbox_off"));
+    assert_eq!(reason, "commands run unconfined");
+    assert_eq!(next_step, "pass --sandbox to confine them");
+    let UiEvent::Note {
+        id,
+        reason,
+        next_step,
+    } = super::start_note("a row with no name and no next step")
+    else {
+        panic!("a note");
+    };
+    assert_eq!(id, None);
+    assert_eq!(reason, "a row with no name and no next step");
+    assert_eq!(next_step, "", "an empty next step draws no dash");
 }
 
 fn no_hex(text: &str) -> bool {

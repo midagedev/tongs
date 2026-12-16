@@ -9,7 +9,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 │  $ rm -rf target && cargo build
 │    --release
 │    in ~/src/parser
-│  a always allows this command in ~/sr…
+│  a always allows this command in …rser
 ╰─ y allow once   a always   n reject
 waiting: approval (2s) ─────────────────
 ›

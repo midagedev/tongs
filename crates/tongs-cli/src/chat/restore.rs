@@ -13,6 +13,7 @@ use tongs_core::ids::EntryId;
 use tongs_core::inbox::text_of;
 use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::skills::typed_form;
 use tongs_core::todo::{Edit, Edits, TodoList};
 use tongs_core::tools::{Recorded, STOPPED_BACKGROUND_NOTICE, Said, Sandbox, recorded_mode};
 use tongs_core::tree::Tree;
@@ -22,8 +23,9 @@ use tongs_tui::{
 
 use super::map::{
     IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed_with_detail, folder_note_replayed,
-    folder_refusal, image_refusal, message_row, move_read_event, note_of, note_rows, read_span,
-    read_target, reason_of_refusal, reason_of_said, refusal_of, ui_image, unreadable, usage_event,
+    folder_refusal, image_refusal, message_row, move_read_event, named_last, note_of, note_rows,
+    read_span, read_target, reason_of_refusal, reason_of_said, refusal_of, ui_image, unreadable,
+    usage_event,
 };
 use super::todo;
 use crate::mcp::SessionTools;
@@ -462,7 +464,10 @@ impl Player<'_> {
         }
         if matches!(result, ToolResult::Interrupted) {
             self.refuse(UiEvent::Refusal {
-                reason: format!("interrupted: {what} was running when its run ended"),
+                reason: named_last(
+                    &format!("{what} was running when its run ended"),
+                    "interrupted",
+                ),
                 next_step: "its effect is unknown: look at the work folder before asking again"
                     .to_owned(),
             });
@@ -477,7 +482,7 @@ impl Player<'_> {
                     self.at(at);
                     self.close(Stop::Done);
                     self.event(UiEvent::UserMessage {
-                        text: skill_prompt_display(&user.text).unwrap_or_else(|| user.text.clone()),
+                        text: typed_form(&user.text).unwrap_or_else(|| user.text.clone()),
                     });
                 }
             }
@@ -782,19 +787,6 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
         player.out.end = settled;
     }
     player.out
-}
-
-fn skill_prompt_display(text: &str) -> Option<String> {
-    let rest = text.strip_prefix("Use the skill ")?;
-    let (name, tail) = rest.split_once('.')?;
-    tongs_core::skills::SkillName::new(name).ok()?;
-    if tail.is_empty() {
-        Some(format!("/{name}"))
-    } else {
-        tail.strip_prefix(' ')
-            .filter(|after| !after.trim().is_empty())
-            .map(|after| format!("/{name} {after}"))
-    }
 }
 
 #[cfg(test)]

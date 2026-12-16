@@ -1,7 +1,7 @@
 use std::mem;
 
 use super::{Compose, Last, Mode, Opened, Overlay, Queued, State, ThemePulse};
-use crate::cards::{info_rows, refusal_rows};
+use crate::cards::{info_rows, note_rows, refusal_rows};
 use crate::composer::{HISTORY_LIMIT, Pushed};
 use crate::layout::above_rows;
 use crate::menu::{Choice, Kind};
@@ -178,12 +178,12 @@ impl State {
     }
 
     fn run(&mut self, command: &Command, typed: &str) -> Answered {
-        if answers_in_the_transcript(command) {
+        if command.echoed() {
             self.echo(typed);
         }
         match command {
             Command::Help => {
-                let rows = help_rows(self.cols, self.palette);
+                let rows = help_rows(self.echo_above(), self.cols, self.palette);
                 self.put_notice(rows);
                 Answered::Used(Vec::new())
             }
@@ -222,7 +222,7 @@ impl State {
                     ["untrust"] => Answered::Used(vec![Effect::UntrustProjectHooks]),
                     _ => self.refuse(&(
                         format!(
-                            "unknown_hooks_action: `/hooks {}` is not a hooks command",
+                            "`/hooks {}` is not a hooks command (unknown_hooks_action)",
                             word.as_str()
                         ),
                         "use `/hooks`, `/hooks trust`, `/hooks trust <hash>`, or `/hooks untrust`"
@@ -396,6 +396,11 @@ impl State {
         Answered::Refused
     }
 
+    pub(super) fn say_note(&mut self, (id, reason, next_step): &(Option<String>, String, String)) {
+        let rows = note_rows(id.as_deref(), reason, next_step, self.cols, self.palette);
+        self.put_notice(rows);
+    }
+
     pub(super) fn say_refusal(&mut self, (reason, next_step): &(String, String)) {
         let rows = refusal_rows(reason, next_step, self.cols, self.palette);
         self.put_notice(rows);
@@ -417,9 +422,17 @@ impl State {
         self.last = Last::Card;
     }
 
+    // WHY: `echoed` counts the rows of the typed command's echo that are the last thing written, so a card that comes at
+    // once under its echo does not name its command again, and one that comes after other rows does.
+    pub(super) fn echo_above(&mut self) -> bool {
+        self.close_fold();
+        self.settle_stream();
+        self.echoed > 0
+    }
+
     pub(super) fn key_help(&mut self) -> Vec<Effect> {
         self.echo("?");
-        let rows = help_rows(self.cols, self.palette);
+        let rows = help_rows(self.echo_above(), self.cols, self.palette);
         self.put_notice(rows);
         Vec::new()
     }
@@ -448,33 +461,6 @@ impl State {
 }
 
 const NEW_SESSION: &str = "new session · the old one stays in /sessions";
-
-fn answers_in_the_transcript(command: &Command) -> bool {
-    match command {
-        Command::Help
-        | Command::Mcp
-        | Command::Memory
-        | Command::Todo(_)
-        | Command::Skills
-        | Command::Hooks(_)
-        | Command::Stats
-        | Command::Server
-        | Command::Config
-        | Command::Set(Some(_))
-        | Command::Thinking => true,
-        Command::Sessions
-        | Command::Tree
-        | Command::New
-        | Command::Edit
-        | Command::Compact
-        | Command::Model(_)
-        | Command::Mode(_)
-        | Command::Set(None)
-        | Command::Theme(_)
-        | Command::Inspect
-        | Command::Quit => false,
-    }
-}
 
 fn bare_word(line: slash::Line) -> slash::Line {
     let slash::Line::Message(text) = &line else {

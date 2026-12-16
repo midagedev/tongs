@@ -196,8 +196,10 @@ fn card() -> StatsCard {
 fn the_card_is_a_row_a_request_of_the_last_run_and_the_sessions_totals_with_no_zero_for_what_was_not_measured()
  {
     let rows = answered(120, card());
+    // RE-PIN(2026-12-16): the head read `/stats · speed of the last run and of this session` under the echo `› /stats`,
+    // which said the command twice; under its echo the head is the words alone.
     let expected = [
-        "/stats · speed of the last run and of this session",
+        "speed of the last run and of this session",
         "  last run 2 requests",
         "    request 1: took 0.3s · read 840 new, 1.2k reused · wrote 40 tokens · 80.0 tok/s · pp 2.0k tok/s · first token 0.2s",
         "    request 2: took 2.2s · wrote 60 tokens · ~30.5 tok/s (sample) · first token 0.2s",
@@ -226,7 +228,7 @@ fn a_session_with_no_answered_request_says_so_and_totals_what_it_has() {
     assert_eq!(
         shown,
         [
-            "/stats · speed of the last run and of this session",
+            "speed of the last run and of this session",
             "  no model request has been answered in this session yet",
             "  session 0 requests",
             "    total 0ms",

@@ -49,7 +49,7 @@ use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
 use super::map::{
     Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
-    move_read_event, refusal_of, ui_mode,
+    move_read_event, named_last, refusal_of, start_note, ui_mode,
 };
 
 use super::memory::memory_event;
@@ -611,7 +611,7 @@ impl Controller {
             self.show(UiEvent::Info { text });
         }
         for row in &opening.notes {
-            self.show(refusal_of(&Refusal::of(row)));
+            self.show(start_note(row));
         }
     }
 
@@ -1381,8 +1381,10 @@ impl Controller {
             | (Finish::Returned(Err(_)), Start::Started) => {}
             (Finish::Dropped, Start::Asked | Start::Spawned | Start::Started) => {
                 self.show(UiEvent::Refusal {
-                    reason: "dropped: the run did not end after its cancel and was dropped"
-                        .to_owned(),
+                    reason: named_last(
+                        "the run did not end after its cancel and was dropped",
+                        "dropped",
+                    ),
                     next_step: "the session's next message repairs its journal first".to_owned(),
                 });
             }
@@ -1521,9 +1523,10 @@ impl Controller {
         };
         match behind {
             Behind::Move => self.show(UiEvent::Refusal {
-                reason:
-                    "dropped: the move did not end within its grace after the quit and was dropped"
-                        .to_owned(),
+                reason: named_last(
+                    "the move did not end within its grace after the quit and was dropped",
+                    "dropped",
+                ),
                 next_step: "the session's next open shows which head is active".to_owned(),
             }),
             Behind::Record => self.show_not_recorded(&DROPPED, Chat::Ends),
@@ -1620,14 +1623,17 @@ impl Controller {
             (List::Asked(keys), Ok(listing)) => {
                 if listing.unreadable > 0 {
                     self.show(UiEvent::Refusal {
-                        reason: format!(
-                            "unreadable_sessions: {} saved {} could not be read",
-                            listing.unreadable,
-                            if listing.unreadable == 1 {
-                                "session"
-                            } else {
-                                "sessions"
-                            }
+                        reason: named_last(
+                            &format!(
+                                "{} saved {} could not be read",
+                                listing.unreadable,
+                                if listing.unreadable == 1 {
+                                    "session"
+                                } else {
+                                    "sessions"
+                                }
+                            ),
+                            "unreadable_sessions",
                         ),
                         next_step: "`tongs sessions list` names each and why".to_owned(),
                     });
@@ -2078,7 +2084,10 @@ impl Controller {
 
     fn compaction_not_started(&mut self) {
         self.show(UiEvent::Refusal {
-            reason: "compaction_not_started: a move or an opening was out".to_owned(),
+            reason: named_last(
+                "compaction did not start: a move or an opening was out",
+                "compaction_not_started",
+            ),
             next_step: "nothing was changed; send /compact again".to_owned(),
         });
     }
@@ -2122,7 +2131,10 @@ impl Controller {
                 self.start_move(Moving::Branch { at, name }, Then::Send(edit.text), owed);
             }
             (None, _) | (_, None) => self.show(UiEvent::Refusal {
-                reason: "no_branch: the turn cannot be branched before its message".to_owned(),
+                reason: named_last(
+                    "the turn cannot be branched before its message",
+                    "no_branch",
+                ),
                 next_step: "send the text as a new message".to_owned(),
             }),
         }
@@ -2130,21 +2142,30 @@ impl Controller {
 
     fn not_sent(&mut self) {
         self.show(UiEvent::Refusal {
-            reason: "not_sent: the message came while a move or an opening was out".to_owned(),
+            reason: named_last(
+                "the message was not sent: it came while a move or an opening was out",
+                "not_sent",
+            ),
             next_step: "send it again".to_owned(),
         });
     }
 
     fn command_not_run(&mut self) {
         self.show(UiEvent::Refusal {
-            reason: "command_not_run: an opening was out".to_owned(),
+            reason: named_last(
+                "the command did not run: an opening was out",
+                "command_not_run",
+            ),
             next_step: "the command was not run: send it again once the session is open".to_owned(),
         });
     }
 
     fn switch_not_started(&mut self) {
         self.show(UiEvent::Refusal {
-            reason: "switch_not_started: an opening was out".to_owned(),
+            reason: named_last(
+                "the switch did not start: an opening was out",
+                "switch_not_started",
+            ),
             next_step: "the chat stays on its engine: run /model again once the session is open"
                 .to_owned(),
         });
@@ -2279,7 +2300,7 @@ impl Controller {
                 Effect::EditTodo { edit } => match todo::core_edit(&edit) {
                     Some(edit) => self.actions.push(Action::EditTodo { edit }),
                     None => self.show(UiEvent::TodoRefused {
-                        reason: "todo_no_such_item: items count from 1".to_owned(),
+                        reason: named_last("no such item: items count from 1", "todo_no_such_item"),
                         next_step: "type /todo to see the list and its numbers".to_owned(),
                     }),
                 },
@@ -2402,8 +2423,10 @@ impl Controller {
             Job::Run(run) => run.shows = Shows::Shell(command),
             Job::Shell(_) | Job::Connect(_) | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => {
                 self.show(UiEvent::Refusal {
-                    reason: "busy: a command, a connection, a move or an edit is still out"
-                        .to_owned(),
+                    reason: named_last(
+                        "a command, a connection, a move or an edit is still out",
+                        "busy",
+                    ),
                     next_step: "the command was not run: send it again once that has ended"
                         .to_owned(),
                 });
@@ -2426,8 +2449,10 @@ impl Controller {
             Job::Run(run) => run.shows = Shows::Connect(engine),
             Job::Shell(_) | Job::Connect(_) | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => {
                 self.show(UiEvent::Refusal {
-                    reason: "busy: a command, a connection, a move or an edit is still out"
-                        .to_owned(),
+                    reason: named_last(
+                        "a command, a connection, a move or an edit is still out",
+                        "busy",
+                    ),
                     next_step: "the chat stays on its engine: run /model again once that has ended"
                         .to_owned(),
                 });
@@ -2483,7 +2508,10 @@ impl Controller {
             }),
             Finish::Returned(Connected::Failed(refusal)) => self.show(refusal_of(&refusal)),
             Finish::Dropped => self.show(UiEvent::Refusal {
-                reason: "dropped: the switch did not end after its cancel and was dropped".to_owned(),
+                reason: named_last(
+                    "the switch did not end after its cancel and was dropped",
+                    "dropped",
+                ),
                 next_step: "the session's next call repairs its journal first; /model shows the engine in use"
                     .to_owned(),
             }),
@@ -2531,8 +2559,11 @@ impl Controller {
             Finish::Returned(Err(CommandError::NotRecorded { entry, error })) => {
                 self.show(shell_ran_event(&entry));
                 self.show(UiEvent::Refusal {
-                    reason: format!(
-                        "command_not_recorded: it ran; its output is above; the journal could not be written: {error}"
+                    reason: named_last(
+                        &format!(
+                            "it ran; its output is above; the journal could not be written: {error}"
+                        ),
+                        "command_not_recorded",
                     ),
                     next_step: "the model will not read it: say what it printed in your next message, or run it again"
                         .to_owned(),
@@ -2540,8 +2571,10 @@ impl Controller {
             }
             Finish::Returned(Err(error)) => self.show(refusal_of(&Refusal::of(&error))),
             Finish::Dropped => self.show(UiEvent::Refusal {
-                reason: "dropped: the command did not end after its cancel and was dropped"
-                    .to_owned(),
+                reason: named_last(
+                    "the command did not end after its cancel and was dropped",
+                    "dropped",
+                ),
                 next_step: "its process group was ended; the session's next message repairs its journal first"
                     .to_owned(),
             }),
@@ -2719,7 +2752,7 @@ impl Controller {
 
     fn unsent_at_quit(&mut self) {
         self.show(UiEvent::Refusal {
-            reason: "not_sent: the chat ended before the request was sent".to_owned(),
+            reason: named_last("the chat ended before the request was sent", "not_sent"),
             next_step: "open the session again and send it".to_owned(),
         });
     }

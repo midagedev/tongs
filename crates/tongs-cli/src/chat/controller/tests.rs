@@ -1088,17 +1088,35 @@ fn a_reopened_session_shows_its_card_title_and_context_known_or_not() {
             used: Some(Tokens(2_300)),
             ..Refreshed::default()
         }));
-        let text = rig.draw();
+        rig.now += FRAME_MS + 1;
+        rig.chat.clock(Mono(rig.now));
+        let bytes = rig.chat.frame(Mono(rig.now)).unwrap_or_default();
+        rig.screen.feed(&bytes);
+        let text = rig.screen.text();
         assert!(text.contains("resumed · 2 turns"), "the card:\n{text}");
         if known {
             assert!(text.contains("1.4k"), "what it will re-read:\n{text}");
         } else {
+            // RE-PIN(2026-12-16): an unknown state was said as `engine state unknown` under the card on every resume
+            // of an engine with no reuse rule. FAIL-first: red against that row.
             assert!(
-                text.contains("engine state unknown"),
-                "an unknown price is said, never a number:\n{text}"
+                !text.contains("engine state unknown")
+                    && !text.contains("engine warm")
+                    && !text.contains("engine cold"),
+                "an unknown state is not said and no number or verdict is made up:\n{text}"
             );
         }
-        assert!(text.contains("fix the parser"), "the title:\n{text}");
+        // RE-PIN(2026-12-16): the title was drawn again on the hint row beside the meter; it is the tab's, and the screen
+        // says it once, nowhere. FAIL-first: red against the hint row that carried it.
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("\x1b]2;tongs · fix the parser\x1b\\"),
+            "the title names the tab: {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert!(
+            !text.contains("fix the parser"),
+            "the screen does not say it a second time:\n{text}"
+        );
         assert!(text.contains("2.3k"), "the context in use:\n{text}");
     }
 }
@@ -1623,8 +1641,10 @@ fn a_journal_the_list_could_not_read_is_counted_on_a_row_of_its_own() {
     rig.key(Key::plain(KeyCode::Esc));
     let text = rig.draw();
     assert!(
-        text.contains("unreadable_sessions: 2 saved sessions could not be read"),
-        "and the transcript under it counts what could not:\n{text}"
+        text.contains("2 saved sessions could not be read")
+            && text.contains("(unreadable_sessions)")
+            && !text.contains("unreadable_sessions:"),
+        "and the transcript under it counts what could not, words first and the name last (RE-PIN 2026-12-16):\n{text}"
     );
 }
 
@@ -2805,8 +2825,8 @@ fn a_move_the_chat_was_quit_behind_dropped_at_the_end_of_its_grace_ends_the_chat
     );
     let text = rig.draw();
     assert!(
-        text.contains("dropped: the move did not end"),
-        "and the last screen says the move's end is not known:\n{text}"
+        text.contains("the move did not end within its grace") && text.contains("(dropped)"),
+        "and the last screen says the move's end is not known, the name last:\n{text}"
     );
 }
 
@@ -5526,14 +5546,15 @@ mod shell_line {
         }
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         for wanted in [
-            "command_not_recorded: it ran; its output is above; the journal could not be written:",
+            "it ran; its output is above; the journal could not be written:",
             "the disk is full",
+            "(command_not_recorded)",
             "the model will not read it",
         ] {
             assert!(flat.contains(wanted), "{wanted:?} is on screen:\n{flat}");
         }
         assert!(
-            flat.find("✓ exit 0") < flat.find("command_not_recorded"),
+            flat.find("✓ exit 0") < flat.find("it ran; its output is above"),
             "the output is above the row that names the lost record:\n{flat}"
         );
         assert_eq!(rig.chat.out.turn(), Turn::Idle, "the turn ended");

@@ -28,6 +28,8 @@ pub(crate) enum Card {
     Help,
     Stats,
     Mcp,
+    Memory,
+    Config,
     Skills,
     Hooks,
 }
@@ -38,6 +40,8 @@ impl Card {
             Card::Help => Name::Help,
             Card::Stats => Name::Stats,
             Card::Mcp => Name::Mcp,
+            Card::Memory => Name::Memory,
+            Card::Config => Name::Config,
             Card::Skills => Name::Skills,
             Card::Hooks => Name::Hooks,
         }
@@ -48,17 +52,19 @@ impl Card {
             Card::Help => "the commands you can type",
             Card::Stats => "speed of the last run and of this session",
             Card::Mcp => "MCP servers and how each started",
+            Card::Memory => "notes earlier sessions saved",
+            Card::Config => "settings in force and where each came from",
             Card::Skills => "skills loaded for this session",
             Card::Hooks => "commands that run at set moments of a chat",
         }
     }
 
-    fn head(self, width: u16, palette: Palette) -> Line {
-        card_head(self.name().word(), self.about(), width, palette)
+    fn head(self, echoed: bool, width: u16, palette: Palette) -> Line {
+        card_head(self.name().word(), self.about(), echoed, width, palette)
     }
 }
 
-pub(crate) fn help_rows(width: u16, palette: Palette) -> Vec<Line> {
+pub(crate) fn help_rows(echoed: bool, width: u16, palette: Palette) -> Vec<Line> {
     let entries: Vec<(String, &str)> = Name::ALL
         .iter()
         .map(|name| (name.usage(), name.help()))
@@ -70,7 +76,7 @@ pub(crate) fn help_rows(width: u16, palette: Palette) -> Vec<Line> {
         .max()
         .unwrap_or(0);
     let beside = width.saturating_sub(INDENT + first + GAP);
-    let mut rows = vec![Card::Help.head(width, palette)];
+    let mut rows = vec![Card::Help.head(echoed, width, palette)];
     for (usage, help) in &entries {
         if beside >= MIN_HELP {
             let mut says = wrap_words(help, beside).into_iter();
@@ -212,13 +218,18 @@ pub(crate) fn engine_rows(
         .collect()
 }
 
-pub(crate) fn mcp_rows(listing: &McpListing, width: u16, palette: Palette) -> Vec<Line> {
+pub(crate) fn mcp_rows(
+    listing: &McpListing,
+    echoed: bool,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
     let faint = palette.style(Role::Faint);
     let bad = palette.style(Role::Error);
     let ok = palette.style(Role::Ok);
-    let mut rows = vec![Card::Mcp.head(width, palette)];
+    let mut rows = vec![Card::Mcp.head(echoed, width, palette)];
     let mut put = |pieces: &[(String, Style)], extra: u16| {
         let lead = INDENT + extra;
         for row in wrap_pieces(pieces, width.saturating_sub(lead)) {
@@ -270,7 +281,19 @@ pub(crate) fn mcp_rows(listing: &McpListing, width: u16, palette: Palette) -> Ve
     rows
 }
 
-pub(crate) fn memory_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+pub(crate) fn memory_rows(text: &str, echoed: bool, width: u16, palette: Palette) -> Vec<Line> {
+    let mut rows = vec![Card::Memory.head(echoed, width, palette)];
+    rows.extend(text_rows(text, width, palette));
+    rows
+}
+
+pub(crate) fn config_rows(text: &str, echoed: bool, width: u16, palette: Palette) -> Vec<Line> {
+    let mut rows = vec![Card::Config.head(echoed, width, palette)];
+    rows.extend(text_rows(text, width, palette));
+    rows
+}
+
+pub(crate) fn text_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     let tone = palette.style(Role::Text);
     let mut rows = Vec::new();
     for line in text.lines() {
@@ -299,8 +322,13 @@ fn push_wrapped(rows: &mut Vec<Line>, width: u16, pieces: &[(String, Style)], ex
     }
 }
 
-pub(crate) fn skills_rows(listing: &SkillListing, width: u16, palette: Palette) -> Vec<Line> {
-    let mut rows = vec![Card::Skills.head(width, palette)];
+pub(crate) fn skills_rows(
+    listing: &SkillListing,
+    echoed: bool,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    let mut rows = vec![Card::Skills.head(echoed, width, palette)];
     rows.extend(skills_body(listing, width, palette));
     rows
 }
@@ -342,8 +370,13 @@ fn skills_body(listing: &SkillListing, width: u16, palette: Palette) -> Vec<Line
 
 const HOOKS_WIDE: u16 = 60;
 
-pub(crate) fn hooks_rows(listing: &HookListing, width: u16, palette: Palette) -> Vec<Line> {
-    let mut rows = vec![Card::Hooks.head(width, palette)];
+pub(crate) fn hooks_rows(
+    listing: &HookListing,
+    echoed: bool,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    let mut rows = vec![Card::Hooks.head(echoed, width, palette)];
     rows.extend(hooks_body(listing, width, palette));
     rows
 }
@@ -640,11 +673,16 @@ fn push_skill_notes(rows: &mut Vec<Line>, listing: &SkillListing, width: u16, pa
     }
 }
 
-pub(crate) fn stats_rows(card: &StatsCard, width: u16, palette: Palette) -> Vec<Line> {
+pub(crate) fn stats_rows(
+    card: &StatsCard,
+    echoed: bool,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
     let plural = |n: usize| if n == 1 { "request" } else { "requests" };
-    let mut rows = vec![Card::Stats.head(width, palette)];
+    let mut rows = vec![Card::Stats.head(echoed, width, palette)];
     if card.last_run.is_empty() {
         push_wrapped(
             &mut rows,

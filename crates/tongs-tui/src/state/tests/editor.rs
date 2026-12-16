@@ -242,10 +242,17 @@ fn ctrl_g_with_a_card_waiting_or_a_list_open_opens_no_editor_and_says_why_by_nam
         reduce(&mut s, Msg::Key(Key::ctrl('g'))).is_empty(),
         "no editor opens on a card"
     );
-    let rows = committed(&mut s).join("\n");
+    let rows = committed(&mut s)
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(
-        rows.contains("edit_unavailable") && rows.contains("waiting for your answer"),
-        "the card case is named:\n{rows}"
+        rows.contains("waiting for your answer")
+            && rows.contains("(edit_unavailable)")
+            && !rows.contains("edit_unavailable:")
+            && !rows.contains("refused:"),
+        "the card case is in words and ends with its name:\n{rows}"
     );
     let mut t = state(60, 14);
     reduce(&mut t, Msg::Key(Key::ctrl('t')));

@@ -34,8 +34,9 @@ pub(super) fn history_events(result: Result<Recalled, StoreError>) -> Vec<UiEven
             }];
             if read.unreadable > 0 {
                 events.push(UiEvent::Note {
+                    id: Some("history_unreadable".to_owned()),
                     reason: format!(
-                        "history_unreadable: {} {} of the prompt history could not be read",
+                        "{} {} of the prompt history could not be read",
                         read.unreadable,
                         if read.unreadable == 1 {
                             "line"
@@ -63,7 +64,8 @@ pub(super) fn kept_event(result: Result<usize, StoreError>) -> Option<UiEvent> {
     match result {
         Ok(0) => None,
         Ok(too_long) => Some(UiEvent::Note {
-            reason: format!("history_not_saved: {}", left_out(too_long)),
+            id: Some("history_not_saved".to_owned()),
+            reason: format!("the history did not take {}", left_out(too_long)),
             next_step: "it was sent as typed and this chat still recalls it; the history file keeps shorter prompts only"
                 .to_owned(),
         }),

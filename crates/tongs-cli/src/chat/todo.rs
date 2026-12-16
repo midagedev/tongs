@@ -7,7 +7,7 @@ use tongs_core::todo::{self, Number, Progress, Standing, TodoEdit, TodoList};
 use tongs_core::tree::Tree;
 use tongs_tui::{Mark, TodoChange, TodoItem, UiEvent};
 
-use super::map::refusal_texts;
+use super::map::{named_last, refusal_texts};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TodoCalls {
@@ -74,7 +74,10 @@ pub(crate) fn edited_event(edited: Result<(TodoEdit, TodoList), SessionError>) -
             },
         },
         Ok((_, None)) => UiEvent::TodoRefused {
-            reason: "todo_unshown: the change was recorded and the list cannot be drawn".to_owned(),
+            reason: named_last(
+                "the change was recorded and the list cannot be drawn",
+                "todo_unshown",
+            ),
             next_step: "type /todo to see the list".to_owned(),
         },
         Err(error) => {

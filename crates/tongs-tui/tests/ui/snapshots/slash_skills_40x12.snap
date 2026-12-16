@@ -8,7 +8,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery
 
 › /skills
-/skills · skills loaded for this session
+skills loaded for this session
   commit · .tongs/skills
     Draft concise commit messages match…
   lint-fix · ~/.agents/skills

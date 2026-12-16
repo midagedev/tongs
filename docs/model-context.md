@@ -101,7 +101,8 @@ Reusable instruction packages following the Agent Skills format (`<name>/SKILL.m
   Each skill folder must hold a `SKILL.md` file (at most 256 KiB, UTF-8) with `---` YAML front matter defining `name`
   (matching the folder name: lowercase ASCII letters, digits and single internal hyphens, 1–64 chars) and a non-empty
   `description`. Unknown front-matter keys are ignored. A malformed skill never stops the session: it is skipped and
-  named once at start (`skill_skipped: …`) and listed under `skipped:` in `/skills`.
+  counted at start in the `skills:` row of the chat (`3 skipped: /skills`), named once on standard error by `tongs run`
+  (`skill_skipped: …`), and listed under `skipped:` in `/skills`.
 - **The `# Skills` system block.** Listed skills are sorted by name, with each description cut at a word boundary at
   240 characters, capped at 64 skills (overflow is reported in `/skills`). When zero skills exist, nothing is appended
   to the system text and the `skill` tool is not registered, so requests are byte-for-byte unchanged. The block is fixed
@@ -112,9 +113,10 @@ Reusable instruction packages following the Agent Skills format (`<name>/SKILL.m
   the session (persisted in the journal as a `grant_dir` policy entry so reopened sessions keep it). `read`, `list` and
   `grep` work inside the granted folder; `write` and `edit` are refused (`read_only`). Loading a skill asks no
   approval in any mode (`ask`, `edits`, `plan`, `all`). An unknown skill name is refused with the list of known names.
-- **In the chat.** The first screen names the count (`skills: 5 (2 project, 3 yours)`) in the dim start rows; nothing
-  when none are loaded. `/skills` lists loaded, unlisted, skipped and shadowed skills. Typing `/<name>` or
-  `/<name> <text>` sends a user message asking the model to use that skill; built-in slash commands always win on a name
+- **In the chat.** The first screen names the count (`skills: 5 (2 project)`, with `, 3 skipped: /skills` when some were skipped) in
+  one dim start row; nothing when none are loaded. `/skills` lists loaded, unlisted, skipped and shadowed skills. Typing `/<name>` or
+  `/<name> <text>` sends a user message asking the model to use that skill (the session is named as typed, `/<name>
+  <text>`, in the tab title, the session list and the tree, not by that sentence); built-in slash commands always win on a name
   clash.
 - **Turning them off.** `--no-skills` (or `"skills": "off"` in the config file) disables all discovery, omits `# Skills`
   and does not register `skill`. `--no-project-file` drops the three project skill roots (along with `AGENTS.md` and

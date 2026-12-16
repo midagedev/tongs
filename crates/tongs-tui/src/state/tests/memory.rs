@@ -90,3 +90,46 @@ fn what_a_note_holds_never_reaches_the_screen_as_itself() {
         "the words around the hazard are there: {rows:?}"
     );
 }
+
+#[test]
+fn each_listing_opens_with_its_own_head_and_a_set_answer_with_none() {
+    let rows = |event: UiEvent| {
+        let mut s = state(100, 24);
+        super::event(&mut s, event);
+        committed(&mut s)
+    };
+    let memory = rows(UiEvent::MemoryListed {
+        text: LISTING.to_owned(),
+    });
+    assert_eq!(
+        memory.first().map(|row| row.trim_end()),
+        Some("/memory · notes earlier sessions saved"),
+        "the memory answer names itself"
+    );
+    let config = rows(UiEvent::ConfigListed {
+        text: "show.title true (default)".to_owned(),
+    });
+    assert_eq!(
+        config
+            .iter()
+            .map(|row| row.trim_end())
+            .collect::<Vec<_>>()
+            .get(..2),
+        Some(
+            [
+                "/config · settings in force and where each came from",
+                "  show.title true (default)"
+            ]
+            .as_slice()
+        ),
+        "the config answer names itself and is not taken for the memory's"
+    );
+    let set = rows(UiEvent::SetDone {
+        text: "show.title false (this chat)".to_owned(),
+    });
+    assert_eq!(
+        set.first().map(|row| row.trim_end()),
+        Some("  show.title false (this chat)"),
+        "the answer of /set is one row and has no head: it is not a listing"
+    );
+}

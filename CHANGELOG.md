@@ -39,6 +39,53 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   says to renew or top up. The chat row and the `waiting` event count the retries as before (`retry 1 of 15` for a
   request-rate 429, `of 5` for the rest).
 
+### Chat
+
+- **The way out is on the screen.** The idle hint row opens on `/ commands  ^D quit`, then lists the other keys as the
+  width allows; the session's title is no longer on it (the tab and `/sessions` carry it). The `/` list puts `/help` and
+  `/quit` first and shows eight rows from a 24-row terminal (five below). `exit`, `quit` and `:q` typed alone leave like
+  `/quit`, `help` typed alone shows `/help`, and `?` on an empty composer opens the same card. On an idle chat with an
+  empty composer the first Ctrl-C says `Ctrl-C again to quit` on the hint row and a second press within a second quits
+  (any other key takes the question back); with text in the composer it clears the text, and in a menu or a view it
+  closes only that. Ctrl-D still quits at once. `Esc` closes the `/` list (it comes back with the next character), a
+  `/mode`, `/model` or `/theme` menu closed with it leaves nothing in the transcript, the approval card's hint row names
+  `esc reject`, and every menu's hint row says `esc close`. `/mode` lists `all` only when the chat was started with
+  `--allow-all`.
+- **Commands answer under what you typed.** A command that answers in the transcript is echoed above its card as typed,
+  dim (`› /stats`); a command that opens a menu is not, and `/new` says `new session · the old one stays in
+  /sessions`. The answers of `/help`, `/stats`, `/mcp`, `/memory`, `/config`, `/skills` and `/hooks` start with a head
+  row in the command's own words: under the echo the words alone (`speed of the last run and of this session`), and
+  where a turn wrote rows between the command and its answer, `/stats · speed of the last run and of this session`, so
+  the answer is still tied to its command. `/stats` says each count in words (`request 1: took 55s · read 4.3k new, 0
+  reused · wrote 37 tokens · 47.2 tok/s · pp 2.1k tok/s · first token 0.4s`, and `total 55s · …` for the session); a
+  row that does not fit breaks between figures, never inside one. Ctrl-Y says what it did in a dim row (`asked the
+  terminal to copy the answer · 17 characters`, or `nothing to copy yet: no answer has been written`).
+- **The live thought has no box.** One head row, `· thinking 12s · ~340 tokens  ^E all`, over rows that grow with the
+  text; a thought longer than its room shows the row being written, `^E all` opens the rest, and when the thought ends
+  it folds to the one summary row `line` mode writes.
+- **A price the engine did not state is not said.** The session list (`Ctrl-O`), the tree (`Ctrl-T`), the switch row,
+  the edit rule and the card of a resumed session no longer print `? price unknown`, `re-read ?`, `price ?` or `engine
+  state unknown` when tongs has no reuse rule to price by (the default); a count it does not know (`12 turns · ?`) is
+  left out, not drawn as a question mark. A price that is known reads as before.
+- **A shorter first screen.** The start rows are what a person must know now. Skipped skills are one count in the
+  skills row (`skills: 18 (3 skipped: /skills)`) instead of a row each; the window row appears only when the server and
+  the config file disagree or no window is known; the place note replays as one sentence; a session reopened in a mode
+  it was left in says so, not as a refusal. The quit line is two rows, `resume this session with:` and the command alone
+  with the session id first, cut only between arguments and continued with `\` (`` ` `` in PowerShell). Ctrl-D while the
+  server loads its model quits like Ctrl-C (exit 0); a line typed ahead there is kept for the composer.
+- **A row says what happened in words and ends with its name.** `/compact` on a chat with nothing to compact reads
+  "nothing to compact yet: this chat has fewer than two turns … (nothing_to_compact)", where it read `refused:
+  nothing_to_compact: session <32 hex digits> sends …`; `Ctrl-G` with no editor reads "no editor to open: neither
+  VISUAL nor EDITOR is set … (no_editor)"; `/mode all` without `--allow-all` is "refused: mode all is not allowed in
+  this chat — start the chat with --allow-all to choose it". The same holds for the notes and the start rows (an empty
+  answer, a prompt the history did not take, a picture the engine cannot see, a hook or sandbox start row, an editor
+  that did not open) and for a move or a compaction that did not start. `refused:` opens a row only where something was
+  refused. `--json`, the journal and the lines of `tongs run` keep their ids and codes as they were.
+- **A long path keeps its tail, and a skill command is named as typed.** In the approval card the folder and the `a
+  always allows …` row cut a path at a folder and keep its end (`in …/parser/work`), not inside a name; `v` shows it
+  whole. A session started with a skill command (`/rex look at src`) is named `/rex look at src` in the tab title, the
+  session list and the tree, as it was typed, not by the sentence the model was sent.
+
 ## 0.1.5 — 2026-12-16
 
 ### Config

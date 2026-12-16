@@ -48,6 +48,19 @@ fn shown(s: &State, text: &str) -> bool {
 }
 
 #[test]
+fn the_constant_the_terminal_tests_wait_by_is_what_the_idle_row_opens_on() {
+    for (cols, rows) in [(100, 24), (40, 24), (200, 40)] {
+        let s = opened(cols, rows);
+        assert!(
+            hint(&s).trim_start().starts_with(crate::IDLE_HINT),
+            "{cols} columns: {:?} does not open on {:?}",
+            hint(&s),
+            crate::IDLE_HINT
+        );
+    }
+}
+
+#[test]
 fn the_idle_hint_row_names_the_command_key_and_the_way_out_before_every_other_key() {
     for (cols, wanted) in [
         (
@@ -337,6 +350,74 @@ fn a_typed_command_is_echoed_dim_above_its_card_and_a_command_that_opens_a_menu_
         committed(&mut s),
         Vec::<String>::new(),
         "a menu is not an answer: no echo, nothing left when it closes"
+    );
+}
+
+// RE-PIN(2026-12-16): a slash card read `› /stats` then `/stats · speed of the last run …`, the command said twice.
+// FAIL-first: red against the head that carried the command under its echo.
+#[test]
+fn a_card_under_the_echo_of_its_command_says_what_it_is_and_not_the_command_again() {
+    let mut s = opened(100, 24);
+    run_line(&mut s, "/stats");
+    event(
+        &mut s,
+        UiEvent::StatsListed {
+            card: crate::event::StatsCard {
+                last_run: Vec::new(),
+                session: crate::event::StatsSession {
+                    requests: 0,
+                    reused: None,
+                    computed: None,
+                    completion: None,
+                    figures: crate::event::Figures::NONE,
+                    wall_ms: 0,
+                },
+            },
+        },
+    );
+    let rows = committed(&mut s);
+    assert_eq!(
+        rows.get(..2),
+        Some(
+            [
+                "› /stats".to_owned(),
+                "speed of the last run and of this session".to_owned()
+            ]
+            .as_slice()
+        ),
+        "{rows:?}"
+    );
+    run_line(&mut s, "?");
+    let rows = committed(&mut s);
+    assert_eq!(
+        rows.get(..2),
+        Some(["› ?".to_owned(), "the commands you can type".to_owned()].as_slice()),
+        "the key's echo is above its card too: {rows:?}"
+    );
+}
+
+#[test]
+fn a_card_that_comes_after_other_rows_keeps_its_command_in_the_head() {
+    let mut s = opened(100, 24);
+    run_line(&mut s, "go");
+    committed(&mut s);
+    event(&mut s, delta("Hello"));
+    run_line(&mut s, "/hooks");
+    event(&mut s, delta(" world.\n\n"));
+    event(
+        &mut s,
+        UiEvent::HooksListed {
+            listing: crate::event::HookListing::default(),
+        },
+    );
+    let rows = committed(&mut s);
+    let echo = rows.iter().position(|row| row == "› /hooks");
+    let head = rows
+        .iter()
+        .position(|row| row.starts_with("/hooks · commands that run"));
+    assert!(
+        echo.is_some() && head.is_some() && echo < head,
+        "the answer text came between the echo and the card, so the head names the command: {rows:?}"
     );
 }
 
