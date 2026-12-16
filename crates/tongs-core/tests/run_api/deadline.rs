@@ -748,10 +748,10 @@ fn writing(id: &'static str) -> (&'static str, serde_json::Value) {
     (id, serde_json::json!({"path": "w.txt", "content": "x"}))
 }
 
-fn not_today() -> Result<Decision, tongs_core::tools::ApprovalError> {
-    Ok(Decision::RejectOnce {
+fn not_today() -> Decision {
+    Decision::RejectOnce {
         why: "not today".to_owned(),
-    })
+    }
 }
 
 const REJECTED_STAMPED: &str =
@@ -762,7 +762,7 @@ async fn a_turn_a_rejection_stopped_has_the_time_left_on_the_rejection_and_the_n
  {
     let dir = TempDir::new("deadline-stamp-rejected");
     dir.file("r1.txt", "hello\n");
-    let answers = Arc::new(Answers::new(vec![not_today()]));
+    let answers = Arc::new(Answers::new(vec![Ok(not_today())]));
     let (id, arguments) = writing("w1");
     let rig = rig().tools(Arc::clone(&answers) as _).build(vec![
         Step::reply(&[])
@@ -794,7 +794,7 @@ async fn a_turn_a_rejection_stopped_has_the_time_left_on_the_rejection_and_the_n
 #[tokio::test]
 async fn a_turn_whose_every_call_is_rejected_has_the_time_left_once() {
     let dir = TempDir::new("deadline-stamp-all-rejected");
-    let answers = Arc::new(Answers::new(vec![not_today(), not_today()]));
+    let answers = Arc::new(Answers::new(vec![Ok(not_today()), Ok(not_today())]));
     let ((first, first_arguments), (second, second_arguments)) = (writing("w1"), writing("w2"));
     let rig = rig().tools(Arc::clone(&answers) as _).build(vec![
         Step::reply(&[])

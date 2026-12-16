@@ -2505,12 +2505,17 @@ async fn plain_stdout_user_prompt_renders_identical_cleaned_row_to_json_context(
 fn finished_and_filtered(events: &[UiEvent]) -> Vec<String> {
     events
         .iter()
-        .filter_map(|event| match event {
-            UiEvent::ToolFinished {
+        .filter_map(|event| {
+            if let UiEvent::ToolFinished {
                 outcome, reason, ..
-            } => Some(format!("{outcome:?} {reason:?}")),
-            UiEvent::ToolFiltered { filter, .. } => Some(format!("{filter:?}")),
-            _ => None,
+            } = event
+            {
+                Some(format!("{outcome:?} {reason:?}"))
+            } else if let UiEvent::ToolFiltered { filter, .. } = event {
+                Some(format!("{filter:?}"))
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -2536,13 +2541,18 @@ async fn a_reopened_run_under_a_time_limit_shows_a_hook_denial_and_a_filtered_re
     let journaled: Vec<String> = ran
         .tree
         .resident_entries()
-        .filter_map(|entry| match &entry.body {
-            EntryBody::Tool(tool) => Some(match &tool.result {
+        .filter_map(|entry| {
+            let EntryBody::Tool(tool) = &entry.body else {
+                return None;
+            };
+            Some(match &tool.result {
                 tongs_core::entry::ToolResult::Output { text, .. } => text.clone(),
                 tongs_core::entry::ToolResult::Error { message, .. } => message.clone(),
-                other => format!("{other:?}"),
-            }),
-            _ => None,
+                tongs_core::entry::ToolResult::Rejected { .. }
+                | tongs_core::entry::ToolResult::Cancelled
+                | tongs_core::entry::ToolResult::NotRun
+                | tongs_core::entry::ToolResult::Interrupted => String::new(),
+            })
         })
         .collect();
     let stamped = |text: &String| {
