@@ -6,7 +6,8 @@ use crate::facts::{Fact, PositiveTokens, ReuseModel};
 use crate::outcome::apply_model;
 use crate::units::{Tokens, UnixMillis};
 use crate::wire::{
-    ChatRequest, RequestFields, Temperature, UserPart, WireHeader, WireMessage, WireVersion,
+    ChatRequest, ExtraFields, RequestFields, Temperature, UserPart, WireHeader, WireMessage,
+    WireVersion,
 };
 
 use super::{Ask, Asked, Failure, RATE_FLOOR, Seats, counts_of};
@@ -390,7 +391,13 @@ impl Calibrator {
     }
 }
 
-fn build_request(model: &ModelName, mark: u64, slot: u32, words: usize) -> ChatRequest {
+fn build_request(
+    model: &ModelName,
+    mark: u64,
+    slot: u32,
+    words: usize,
+    extra: &ExtraFields,
+) -> ChatRequest {
     let mut text = format!("Check {mark}-{slot}.");
     text.reserve(words.saturating_mul(8));
     for idx in 0..words {
@@ -403,6 +410,7 @@ fn build_request(model: &ModelName, mark: u64, slot: u32, words: usize) -> ChatR
         }
     }
     let mut fields = RequestFields::model(model.clone());
+    fields.extra.clone_from(extra);
     fields.max_tokens = Some(PROBE_ANSWER);
     // WHY: 0.0 is a valid temperature; the unit tests below check it is always set.
     fields.temperature = Temperature::new(0.0).ok();
@@ -485,6 +493,7 @@ pub async fn probe_granular(
     seats: &Seats<'_>,
     started: UnixMillis,
     options: GranularOptions,
+    extra: &ExtraFields,
 ) -> GranularResult {
     let model = engine.id().served_model.clone();
     let window = engine.declared().and_then(|declared| declared.window);
@@ -524,7 +533,7 @@ pub async fn probe_granular(
         };
 
         let words = calibrator.words_for(target);
-        let request = build_request(&model, mark, slot, words);
+        let request = build_request(&model, mark, slot, words, extra);
 
         let warm = match ask.sample(Ok(request.clone())).await {
             Asked::Answer(done) => done,
@@ -727,8 +736,8 @@ mod tests {
     #[test]
     fn build_request_produces_distinct_valid_requests_with_zero_temperature() {
         let model = crate::engine::ModelName::new("m");
-        let a = build_request(&model, 7, 0, 20);
-        let b = build_request(&model, 7, 1, 20);
+        let a = build_request(&model, 7, 0, 20, &ExtraFields::new());
+        let b = build_request(&model, 7, 1, 20, &ExtraFields::new());
         assert_ne!(
             a.body(),
             b.body(),

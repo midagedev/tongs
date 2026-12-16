@@ -4,6 +4,7 @@ use tongs_core::engine::EngineId;
 use tongs_core::engine::openai::OpenAi;
 use tongs_core::probe::{self, BudgetAsked};
 use tongs_core::run::{Harness, SessionError, TokioTimer};
+use tongs_core::wire::ExtraFields;
 
 use super::{Ask, Declaring, Learned};
 
@@ -34,8 +35,14 @@ pub(crate) async fn learn(
             not_kept: None,
         });
     }
-    let answer =
-        probe::ask_budget(asker, &TokioTimer, ask.default_budget(), ask.budget_field()).await;
+    let answer = probe::ask_budget(
+        asker,
+        &TokioTimer,
+        ask.default_budget(),
+        ask.budget_field(),
+        &ExtraFields::new(),
+    )
+    .await;
     let build = asker
         .declared()
         .and_then(|declared| declared.build.as_deref())

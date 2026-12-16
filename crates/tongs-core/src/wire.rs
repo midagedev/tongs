@@ -338,6 +338,8 @@ impl<'de> Deserialize<'de> for ExtraField {
     }
 }
 
+pub type ExtraFields = BTreeMap<ExtraField, serde_json::Value>;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reasoning {
     pub effort: Option<ReasoningEffort>,
