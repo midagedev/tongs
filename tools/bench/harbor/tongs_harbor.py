@@ -62,7 +62,8 @@ _STATE_NAME = "tongs-state"
 _STATE = f"{_LOGS}/{_STATE_NAME}"
 # Harbor reads <trial>/agent/trajectory.json (trial.py, _sync_agent_output); the other two say how the export ended
 _ATIF = "trajectory.json"
-_ATIF_RC = "tongs-atif.rc"  # 0, or why not: no_session, several_sessions, no_binary, exit N, empty_output, timeout, exec_failed
+_SESSION_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")  # the container writes the id: it becomes an argument of a host command
+_ATIF_RC = "tongs-atif.rc"  # 0, or why not: no_session, invalid_session_id, several_sessions, no_binary, exit N, empty_output, timeout, exec_failed
 _ATIF_ERR = "tongs-atif.stderr"
 # exits tongs documents for a run that happened: the verifier, not the exit, decides the score
 _RAN = {0, 79, 80, 81}
@@ -225,8 +226,10 @@ class Tongs(BaseInstalledAgent):
             with out.open(errors="replace") as lines:
                 first = json.loads(lines.readline() or "null")
             if isinstance(first, dict) and first.get("event") == "session" and isinstance(first.get("session"), str) and first["session"]:
+                if not _SESSION_ID.fullmatch(first["session"]):
+                    return None, f"invalid_session_id: the session event of {out.name} names {first['session'][:80]!r}"
                 return first["session"], ""
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             pass
         sessions = self.logs_dir / _STATE_NAME / "sessions"
         try:
@@ -234,6 +237,8 @@ class Tongs(BaseInstalledAgent):
         except OSError as exc:
             return None, f"no_session: no session event in {out.name} and {sessions} is unreadable ({exc})"
         if len(found) == 1:
+            if not _SESSION_ID.fullmatch(found[0]):
+                return None, f"invalid_session_id: the only journal under {sessions} is in {found[0][:80]!r}"
             return found[0], ""
         if not found:
             return None, f"no_session: no session event in {out.name} and no journal under {sessions}"
@@ -255,6 +260,15 @@ class Tongs(BaseInstalledAgent):
             return "written"
         self.logger.warning(f"tongs: atif_export_failed ({status}); no {_ATIF} for this trial; its outcome is unchanged: {why.strip()[-1000:]}")
         return f"failed: {status}"
+
+    def _guarded_export(self) -> str:
+        # WHY: Harbor has no guard around populate_context_post_run; an exception here would end the trial before the verifier
+        try:
+            return self._export_atif()
+        except Exception as exc:
+            reason = f"export_raised {type(exc).__name__}"
+            self.logger.warning(f"tongs: atif_export_failed ({reason}); no {_ATIF} for this trial; its outcome is unchanged: {str(exc)[:1000]}")
+            return f"failed: {reason}"
 
     def _try_export(self, target: Path) -> tuple[str, str]:
         session, why = self._session_id()
@@ -293,16 +307,16 @@ class Tongs(BaseInstalledAgent):
             if '"event":"result"' in line:
                 try:
                     obj = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
-                if obj.get("event") == "result":
+                if isinstance(obj, dict) and obj.get("event") == "result":
                     result = obj
         return result
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
         # WHY: Harbor calls this on the host after the agent phase, a cancelled one too, outside the agent's time limit
-        atif = self._export_atif() if self.options.atif else "off"
+        atif = self._guarded_export() if self.options.atif else "off"
         result = self._last_result()
         if result is None:
             context.metadata = {"atif": atif}

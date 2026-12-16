@@ -50,7 +50,7 @@ Under `<trial>/agent/`, which is `/logs/agent` in the task container:
 | `tongs.jsonl`, `tongs.stderr`, `tongs.rc` | the `--json` event stream, standard error and the exit of `tongs run` |
 | `tongs-state/` | the state folder of the run: the session's journal |
 | `trajectory.json` | the session as an ATIF trajectory (`ATIF-v1.8`, `docs/sessions.md`), when the export worked |
-| `tongs-atif.rc`, `tongs-atif.stderr` | how the export ended: `0`, or `exit N` of `tongs sessions export`, or `no_session`, `several_sessions`, `no_binary`, `empty_output`, `timeout`, `exec_failed`; and what it said |
+| `tongs-atif.rc`, `tongs-atif.stderr` | how the export ended: `0`, or `exit N` of `tongs sessions export`, or `no_session`, `invalid_session_id`, `several_sessions`, `no_binary`, `empty_output`, `timeout`, `exec_failed`; and what it said |
 | `resmon.jsonl` | the sampler's lines |
 
 The trajectory is written on the host, after the trial's agent phase. Harbor 0.28.0 calls the adapter's
@@ -66,6 +66,9 @@ it when the agent gave none) and the file its other installed agents write. Noth
   trial's log, `tongs: atif_export_failed (REASON)`, the two `tongs-atif.*` files, and `"atif": "failed: REASON"` in the
   result's `agent_result.metadata`. That key is on every trial, with or without a `result` event: `written`, `off`, or
   `failed: REASON`. A build older than `--format atif` fails this way on every trial.
+- The session's id is written by the container, so it is used only when it is letters, digits, `_` and `-` and does
+  not start with `-` (`invalid_session_id` otherwise), and an exception the export raises is caught and named
+  (`failed: export_raised TYPE`): Harbor has no guard of its own there, and the trial would end ungraded.
 - It is on by default, since it adds no argument to the recorded command lines. `TB_ATIF=0` turns it off (`--ak
   atif=false`).
 - The host must be able to run the binary it uploads: `binary_dir` needs the binary of the host's own architecture, and
