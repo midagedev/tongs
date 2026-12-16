@@ -17,7 +17,7 @@ and its connection is closed.
 or a merge, a chat request whose body is not one JSON object (bytes that are not UTF-8, a number too long to read, an array,
 no body) is answered 400 here and nothing goes upstream: a body the proxy cannot read is one it cannot merge into.
 --pin-model ID answers 400 to a chat request whose `model` is not ID. With a key, a chat request that carries `models`,
-`plugins`, `transforms` or `route` is answered 400 unless the merge sets that field: each moves the request to another model
+`plugins`, `transforms`, `route` or `preset` is answered 400 unless the merge sets that field: each moves the request to another model
 or adds a paid step. A chat body the proxy judged this way goes upstream written again from what it read, so the upstream
 cannot read a second `model` the proxy did not.
 It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz (as
@@ -51,7 +51,7 @@ def now_ms():
 
 
 MERGE_REFUSED = ("model", "messages", "tools", "stream")
-ROUTING_FIELDS = ("models", "plugins", "transforms", "route")
+ROUTING_FIELDS = ("models", "plugins", "transforms", "route", "preset")
 KEYED_CHAT = ("POST", "/v1/chat/completions")
 KEYED_MODELS = ("GET", "/v1/models")
 # PIN(2026-12-16): no request was weighed [u]; 32 MiB is eight times a 1M-token context at the 4 bytes a token of English text

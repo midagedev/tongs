@@ -319,7 +319,7 @@ container and the provider's rate limit. No value was measured, so none is given
   backslash: a JSON file would hold such a key in an escaped form the replacement does not find.
 - With a key the proxies pin the model: `proxies.sh` passes `proxy.py --pin-model` the id `preflight.sh` looks for
   (`TB_WIRE_MODEL`, else `TB_MODEL` after its first slash), and a chat request that names another model, or none, is
-  answered 400 and recorded as `refused`. A chat request that carries `models`, `plugins`, `transforms` or `route` is
+  answered 400 and recorded as `refused`. A chat request that carries `models`, `plugins`, `transforms`, `route` or `preset` is
   refused the same way unless `TB_MERGE_BODY` sets that field: each moves the request to another model or adds a paid
   step, and no harness here sends one. An arm whose harness sends another id than the pinned one gets only 400s; what
   Pi and OpenCode send for a hosted id was not looked at `[u]`. A chat body goes upstream written again from the
