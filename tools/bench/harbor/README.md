@@ -247,7 +247,7 @@ sampling field set. The tongs arm under those conditions, 261 trials `[d]`:
   newer build.
 - `--ak max_turns=10000` (an argument after `<build>` goes to Harbor as written) makes the adapter run `tongs run
   --max-turns 10000`, so the task's time limit bounds a trial and a count of turns does not. Harbor's adapters leave
-  the turn bound of nearly every agent unset `[r: a reading of Harbor's adapters, 2026-12-16, not re-read here]`, and on the board's Qwen4 rows 221
+  the turn bound of nearly every agent unset `[r: Harbor 0.28.0, src/harbor/agents/installed, read 2026-12-16: unset by default in its adapters for Claude Code, Pi, Goose, OpenHands, Hermes and others; 200 for trae-agent]`, and on the board's Qwen4 rows 221
   of 5,481 scored attempts (4.0 %) made more than 100 model calls, 127 of them passed, and the most was 604
   `[r: Harness Leaderboard, harness-hub/traj-analyser, 2026-12-16: its scored view, column n_calls]`. With tongs's
   bound of 100 at the time, 2 of 66 trials here stopped at it with 42 % and 72 % of the task's time limit left
