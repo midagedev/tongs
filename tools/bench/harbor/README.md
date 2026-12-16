@@ -31,7 +31,7 @@ opt-in like the live tests.
 | `tb_arms.py` | The three arms as Harbor agent classes: `TongsArm`, `PiArm`, `OpenCodeArm`. Pi and OpenCode are Harbor's built-in adapters with one shared `apt-get install` step in front. |
 | `measured_harbor.py` | Wraps an agent class so `resmon.sh` runs beside the harness in the container. |
 | `resmon.sh` | The in-container sampler (POSIX sh and awk): the container's cgroup memory, CPU and OOM counters and the harness's process tree, one JSON line every 2 s to `<trial>/agent/resmon.jsonl`. |
-| `proxy.py` | A recording reverse proxy, standard library only: one line per model request in `proxy.jsonl`, and the request and response bodies gzipped beside it. |
+| `proxy.py` | A recording reverse proxy, standard library only: one line per model request in `proxy.jsonl`, and the request and response bodies gzipped beside it. For a hosted endpoint it holds the key and can add fields to each request. |
 | `overlay-integrity.yaml` | The compose overlay every task container gets: `host.docker.internal` resolves to the Docker host, and the benchmark's own sites resolve to `0.0.0.0`. |
 | `proxies.sh` | Starts, stops and lists one proxy per arm. |
 | `preflight.sh` | Checks what a batch needs before anything is started, and starts nothing. |
@@ -129,12 +129,15 @@ printed its version in those three images, where the host-built one of the same 
 |---|---|---|
 | `TB_ROOT` | work root on the Docker host; `jobs/`, `proxy/` and `home/` (the `HOME` a job runs with) are made under it | none, required |
 | `TB_BIND` | address the proxies listen on | none, required by `proxies.sh start` |
-| `UPSTREAM` | the model server, `http://host:port` | none, required by `proxies.sh start` |
+| `UPSTREAM` | the model server, `http://host:port`; for a hosted endpoint `https://host/prefix` | none, required by `proxies.sh start` |
 | `TB_DATASET` | the pinned dataset directory | `$TB_ROOT/ds-pinned/terminal-bench-2-1` |
 | `TB_HARBOR` | the `harbor` executable | `$TB_ROOT/venv/bin/harbor` |
 | `TB_BIN` | parent of the `BUILD` directories | `$TB_ROOT/bin` |
 | `TB_PYTHON` | the python that runs `proxy.py` | `python3` |
-| `TB_MODEL` | Harbor's `-m`; the part after the slash is sent as the model | `local/qwen4` |
+| `TB_MODEL` | Harbor's `-m`; the part after its first slash is sent as the model | `local/qwen4` |
+| `TB_WIRE_MODEL` | tongs arm: the model id sent in requests, as written (`--ak wire_model=`) | not passed: `TB_MODEL` after its first slash |
+| `TB_KEY_ENV` | the NAME of the variable that holds a hosted endpoint's key; never its value | unset: the proxies send no key |
+| `TB_MERGE_BODY` | a JSON object, or `@FILE`, the proxies merge into every chat request | unset: requests go on as sent |
 | `TB_PORT_TONGS`, `TB_PORT_PI`, `TB_PORT_OPENCODE` | each arm's proxy port | `18201`, `18202`, `18203` |
 | `TB_PI_VERSION`, `TB_OPENCODE_VERSION` | the versions Harbor installs | `1.9.1`, `1.19.6` |
 | `TB_ATTEMPTS` | Harbor's `-k`, attempts per task. The public Terminal-Bench leaderboard asks for 3 | `1` |
@@ -178,7 +181,7 @@ instant, so run it before `proxies.sh start`.
 | `dataset` | `TB_DATASET` is not a directory |
 | `tongs` | `$TB_BIN/<build>/tongs-linux-x86_64` is not executable or does not run on this host (the trajectory export runs it here), or its `--version` does not contain `<build>` |
 | `glibc` | the binary's symbols ask for a glibc newer than `TB_MAX_GLIBC` (read with `objdump -T`, or `readelf --version-info`), or neither tool is on `PATH` |
-| `server` | `UPSTREAM` answers neither `GET /health` nor `GET /v1/models` with a 2xx |
+| `server` | `UPSTREAM` answers neither `GET /health` nor `GET /v1/models` with a 2xx; with `TB_KEY_ENV` set, `GET <UPSTREAM>/models` with the key fails or does not list the model |
 | `port-ARM` | the arm's proxy port cannot be bound on `TB_BIND` |
 
 With the containerd snapshotter (`docker info` shows the driver type `io.containerd.snapshotter.v1`) the images and
@@ -265,6 +268,82 @@ a job with a signal to the group, `kill -- -"$(cat <arm>.pid)"`. A signal to the
 `harbor` running. Either way no `<arm>.rc` is written, so a `chain.sh` watcher for the next job keeps waiting (its pid
 is in `<arm>.watcher.pid`), and task containers may be left: the overlay labels them, `docker ps --filter
 label=tongs-tb=1`.
+
+## A hosted endpoint
+
+The tongs arm against a hosted OpenAI-compatible endpoint, first OpenRouter. Nothing here has made a request to one:
+every part below ran against stand-ins on one machine `[m: 2026-12-16]`, and the figures about OpenRouter are one
+person's reading of that day `[r: the operator's requests, 2026-12-16]`.
+
+    export TB_ROOT=/srv/tb TB_BIND=<bridge gateway> TB_MIN_FREE_GB=<GiB> TB_ARMS=tongs
+    export UPSTREAM=https://openrouter.ai/api/v1 TB_KEY_ENV=OPENROUTER_API_KEY TB_WIRE_MODEL=qwen/qwen4-35b-a3b
+    export TB_MERGE_BODY='{"provider":{"only":["<one fp8 provider>"],"allow_fallbacks":false},"reasoning":{"max_tokens":16384}}'
+    # OPENROUTER_API_KEY is exported in this shell by other means; no script here is given its value
+    tools/bench/harbor/preflight.sh <build>
+    tools/bench/harbor/proxies.sh start hosted-<build>
+    TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=$N tools/bench/harbor/launch.sh hosted-<build> tongs $N @dev25.json:dev25 <build>
+    # ended when $TB_ROOT/jobs/hosted-<build>/tongs.rc exists
+    tools/bench/harbor/proxies.sh stop hosted-<build>
+
+`$N` is the trials at once. No local server's slots bound it here; what does is the host's CPU and memory per task
+container and the provider's rate limit. No value was measured, so none is given `[u]`.
+
+**The key stays on the host.** A task container runs commands a model chose, so the key must never be in one.
+
+- The container is given the placeholder `LOCAL_KEY=sk-local`, as in a local batch, and sends it to the proxy. The
+  proxy, on the host, reads the key from the variable `TB_KEY_ENV` names and puts it in place of the `Authorization`
+  header.
+- The scripts take the variable's NAME only. `launch.sh` records `env -u NAME ...` in the `.cmd` file and starts the
+  job that way, so the key is not in Harbor's environment either. A value where a name belongs is refused.
+- With a key the proxy forwards only `POST .../chat/completions` and `GET .../models`. Anything else is answered 404 by
+  the proxy and recorded as `refused`: whoever reaches the proxy spends the key, and a container can reach it. tongs's
+  own probes of a local server's pages (`/props`, `/api/ps`) get that 404.
+- No header is written anywhere. The key's text is replaced by `[key]` in every row, body file and summary, and in the
+  bytes sent back to the container, so an upstream that echoes the header it got does not hand the key over.
+- What is left: the container can still spend the key through the proxy on chat requests of its own for as long as the
+  proxy runs, and the proxy listens on `TB_BIND` without a key. Keep that address off any network you do not own, give
+  the key a spending limit, and stop the proxies when the job ends.
+
+**Fields the proxy adds.** `TB_MERGE_BODY` is one JSON object whose fields are put at the top level of every chat
+request before it goes upstream, replacing a field of the same name. It may not name `model`, `messages`, `tools` or
+`stream`; the proxy refuses to start otherwise. `<proxy dir>/merge.json` holds what was merged, each merged row has
+`merged` (the field names) and `merge_replaced` when the harness had sent one of them, and the `req-*` file is the
+request as the harness sent it, before the merge. This is how a batch pins the provider and sets `reasoning` for any
+tongs build, so two builds are compared on one route.
+
+- Unpinned, OpenRouter spread requests over about 15 providers and an exact repeat of a 10,800-token prompt reported 0
+  cached tokens; pinned to one provider with `allow_fallbacks: false`, 10,752 of 10,801 prompt tokens were cached from
+  the second request `[r: the operator's requests, 2026-12-16]`.
+- tongs still sends its own `reasoning_budget` (`--effort high` sends 16384). OpenRouter gave no sign of reading that
+  field `[r: the same]`; the merged `reasoning` object is what the route reads. The merge is the same for every
+  request, so a request in which tongs lifts its own budget to `-1` is not followed: the route still gets
+  `reasoning.max_tokens` 16384.
+
+**Model and upstream.** `TB_WIRE_MODEL` is sent as the model id unchanged; `TB_MODEL` stays Harbor's label. `UPSTREAM`
+may be `https` with a path prefix: the container's `/v1/chat/completions` reaches `<UPSTREAM>/chat/completions` when
+the prefix ends in `/v1`. TLS certificates are verified. The proxy gives the upstream 30 s to connect and 1500 s of
+silence (`proxy.py --connect-timeout`, `--read-timeout`) `[u]`. A 429 or a 5xx goes back to tongs as the upstream gave
+it, `Retry-After` included, so tongs's own waiting acts; the proxy retries nothing.
+
+**The records.** A row of `proxy.jsonl` gains, beside `status`, `prompt_tokens`, `completion_tokens` and
+`cached_tokens`:
+
+| field | what it is |
+|---|---|
+| `cost` | the response's `usage.cost`, in USD as the endpoint reports it; `null` when it reports none |
+| `provider` | the response's top-level `provider`; `null` when there is none |
+| `ttfb_s`, `total_s` | seconds from the request's arrival to the first body bytes and to the end |
+| `merged`, `merge_replaced` | the field names merged into the request, and those that replaced one the harness sent |
+| `refused` | why the proxy answered 404 itself |
+
+`summary.json`, written when the proxy is stopped, has the counts by status, the requests by provider, the cost total
+and the prompt and cached token totals. The rows are the record; the summary is lost when the proxy is killed. More
+than one provider in a pinned batch means the pin did not hold.
+
+**What differs from a local batch.** The model build and server are the provider's; requests are billed; the
+provider's rate limit, not the local server's slots, bounds the concurrency; `preflight.sh` asks `GET <UPSTREAM>/models`
+with the key and requires the model in the list, and prints no GPU; the task containers still run on this host, with
+the overlay.
 
 ## The development set
 
