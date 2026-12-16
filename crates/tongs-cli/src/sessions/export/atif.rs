@@ -404,6 +404,12 @@ impl Trajectory {
             "finish",
             answer.finish.as_deref().map(Value::from),
         );
+        let sent = &assistant.request.fields.extra;
+        put(
+            &mut extra,
+            "extra_body",
+            (!sent.is_empty()).then(|| json!(sent)),
+        );
         put_extra(&mut step, extra);
         self.close(entry, step);
     }

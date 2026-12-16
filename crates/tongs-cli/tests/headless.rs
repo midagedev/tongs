@@ -2869,7 +2869,7 @@ const EXTRA_SENT: &str =
     r#","cache":true,"provider":{"allow_fallbacks":false,"only":["one/fp8"]},"stream":true,"#;
 
 #[tokio::test]
-async fn an_entrys_extra_body_is_in_every_request_of_a_session_and_in_its_journal_and_a_reopened_one_takes_the_entrys()
+async fn an_entrys_extra_body_is_in_every_request_of_a_session_in_its_journal_and_export_and_a_reopened_one_takes_the_entrys()
 -> Res<()> {
     let rig = Rig::new()?;
     let server = fake(vec![
@@ -2888,6 +2888,43 @@ async fn an_entrys_extra_body_is_in_every_request_of_a_session_and_in_its_journa
         .as_str()
         .ok_or("no session id")?
         .to_owned();
+    let state = rig.state();
+    for (format, at) in [("json", "/entries"), ("atif", "/steps")] {
+        let words = [
+            "sessions",
+            "export",
+            &id,
+            "--state-dir",
+            &state,
+            "--format",
+            format,
+        ];
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let exported = tongs_with(DEADLINE, &args, &[], Setup::default()).await?;
+        assert_eq!(exported.code, Some(OK), "{}", exported.stderr);
+        let read: Value = serde_json::from_str(&exported.stdout)?;
+        let answers: Vec<&Value> = read
+            .pointer(at)
+            .and_then(Value::as_array)
+            .ok_or("no entries")?
+            .iter()
+            .filter(|entry| entry["kind"] == "assistant" || entry["source"] == "agent")
+            .collect();
+        assert!(!answers.is_empty(), "{format}: {}", exported.stdout);
+        for answer in answers {
+            let fields = if format == "json" {
+                &answer["extra_body"]
+            } else {
+                &answer["extra"]["extra_body"]
+            };
+            assert_eq!(
+                fields["provider"]["only"],
+                json!(["one/fp8"]),
+                "{format}: an answer says which fields its request had: {answer}"
+            );
+        }
+    }
+
     let second = rig.run_engine(&config, &["--json", "-c"], "two").await?;
     assert_eq!(second.code, Some(OK), "stderr: {}", second.stderr);
     let sent = chats(&server);

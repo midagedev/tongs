@@ -272,8 +272,12 @@ fn json_entry(entry: &Entry, tools: &mut Tools) -> Value {
                 object.insert("images".to_owned(), Value::Array(images));
             }
         }
-        EntryBody::Assistant(answer) => {
-            let answer = &answer.answer;
+        EntryBody::Assistant(assistant) => {
+            let extra = &assistant.request.fields.extra;
+            if !extra.is_empty() {
+                object.insert("extra_body".to_owned(), json!(extra));
+            }
+            let answer = &assistant.answer;
             object.insert("text".to_owned(), json!(answer.text));
             if !answer.reasoning.is_empty() {
                 object.insert("reasoning".to_owned(), json!(answer.reasoning));
