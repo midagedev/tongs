@@ -20,7 +20,8 @@
 #   TB_KEY_ENV       the NAME of the variable holding a hosted endpoint's key. When set, the server check is GET UPSTREAM/models
 #                    with that key, which must list the model (TB_WIRE_MODEL, or TB_MODEL after its first slash), and no GPU is printed
 #   TB_ENGINE_ENTRY  the tongs arm's engine entry, as in launch.sh. When set, tongs_command.py reads it and the build's own
-#                    `tongs config` reads the config file a trial would be given; unset, the check says so
+#                    `tongs config` reads the config file a trial would be given; a binary that cannot run here fails the
+#                    check, where launch.sh only says so. Unset, the check says so
 #   TB_ARMS          the arms whose proxy ports are checked, default "tongs pi opencode" (the same name in proxies.sh)
 set -u
 FAILED=0
@@ -148,9 +149,13 @@ elif ! command -v python3 > /dev/null 2>&1; then
   fail engine-entry "not read: no python3"
 else
   HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-  READS=(); if [ -x "$TONGS" ]; then READS=(--tongs "$TONGS"); fi
-  if EE=$(PYTHONDONTWRITEBYTECODE=1 limited python3 "$HERE/tongs_command.py" --check "$TB_ENGINE_ENTRY" ${READS[@]+"${READS[@]}"} 2>&1); then
-    if [ ${#READS[@]} -gt 0 ]; then ok engine-entry "$EE (read by $TONGS config)"; else fail engine-entry "$EE is an entry, but no tongs at $TONGS read its keys"; fi
+  HOLDS=(); if [[ ${TB_KEY_ENV:-} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then HOLDS=(--key-env "$TB_KEY_ENV"); fi
+  if EE=$(PYTHONDONTWRITEBYTECODE=1 limited python3 "$HERE/tongs_command.py" --check "$TB_ENGINE_ENTRY" --tongs "$TONGS" ${HOLDS[@]+"${HOLDS[@]}"} 2>&1); then
+    # WHY: launch.sh goes on past an entry tongs could not read here; this check is where that is a failure
+    case $EE in
+      *engine_entry_unchecked*) fail engine-entry "$(echo "$EE" | head -n 1)";;
+      *) ok engine-entry "$EE (read by $TONGS config)";;
+    esac
   else fail engine-entry "$(echo "$EE" | tail -n 1)"; fi
 fi
 
