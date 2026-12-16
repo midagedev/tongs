@@ -126,6 +126,28 @@ How attempts ended, over both benchmarks and all 8 configurations, as a share of
 - **Not measured at all:** tongs on deep-swe; tongs's passes on any model but Qwen4-35B-A3B; tongs's trajectories under
   atif-scan. tongs writes no ATIF, and the Harbor adapter of the 2026-12-13 run is not in this tree.
 
+## Which tasks separate harnesses
+
+Terminal-Bench 2.1 on Qwen4-35B-A3B at effort high, every harness pooled, about 63 scored attempts a task
+(median). By the share of attempts that passed:
+
+| share of attempts passed | tasks |
+|---|---|
+| 95 % or more | 17 |
+| 80 % to 95 % | 16 |
+| 20 % to 80 % | 43 |
+| 5 % to 20 % | 5 |
+| under 5 % | 6 |
+
+23 tasks come out the same whatever the harness. Of the 43 in the middle, 25 have a median agent time of at most
+800 s on the board; their medians sum to 9,226 s, against 64,768 s for all 87 `[d]`. The board's set is the pinned
+dataset's 89 tasks less `qemu-alpine-ssh` and `qemu-startup`, by its task names and by its trial configs.
+
+deep-swe is Datacurve's DeepSWE v1.1, 113 tasks of which the board runs 111, in Harbor's format, with prebuilt amd64
+images of a median 0.88 GB compressed; it is not in Harbor 0.28.0's registry and was not run here. A harness is added
+to the board by a manifest and an evaluation its maintainers run; a run made elsewhere is not taken
+`[r: the leaderboard's Space repository and trial configs, 2026-12-16]`.
+
 ## What a harness builder is told to look for
 
 The guide lists the failure kinds that pay off when read in trajectories: a tool description or system text that
@@ -156,6 +178,8 @@ SELECT harness, count(*) n,
        avg(CASE WHEN coalesce(exception,'')='AgentTimeoutError' THEN (outcome='pass')::int END),
        avg((exception IS NOT NULL AND exception<>'AgentTimeoutError')::int)
 FROM attempts WHERE stage='full' AND benchmark<>'featurebench' GROUP BY 1;
+SELECT task, count(*) n, avg((outcome='pass')::int) p, median(t_agent)
+FROM scored WHERE stage='full' AND benchmark='terminal-bench-2.1' AND model LIKE 'Qwen/%' GROUP BY 1;
 ```
 
 ## Limits
