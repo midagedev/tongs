@@ -40,6 +40,7 @@ opt-in like the live tests.
 | `split.json` | The seeded shuffle of the dataset's 89 task names (seed and rule inside) and its groups. |
 | `sealed20.json` | The first 20 of the group `sealed`. Its first 16 are the tasks of `docs/benchmarks.md`. |
 | `board87.json` | The 87 task names of the public leaderboard's Terminal-Bench 2.1 rows: the dataset's 89 without `qemu-alpine-ssh` and `qemu-startup`. |
+| `dev25.json` | The development set: the 25 of those 87 that the board's harnesses pass sometimes and finish soon, each with the board's counts. |
 
 ## What a tongs trial leaves
 
@@ -144,7 +145,8 @@ printed its version in those three images, where the host-built one of the same 
 | `TB_SETUP_MULT` | Harbor's `--agent-setup-timeout-multiplier` | `2` |
 | `TB_BUILD_MULT` | Harbor's `--environment-build-timeout-multiplier` | not passed |
 | `TB_OVERLAY` | `0` leaves out `--extra-docker-compose overlay-integrity.yaml`; `launch.sh` says so | on |
-| `TB_MIN_FREE_GB` | `preflight.sh`: the free space the Docker data root must have, in GiB | none, required by `preflight.sh` |
+| `TB_MIN_FREE_GB` | `preflight.sh`: the free space, in GiB, each volume Docker fills must have | none, required by `preflight.sh` |
+| `TB_CONTAINERD_ROOT` | `preflight.sh`: containerd's root, when it cannot be read from containerd's config | read from the config |
 | `TB_HARBOR_VERSION` | `preflight.sh`: what `harbor --version` must print | `0.28.0` |
 | `TB_PLATFORM` | `preflight.sh`: the Docker server's platform | `linux/amd64` |
 | `TB_MAX_GLIBC` | `preflight.sh`: the newest glibc version the tongs binary's symbols may ask for | `2.28`, the released binaries' floor (`docs/install.md`) |
@@ -171,12 +173,23 @@ instant, so run it before `proxies.sh start`.
 | `root` | `TB_ROOT` is unset or not a directory |
 | `harbor` | `TB_HARBOR` is not executable, or its `--version` is not `TB_HARBOR_VERSION` |
 | `docker`, `platform` | `docker info` fails, or the server is not `TB_PLATFORM` |
-| `disk` | `TB_MIN_FREE_GB` is unset, or the Docker data root (`docker info`'s `DockerRootDir`) is not a directory on this host, or has less free space |
+| `disk` | `TB_MIN_FREE_GB` is unset, or Docker's root dir (`docker info`'s `DockerRootDir`) is not a directory on this host, or has less free space |
+| `disk-containerd` | the containerd snapshotter is Docker's storage driver and containerd's root has less free space, is not a directory, or cannot be determined |
 | `dataset` | `TB_DATASET` is not a directory |
 | `tongs` | `$TB_BIN/<build>/tongs-linux-x86_64` is not executable or does not run on this host (the trajectory export runs it here), or its `--version` does not contain `<build>` |
 | `glibc` | the binary's symbols ask for a glibc newer than `TB_MAX_GLIBC` (read with `objdump -T`, or `readelf --version-info`), or neither tool is on `PATH` |
 | `server` | `UPSTREAM` answers neither `GET /health` nor `GET /v1/models` with a 2xx |
 | `port-ARM` | the arm's proxy port cannot be bound on `TB_BIND` |
+
+With the containerd snapshotter (`docker info` shows the driver type `io.containerd.snapshotter.v1`) the images and
+the containers' write layers are in containerd's root, not under Docker's root dir, so both volumes are checked and
+each line names its path and where the path was read from. On the 2026-12-13 host the two were different volumes, and
+the one check of Docker's root dir passed while the other volume was the one filling `[r: the operator of that
+host's batch, 2026-12-16; not re-read for this change]`. The `disk-containerd` check has run against stand-ins only.
+containerd's root is `TB_CONTAINERD_ROOT` when set; else the `root` of `containerd config dump`, then of
+`/etc/containerd/config.toml`, then `/var/lib/containerd` when that directory exists; for a containerd that dockerd
+starts itself, `containerd/daemon` under Docker's root dir `[u]`: that layout was not seen on a host here. When none
+gives a path the check fails by name. Without the snapshotter the line says it was not checked, and why.
 
 `TB_MIN_FREE_GB` has no default because nothing here measured what a batch takes. When `nvidia-smi` is on the host, its
 memory and process lists are printed under `gpu:` so a person can see who holds the card. Nothing is judged from them:
@@ -197,7 +210,7 @@ Any other task list is one call per arm:
     NCA=1 tools/bench/harbor/launch.sh <batch> <arm> 2 "task-a task-b" <build> [extra harbor arguments]
 
 The list is task names in one argument, or `@FILE:KEY`, the list `KEY` of a JSON file (beside the scripts unless the
-path is absolute): `@board87.json:board87`, `@sealed20.json:sealed20`, `@split.json:dev1`. A file or key that gives no
+path is absolute): `@board87.json:board87`, `@dev25.json:dev25`, `@sealed20.json:sealed20`, `@split.json:dev1`. A file or key that gives no
 list of names is refused. For the whole dataset, pass every task name of `split.json`. The scripts start jobs and
 return; they do not wait, retry or grade.
 
@@ -252,6 +265,37 @@ a job with a signal to the group, `kill -- -"$(cat <arm>.pid)"`. A signal to the
 `harbor` running. Either way no `<arm>.rc` is written, so a `chain.sh` watcher for the next job keeps waiting (its pid
 is in `<arm>.watcher.pid`), and task containers may be left: the overlay labels them, `docker ps --filter
 label=tongs-tb=1`.
+
+## The development set
+
+`dev25.json` is the set a change to tongs is measured on (`docs/roadmap.md`, "A fair benchmark for our own work"). Its
+rule was fixed from the board's rows alone, before tongs ran the set: the tasks of `board87.json` that, in the board's
+rows for `Qwen/Qwen4-35B-A3B-FP8` at effort `high`, stage `full`, every harness pooled, passed in at least 20 % and
+under 80 % of scored attempts and whose median agent time is at most 800 s. That is 25 tasks; 43 are in the pass band,
+and 18 of them are slower `[r: harness-leaderboard, /api/sql, 2026-12-16; the query is in the file]`. The medians of
+the 25, each rounded to a second, sum to 9,226 s `[d]`. The file keeps each task's scored attempts, passes and median
+agent seconds under `board`, a key the launcher does not read.
+
+    export TB_ROOT=/srv/tb TB_BIND=<bridge gateway> UPSTREAM=http://<server>:<port> TB_MIN_FREE_GB=<GiB>
+    tools/bench/harbor/preflight.sh <build>
+    TB_ARMS=tongs tools/bench/harbor/proxies.sh start dev25-<build>
+    TB_ATTEMPTS=3 TB_EFFORT=high TB_SETUP_MULT=3.0 TB_BUILD_MULT=3.0 NCA=1 tools/bench/harbor/launch.sh dev25-<build> tongs 2 @dev25.json:dev25 <build>
+    # ended when $TB_ROOT/jobs/dev25-<build>/tongs.rc exists
+    tools/bench/harbor/proxies.sh stop dev25-<build>
+
+75 trials `[d]`, under the settings of the board-conditions command above.
+
+- **What it is for.** One build of tongs against another on the same tasks, on the same rig, paired by task. The
+  board's rows for these tasks are a reference, not an arm: the model build, the server and where the trials run all
+  differ (the table above).
+- **What it cannot show.** 25 tasks three times each separate two builds only when they differ by about ten points
+  `[u]`; a smaller gain is looked for in the counts (requests, generated tokens, time limits hit), not in the passes.
+  They are terminal tasks: work in a large repository is not in them.
+- **The list is one reading of a live table.** Five of the 25 sit within one attempt of an edge of the pass band
+  (`dna-insert` at 13 of 63 and `configure-git-webserver` at 9 of 42 near 20 %; `large-scale-text-editing`,
+  `sparql-university` and `sqlite-db-truncate` at 50 of 63 near 80 %), so a later reading can give another list. The
+  list is kept as read on 2026-12-16, so that two builds are measured on the same tasks.
+- No run of this set has been made with these files.
 
 ## The conditions of the 2026-12-13 run
 
