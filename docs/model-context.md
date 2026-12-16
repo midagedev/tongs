@@ -34,7 +34,8 @@ there is.
   guesses a language from the locale.
 - **Notes** tell what is true only now, as a message of their own written before the message of the run that needs it,
   never in the system text, so the prefix a server has cached never moves. The `place` note, once per session when its
-  first run starts: the work folder, the platform, commands run with `sh` (a session with no tool has no shell, so the
+  first run starts: the work folder, the platform (on Linux with the CPUs and the memory the cgroup tongs runs in
+  allows, when it limits either: `nproc` and `free` show the host's figures inside a container), commands run with `sh` (a session with no tool has no shell, so the
   note leaves that out), today's date in UTC (a timezone needs a dependency, so the note says UTC and the date is that
   of the run that wrote it, never refreshed) and whether the folder is in a git repository; for a session with tools,
   after a blank line, the work folder's top level: the lines `list` writes (folders marked with `/`, files with their
