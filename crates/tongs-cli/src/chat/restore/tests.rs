@@ -804,11 +804,6 @@ fn the_last_line_of_a_commands_output_skips_the_status_and_the_lines_the_tool_ad
         "the command's own last line"
     );
     assert_eq!(
-        last_output_line("exit_code: 2\na\nb\n[tongs: 51 minutes left of this run's 60 minutes]"),
-        Some("b"),
-        "the time left that a run under a limit adds is not the command's"
-    );
-    assert_eq!(
         last_output_line(
             "exit_code: 1\nnpm err! code ELIFECYCLE\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n"
         ),
@@ -2504,5 +2499,81 @@ async fn plain_stdout_user_prompt_renders_identical_cleaned_row_to_json_context(
     assert_eq!(
         plain_reopened, json_reopened,
         "reopened plain stdout and JSON stdout rows must match identically"
+    );
+}
+
+fn finished_and_filtered(events: &[UiEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            UiEvent::ToolFinished {
+                outcome, reason, ..
+            } => Some(format!("{outcome:?} {reason:?}")),
+            UiEvent::ToolFiltered { filter, .. } => Some(format!("{filter:?}")),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_run_under_a_time_limit_shows_a_hook_denial_and_a_filtered_result_as_live_without_the_time_left()
+ {
+    let ran = hook_case_run(
+        "replay-hooks-time-left",
+        vec![
+            read_then_denied_shell(),
+            Reply::Answer(tongs_fake::Answer::default().with_call(ToolCallReply::new(
+                "c3",
+                "read",
+                r#"{"path":"orig.txt"}"#,
+            ))),
+            Reply::text("first answer"),
+            Reply::text("verified answer"),
+        ],
+        Some(tongs_core::units::Millis::new(3_600_000)),
+    )
+    .await;
+    let journaled: Vec<String> = ran
+        .tree
+        .resident_entries()
+        .filter_map(|entry| match &entry.body {
+            EntryBody::Tool(tool) => Some(match &tool.result {
+                tongs_core::entry::ToolResult::Output { text, .. } => text.clone(),
+                tongs_core::entry::ToolResult::Error { message, .. } => message.clone(),
+                other => format!("{other:?}"),
+            }),
+            _ => None,
+        })
+        .collect();
+    let stamped = |text: &String| {
+        text.lines().last().is_some_and(|line| {
+            line.starts_with("[tongs: ") && line.ends_with(" left of this run's 60 minutes]")
+        })
+    };
+    assert_eq!(
+        journaled.iter().map(stamped).collect::<Vec<_>>(),
+        [false, true, true],
+        "the journal holds the time left on the denial and on the filtered result: {journaled:#?}"
+    );
+    assert!(journaled[2].starts_with("summary\n"), "{journaled:#?}");
+    let reopened = events_of(&ran.tree);
+    let live_rows = render_hook_rows(&ran.live);
+    assert!(
+        live_rows
+            .iter()
+            .any(|r| r == "⊘ shell rm -rf build · denied by hook guard (project): rm forbidden"),
+        "{live_rows:#?}"
+    );
+    assert_eq!(render_hook_rows(&reopened), live_rows);
+    let live = finished_and_filtered(&ran.live);
+    assert!(
+        live.iter()
+            .any(|line| line.contains("original_bytes: 280, filtered_bytes: 7")),
+        "{live:#?}"
+    );
+    assert_eq!(
+        finished_and_filtered(&reopened),
+        live,
+        "the reason of each row and the bytes of each filter are the live ones"
     );
 }

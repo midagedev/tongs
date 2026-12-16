@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::turn::Run;
@@ -175,6 +176,55 @@ impl Stamp {
     }
 }
 
+#[must_use]
+pub fn without_time_left(result: &ToolResult) -> Cow<'_, ToolResult> {
+    match result {
+        ToolResult::Output {
+            text,
+            exit,
+            images,
+            check,
+        } => unstamped(text).map(|text| ToolResult::Output {
+            text: text.to_owned(),
+            exit: *exit,
+            images: images.clone(),
+            check: check.clone(),
+        }),
+        ToolResult::Error { name, message } => {
+            unstamped(message).map(|message| ToolResult::Error {
+                name: name.clone(),
+                message: message.to_owned(),
+            })
+        }
+        ToolResult::Rejected { why } => {
+            why.as_deref()
+                .and_then(unstamped)
+                .map(|why| ToolResult::Rejected {
+                    why: Some(why.to_owned()),
+                })
+        }
+        ToolResult::Cancelled | ToolResult::NotRun | ToolResult::Interrupted => None,
+    }
+    .map_or(Cow::Borrowed(result), Cow::Owned)
+}
+
+fn unstamped(text: &str) -> Option<&str> {
+    let (body, last) = text.rsplit_once('\n').unwrap_or(("", text));
+    last.strip_prefix(STAMP_OPEN)
+        .and_then(|rest| rest.strip_suffix(STAMP_CLOSE))
+        .and_then(|rest| rest.split_once(STAMP_MIDDLE))
+        .is_some_and(|(left, total)| is_span(left) && is_span(total))
+        .then_some(body)
+}
+
+fn is_span(text: &str) -> bool {
+    text.split_once(' ').is_some_and(|(count, unit)| {
+        !count.is_empty()
+            && count.bytes().all(|byte| byte.is_ascii_digit())
+            && matches!(unit, "second" | "seconds" | "minutes")
+    })
+}
+
 impl Run<'_, '_> {
     pub(super) async fn tell_time(&mut self, last: Arc<Entry>) -> Result<Arc<Entry>, JournalError> {
         let (timing, note) = self.state.timing.owes(self.ctx.seats.clock.now());
@@ -218,8 +268,16 @@ fn start_short_note(left: Millis, deadline: Deadline) -> String {
 
 // PIN(2026-12-17): design value, design §6.2 ("The time limit"): a model does not keep a clock from one reading, so the time left is where it reads next [m: trial journals, tongs ca39ef30, 2026-12-17].
 fn time_stamp(left: Millis, total: Millis) -> String {
-    format!("[tongs: {} left of this run's {}]", span(left), span(total))
+    format!(
+        "{STAMP_OPEN}{}{STAMP_MIDDLE}{}{STAMP_CLOSE}",
+        span(left),
+        span(total)
+    )
 }
+
+const STAMP_OPEN: &str = "[tongs: ";
+const STAMP_MIDDLE: &str = " left of this run's ";
+const STAMP_CLOSE: &str = "]";
 
 fn ending_with(mut text: String, line: &str) -> String {
     if !text.is_empty() && !text.ends_with('\n') {

@@ -358,6 +358,8 @@ impl Player<'_> {
     }
 
     fn tool(&mut self, call_id: &CallId, result: &ToolResult, at: u64, answer: Option<EntryId>) {
+        // WHY: the line of the time left is the run's, added after the live row was drawn; the row reads the result as the tool gave it.
+        let result = &*tongs_core::run::without_time_left(result);
         let call = self.calls.iter().find(|call| &call.id == call_id);
         if let (Some(list), ToolResult::Output { .. }) =
             (call.and_then(|call| call.listed.clone()), result)
@@ -651,14 +653,13 @@ fn sandbox_hint_of(text: &str) -> Option<Sandbox> {
 }
 
 fn is_tool_line(line: &str) -> bool {
-    const PREFIXES: [&str; 7] = [
+    const PREFIXES: [&str; 6] = [
         "(no output)",
         "note: timeout_s ",
         "[... ",
         "[output may be incomplete:",
         "[output had bytes that are not valid UTF-8",
         "[sandbox:",
-        "[tongs: ",
     ];
     PREFIXES.iter().any(|prefix| line.starts_with(prefix))
         || line

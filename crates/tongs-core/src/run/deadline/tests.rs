@@ -337,3 +337,41 @@ fn the_stamp_falls_on_the_last_call_or_on_a_rejection_before_it_and_once_a_turn(
         "a turn the rejection stamped is not stamped again"
     );
 }
+
+#[test]
+fn only_the_line_this_code_writes_is_taken_off_and_the_rest_is_the_result_as_the_tool_gave_it() {
+    let limited = Timing::of(Some(limit(3600)));
+    let name = crate::entry::ErrorName::new("not_found").expect("a name");
+    for result in [
+        ToolResult::output("hello"),
+        ToolResult::output(""),
+        ToolResult::output("a\nb"),
+        ToolResult::Error {
+            name,
+            message: "no file a.txt — look again".to_owned(),
+        },
+        ToolResult::Rejected {
+            why: Some("no".to_owned()),
+        },
+    ] {
+        for now in [540_000, 3_510_000, 3_599_000, 9_000_000] {
+            let stamped = limited.stamped(result.clone(), at(now));
+            assert_ne!(stamped, result);
+            assert_eq!(*without_time_left(&stamped), result, "{stamped:?}");
+        }
+        assert!(
+            matches!(without_time_left(&result), Cow::Borrowed(_)),
+            "a result with no stamp is read where it is"
+        );
+    }
+    for text in [
+        "[tongs: 51 minutes left of this run's 60 minutes]\nmore",
+        "x\n[tongs: soon left of this run's 60 minutes]",
+        "x\n[tongs: 51 hours left of this run's 60 minutes]",
+        "x\n[tongs: 51 minutes left of this run's 60 minutes] ",
+        "x\n[tongs: 51 minutes left]",
+    ] {
+        let result = ToolResult::output(text);
+        assert_eq!(*without_time_left(&result), result, "{text:?}");
+    }
+}
