@@ -16,6 +16,10 @@ and ports turned into environment variables. What else differs from the files th
 No job output, trajectory, proxy record or model
 answer is in this tree, and none belongs in it: a proxy's `req-*` and `resp-*` files hold whole conversations.
 
+Added since, for the public Harness Leaderboard's conditions (`docs/roadmap.md`, "The public leaderboard's ruler"): the
+ATIF trajectory of each tongs trial, `board87.json`, `TB_EFFORT` and `preflight.sh`. With the defaults `launch.sh` still
+writes the commands of the 2026-12-13 run.
+
 Nothing here runs in `just check` or CI, and no test covers it. A run needs Docker, a model server and hours; it is
 opt-in like the live tests.
 
@@ -23,21 +27,50 @@ opt-in like the live tests.
 
 | file | what it is |
 |---|---|
-| `tongs_harbor.py` | The Harbor installed-agent adapter for tongs (`tongs_harbor:Tongs`): uploads a tongs binary from the host, runs `tongs run - --json` on the task's instruction, maps tongs's exit to Harbor's error classes and reads tokens from the last `result` event. Its `--ak` options are in its first lines. |
+| `tongs_harbor.py` | The Harbor installed-agent adapter for tongs (`tongs_harbor:Tongs`): uploads a tongs binary from the host, runs `tongs run - --json` on the task's instruction, maps tongs's exit to Harbor's error classes, reads tokens from the last `result` event and writes the session as `trajectory.json`. Its `--ak` options are in its first lines. |
 | `tb_arms.py` | The three arms as Harbor agent classes: `TongsArm`, `PiArm`, `OpenCodeArm`. Pi and OpenCode are Harbor's built-in adapters with one shared `apt-get install` step in front. |
 | `measured_harbor.py` | Wraps an agent class so `resmon.sh` runs beside the harness in the container. |
 | `resmon.sh` | The in-container sampler (POSIX sh and awk): the container's cgroup memory, CPU and OOM counters and the harness's process tree, one JSON line every 2 s to `<trial>/agent/resmon.jsonl`. |
 | `proxy.py` | A recording reverse proxy, standard library only: one line per model request in `proxy.jsonl`, and the request and response bodies gzipped beside it. |
 | `overlay-integrity.yaml` | The compose overlay every task container gets: `host.docker.internal` resolves to the Docker host, and the benchmark's own sites resolve to `0.0.0.0`. |
 | `proxies.sh` | Starts, stops and lists one proxy per arm. |
+| `preflight.sh` | Checks what a batch needs before anything is started, and starts nothing. |
 | `launch.sh` | Starts one Harbor job (one arm) detached, and writes the exact command to `jobs/BATCH/ARM.cmd`. |
 | `chain.sh` | The 20 tasks of `sealed20.json` for one arm as two jobs: the first 16, then the last 4 when the first job has ended. |
 | `split.json` | The seeded shuffle of the dataset's 89 task names (seed and rule inside) and its groups. |
 | `sealed20.json` | The first 20 of the group `sealed`. Its first 16 are the tasks of `docs/benchmarks.md`. |
+| `board87.json` | The 87 task names of the public leaderboard's Terminal-Bench 2.1 rows: the dataset's 89 without `qemu-alpine-ssh` and `qemu-startup`. |
 
-`tongs_harbor.py` builds no trajectory: a trial's record of a tongs run is the `--json` event stream
-(`<trial>/agent/tongs.jsonl`) and the session journal under `<trial>/agent/tongs-state`. A later change will add the
-trajectory from `tongs sessions export --format atif`.
+## What a tongs trial leaves
+
+Under `<trial>/agent/`, which is `/logs/agent` in the task container:
+
+| file | what it is |
+|---|---|
+| `tongs.jsonl`, `tongs.stderr`, `tongs.rc` | the `--json` event stream, standard error and the exit of `tongs run` |
+| `tongs-state/` | the state folder of the run: the session's journal |
+| `trajectory.json` | the session as an ATIF trajectory (`ATIF-v1.8`, `docs/sessions.md`), when the export worked |
+| `tongs-atif.rc`, `tongs-atif.stderr` | how the export ended: `0`, or the exit of `tongs sessions export`, or `no_session`, `empty_output`, `exec_failed`; and what it said |
+| `resmon.jsonl` | the sampler's lines |
+
+After `tongs run` ends, whatever its exit, the adapter runs `tongs sessions export ID --state-dir /logs/agent/tongs-state
+--format atif` in the container, where `ID` is the session the run's first event names, and moves the output to
+`trajectory.json` only when the export exited 0 with output. `<trial>/agent/trajectory.json` is the file Harbor 0.28.0
+itself reads after a run (`src/harbor/trial/trial.py`, `_sync_agent_output`: it fills the result's `model_usage` from
+that file when the agent gave none) and the file its other installed agents write.
+
+- **A failed export changes nothing else.** The trial keeps the outcome of the run. The failure is a warning in the
+  trial's log, `tongs: atif_export_failed (REASON)`, the two `tongs-atif.*` files, and `"atif": "failed: REASON"` in the
+  result's `agent_result.metadata` (`written` when it worked, `off` when turned off). A build older than `--format atif`
+  fails this way on every trial.
+- It is on by default, since it adds no argument to the recorded command lines. `TB_ATIF=0` turns it off (`--ak
+  atif=false`).
+- The export runs inside the trial's agent time limit, after tongs has ended, with a limit of its own (`--ak
+  atif_timeout_sec`, 10 s by default `[u]`: not chosen from a measurement). When Harbor cancels the run at the agent limit
+  instead of tongs ending itself, nothing is exported. The journal is still under `tongs-state/`, and the same command on
+  any machine with a tongs binary writes the trajectory later.
+- With `trajectory.json` present, the trial's `result.json` gains `agent_result.model_usage`, which Harbor computes from
+  the trajectory.
 
 ## What a host needs
 
@@ -69,7 +102,43 @@ trajectory from `tongs sessions export --format atif`.
 | `TB_PI_VERSION`, `TB_OPENCODE_VERSION` | the versions Harbor installs | `1.9.1`, `1.19.6` |
 | `TB_ATTEMPTS` | Harbor's `-k`, attempts per task. The public Terminal-Bench leaderboard asks for 3 | `1` |
 | `CAP_MARGIN` | tongs's own `--timeout` is the trial's agent limit minus this many seconds | `20` |
+| `TB_EFFORT` | tongs arm: `tongs run --effort` (`off`, `low`, `medium`, `high`, `xhigh`, `max`) | not passed: the build's own default |
+| `TB_ATIF` | tongs arm: `0` turns off the trajectory export | on, nothing passed |
 | `NCA` | Harbor's `--n-concurrent-agents` | not passed |
+| `TB_MIN_FREE_GB` | `preflight.sh`: the free space the Docker data root must have, in GiB | none, required by `preflight.sh` |
+| `TB_HARBOR_VERSION` | `preflight.sh`: what `harbor --version` must print | `0.28.0` |
+| `TB_PLATFORM` | `preflight.sh`: the Docker server's platform | `linux/amd64` |
+| `TB_ARMS` | `preflight.sh`: the arms whose proxy ports must be free | `tongs pi opencode` |
+
+`TB_EFFORT` and `TB_ATIF` reach the tongs arm only; `launch.sh` says so when they are set for another arm. Harbor has
+its own `--effort` for its built-in adapters, which can be passed as an extra argument; no run here used it.
+
+## Before a batch
+
+    export TB_ROOT=/srv/tb TB_BIND=<bridge gateway> UPSTREAM=http://<server>:<port> TB_MIN_FREE_GB=<GiB>
+    tools/bench/harbor/preflight.sh <build>
+
+`preflight.sh` prints one line a check, `ok NAME: ...` or `FAIL NAME: ...`, runs every check, and exits 1 when one
+failed. It starts, stops, pulls and writes nothing; the port check binds each port for an instant, so run it before
+`proxies.sh start`.
+
+| check | fails when |
+|---|---|
+| `bash` | bash is older than 4 |
+| `tools` | `setsid`, `nohup`, `ps`, `df`, `awk`, `timeout`, `python3`, `docker` or `TB_PYTHON` is not on `PATH` |
+| `root` | `TB_ROOT` is unset or not a directory |
+| `harbor` | `TB_HARBOR` is not executable, or its `--version` is not `TB_HARBOR_VERSION` |
+| `docker`, `platform` | `docker info` fails, or the server is not `TB_PLATFORM` |
+| `disk` | `TB_MIN_FREE_GB` is unset, or the Docker data root (`docker info`'s `DockerRootDir`) is not a directory on this host, or has less free space |
+| `dataset` | `TB_DATASET` is not a directory |
+| `tongs` | `$TB_BIN/<build>/tongs-linux-x86_64` is not executable, or its `--version` does not contain `<build>` |
+| `server` | `UPSTREAM` answers neither `GET /health` nor `GET /v1/models` with a 2xx |
+| `port-ARM` | the arm's proxy port cannot be bound on `TB_BIND` |
+
+`TB_MIN_FREE_GB` has no default because nothing here measured what a batch takes. When `nvidia-smi` is on the host, its
+memory and process lists are printed under `gpu:` so a person can see who holds the card. Nothing is judged from them:
+freeing the card is a person's decision. It does not check that the dataset is at the pinned digest, that the task
+images are pulled, or the aarch64 binary.
 
 ## Running a batch
 
@@ -84,8 +153,40 @@ Any other task list is one call per arm:
 
     NCA=1 tools/bench/harbor/launch.sh <batch> <arm> 2 "task-a task-b" <build> [extra harbor arguments]
 
-For the whole dataset, pass every task name of `split.json`. The scripts start jobs and return; they do not wait,
-retry or grade.
+The list is task names in one argument, or `@FILE:KEY`, the list `KEY` of a JSON file (beside the scripts unless the
+path is absolute): `@board87.json:board87`, `@sealed20.json:sealed20`, `@split.json:dev1`. A file or key that gives no
+list of names is refused. For the whole dataset, pass every task name of `split.json`. The scripts start jobs and
+return; they do not wait, retry or grade.
+
+## The public leaderboard's conditions
+
+The board's Qwen4 row is 87 tasks, about three attempts a task, effort `high`
+`[r: docs/records/2026-12-16-harness-leaderboard.md]`. The tongs arm under those three conditions, 261 trials `[d]`:
+
+    export TB_ROOT=/srv/tb TB_BIND=<bridge gateway> UPSTREAM=http://<server>:<port> TB_MIN_FREE_GB=<GiB>
+    tools/bench/harbor/preflight.sh <build>
+    tools/bench/harbor/proxies.sh start board87-<build>
+    TB_ATTEMPTS=3 TB_EFFORT=high NCA=1 tools/bench/harbor/launch.sh board87-<build> tongs 2 @board87.json:board87 <build>
+    # ended when $TB_ROOT/jobs/board87-<build>/tongs.rc exists
+    tools/bench/harbor/proxies.sh stop board87-<build>
+
+- `board87.json` is the 89 names of `split.json` without `qemu-alpine-ssh` and `qemu-startup`. The board's
+  `terminal-bench-2.1` rows hold exactly those 87 task names `[r: harness-leaderboard, /api/sql, 2026-12-16: SELECT
+  DISTINCT task FROM scored WHERE benchmark='terminal-bench-2.1']`. Why the board leaves the two out is not written
+  there.
+- `TB_EFFORT=high` adds `--ak reasoning_effort=high`, so the adapter runs `tongs run --effort high`. On a stand-in
+  server that declares nothing, build `e5e29fc9` then sent `reasoning_budget: 16384` in each request, and `4096` with no
+  `--effort` `[m: the requests a local stand-in server recorded, 2026-12-16]`; what it sends to the run's server was not
+  read. Build `b32c9e1` of the 2026-12-13 run sent no budget, so an unset `TB_EFFORT` is not that run's condition on a
+  newer build.
+- `-n 2` and `NCA=1` are the 2026-12-13 run's, not the board's: the board's concurrency and its timeout multipliers are
+  not known here `[u]`.
+
+What stays manual: a server with the board's model build (the board's is FP8; the 2026-12-13 run's was `UD-Q4_K_XL`);
+fetching and pinning the dataset and pulling the 87 task images; choosing `TB_MIN_FREE_GB`; freeing the GPU; stopping
+or resuming a batch that ends part-way (`launch.sh` starts a job once); exporting the trajectory of a trial Harbor
+cancelled; the other arms' effort; and the reading of the results (tasks every arm attempted, the bootstrap, atif-scan,
+a row on the board). No run under these conditions has been made with these files.
 
 `<arm>.pid` holds the pid of the detached wrapper shell, which leads its own process group with `harbor` under it. Stop
 a job with a signal to the group, `kill -- -"$(cat <arm>.pid)"`. A signal to the pid alone ends the wrapper and leaves
@@ -109,17 +210,22 @@ jobs' recorded command files show:
 - The proxies ran with `--no-key` and forwarded each request as the harness sent it.
 - Job 1 of `chain.sh` (16 tasks) is what the document reports. With the defaults above and `chain.sh <arm> b32c9e1`,
   `launch.sh` writes the same six commands the run recorded, apart from the directory of these files (compared
-  2026-12-16 against the run's `.cmd` files, with a stand-in for `harbor`).
+  2026-12-16 against the run's `.cmd` files, with a stand-in for `harbor`, and again after `TB_EFFORT`, `TB_ATIF` and
+  `@FILE:KEY` were added).
+- What the same command does has changed in one place: the adapter now tries the trajectory export after each tongs
+  run. The 2026-12-13 trials have no `trajectory.json`.
 
 ## Known limits
 
 - `proxy.py` reads a request body only by its `Content-Length`: a request sent with chunked transfer encoding is
   forwarded and recorded with no body.
-- Nothing here fetches or pins the dataset, pulls the task images, checks free disk, resumes a batch that stopped
-  part-way, or scans the records for benchmark material (the integrity note of `docs/benchmarks.md` came from such a
-  scan).
-- `split.json` holds all 89 task names of the pinned dataset. The public leaderboard reports 87 tasks for
-  terminal-bench-2.1 [r: the leaderboard's page; not checked here]; nothing here names or removes the two.
+- Nothing here fetches or pins the dataset, pulls the task images, resumes a batch that stopped part-way, or scans the
+  records for benchmark material (the integrity note of `docs/benchmarks.md` came from such a scan). Free disk is
+  checked once, by `preflight.sh`, not while a batch runs.
+- The trajectory export has run on a session made on a local stand-in server, through the adapter's `run()` under
+  Harbor 0.28.0 with a stand-in for the container, and Harbor's `Trajectory` model read the file. It has not run in a
+  task container or a Harbor job.
+- `preflight.sh` has run against stand-ins for `harbor`, `docker`, `nvidia-smi` and the server, not on a Docker host.
 - `launch.sh` passes `--max-retries 0` whatever `TB_ATTEMPTS` is.
 
 ## Not imported
