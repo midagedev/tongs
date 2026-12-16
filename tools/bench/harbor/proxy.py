@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Logging reverse proxy for the Harbor runs (stdlib only).
 
-Harnesses talk to http://127.0.0.1:PORT/<path>; the proxy forwards to <upstream>/<path> unchanged (--upstream is a host,
-or scheme://host[:port]: a bare host is https, so `http://127.0.0.1:8080` reaches a local server), replacing the
-Authorization header with the real key (the harnesses only ever hold a dummy). The key comes from one of: --key-fd N (read
-one line from that inherited descriptor, so it never sits in an environment), --key-env NAME, or --no-key
-(a server that needs none: no Authorization header is sent). It records one line per request in <out>/proxy.jsonl and the
-request/response bodies, gzipped, in <out>/req-NNNN.json.gz and <out>/resp-NNNN.json.gz. Headers are never written anywhere.
+Harnesses talk to http://127.0.0.1:PORT/<path>; the proxy forwards to <upstream>/<path> (--upstream is a host, or
+scheme://host[:port][/prefix]: a bare host is https, so `http://127.0.0.1:8080` reaches a local server; a prefix is put in
+front of the request's path, and a `/v1` both carry is counted once, so `/v1/chat/completions` reaches
+`https://host/api/v1/chat/completions` for the upstream `https://host/api/v1`), replacing the Authorization header with the
+real key (the harnesses only ever hold a dummy). The key comes from one of: --key-fd N (read one line from that inherited
+descriptor, so it never sits in an environment), --key-env NAME, or --no-key (a server that needs none: no Authorization
+header is sent).
+It records one line per request in <out>/proxy.jsonl and the request/response bodies, gzipped, in <out>/req-NNNN.json.gz and
+<out>/resp-NNNN.json.gz. Headers are never written anywhere. A 429 or a 5xx goes back to the harness as the upstream gave it.
 
 Time fields are epoch milliseconds (t0 request seen, t_hdr upstream headers, t_fb first body bytes, t1 last byte).
 """
@@ -31,20 +34,28 @@ def now_ms():
 
 
 def parse_upstream(s):
-    """`api.example`, `https://api.example`, `http://127.0.0.1:8080` -> (scheme, host, port)."""
+    """`api.example`, `https://api.example/api/v1`, `http://127.0.0.1:8080` -> (scheme, host, port, path prefix)."""
     if "://" not in s:
         s = "https://" + s
     u = urllib.parse.urlsplit(s)
-    if u.scheme not in ("http", "https") or not u.hostname:
-        sys.exit("proxy: --upstream must be a host or http(s)://host[:port]")
-    return u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80)
+    if u.scheme not in ("http", "https") or not u.hostname or u.query or u.fragment or u.username:
+        sys.exit("proxy: --upstream must be a host or http(s)://host[:port][/prefix]")
+    return u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80), u.path.rstrip("/")
+
+
+def upstream_path(prefix, path):
+    """The request's path behind the upstream's prefix; a `/v1` at the end of one and the start of the other is one."""
+    if prefix.endswith("/v1") and (path == "/v1" or path.startswith("/v1/") or path.startswith("/v1?")):
+        path = path[3:]
+    return prefix + path
 
 
 class State:
-    def __init__(self, out, upstream, key):
+    def __init__(self, out, upstream, key, connect_timeout=30, read_timeout=1500):
         self.out = out
-        self.scheme, self.host, self.port = parse_upstream(upstream)
+        self.scheme, self.host, self.port, self.prefix = parse_upstream(upstream)
         self.key = key
+        self.connect_timeout, self.read_timeout = connect_timeout, read_timeout
         self.lock = threading.Lock()
         self.n = 0
         os.makedirs(out, exist_ok=True)
@@ -129,10 +140,12 @@ class Handler(BaseHTTPRequestHandler):
             hdrs["Content-Length"] = str(len(body))
         try:
             if st.scheme == "https":
-                conn = http.client.HTTPSConnection(st.host, st.port, timeout=1500, context=ssl.create_default_context())
+                conn = http.client.HTTPSConnection(st.host, st.port, timeout=st.connect_timeout, context=ssl.create_default_context())
             else:
-                conn = http.client.HTTPConnection(st.host, st.port, timeout=1500)
-            conn.request(self.command, self.path, body=body or None, headers=hdrs)
+                conn = http.client.HTTPConnection(st.host, st.port, timeout=st.connect_timeout)
+            conn.connect()
+            conn.sock.settimeout(st.read_timeout)
+            conn.request(self.command, upstream_path(st.prefix, self.path), body=body or None, headers=hdrs)
             resp = conn.getresponse()
         except Exception as e:
             row.update({"status": 0, "error": "upstream:" + repr(e)[:200], "t1": now_ms()})
@@ -282,7 +295,9 @@ def main():
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--bind", default="127.0.0.1", help="listen address; a container reaches the host only on 0.0.0.0 or the docker bridge address")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--upstream", required=True, help="host, or scheme://host[:port]")
+    ap.add_argument("--upstream", required=True, help="host, or scheme://host[:port][/prefix]")
+    ap.add_argument("--connect-timeout", type=float, default=30, help="seconds to reach the upstream")
+    ap.add_argument("--read-timeout", type=float, default=1500, help="seconds the upstream may stay silent")
     ap.add_argument("--key-env", default=None, help="read the key from this environment variable")
     ap.add_argument("--key-fd", type=int, default=None, help="read the key (one line) from this inherited descriptor")
     ap.add_argument("--no-key", action="store_true", help="the upstream needs no key: send no Authorization header")
@@ -299,11 +314,11 @@ def main():
     if not key and not a.no_key:
         print("proxy: no key (--key-fd or --key-env missing or empty); pass --no-key for a server that needs none", file=sys.stderr)
         sys.exit(64)
-    st = State(a.out, a.upstream, key)
+    st = State(a.out, a.upstream, key, a.connect_timeout, a.read_timeout)
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
     srv.st = st
-    print("proxy up", a.port, flush=True)
+    print("proxy up %d -> %s://%s:%d%s key=%s" % (a.port, st.scheme, st.host, st.port, st.prefix, "replaced" if key else "none"), flush=True)
     srv.serve_forever()
 
 
