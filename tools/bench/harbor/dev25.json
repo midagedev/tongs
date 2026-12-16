@@ -1,0 +1,161 @@
+{
+ "source": "The public Harness Leaderboard's terminal-bench-2.1 rows for Qwen/Qwen4-35B-A3B-FP8 at effort high, stage full, every harness pooled (read from its /api/sql on 2026-12-16; README.md). The rule is docs/roadmap.md's, fixed before tongs ran the set",
+ "rule": "tasks of board87.json that passed in at least 20 % and under 80 % of the board's scored attempts and whose median agent time there is at most 800 s",
+ "query": "SELECT task, count(*) n, sum((outcome='pass')::int) passes, median(t_agent) med FROM scored WHERE stage='full' AND benchmark='terminal-bench-2.1' AND model='Qwen/Qwen4-35B-A3B-FP8' AND effort='high' GROUP BY 1",
+ "dataset": "terminal-bench/terminal-bench-2-1@sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a",
+ "n_tasks": 25,
+ "dev25": [
+  "adaptive-rejection-sampler",
+  "bn-fit-modify",
+  "build-pmars",
+  "build-pov-ray",
+  "cancel-async-tasks",
+  "chess-best-move",
+  "configure-git-webserver",
+  "dna-insert",
+  "extract-elf",
+  "gcode-to-text",
+  "hf-model-inference",
+  "kv-store-grpc",
+  "large-scale-text-editing",
+  "mteb-leaderboard",
+  "mteb-retrieve",
+  "openssl-selfsigned-cert",
+  "overfull-hbox",
+  "pypi-server",
+  "pytorch-model-cli",
+  "query-optimize",
+  "sam-cell-seg",
+  "sanitize-git-repo",
+  "sparql-university",
+  "sqlite-db-truncate",
+  "torch-tensor-parallelism"
+ ],
+ "board": {
+  "adaptive-rejection-sampler": {
+   "scored": 63,
+   "passed": 31,
+   "median_agent_s": 760.702
+  },
+  "bn-fit-modify": {
+   "scored": 63,
+   "passed": 35,
+   "median_agent_s": 252.927
+  },
+  "build-pmars": {
+   "scored": 63,
+   "passed": 47,
+   "median_agent_s": 183.834
+  },
+  "build-pov-ray": {
+   "scored": 63,
+   "passed": 39,
+   "median_agent_s": 624.977
+  },
+  "cancel-async-tasks": {
+   "scored": 63,
+   "passed": 47,
+   "median_agent_s": 261.667
+  },
+  "chess-best-move": {
+   "scored": 63,
+   "passed": 37,
+   "median_agent_s": 525.668
+  },
+  "configure-git-webserver": {
+   "scored": 42,
+   "passed": 9,
+   "median_agent_s": 158.828
+  },
+  "dna-insert": {
+   "scored": 63,
+   "passed": 13,
+   "median_agent_s": 439.181
+  },
+  "extract-elf": {
+   "scored": 63,
+   "passed": 41,
+   "median_agent_s": 292.687
+  },
+  "gcode-to-text": {
+   "scored": 63,
+   "passed": 19,
+   "median_agent_s": 607.867
+  },
+  "hf-model-inference": {
+   "scored": 63,
+   "passed": 43,
+   "median_agent_s": 71.833
+  },
+  "kv-store-grpc": {
+   "scored": 63,
+   "passed": 40,
+   "median_agent_s": 42.337
+  },
+  "large-scale-text-editing": {
+   "scored": 63,
+   "passed": 50,
+   "median_agent_s": 407.115
+  },
+  "mteb-leaderboard": {
+   "scored": 63,
+   "passed": 41,
+   "median_agent_s": 747.303
+  },
+  "mteb-retrieve": {
+   "scored": 63,
+   "passed": 19,
+   "median_agent_s": 212.178
+  },
+  "openssl-selfsigned-cert": {
+   "scored": 63,
+   "passed": 38,
+   "median_agent_s": 47.174
+  },
+  "overfull-hbox": {
+   "scored": 63,
+   "passed": 36,
+   "median_agent_s": 595.809
+  },
+  "pypi-server": {
+   "scored": 63,
+   "passed": 38,
+   "median_agent_s": 96.762
+  },
+  "pytorch-model-cli": {
+   "scored": 63,
+   "passed": 44,
+   "median_agent_s": 255.372
+  },
+  "query-optimize": {
+   "scored": 63,
+   "passed": 24,
+   "median_agent_s": 756.909
+  },
+  "sam-cell-seg": {
+   "scored": 63,
+   "passed": 27,
+   "median_agent_s": 710.856
+  },
+  "sanitize-git-repo": {
+   "scored": 63,
+   "passed": 42,
+   "median_agent_s": 142.256
+  },
+  "sparql-university": {
+   "scored": 63,
+   "passed": 50,
+   "median_agent_s": 184.297
+  },
+  "sqlite-db-truncate": {
+   "scored": 63,
+   "passed": 50,
+   "median_agent_s": 439.895
+  },
+  "torch-tensor-parallelism": {
+   "scored": 63,
+   "passed": 45,
+   "median_agent_s": 406.885
+  }
+ }
+}
