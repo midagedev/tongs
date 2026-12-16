@@ -14,8 +14,13 @@ Agent options (--ak key=value):
   apt_extra=curl,git,build-essential   apt-get install these in the container before the run. Harbor's installers add curl (pi, opencode, mini,
                         aider), git (mini, aider), build-essential (mini) and nodejs/npm (opencode) to the task image; tongs installs nothing, so
                         without this the arms start in different containers. Default: none.
+  atif=true             after the run, write the session as an ATIF trajectory to /logs/agent/trajectory.json (host: <trial>/agent/),
+                        with `tongs sessions export --format atif`. A failed export is named in the trial's log and in
+                        tongs-atif.rc / tongs-atif.stderr beside it, and changes nothing else. Default: true.
+  atif_timeout_sec=N    the export's own limit in seconds; it runs inside the trial's agent limit. Default: 10.
 """
 
+import contextlib
 import json
 import re
 import shlex
@@ -50,6 +55,11 @@ _LOGS = "/logs/agent"  # Harbor's agent log mount: whatever lands here is in <tr
 _OUT = "tongs.jsonl"  # --json stdout: the events and the last `result` object
 _ERR = "tongs.stderr"
 _RC = "tongs.rc"
+_STATE = f"{_LOGS}/tongs-state"
+# Harbor reads <trial>/agent/trajectory.json (trial.py, _sync_agent_output); the other two say how the export ended
+_ATIF = "trajectory.json"
+_ATIF_RC = "tongs-atif.rc"  # 0, or the export's exit, or no_session / empty_output / exec_failed
+_ATIF_ERR = "tongs-atif.stderr"
 # exits tongs documents for a run that happened: the verifier, not the exit, decides the score
 _RAN = {0, 79, 80, 81}
 # names tongs's shell already receives, or that must never reach it
@@ -69,10 +79,12 @@ class TongsOptions(InstalledAgentOptions):
     # tongs's own `--timeout <agent cap - cap_margin_sec>` so a run ends itself, journals and exits 81 before Harbor
     # cancels the docker exec (which leaves the tongs process running as an orphan). Off unless set.
     cap_margin_sec: int | None = Field(default=None, ge=1, description="Pass tongs --timeout = the trial's agent cap minus this many seconds.")
+    atif: bool = Field(default=True, description="Write the session as ATIF to the agent log dir's trajectory.json after the run.")
+    atif_timeout_sec: int = Field(default=10, ge=1, description="Limit of the ATIF export, in seconds.")
 
 
 class Tongs(BaseInstalledAgent):
-    capabilities = AgentCapabilities(base_url=True, reasoning_effort=True)
+    capabilities = AgentCapabilities(base_url=True, reasoning_effort=True, atif=True)
     MODEL_CONNECTION = ModelConnectionSpec(
         base_url_destination_names={"default": None},
         agent_provider_access=ProviderAccess(
@@ -141,7 +153,7 @@ class Tongs(BaseInstalledAgent):
         endpoint = access.execution_base_url
         flags = [
             "run", "-", "--endpoint", endpoint, "--model", self.model_name.split("/", 1)[-1],
-            "--key-env", key_env, "--state-dir", f"{_LOGS}/tongs-state",  # per trial, under the log mount: no notes leak between trials
+            "--key-env", key_env, "--state-dir", _STATE,  # per trial, under the log mount: no notes leak between trials
             "--mode", o.mode, "--sandbox", o.sandbox, "--json", "--json-deltas", "off",
         ]
         cli = self.build_cli_flags()  # --max-turns / --reuse / --effort when set
@@ -156,10 +168,41 @@ class Tongs(BaseInstalledAgent):
             f'case " {_SKIP_ENV} {key_env} " in *" $n "*) ;; *) SE="$SE --shell-env $n";; esac; done; '
         )
         return (
-            f"mkdir -p {_LOGS}/tongs-state; {pass_env}"
+            f"mkdir -p {_STATE}; {pass_env}"
             f"{_BIN} {head} {cli} {extra} $SE < {shlex.quote(instruction_path)} "
             f"> {_LOGS}/{_OUT} 2> {_LOGS}/{_ERR}; echo $? > {_LOGS}/{_RC}"
         )
+
+    @staticmethod
+    def _atif_command() -> str:
+        # The session is the one the run's first event names: the state folder also holds what is not a session (sessions/facts).
+        # The trajectory appears only whole (written beside, then moved).
+        t, e, r = f"{_LOGS}/{_ATIF}", f"{_LOGS}/{_ATIF_ERR}", f"{_LOGS}/{_ATIF_RC}"
+        find_id = f"""sed -n 's/^{{"event":"session",.*"session":"\\([A-Za-z0-9_-]*\\)".*/\\1/p' {_LOGS}/{_OUT} 2>/dev/null | head -n 1"""
+        return (
+            f'rm -f {t}.tmp; id=$({find_id}); '
+            f'if [ -z "$id" ]; then echo "no session event in {_LOGS}/{_OUT}" > {e}; echo no_session > {r}; '
+            f'else {_BIN} sessions export "$id" --state-dir {_STATE} --format atif > {t}.tmp 2> {e}; rc=$?; '
+            f'if [ $rc -ne 0 ]; then rm -f {t}.tmp; echo $rc > {r}; '
+            f'elif [ ! -s {t}.tmp ]; then rm -f {t}.tmp; echo empty_output > {r}; '
+            f'else mv {t}.tmp {t} && echo 0 > {r}; fi; fi; '
+            f'cat {r}; tail -c 1000 {e}'
+        )
+
+    async def _export_atif(self, environment: BaseEnvironment) -> None:
+        """Writes the trajectory, or says by name why not. Never raises: the trial's outcome is the run's, not the export's."""
+        try:
+            out = (await environment.exec(command=self._atif_command(), timeout_sec=self.options.atif_timeout_sec)).stdout or ""
+        except Exception as exc:  # any failure of the exec is the same named event
+            status, why = "exec_failed", f"{type(exc).__name__}: {exc}"
+            with contextlib.suppress(OSError):
+                (self.logs_dir / _ATIF_RC).write_text(f"{status}\n")
+                (self.logs_dir / _ATIF_ERR).write_text(f"{why}\n")
+        else:
+            status, _, why = out.partition("\n")
+            status = status.strip() or "unreadable"
+        if status != "0":
+            self.logger.warning(f"tongs: atif_export_failed ({status}); no {_ATIF} for this trial; the run goes on: {why.strip()}")
 
     def _agent_cap_sec(self) -> float:
         """The trial's agent cap as Harbor computes it: the task's [agent].timeout_sec (or the override) x the agent/global multiplier.
@@ -188,6 +231,8 @@ class Tongs(BaseInstalledAgent):
             if timeout_sec < 60:
                 raise ValueError(f"tongs: agent cap minus margin is {timeout_sec} s; refusing")
         await environment.exec(command=self._command(access, key_env, path, timeout_sec), env=dict(access.env))
+        if self.options.atif:
+            await self._export_atif(environment)
         rc_txt = (await environment.exec(command=f"cat {_LOGS}/{_RC} 2>/dev/null || echo missing")).stdout or ""
         rc = rc_txt.strip()
         if not rc.isdigit() or int(rc) not in _RAN:
@@ -197,6 +242,15 @@ class Tongs(BaseInstalledAgent):
             code = int(rc) if rc.isdigit() else None
             err = {69: NetworkConnectionError, 75: NetworkConnectionError, 76: NetworkConnectionError, 77: AgentAuthenticationError}.get(code, NonZeroAgentExitCodeError)
             raise err(f"tongs exit {rc or 'unreadable'}: {tail}")
+
+    def _atif_outcome(self) -> str:
+        if not self.options.atif:
+            return "off"
+        try:
+            status = (self.logs_dir / _ATIF_RC).read_text().strip()
+        except OSError:
+            return "not_attempted"
+        return "written" if status == "0" else f"failed: {status}"
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
@@ -220,3 +274,4 @@ class Tongs(BaseInstalledAgent):
         context.n_cache_tokens = t.get("cached")
         context.n_output_tokens = t.get("completion")
         context.metadata = {k: result.get(k) for k in ("stop", "cause", "exit", "code", "turns", "tool_calls", "refusals", "retries", "speed", "sandbox", "session", "error")}
+        context.metadata["atif"] = self._atif_outcome()
