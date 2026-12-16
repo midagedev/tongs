@@ -42,6 +42,8 @@ CMD=(env "HOME=$ROOT/home" HARBOR_TELEMETRY=0 LOCAL_KEY=sk-local "PYTHONPATH=$HE
      ${NCARGS[@]+"${NCARGS[@]}"}
      --jobs-dir "$J" --job-name "$BATCH-$ARM" --base-url "http://host.docker.internal:${PORT[$ARM]}/v1"
      "${AG[@]}" "${INC[@]}" "$@")
+# WHY: harbor imports the adapter from this directory; no __pycache__ in the source tree, and the recorded command stays the same
+export PYTHONDONTWRITEBYTECODE=1
 echo "${CMD[*]}" > "$J/$ARM.cmd"
 # shellcheck disable=SC2016 # the inner shell expands these, not this one
 setsid nohup bash -c 'log=$1 rc=$2; shift 2; "$@" > "$log" 2>&1 < /dev/null; echo $? > "$rc"' _ "$J/$ARM.log" "$J/$ARM.rc" "${CMD[@]}" > /dev/null 2>&1 < /dev/null &
