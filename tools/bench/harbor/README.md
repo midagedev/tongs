@@ -2,8 +2,18 @@
 
 The adapter and the launcher scripts that ran the comparison in `docs/benchmarks.md`, "Terminal-Bench 2.1, 16 tasks,
 three harnesses at once" (2026-12-13, Harbor 0.28.0). They are the files of that run with the machine's paths, addresses
-and ports turned into environment variables. Two more things differ: comments that pointed at private notes are gone,
-and `launch.sh` has no default tongs build (the tongs arm refuses to start without one). No job output, trajectory, proxy record or model
+and ports turned into environment variables. What else differs from the files that ran:
+
+- comments that pointed at private notes are gone;
+- `launch.sh` has no default tongs build (the tongs arm refuses to start without one), takes the attempts per task from
+  `TB_ATTEMPTS`, and refuses an empty task list;
+- `proxies.sh` ran the Harbor environment's python and now runs `python3` unless `TB_PYTHON` names another; it signals
+  only the proxies it started and refuses a second start while they run;
+- `proxy.py` lost another rig's default upstream host and key variable, and three environment switches that rewrote
+  requests. The run set none of them: its proxy records hold no rewritten request (read 2026-12-16, 1,543 rows
+  [m: the three `proxy.jsonl` files of the batch]).
+
+No job output, trajectory, proxy record or model
 answer is in this tree, and none belongs in it: a proxy's `req-*` and `resp-*` files hold whole conversations.
 
 Nothing here runs in `just check` or CI, and no test covers it. A run needs Docker, a model server and hours; it is
@@ -41,7 +51,7 @@ trajectory from `tongs sessions export --format atif`.
   release archive's `tongs`, renamed. `tongs --version` must contain `BUILD`, or the trial's setup fails.
 - An OpenAI-compatible model server the host can reach, and an address on the host the task containers can reach (the
   gateway of Docker's bridge). The proxies listen there without a key: keep that address off any network you do not own.
-- `bash` 4 or newer, `setsid`, `python3`.
+- `bash` 4 or newer (the scripts refuse an older one by name), `setsid`, `ps`, `python3`.
 
 ## Environment
 
@@ -57,6 +67,7 @@ trajectory from `tongs sessions export --format atif`.
 | `TB_MODEL` | Harbor's `-m`; the part after the slash is sent as the model | `local/qwen4` |
 | `TB_PORT_TONGS`, `TB_PORT_PI`, `TB_PORT_OPENCODE` | each arm's proxy port | `18201`, `18202`, `18203` |
 | `TB_PI_VERSION`, `TB_OPENCODE_VERSION` | the versions Harbor installs | `1.9.1`, `1.19.6` |
+| `TB_ATTEMPTS` | Harbor's `-k`, attempts per task. The public Terminal-Bench leaderboard asks for 3 | `1` |
 | `CAP_MARGIN` | tongs's own `--timeout` is the trial's agent limit minus this many seconds | `20` |
 | `NCA` | Harbor's `--n-concurrent-agents` | not passed |
 
@@ -74,8 +85,13 @@ Any other task list is one call per arm:
     NCA=1 tools/bench/harbor/launch.sh <batch> <arm> 2 "task-a task-b" <build> [extra harbor arguments]
 
 For the whole dataset, pass every task name of `split.json`. The scripts start jobs and return; they do not wait,
-retry, pull images, check free disk or grade. Stopping a job is the operator's: `<arm>.pid` holds the detached shell's
-pid.
+retry or grade.
+
+`<arm>.pid` holds the pid of the detached wrapper shell, which leads its own process group with `harbor` under it. Stop
+a job with a signal to the group, `kill -- -"$(cat <arm>.pid)"`. A signal to the pid alone ends the wrapper and leaves
+`harbor` running. Either way no `<arm>.rc` is written, so a `chain.sh` watcher for the next job keeps waiting (its pid
+is in `<arm>.watcher.pid`), and task containers may be left: the overlay labels them, `docker ps --filter
+label=tongs-tb=1`.
 
 ## The conditions of the 2026-12-13 run
 
@@ -90,11 +106,21 @@ jobs' recorded command files show:
   the trial's log mount and every name of the container's environment passed with `--shell-env`.
 - Pi 1.9.1 and OpenCode 1.19.6 through Harbor's own adapters, with the same three apt packages installed first.
 - Model name `local/qwen4`; each arm's base URL was its own proxy, `http://host.docker.internal:<port>/v1`.
-- The proxies ran with `--no-key` and none of `WB_FORCE_EFFORT`, `WB_FORCE_THINKING`, `WB_FORCE_KWARGS` in
-  `proxies.sh`'s command, so they forwarded each request as the harness sent it.
+- The proxies ran with `--no-key` and forwarded each request as the harness sent it.
 - Job 1 of `chain.sh` (16 tasks) is what the document reports. With the defaults above and `chain.sh <arm> b32c9e1`,
   `launch.sh` writes the same six commands the run recorded, apart from the directory of these files (compared
   2026-12-16 against the run's `.cmd` files, with a stand-in for `harbor`).
+
+## Known limits
+
+- `proxy.py` reads a request body only by its `Content-Length`: a request sent with chunked transfer encoding is
+  forwarded and recorded with no body.
+- Nothing here fetches or pins the dataset, pulls the task images, checks free disk, resumes a batch that stopped
+  part-way, or scans the records for benchmark material (the integrity note of `docs/benchmarks.md` came from such a
+  scan).
+- `split.json` holds all 89 task names of the pinned dataset. The public leaderboard reports 87 tasks for
+  terminal-bench-2.1 [r: the leaderboard's page; not checked here]; nothing here names or removes the two.
+- `launch.sh` passes `--max-retries 0` whatever `TB_ATTEMPTS` is.
 
 ## Not imported
 
