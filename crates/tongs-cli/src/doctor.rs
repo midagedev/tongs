@@ -12,10 +12,10 @@ use tongs_core::facts::{EngineFacts, Fact, ThinkingBudget};
 use tongs_core::probe::{
     self, BudgetAsked, Check, Findings, GranularOptions, GranularResult, Measured, Seats, Skipped,
 };
-use tongs_core::run::TokioTimer;
+use tongs_core::run::{SessionError, TokioTimer};
 use tongs_core::store::{DirStore, FactStore, Holder};
 use tongs_core::units::{Tokens, UnixMillis};
-use tongs_core::wire::{ExtraFields, ReasoningBudget};
+use tongs_core::wire::{ExtraFields, ReasoningBudget, WireError};
 
 use self::report::{EntryBudget, Kept, Seen};
 use crate::app::{self, Env, Process, SESSIONS};
@@ -90,7 +90,9 @@ pub(crate) fn run(
             measured.reuse = Some(seen.fact(build));
         }
         let (entry_budget, budget_tokens, budget_field, asked) =
-            probe_budget(&engine, &settings, may_ask, build, &mut measured, extra).await;
+            probe_budget(&engine, &settings, may_ask, build, &mut measured, extra)
+                .await
+                .map_err(|error| Failure::Session(SessionError::Wire(error)))?;
         let count = if matches!(found.usage, Check::Failed(probe::Failure::Request(_))) {
             None
         } else {
@@ -150,7 +152,7 @@ async fn probe_budget<'a>(
     build: &str,
     measured: &mut Measured,
     extra: &ExtraFields,
-) -> (EntryBudget, ReasoningBudget, &'a str, Option<BudgetAsked>) {
+) -> Result<(EntryBudget, ReasoningBudget, &'a str, Option<BudgetAsked>), WireError> {
     let budget_ask = Ask::of(settings);
     let budget_tokens = budget_ask.default_budget();
     let budget_field = settings.budget_field_name();
@@ -174,7 +176,7 @@ async fn probe_budget<'a>(
                 budget_ask.budget_field(),
                 extra,
             )
-            .await,
+            .await?,
         )
     } else {
         None
@@ -186,7 +188,7 @@ async fn probe_budget<'a>(
             .filter(|declared| declared.budget_per_request())
             .map(|_| Fact::declared(ThinkingBudget::PerRequest, PROPS)),
     };
-    (entry_budget, budget_tokens, budget_field, asked)
+    Ok((entry_budget, budget_tokens, budget_field, asked))
 }
 
 fn hosted_options(found: &Findings) -> Option<GranularOptions> {

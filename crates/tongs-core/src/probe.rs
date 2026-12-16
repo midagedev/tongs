@@ -427,17 +427,17 @@ pub async fn ask_budget(
     budget: ReasoningBudget,
     field: Option<&BudgetField>,
     extra: &ExtraFields,
-) -> BudgetAsked {
-    let request = cases::budget_question(engine.id().served_model.clone(), budget, field, extra);
+) -> Result<BudgetAsked, WireError> {
+    let request = cases::budget_question(engine.id().served_model.clone(), budget, field, extra)?;
     let engine = engine.with_first_byte(Duration::from_millis(BUDGET_ASK_LIMIT.get()));
-    tokio::select! {
+    Ok(tokio::select! {
         biased;
         done = engine.sample(&request) => match done {
             Ok(_) => BudgetAsked::Taken,
             Err(error) => BudgetAsked::of_failure(&error),
         },
         () = timer.sleep(BUDGET_ASK_LIMIT) => BudgetAsked::NoAnswer(NoAnswer::TimedOut),
-    }
+    })
 }
 
 pub async fn ask_count(engine: &OpenAi, timer: &dyn Timer, extra: &ExtraFields) -> Counted {

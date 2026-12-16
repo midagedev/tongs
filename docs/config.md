@@ -563,7 +563,11 @@ engine:
   `reasoning_effort`, `thinking`, `reasoning_budget` and `chat_template_kwargs`. So is the field the entry's
   `budget_field` is written in (`reasoning`, for `reasoning.max_tokens`): a request has one field of a name. `extra_body`
   adds and never replaces; the entry's other keys and the flags say those. A name is 1 to 64 ASCII letters, digits, `_`
-  or `-`, a value is any JSON, and the whole object is at most 4096 bytes.
+  or `-`, a value is any JSON, and the whole object is at most 4096 bytes. Every other name passes through as written,
+  and tongs does not know what it means to the server: `max_completion_tokens`, `n`, `stop`, `seed`, `response_format`
+  and the like are sent, and one of them may say again, or against, what tongs sends (`max_completion_tokens` beside
+  tongs's `max_tokens`; an `n` over 1, of which tongs reads one answer). What the server does with the two is yours to
+  check.
 - **The journal.** Each request's entry records the fields with the rest of what the request asked for
   (`request.fields.extra`), and `tongs sessions export ID --format json` and `--format atif` have them with each answer
   (`extra_body`, in ATIF the step's `extra.extra_body`), so a session says what was sent. Write no key or other
@@ -572,7 +576,9 @@ engine:
   whose pin you changed or took out is what the next request follows, and a `/model` move to another engine leaves this
   engine's fields behind and takes that one's.
 - **A thinking budget is not written here.** It changes with `--effort`, and a compaction lowers it, so it has its own
-  key: `budget_field`, whose name may be a path into an object (`reasoning.max_tokens`).
+  key: `budget_field`, whose name may be a path into an object (`reasoning.max_tokens`). A session's journal records
+  that name with each request, and a tongs from before the path existed refuses a name with a `.`: it reads such a
+  journal as damaged (`malformed`, naming the line) and does not open the session. This build reads both.
 
 `tongs config set engines.NAME.extra_body '{"provider":{"only":["PROVIDER-NAME"]}}'` writes the object, and `tongs config`
 prints the one in force as `extra_body`.

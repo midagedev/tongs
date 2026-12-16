@@ -404,7 +404,7 @@ impl Trajectory {
             "finish",
             answer.finish.as_deref().map(Value::from),
         );
-        let sent = &assistant.request.fields.extra;
+        let sent = assistant.request.fields.extra_fields();
         put(
             &mut extra,
             "extra_body",

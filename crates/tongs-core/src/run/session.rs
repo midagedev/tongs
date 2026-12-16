@@ -299,13 +299,10 @@ pub(crate) fn fields(
     reasoning: Reasoning,
     extra: BTreeMap<ExtraField, serde_json::Value>,
 ) -> Result<RequestFields, WireError> {
-    RequestFields {
-        max_tokens,
-        temperature,
-        ..RequestFields::model(engine.served_model.clone())
-    }
-    .reasoning(reasoning)
-    .replace_extras(extra)
+    let mut fields = RequestFields::model(engine.served_model.clone());
+    fields.max_tokens = max_tokens;
+    fields.temperature = temperature;
+    fields.reasoning(reasoning).replace_extras(extra)
 }
 
 struct Inner {
@@ -431,7 +428,7 @@ impl Session {
                 .map(RequestFields::reasoning_of)
                 .unwrap_or_default(),
             last_fields
-                .map(|last| last.extra.clone())
+                .map(|last| last.extra_fields().clone())
                 .unwrap_or_default(),
         )?;
         let sight = seats.sight_of(engine.as_ref());
@@ -777,7 +774,7 @@ impl Session {
     pub fn extra_fields(&self) -> Result<BTreeMap<ExtraField, serde_json::Value>, SessionError> {
         self.inner
             .door
-            .read(|state| state.fields.extra.clone())
+            .read(|state| state.fields.extra_fields().clone())
             .map_err(|Busy| SessionError::Busy {
                 session: self.inner.id,
             })

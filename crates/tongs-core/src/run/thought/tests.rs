@@ -138,12 +138,10 @@ fn a_cut_thought_lifts_a_token_budget_of_the_next_request_and_leaves_every_other
     let mut capped = fields(ASKED);
     capped.budget_field = Some(named);
     let lifted = cut(4_124).fields(capped.clone());
+    let mut uncapped = capped.clone();
+    uncapped.reasoning_budget = Some(ReasoningBudget::Unbounded);
     assert_eq!(
-        lifted,
-        RequestFields {
-            reasoning_budget: Some(ReasoningBudget::Unbounded),
-            ..capped.clone()
-        },
+        lifted, uncapped,
         "only the budget changes, in the field the engine's entry names"
     );
     assert_eq!(

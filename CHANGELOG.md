@@ -44,6 +44,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **`budget_field` may be a path into an object.** `"budget_field": "reasoning.max_tokens"` sends the thinking budget
   as `"reasoning":{"max_tokens":N}`, the form OpenRouter reads, one object a `.`; a plain name writes the bytes it wrote
   before. `docs/servers.md` has an OpenRouter entry with both keys.
+- **Journal format note: a session that ran with a dotted `budget_field` is not read by an earlier tongs.** The journal
+  records the field's name with each request (`budget_field` in the entry's fields), and a build from before this
+  change takes no `.` in that name, so it reports the line as `malformed` and does not open the session. The journal's
+  `v` stays 1: no line an earlier build wrote changes, this build reads every journal it read before, and a session
+  whose entry names a plain field writes what it wrote.
 
 ### Thinking budget
 

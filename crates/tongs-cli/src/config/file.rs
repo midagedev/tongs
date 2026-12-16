@@ -15,8 +15,8 @@ use tongs_core::tools::{
 };
 use tongs_core::units::Millis;
 use tongs_core::wire::{
-    BudgetField, ExtraField, ExtraFields, ReasoningBudget, ReasoningEffort, ReasoningRule,
-    WireError,
+    BudgetField, ExtraFault, ExtraField, ExtraFields, ReasoningBudget, ReasoningEffort,
+    ReasoningRule, WireError,
 };
 use tongs_tui::{Form, Notify, Show, ShowKey};
 
@@ -379,7 +379,7 @@ const EXTRA_BODY_MAX: usize = 4096;
 fn extra_name(name: &str) -> Result<ExtraField, &'static str> {
     ExtraField::new(name).map_err(|error| match error {
         WireError::BadExtraField {
-            why: "names a reserved request field",
+            why: ExtraFault::Owned,
             ..
         } => {
             "is a request field tongs writes itself: `extra_body` adds fields to a request and replaces none (the entry's `model`, `effort_field` and `budget_field`, and the flags, say the others)"

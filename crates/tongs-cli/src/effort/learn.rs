@@ -41,7 +41,8 @@ pub(crate) async fn learn(
         ask.budget_field(),
         ask.extra_body(),
     )
-    .await;
+    .await
+    .map_err(SessionError::Wire)?;
     let build = asker
         .declared()
         .and_then(|declared| declared.build.as_deref())

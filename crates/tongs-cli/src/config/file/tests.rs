@@ -1533,21 +1533,7 @@ fn extra_body_reads_any_json_under_names_tongs_does_not_write_and_refuses_the_re
         ("-".to_owned(), false),
         "an empty object names no field"
     );
-    for owned in [
-        "model",
-        "messages",
-        "tools",
-        "stream",
-        "stream_options",
-        "max_tokens",
-        "temperature",
-        "tool_choice",
-        "parallel_tool_calls",
-        "reasoning_effort",
-        "thinking",
-        "reasoning_budget",
-        "chat_template_kwargs",
-    ] {
+    for owned in tongs_core::wire::OWNED_FIELDS {
         let text = format!(
             r#"{{"engines": {{"r": {{"endpoint": "http://h", "extra_body": {{"{owned}": 1}}}}}}}}"#
         );
@@ -1598,6 +1584,52 @@ fn extra_body_reads_any_json_under_names_tongs_does_not_write_and_refuses_the_re
     };
     assert_eq!(key, "engines.r.extra_body");
     assert!(why.contains("4096 bytes"), "{why}");
+}
+
+#[test]
+fn the_help_and_the_config_document_name_every_field_the_wire_function_owns_and_no_other() {
+    const CONFIG_DOC: &str = include_str!("../../../../../docs/config.md");
+    let listed = |text: &str, from: &str, to: &str, tick: &str| -> Vec<String> {
+        let start = text.find(from).unwrap_or_else(|| panic!("no `{from}`")) + from.len();
+        let rest = &text[start..];
+        let list = &rest[..rest.find(to).unwrap_or_else(|| panic!("no `{to}`"))];
+        let mut names: Vec<String> = list
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '`'))
+            .filter(|word| {
+                word.len() > 2 * tick.len() && word.starts_with(tick) && word.ends_with(tick)
+            })
+            .map(|word| word.trim_matches('`').to_owned())
+            .filter(|word| word != "and")
+            .collect();
+        names.sort();
+        names
+    };
+    let mut owned: Vec<String> = tongs_core::wire::OWNED_FIELDS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    owned.sort();
+    let about = super::ENGINE
+        .keys
+        .iter()
+        .find(|(word, _)| *word == "extra_body")
+        .map(|(_, about)| *about)
+        .expect("the key has a line of help");
+    assert_eq!(
+        listed(about, "one that tongs writes itself (", ")", ""),
+        owned,
+        "the help of `extra_body` lists the fields tongs owns"
+    );
+    assert_eq!(
+        listed(
+            CONFIG_DOC,
+            "A field tongs writes itself is refused when the file is read, by its name:",
+            ". So is",
+            "`"
+        ),
+        owned,
+        "docs/config.md lists the fields tongs owns"
+    );
 }
 
 #[test]

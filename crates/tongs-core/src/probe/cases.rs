@@ -1,8 +1,9 @@
 use crate::engine::{Answer, ModelName};
 use crate::units::Tokens;
 use crate::wire::{
-    BudgetField, ChatRequest, ExtraFields, ReasoningBudget, ReasoningRule, RequestFields,
-    Temperature, ToolSpecs, UserPart, WireError, WireHeader, WireMessage, WireVersion,
+    BudgetField, ChatRequest, ExtraFields, Reasoning, ReasoningBudget, ReasoningRule,
+    RequestFields, Temperature, ToolSpecs, UserPart, WireError, WireHeader, WireMessage,
+    WireVersion,
 };
 
 pub(super) const TOOL_NAME: &str = "get_weather";
@@ -95,23 +96,24 @@ pub(super) fn budget_question(
     budget: ReasoningBudget,
     field: Option<&BudgetField>,
     extra: &ExtraFields,
-) -> ChatRequest {
-    let mut fields = RequestFields::model(model);
-    fields.extra.clone_from(extra);
+) -> Result<ChatRequest, WireError> {
+    let mut fields =
+        RequestFields::model_with_extras(model, extra.clone()).try_reasoning(Reasoning {
+            budget: Some(budget),
+            budget_field: field.cloned(),
+            ..Reasoning::default()
+        })?;
     fields.max_tokens = Some(BUDGET_ANSWER);
-    fields.reasoning_budget = Some(budget);
-    fields.budget_field = field.filter(|name| !name.is_default()).cloned();
-    ChatRequest::new(
+    Ok(ChatRequest::new(
         WireVersion::CURRENT,
         WireHeader::new(None, None),
         vec![WireMessage::user(&[UserPart::Text(ASK_BUDGET)])],
         fields,
-    )
+    ))
 }
 
 pub(super) fn count_question(model: ModelName, extra: &ExtraFields) -> ChatRequest {
-    let mut fields = RequestFields::model(model);
-    fields.extra.clone_from(extra);
+    let mut fields = RequestFields::model_with_extras(model, extra.clone());
     fields.max_tokens = Some(BUDGET_ANSWER);
     ChatRequest::new(
         WireVersion::CURRENT,
@@ -147,8 +149,7 @@ impl Cases {
     }
 
     fn fields(&self, answer: Tokens) -> RequestFields {
-        let mut fields = RequestFields::model(self.model.clone());
-        fields.extra.clone_from(&self.extra);
+        let mut fields = RequestFields::model_with_extras(self.model.clone(), self.extra.clone());
         fields.max_tokens = Some(answer);
         // WHY: 0 is a valid temperature, so this is always `Ok`; the only way it fails is a bad constant, which the
         // tests of this module read, and a request without it only asks for the server's own default.

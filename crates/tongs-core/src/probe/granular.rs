@@ -409,8 +409,7 @@ fn build_request(
             break;
         }
     }
-    let mut fields = RequestFields::model(model.clone());
-    fields.extra.clone_from(extra);
+    let mut fields = RequestFields::model_with_extras(model.clone(), extra.clone());
     fields.max_tokens = Some(PROBE_ANSWER);
     // WHY: 0.0 is a valid temperature; the unit tests below check it is always set.
     fields.temperature = Temperature::new(0.0).ok();

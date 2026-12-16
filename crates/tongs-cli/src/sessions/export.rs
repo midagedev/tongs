@@ -273,7 +273,7 @@ fn json_entry(entry: &Entry, tools: &mut Tools) -> Value {
             }
         }
         EntryBody::Assistant(assistant) => {
-            let extra = &assistant.request.fields.extra;
+            let extra = assistant.request.fields.extra_fields();
             if !extra.is_empty() {
                 object.insert("extra_body".to_owned(), json!(extra));
             }

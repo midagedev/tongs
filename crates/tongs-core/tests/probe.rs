@@ -13,7 +13,9 @@ use tongs_core::probe::{
 };
 use tongs_core::run::{FixedTimer, TokioTimer};
 use tongs_core::units::{Tokens, UnixMillis};
-use tongs_core::wire::{BudgetField, ExtraField, ExtraFields, ReasoningBudget, ReasoningRule};
+use tongs_core::wire::{
+    BudgetField, ExtraFault, ExtraField, ExtraFields, ReasoningBudget, ReasoningRule, WireError,
+};
 use tongs_fake::{
     Answer, Caps, CountsMode, Declares, Echo, FakeServer, Finish, Profile, PropsRoute, Reply,
     ReuseModel as FakeReuse, StatusCode, ToolCallReply,
@@ -524,7 +526,7 @@ async fn ask(server: &FakeServer) -> Res<BudgetAsked> {
         None,
         &ExtraFields::new(),
     )
-    .await)
+    .await?)
 }
 
 #[tokio::test]
@@ -641,7 +643,7 @@ async fn a_server_that_stays_silent_is_given_the_limit_and_no_more_and_nothing_i
         None,
         &ExtraFields::new(),
     )
-    .await;
+    .await?;
     server.shutdown().await?;
     assert_eq!(asked, BudgetAsked::NoAnswer(NoAnswer::TimedOut));
     assert_eq!(BUDGET_ASK_LIMIT.get(), 10_000);
@@ -800,7 +802,7 @@ async fn the_budget_question_carries_the_configured_budget_field_when_set() -> R
         Some(&field),
         &ExtraFields::new(),
     )
-    .await;
+    .await?;
     let chats: Vec<_> = server
         .requests()
         .into_iter()
@@ -844,7 +846,25 @@ async fn every_probe_request_carries_the_extra_fields_in_the_same_bytes() -> Res
         None,
         &extra,
     )
+    .await?;
+    let before = server.requests().len();
+    let nested = BudgetField::new("provider.max_tokens")?;
+    let refused = ask_budget(
+        &engine,
+        &TokioTimer,
+        ReasoningBudget::Tokens(4096),
+        Some(&nested),
+        &extra,
+    )
     .await;
+    assert!(
+        matches!(
+            refused,
+            Err(WireError::BadExtraField { ref given, why: ExtraFault::ExtraField }) if given == "provider"
+        ),
+        "an extra field in the place the budget is written is an error, not a field left out: {refused:?}"
+    );
+    assert_eq!(server.requests().len(), before, "and nothing is sent");
     tongs_core::probe::ask_count(&engine, &TokioTimer, &extra).await;
     let posts: Vec<_> = server
         .requests()
