@@ -50,6 +50,7 @@ Every change, before it is pushed (seconds to a few minutes): `just check`, whic
     tools/check-text.sh                        # private details, TODOs
     tools/check-shape.sh                       # manifests, lints, toolchain pin, dependency comments, check wiring
     tools/check-size.sh --self-test            # the size gate's own plants (R43)
+    python3 tools/bench/harbor/report.py --self-test  # the benchmark report's arithmetic, on batches it makes up
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace
