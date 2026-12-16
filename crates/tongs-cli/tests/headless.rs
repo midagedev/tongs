@@ -6485,6 +6485,7 @@ async fn the_work_folder_s_config_file_bounds_a_run_over_the_user_s_and_says_wha
         &folder,
         r#"{"max_turns": 2, "sandbox": "off", "hooks": {}}"#,
     )?;
+    let shown = fs::canonicalize(&folder)?;
     let file = user.display().to_string();
     let ran = rig
         .run(
@@ -6508,7 +6509,7 @@ async fn the_work_folder_s_config_file_bounds_a_run_over_the_user_s_and_says_wha
     assert!(
         ran.stderr.contains(&format!(
             "config: {} — not applied: hooks, sandbox (a folder's file sets only ",
-            folder.display()
+            shown.display()
         )),
         "the keys a folder's file does not set are named in one row: {}",
         ran.stderr
@@ -6526,7 +6527,7 @@ async fn the_work_folder_s_config_file_bounds_a_run_over_the_user_s_and_says_wha
     );
     assert!(
         ran.stderr
-            .contains(&format!("config: {} was not read — ", folder.display())),
+            .contains(&format!("config: {} was not read — ", shown.display())),
         "{}",
         ran.stderr
     );
