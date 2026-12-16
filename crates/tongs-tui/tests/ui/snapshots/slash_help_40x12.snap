@@ -7,6 +7,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery
 
+/help · the commands you can type
   /help           list these commands
   /sessions       the saved sessions of
                   this folder; Enter
@@ -84,7 +85,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                   message, not as a
                   command
 
-  ↑ 69 lines above
+  ↑ 70 lines above
 ────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline      qwen3.8-27b q4

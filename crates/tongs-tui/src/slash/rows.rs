@@ -1,7 +1,7 @@
 use std::iter;
 
 use super::{Name, Offer, ShellWhy, Why, completed};
-use crate::cards::wrap_pieces;
+use crate::cards::{card_head, wrap_pieces};
 use crate::event::{
     Engine, HookListing, HookRow, McpCard, McpListing, McpState, SkillListing, Tokens,
 };
@@ -23,6 +23,41 @@ const GAP: u16 = 2;
 
 const MIN_HELP: u16 = 18;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Card {
+    Help,
+    Stats,
+    Mcp,
+    Skills,
+    Hooks,
+}
+
+impl Card {
+    const fn name(self) -> Name {
+        match self {
+            Card::Help => Name::Help,
+            Card::Stats => Name::Stats,
+            Card::Mcp => Name::Mcp,
+            Card::Skills => Name::Skills,
+            Card::Hooks => Name::Hooks,
+        }
+    }
+
+    const fn about(self) -> &'static str {
+        match self {
+            Card::Help => "the commands you can type",
+            Card::Stats => "speed of the last run and of this session",
+            Card::Mcp => "MCP servers and how each started",
+            Card::Skills => "skills loaded for this session",
+            Card::Hooks => "commands that run at set moments of a chat",
+        }
+    }
+
+    fn head(self, width: u16, palette: Palette) -> Line {
+        card_head(self.name().word(), self.about(), width, palette)
+    }
+}
+
 pub(crate) fn help_rows(width: u16, palette: Palette) -> Vec<Line> {
     let entries: Vec<(String, &str)> = Name::ALL
         .iter()
@@ -35,7 +70,7 @@ pub(crate) fn help_rows(width: u16, palette: Palette) -> Vec<Line> {
         .max()
         .unwrap_or(0);
     let beside = width.saturating_sub(INDENT + first + GAP);
-    let mut rows = Vec::new();
+    let mut rows = vec![Card::Help.head(width, palette)];
     for (usage, help) in &entries {
         if beside >= MIN_HELP {
             let mut says = wrap_words(help, beside).into_iter();
@@ -183,7 +218,7 @@ pub(crate) fn mcp_rows(listing: &McpListing, width: u16, palette: Palette) -> Ve
     let faint = palette.style(Role::Faint);
     let bad = palette.style(Role::Error);
     let ok = palette.style(Role::Ok);
-    let mut rows = Vec::new();
+    let mut rows = vec![Card::Mcp.head(width, palette)];
     let mut put = |pieces: &[(String, Style)], extra: u16| {
         let lead = INDENT + extra;
         for row in wrap_pieces(pieces, width.saturating_sub(lead)) {
@@ -265,6 +300,12 @@ fn push_wrapped(rows: &mut Vec<Line>, width: u16, pieces: &[(String, Style)], ex
 }
 
 pub(crate) fn skills_rows(listing: &SkillListing, width: u16, palette: Palette) -> Vec<Line> {
+    let mut rows = vec![Card::Skills.head(width, palette)];
+    rows.extend(skills_body(listing, width, palette));
+    rows
+}
+
+fn skills_body(listing: &SkillListing, width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
     let mut rows = Vec::new();
@@ -302,6 +343,12 @@ pub(crate) fn skills_rows(listing: &SkillListing, width: u16, palette: Palette) 
 const HOOKS_WIDE: u16 = 60;
 
 pub(crate) fn hooks_rows(listing: &HookListing, width: u16, palette: Palette) -> Vec<Line> {
+    let mut rows = vec![Card::Hooks.head(width, palette)];
+    rows.extend(hooks_body(listing, width, palette));
+    rows
+}
+
+fn hooks_body(listing: &HookListing, width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
     let mut rows = Vec::new();
@@ -596,40 +643,12 @@ fn push_skill_notes(rows: &mut Vec<Line>, listing: &SkillListing, width: u16, pa
 pub(crate) fn stats_rows(card: &StatsCard, width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
-    let faint = palette.style(Role::Faint);
-    let mut rows = Vec::new();
-    let mut put = |pieces: &[(String, Style)], extra: u16| {
-        let lead = INDENT + extra;
-        for row in wrap_pieces(pieces, width.saturating_sub(lead)) {
-            let mut line = Line::styled(&" ".repeat(usize::from(lead)), Style::DEFAULT);
-            line.append(&row);
-            rows.push(line);
-        }
-    };
-    let counts = |reused: Option<Tokens>,
-                  computed: Option<Tokens>,
-                  completion: Option<Tokens>,
-                  figures: Figures,
-                  wait: &str,
-                  wall_ms: u64| {
-        let mut parts: Vec<String> = Vec::new();
-        parts.extend(reused.map(|n| format!("reused {}", format_tokens(n))));
-        parts.extend(computed.map(|n| format!("computed {}", format_tokens(n))));
-        parts.extend(completion.map(|n| format!("wrote {}", format_tokens(n))));
-        parts.extend(figures.parts_with(wait));
-        parts.push(format!("wall {}", wait_words(wall_ms)));
-        let mut pieces: Vec<(String, Style)> = Vec::new();
-        for (at, part) in parts.into_iter().enumerate() {
-            if at > 0 {
-                pieces.push(("·".to_owned(), faint));
-            }
-            pieces.push((part, ash));
-        }
-        pieces
-    };
     let plural = |n: usize| if n == 1 { "request" } else { "requests" };
+    let mut rows = vec![Card::Stats.head(width, palette)];
     if card.last_run.is_empty() {
-        put(
+        push_wrapped(
+            &mut rows,
+            width,
             &[(
                 "no model request has been answered in this session yet".to_owned(),
                 ash,
@@ -637,7 +656,9 @@ pub(crate) fn stats_rows(card: &StatsCard, width: u16, palette: Palette) -> Vec<
             0,
         );
     } else {
-        put(
+        push_wrapped(
+            &mut rows,
+            width,
             &[
                 ("last run".to_owned(), text),
                 (
@@ -648,20 +669,21 @@ pub(crate) fn stats_rows(card: &StatsCard, width: u16, palette: Palette) -> Vec<
             0,
         );
         for (at, request) in card.last_run.iter().enumerate() {
-            let mut pieces = vec![((at + 1).to_string(), faint)];
-            pieces.extend(counts(
-                request.reused,
-                request.computed,
-                request.completion,
-                request.figures,
-                "first token",
-                request.wall_ms,
-            ));
-            put(&pieces, INDENT);
+            let counted = Counted {
+                reused: request.reused,
+                computed: request.computed,
+                completion: request.completion,
+                figures: request.figures,
+            };
+            let label = format!("request {}:", at + 1);
+            let parts = counted.parts("first token", ("took", request.wall_ms));
+            push_parts(&mut rows, width, Some(&label), &parts, palette);
         }
     }
     let session = &card.session;
-    put(
+    push_wrapped(
+        &mut rows,
+        width,
         &[
             ("session".to_owned(), text),
             (
@@ -675,18 +697,118 @@ pub(crate) fn stats_rows(card: &StatsCard, width: u16, palette: Palette) -> Vec<
         ],
         0,
     );
-    put(
-        &counts(
-            session.reused,
-            session.computed,
-            session.completion,
-            session.figures,
-            "first token median",
-            session.wall_ms,
-        ),
-        INDENT,
-    );
+    let totals = Counted {
+        reused: session.reused,
+        computed: session.computed,
+        completion: session.completion,
+        figures: session.figures,
+    };
+    let parts = totals.parts("first token median", ("total", session.wall_ms));
+    push_parts(&mut rows, width, None, &parts, palette);
     rows
+}
+
+#[derive(Clone, Copy)]
+struct Counted {
+    reused: Option<Tokens>,
+    computed: Option<Tokens>,
+    completion: Option<Tokens>,
+    figures: Figures,
+}
+
+impl Counted {
+    fn parts(self, wait: &str, took: (&str, u64)) -> Vec<String> {
+        let mut parts = vec![format!("{} {}", took.0, wait_words(took.1))];
+        parts.extend(read_words(self.computed, self.reused));
+        parts.extend(
+            self.completion
+                .map(|n| format!("wrote {} tokens", format_tokens(n))),
+        );
+        parts.extend(self.figures.parts_with(wait));
+        parts
+    }
+}
+
+const PARTS_LEAD: u16 = 2 * INDENT;
+
+// WHY: a label that leaves fewer than this many cells beside it would stack one figure a row, so it stands alone instead.
+const HANG_ROOM: u16 = 12;
+
+fn push_parts(
+    rows: &mut Vec<Line>,
+    width: u16,
+    label: Option<&str>,
+    parts: &[String],
+    palette: Palette,
+) {
+    let ash = palette.style(Role::Dim);
+    let faint = palette.style(Role::Faint);
+    let avail = width.saturating_sub(PARTS_LEAD).max(1);
+    let label_cells = label.map_or(0, |label| display_width(label) + 1);
+    let hang = if label_cells + HANG_ROOM <= avail {
+        label_cells
+    } else {
+        0
+    };
+    let room = avail.saturating_sub(hang).max(1);
+    let mut lines: Vec<Vec<String>> = Vec::new();
+    let mut used = 0;
+    for part in parts {
+        let cells = display_width(part);
+        if cells > room {
+            lines.extend(wrap_words(part, room).into_iter().map(|piece| vec![piece]));
+            used = room;
+            continue;
+        }
+        match lines.last_mut() {
+            Some(row) if used + 3 + cells <= room => {
+                row.push(part.clone());
+                used += 3 + cells;
+            }
+            _ => {
+                lines.push(vec![part.clone()]);
+                used = cells;
+            }
+        }
+    }
+    let lead = Line::styled(&" ".repeat(usize::from(PARTS_LEAD)), Style::DEFAULT);
+    if let Some(label) = label
+        && hang == 0
+    {
+        let mut line = lead.clone();
+        line.push_text(label, palette.style(Role::Text));
+        rows.push(line);
+    }
+    for (at, row) in lines.iter().enumerate() {
+        let mut line = lead.clone();
+        match (at, label) {
+            (0, Some(label)) if hang > 0 => {
+                line.push_text(label, palette.style(Role::Text));
+                line.push_text(" ", Style::DEFAULT);
+            }
+            _ => line.push_text(&" ".repeat(usize::from(hang)), Style::DEFAULT),
+        }
+        for (i, part) in row.iter().enumerate() {
+            if i > 0 {
+                line.push_text(" · ", faint);
+            }
+            line.push_text(part, ash);
+        }
+        rows.push(line);
+    }
+}
+
+fn read_words(computed: Option<Tokens>, reused: Option<Tokens>) -> Option<String> {
+    match (computed, reused) {
+        (Some(computed), Some(reused)) => Some(format!(
+            "read {} new, {} reused",
+            format_tokens(computed),
+            format_tokens(reused)
+        )),
+        (Some(computed), None) => Some(format!("read {} new", format_tokens(computed))),
+        (None, Some(reused)) => Some(format!("reused {}", format_tokens(reused))),
+        (None, None) => None,
+    }
 }
 
 fn card_pieces(

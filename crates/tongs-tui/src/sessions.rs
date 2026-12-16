@@ -172,7 +172,7 @@ impl SessionsModel {
         };
     }
 
-    fn price(card: &SessionCard, palette: Palette, selected: bool) -> Line {
+    fn price(card: &SessionCard, palette: Palette, selected: bool) -> Option<Line> {
         let on = |role: Role| {
             if selected {
                 palette.on(role, Tint::Selected)
@@ -181,11 +181,7 @@ impl SessionsModel {
             }
         };
         match card.price.cost() {
-            Cost::Unknown => {
-                let mut line = Line::styled("? ", on(Role::Dim));
-                line.push_text("price unknown", on(Role::Dim));
-                line
-            }
+            Cost::Unknown => None,
             Cost::Warm(tail) => {
                 let mut line = Line::styled("● ", on(Role::Accent));
                 line.push_text("warm", on(Role::Accent).bold());
@@ -194,7 +190,7 @@ impl SessionsModel {
                     Tail::Reads(reread) => format!(" · re-reads {}", at_most(reread.tokens)),
                 };
                 line.push_text(&rest, on(Role::Dim));
-                line
+                Some(line)
             }
             Cost::Cold(reread) => {
                 let secs = reread
@@ -206,7 +202,7 @@ impl SessionsModel {
                     &format!(" · re-reads {}{secs}", at_most(reread.tokens)),
                     on(Role::Cold),
                 );
-                line
+                Some(line)
             }
         }
     }
@@ -259,11 +255,10 @@ impl SessionsModel {
             ),
             on(Role::Dim),
         );
-        size.push_text(" · ", on(Role::Faint));
-        size.push_text(
-            &card.tokens.map_or_else(|| "?".to_owned(), format_tokens),
-            on(Role::Text),
-        );
+        if let Some(tokens) = card.tokens {
+            size.push_text(" · ", on(Role::Faint));
+            size.push_text(&format_tokens(tokens), on(Role::Text));
+        }
         put_card_row(buf, y, &title, Some(&size), selected, space_style, palette);
 
         let mut facts = Line::styled("  ", space_style);
@@ -278,9 +273,8 @@ impl SessionsModel {
             }
             facts.push_text(part, dim);
         }
-        let price = Self::price(card, palette, selected);
-        if facts.width() + price.width() + 2 <= buf.width() {
-            put_card_row(
+        match Self::price(card, palette, selected) {
+            Some(price) if facts.width() + price.width() + 2 <= buf.width() => put_card_row(
                 buf,
                 y + 1,
                 &facts,
@@ -288,11 +282,13 @@ impl SessionsModel {
                 selected,
                 space_style,
                 palette,
-            );
-        } else {
-            let mut alone = Line::styled("  ", space_style);
-            alone.append(&price);
-            put_card_row(buf, y + 1, &alone, None, selected, space_style, palette);
+            ),
+            Some(price) => {
+                let mut alone = Line::styled("  ", space_style);
+                alone.append(&price);
+                put_card_row(buf, y + 1, &alone, None, selected, space_style, palette);
+            }
+            None => put_card_row(buf, y + 1, &facts, None, selected, space_style, palette),
         }
     }
 
@@ -402,50 +398,55 @@ impl SessionsModel {
 }
 
 fn draw_session_footer(card: &SessionCard, buf: &mut Buffer, y: u16, w: u16, palette: Palette) {
-    let (long, short, role) = match card.price.cost() {
-        Cost::Warm(Tail::Nothing) => (
+    let priced = match card.price.cost() {
+        Cost::Warm(Tail::Nothing) => Some((
             "the engine still holds it".to_owned(),
             "warm".to_owned(),
             Role::Accent,
-        ),
+        )),
         Cost::Warm(Tail::Reads(reread)) => {
             let tokens = at_most(reread.tokens);
-            (
+            Some((
                 format!("the engine keeps it and re-reads {tokens} tokens"),
                 format!("warm, re-reads {tokens}"),
                 Role::Accent,
-            )
+            ))
         }
         Cost::Cold(reread) => {
             let tokens = at_most(reread.tokens);
-            (
+            Some((
                 format!("the engine re-reads {tokens} tokens first"),
                 format!("re-reads {tokens}"),
                 Role::Cold,
-            )
+            ))
         }
-        Cost::Unknown => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
+        Cost::Unknown => None,
     };
     let title = clean(&card.title);
-    let form = |title: Option<&str>, price: &str| {
+    let form = |title: Option<&str>, price: Option<(&str, Role)>| {
         let mut line = Line::styled("⏎ ", palette.style(Role::Text));
         line.push_text("resumes", palette.style(Role::Dim));
         if let Some(title) = title {
             line.push_text(" ", Style::DEFAULT);
             line.push_text(title, palette.style(Role::Text));
         }
-        line.push_text(" · ", palette.style(Role::Faint));
-        line.push_text(price, palette.style(role));
+        if let Some((price, role)) = price {
+            line.push_text(" · ", palette.style(Role::Faint));
+            line.push_text(price, palette.style(role));
+        }
         line
     };
-    let line = first_fitting(
-        [
-            form(Some(&title), &long),
-            form(Some(&title), &short),
-            form(None, &short),
-        ],
-        w,
-    );
+    let line = match &priced {
+        Some((long, short, role)) => first_fitting(
+            [
+                form(Some(&title), Some((long, *role))),
+                form(Some(&title), Some((short, *role))),
+                form(None, Some((short, *role))),
+            ],
+            w,
+        ),
+        None => first_fitting([form(Some(&title), None), form(None, None)], w),
+    };
     buf.put_line(0, y, &line, w);
 }
 
@@ -548,14 +549,42 @@ mod tests {
         };
         let rows = screen(&SessionsModel::new(vec![bare]), 90, 12);
         assert!(
-            rows[2].ends_with("12 turns · ?"),
-            "a size no count covers is unknown, never zero: {:?}",
+            rows[2].ends_with("12 turns"),
+            "a size no count covers says nothing of the size: no zero and no question mark: {:?}",
             rows[2]
         );
         assert!(
             rows[3].starts_with("  2 min ago") && !rows[3].contains(" · 2 min"),
             "no folder and no model, and no separator left for them: {:?}",
             rows[3]
+        );
+    }
+
+    #[test]
+    fn a_price_the_engine_did_not_state_is_not_said_in_a_row_or_a_footer() {
+        let unknown = SessionCard {
+            price: Price::default(),
+            ..card(1, "port the lexer to nom", 90_000, 0)
+        };
+        for width in [90, 40, 20] {
+            let rows = screen(&SessionsModel::new(vec![unknown.clone()]), width, 12);
+            for row in &rows {
+                assert!(
+                    !row.contains("price") && !row.contains('?'),
+                    "{width} columns: a word nobody can act on in {row:?}"
+                );
+            }
+        }
+        let rows = screen(&SessionsModel::new(vec![unknown]), 90, 12);
+        assert_eq!(
+            rows[3].trim_end(),
+            "  ~/src/parser · qwen3.8-27b · yesterday",
+            "the row says where, on what and when, and no price"
+        );
+        assert_eq!(
+            rows.last().map(|row| row.trim_end()),
+            Some("⏎ resumes port the lexer to nom"),
+            "the footer says what Enter does"
         );
     }
 
@@ -732,7 +761,7 @@ mod tests {
                     seconds: None,
                 },
                 Held::Warm,
-                "the engine still holds it",
+                Some("the engine still holds it"),
             ),
             (
                 Price {
@@ -741,7 +770,7 @@ mod tests {
                     seconds: Some(8),
                 },
                 Held::Cold,
-                "the engine re-reads",
+                Some("the engine re-reads"),
             ),
             (
                 Price {
@@ -750,7 +779,7 @@ mod tests {
                     seconds: None,
                 },
                 Held::Unknown,
-                "price unknown",
+                None,
             ),
         ] {
             assert_eq!(
@@ -764,10 +793,17 @@ mod tests {
             };
             let rows = screen(&SessionsModel::new(vec![card]), 90, 12);
             let footer = rows.last().cloned().unwrap_or_default();
-            assert!(
-                footer.contains(said),
-                "{price:?}: the list's footer says `{said}`: {footer:?}"
-            );
+            match said {
+                Some(said) => assert!(
+                    footer.contains(said),
+                    "{price:?}: the list's footer says `{said}`: {footer:?}"
+                ),
+                None => assert_eq!(
+                    footer.trim_end(),
+                    "⏎ resumes a session",
+                    "{price:?}: a price the engine did not state is not said: the footer only says what Enter does"
+                ),
+            }
         }
     }
 

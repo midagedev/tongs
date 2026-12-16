@@ -7,6 +7,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery
 
+/skills · skills loaded for this session
   commit · .tongs/skills
     Draft concise commit messages match…
   lint-fix · ~/.agents/skills
@@ -18,7 +19,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
     commit (~/.claude/skills) — shadowed
     by .tongs/skills
 
-  ↑ 3 lines above
+  ↑ 4 lines above
 ────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline      qwen3.8-27b q4

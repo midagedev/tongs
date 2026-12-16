@@ -1064,6 +1064,18 @@ fn slash_session(s: &mut Script) {
     });
 }
 
+// RE-PIN(2026-12-16): the answers' heads and the price the engine did not state. 22 existing snapshots changed, written
+// again by the suite (`INSTA_UPDATE=new INSTA_FORCE_PASS=1`, the `assertion_line` line taken out) and read against the
+// files they replace, text plane by text plane; no style plane changed. (1) `/help`, `/skills` and `/hooks` open with a
+// head row, `/help · the commands you can type`, the command alone from 40 columns down where the words do not fit:
+// `slash_help_*`, `short_help_*`, `slash_skills_{100x30,40x12}` and `hooks_ui__hooks_slash_list_*`; an answer taller
+// than the screen says one more row above. (2) A price the engine did not state is not said, where the rows said
+// `? price unknown`, `re-read ?` and `price ?`, and a count it did not state is left out: `sessions_unknown_*`,
+// `tree_unknown_*`, `prices_unknown_*`. No other row of the 22 differs. FAIL-first: these snapshot tests,
+// `short::the_row_over_the_rule_says_how_many_rows_of_an_answer_are_above_until_the_next_key` and the tests in
+// `slash/tests.rs`, `sessions.rs` and `tree.rs` that read the heads, the words and the blank price were red against
+// the code before.
+
 pub(crate) fn slash_help() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);

@@ -6,7 +6,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ──┬─────────────────────────────────────
   ╰─ branch from turn 2
-↪ switched to turn 2 · try nom · price ?
+↪ switched to turn 2 · try nom
 
 
 
@@ -24,7 +24,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  1: [2..22) ash
  3: [0..2) faint [2..3) accent+bold [3..40) faint
  4: [0..23) accent+bold
- 5: [0..2) accent [20..23) faint [23..30) bold [30..33) faint [33..40) ash
+ 5: [0..2) accent [20..23) faint [23..30) bold
  9: [0..22) faint [23..31) ash [31..38) Rgb(255, 235, 200) [38..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash
@@ -37,7 +37,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  1: [2..22) ash
  3: [0..2) faint [2..3) accent+bold [3..40) faint
  4: [0..23) accent+bold
- 5: [0..2) accent [20..23) faint [23..30) bold [30..33) faint [33..40) ash
+ 5: [0..2) accent [20..23) faint [23..30) bold
  9: [0..22) faint [23..31) ash [31..38) hot [38..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash

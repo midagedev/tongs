@@ -210,6 +210,14 @@ pub(crate) fn info_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     wrap_pieces(&[(text.to_owned(), palette.style(Role::Dim))], width)
 }
 
+pub(crate) fn card_head(word: &str, about: &str, width: u16, palette: Palette) -> Line {
+    let name = Line::styled(&format!("/{word}"), palette.style(Role::Text).bold());
+    let mut full = name.clone();
+    full.push_text(" · ", palette.style(Role::Faint));
+    full.push_text(about, palette.style(Role::Dim));
+    first_fitting([full, name], width)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForkNote {
     Kept(Option<Tokens>),
@@ -398,38 +406,41 @@ pub(crate) fn switched_line(
     palette: Palette,
 ) -> Line {
     let label = clean(label);
-    let (price_long, price_short, price_role) = match price.cost() {
-        Cost::Warm(Tail::Nothing) => (
+    let priced = match price.cost() {
+        Cost::Warm(Tail::Nothing) => Some((
             "warm: nothing to re-read".to_owned(),
             "warm".to_owned(),
             Role::Accent,
-        ),
+        )),
         Cost::Warm(Tail::Reads(reread)) => {
             let tokens = at_most(reread.tokens);
-            (
+            Some((
                 format!("warm: next turn re-reads {tokens}"),
                 format!("warm, re-reads {tokens}"),
                 Role::Accent,
-            )
+            ))
         }
         Cost::Cold(reread) => {
             let tokens = at_most(reread.tokens);
             let secs = reread
                 .seconds
                 .map_or(String::new(), |s| format!(" ~ {s} s"));
-            (
+            Some((
                 format!("next turn re-reads {tokens}{secs}"),
                 format!("re-reads {tokens}"),
                 Role::Cold,
-            )
+            ))
         }
-        Cost::Unknown => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
+        Cost::Unknown => None,
     };
+    let price_long = priced.as_ref().map(|(long, _, _)| long.as_str());
+    let price_short = priced.as_ref().map(|(_, short, _)| short.as_str());
+    let price_role = priced.as_ref().map_or(Role::Dim, |(_, _, role)| *role);
     let head = format!("switched to turn {turn}");
     let forms: [(&str, Option<&str>, Option<&str>); 4] = [
-        (&head, Some(&label), Some(&price_long)),
-        (&head, Some(&label), Some(&price_short)),
-        (&head, None, Some(&price_short)),
+        (&head, Some(&label), price_long),
+        (&head, Some(&label), price_short),
+        (&head, None, price_short),
         (&head, None, None),
     ];
     let build = |(head, label, price): (&str, Option<&str>, Option<&str>)| {
@@ -2313,9 +2324,17 @@ mod tests {
         );
         assert_eq!(
             switched_line(2, "plan", Price::default(), 80, palette()).plain(),
-            "↪ switched to turn 2 · plan · price unknown",
-            "no reuse fact: no number, and no claim it is free"
+            "↪ switched to turn 2 · plan",
+            "no reuse fact: no number, no claim it is free, and no word a person cannot act on"
         );
+    }
+
+    #[test]
+    fn a_card_head_names_the_command_and_gives_up_its_words_before_its_name() {
+        let head = |width| card_head("stats", "speed of the last run", width, palette()).plain();
+        assert_eq!(head(60), "/stats · speed of the last run");
+        assert_eq!(head(29), "/stats");
+        assert_eq!(head(4).chars().last(), Some('…'), "cut, and says so");
     }
 
     #[test]

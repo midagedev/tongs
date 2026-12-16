@@ -8,6 +8,7 @@ expression: text
   ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b ∙ bloomery
 
+/hooks
   guard · before tools
     shell(git push *)
     /usr/local/bin/check-git-push --str…
@@ -17,7 +18,7 @@ expression: text
   verify · at stop
     /usr/local/bin/verify-before-stop
 
-  ↑ 1 line above
+  ↑ 2 lines above
 ────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline         qwen3.8-27b

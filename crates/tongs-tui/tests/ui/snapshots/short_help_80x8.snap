@@ -5,7 +5,7 @@ source: crates/tongs-tui/tests/ui/short.rs
  1|  /quit           leave the chat (Ctrl-D)
  2|  //WORD          send /WORD as a message, not as a command
  3|
- 4|  ↑ 26 lines above
+ 4|  ↑ 27 lines above
  5|────────────────────────────────────────────────────────────────────────────────
  6|›
  7|  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions   qwen3.8-27b q4 · 44k/131k ctx (33%)

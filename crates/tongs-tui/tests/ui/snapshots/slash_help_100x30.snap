@@ -7,6 +7,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser
 
+/help · the commands you can type
   /help           list these commands
   /sessions       the saved sessions of this folder; Enter opens one (Ctrl-O)
   /tree           the conversation's tree; Enter goes to a node (Ctrl-T)
@@ -35,7 +36,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /quit           leave the chat (Ctrl-D)
   //WORD          send /WORD as a message, not as a command
 
-  ↑ 3 lines above
+  ↑ 4 lines above
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions              qwen3.8-27b q4 · 44k/131k ctx (33%) · parser

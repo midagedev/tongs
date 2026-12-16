@@ -190,11 +190,12 @@ fn the_card_is_a_row_a_request_of_the_last_run_and_the_sessions_totals_with_no_z
  {
     let rows = answered(120, card());
     let expected = [
+        "/stats · speed of the last run and of this session",
         "  last run 2 requests",
-        "    1 reused 1.2k · computed 840 · wrote 40 · 80.0 tok/s · pp 2.0k tok/s · first token 0.2s · wall 0.3s",
-        "    2 wrote 60 · ~30.5 tok/s (sample) · first token 0.2s · wall 2.2s",
+        "    request 1: took 0.3s · read 840 new, 1.2k reused · wrote 40 tokens · 80.0 tok/s · pp 2.0k tok/s · first token 0.2s",
+        "    request 2: took 2.2s · wrote 60 tokens · ~30.5 tok/s (sample) · first token 0.2s",
         "  session 9 requests",
-        "    reused 41k · computed 8.8k · wrote 900 · ~40.0 tok/s · pp 1.5k tok/s · first token median 0.3s · wall 1m01s",
+        "    total 1m01s · read 8.8k new, 41k reused · wrote 900 tokens · ~40.0 tok/s · pp 1.5k tok/s · first token median 0.3s",
     ];
     let shown = trimmed(&rows);
     assert_eq!(shown, expected, "the card as a person reads it");
@@ -218,9 +219,10 @@ fn a_session_with_no_answered_request_says_so_and_totals_what_it_has() {
     assert_eq!(
         shown,
         [
+            "/stats · speed of the last run and of this session",
             "  no model request has been answered in this session yet",
             "  session 0 requests",
-            "    wall 0ms",
+            "    total 0ms",
         ],
         "nothing measured: no rate and no count is made up, and the wall is the honest zero of no requests"
     );

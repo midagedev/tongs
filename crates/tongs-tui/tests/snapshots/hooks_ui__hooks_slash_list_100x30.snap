@@ -8,10 +8,10 @@ expression: text
   ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser
 
+/hooks · commands that run at set moments of a chat
   guard   before tools  shell(git push *)  /usr/local/bin/check-git-push --strict
   lint    after tools   write              /usr/local/bin/run-very-long-workspace-…  failed last run
   verify  at stop                          /usr/local/bin/verify-before-stop
-
 
 
 

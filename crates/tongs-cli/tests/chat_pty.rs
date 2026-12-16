@@ -1801,10 +1801,14 @@ fn the_tree_key_the_hint_names_opens_the_tree_before_any_turn_and_without_a_fact
         chat.keys(b"\x14")?;
         chat.until("the tree open", |text| text.contains("esc close"))?;
         if turn {
-            chat.until("the start listed with its price unknown", |text| {
-                text.lines()
-                    .any(|line| line.contains(" start ") && line.contains("re-read ?"))
-            })?;
+            chat.until(
+                "the start listed with no price and no question mark",
+                |text| {
+                    text.lines()
+                        .any(|line| line.trim_end().ends_with("● start"))
+                        && !text.contains("re-read ?")
+                },
+            )?;
         }
         chat.keys(b"\x1b")?;
         chat.until("the tree closed", |text| !text.contains("esc close"))?;
@@ -8207,9 +8211,15 @@ fn remember_under_ask_shows_the_line_and_the_file_waits_and_writes_only_when_all
     Ok(())
 }
 
+fn whole_stats_card(text: &str) -> bool {
+    let card = stats_card(text);
+    card.find("first token median")
+        .is_some_and(|at| card[at..].split_whitespace().nth(3).is_some())
+}
+
 fn stats_card(text: &str) -> String {
     let rows: Vec<&str> = text.lines().map(str::trim).collect();
-    let Some(from) = rows.iter().rposition(|row| row.starts_with("last run")) else {
+    let Some(from) = rows.iter().rposition(|row| row.starts_with("/stats")) else {
         return String::new();
     };
     rows.iter()
@@ -8272,18 +8282,22 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
         "the decode rate is a sample and is not on the line: {said:?}"
     );
     chat.command("/stats")?;
-    chat.until("the whole stats card", |text| {
-        let card = stats_card(text);
-        card.find("first token median")
-            .is_some_and(|at| card[at..].contains("wall"))
-    })?;
+    chat.until("the whole stats card", whole_stats_card)?;
     let card = stats_card(&chat.text());
+    let counted = format!(
+        "read {computed} new, 0 reused · wrote 14 tokens · 56.0 tok/s (sample) · pp {rate} tok/s"
+    );
     assert!(
-        card.starts_with(&format!(
-            "last run 1 request 1 reused 0 · computed {computed} · wrote 14 · 56.0 tok/s (sample) · pp {rate} tok/s · first token "
-        )) && card.contains(&format!(
-            " session 1 request reused 0 · computed {computed} · wrote 14 · 56.0 tok/s (sample) · pp {rate} tok/s · first token median "
-        )),
+        card.starts_with(
+            "/stats · speed of the last run and of this session last run 1 request request 1: took "
+        ) && card.contains(" session 1 request total "),
+        "{card}"
+    );
+    for part in counted.split(" · ") {
+        assert!(card.contains(part), "`{part}` is on the card: {card}");
+    }
+    assert!(
+        card.contains(" first token ") && card.contains(" first token median "),
         "{card}"
     );
     assert!(
@@ -8305,11 +8319,7 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     chat.expect("send")?;
     chat.expect("Hello from the fake.")?;
     chat.command("/stats")?;
-    chat.until("the whole stats card", |text| {
-        let card = stats_card(text);
-        card.find("first token median")
-            .is_some_and(|at| card[at..].contains("wall"))
-    })?;
+    chat.until("the whole stats card", whole_stats_card)?;
     assert_eq!(
         stats_card(&chat.text()),
         first_card,
@@ -8406,7 +8416,9 @@ fn set_draws_a_show_choice_at_once_for_this_chat_alone_and_config_says_where_eac
     chat.command("/stats")?;
     chat.expect("session 2 requests")?;
     assert!(
-        stats_card(&chat.text()).contains(" · pp "),
+        stats_card(&chat.text())
+            .split_whitespace()
+            .any(|word| word == "pp"),
         "`/stats` still holds the figures the line leaves out: {}",
         stats_card(&chat.text())
     );

@@ -4114,11 +4114,18 @@ mod tests {
         assert!(effects.is_empty());
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter().any(|r| r.ends_with("re-read ?")),
-            "shown as unknown, not left out: {rows:?}"
+            rows.iter()
+                .any(|r| r.contains("start") && r.contains("1.2k")),
+            "listed, not left out: {rows:?}"
         );
         assert!(
-            rows.last().is_some_and(|r| r.ends_with("price unknown")),
+            rows.iter()
+                .all(|r| !r.contains("re-read") && !r.contains("price")),
+            "a price the engine did not state is not said in the list or in the footer: {rows:?}"
+        );
+        assert!(
+            rows.last()
+                .is_some_and(|r| r.trim_end().ends_with("switches to turn 1 · start")),
             "{rows:?}"
         );
         assert_eq!(
@@ -4519,8 +4526,13 @@ mod tests {
         let (rows, _) = screen(&s);
         assert!(
             rows.iter()
-                .any(|r| r.contains("fix parser") && r.contains(" ?  re-read")),
-            "an unknown count is a question mark: {rows:?}"
+                .any(|r| r.contains("fix parser") && r.contains("re-read")),
+            "the node is listed with its price: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .all(|r| !(r.contains("fix parser") && r.contains('?'))),
+            "an unknown count says nothing: no number and no question mark: {rows:?}"
         );
         reduce(&mut s, Msg::Key(Key::char('e')));
         assert_eq!(s.tree_selection(), None, "an edit closes the tree");

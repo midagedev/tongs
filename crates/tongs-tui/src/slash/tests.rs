@@ -915,3 +915,175 @@ fn escaped_with_round_trips_loaded_skill_names_through_classify_with() {
         "loaded hyphenated skill name with text gets doubled leading slash when escaped"
     );
 }
+
+mod answers {
+    use super::super::rows::{help_rows, hooks_rows, mcp_rows, skills_rows, stats_rows};
+    use crate::event::{
+        DecodeRate, Figures, HookListing, McpListing, RateSource, SkillListing, StatsCard,
+        StatsRequest, StatsSession, Tokens,
+    };
+    use crate::style::{Depth, Palette, Theme};
+    use crate::text::Line;
+
+    fn palette() -> Palette {
+        Palette::new(Theme::Dark, Depth::TrueColor)
+    }
+
+    fn plain(rows: &[Line]) -> Vec<String> {
+        rows.iter().map(Line::plain).collect()
+    }
+
+    fn typical() -> StatsCard {
+        let figures = Figures {
+            decode: Some(DecodeRate {
+                milli: 47_200,
+                source: RateSource::Server,
+                sample: false,
+            }),
+            prompt_milli: Some(2_100_000),
+            prompt_sample: false,
+            first_token_ms: Some(400),
+        };
+        StatsCard {
+            last_run: vec![StatsRequest {
+                reused: Some(Tokens(0)),
+                computed: Some(Tokens(4_300)),
+                completion: Some(Tokens(37)),
+                figures,
+                wall_ms: 55_000,
+            }],
+            session: StatsSession {
+                requests: 1,
+                reused: Some(Tokens(0)),
+                computed: Some(Tokens(4_300)),
+                completion: Some(Tokens(37)),
+                figures,
+                wall_ms: 55_000,
+            },
+        }
+    }
+
+    fn empty() -> StatsCard {
+        StatsCard {
+            last_run: Vec::new(),
+            session: StatsSession {
+                requests: 0,
+                reused: None,
+                computed: None,
+                completion: None,
+                figures: Figures::NONE,
+                wall_ms: 0,
+            },
+        }
+    }
+
+    fn answers(width: u16) -> [(&'static str, Vec<Line>); 5] {
+        let palette = palette();
+        [
+            (
+                "/help · the commands you can type",
+                help_rows(width, palette),
+            ),
+            (
+                "/stats · speed of the last run and of this session",
+                stats_rows(&empty(), width, palette),
+            ),
+            (
+                "/mcp · MCP servers and how each started",
+                mcp_rows(&McpListing::Servers(Vec::new()), width, palette),
+            ),
+            (
+                "/skills · skills loaded for this session",
+                skills_rows(&SkillListing::default(), width, palette),
+            ),
+            (
+                "/hooks · commands that run at set moments of a chat",
+                hooks_rows(&HookListing::default(), width, palette),
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_answer_opens_with_a_head_that_names_its_command_and_what_it_shows() {
+        for width in [100, 66, 40, 20] {
+            for (full, rows) in answers(width) {
+                let name = full.split(' ').next().unwrap_or_default();
+                let head = rows.first().map(Line::plain).unwrap_or_default();
+                let wanted = if full.chars().count() <= usize::from(width) {
+                    full
+                } else {
+                    name
+                };
+                assert_eq!(
+                    head, wanted,
+                    "{width} columns: the head is the command and its words, or the command alone where they do not fit"
+                );
+                assert!(
+                    rows.get(1).is_some_and(|row| !row.plain().starts_with('/')),
+                    "{width} columns: the body follows the head, indented under it: {:?}",
+                    plain(&rows)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_stats_card_says_each_count_in_words_a_person_uses() {
+        let rows = plain(&stats_rows(&typical(), 100, palette()));
+        assert_eq!(
+            rows,
+            [
+                "/stats · speed of the last run and of this session",
+                "  last run 1 request",
+                "    request 1: took 55s · read 4.3k new, 0 reused · wrote 37 tokens · 47.2 tok/s · pp 2.1k tok/s",
+                "               first token 0.4s",
+                "  session 1 request",
+                "    total 55s · read 4.3k new, 0 reused · wrote 37 tokens · 47.2 tok/s · pp 2.1k tok/s",
+                "    first token median 0.4s",
+            ],
+            "the request is numbered, and the time, the tokens read new and reused and the tokens written are named"
+        );
+        let text = rows.join(" ");
+        for jargon in ["computed", "wall"] {
+            assert!(
+                !text.contains(jargon),
+                "`{jargon}` is the code's word, not the person's: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_narrow_stats_card_breaks_between_figures_never_inside_one() {
+        let parts = [
+            "took 55s",
+            "read 4.3k new, 0 reused",
+            "wrote 37 tokens",
+            "47.2 tok/s",
+            "pp 2.1k tok/s",
+            "first token 0.4s",
+        ];
+        for width in [80, 60, 40] {
+            let rows = plain(&stats_rows(&typical(), width, palette()));
+            for row in &rows {
+                assert!(
+                    row.chars().count() <= usize::from(width),
+                    "{width} columns: {row:?} is wider"
+                );
+            }
+            for part in parts {
+                assert!(
+                    rows.iter().any(|row| row.contains(part)),
+                    "{width} columns: `{part}` is on one row whole: {rows:?}"
+                );
+            }
+            let hung: Vec<&String> = rows
+                .iter()
+                .filter(|row| row.starts_with("               "))
+                .collect();
+            assert!(
+                !hung.is_empty() || width >= 100,
+                "{width} columns: a row that goes on is hung under the figures, not under the label: {rows:?}"
+            );
+        }
+    }
+}

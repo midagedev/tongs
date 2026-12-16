@@ -602,61 +602,73 @@ impl TreeModel {
             });
             return first_fitting(forms, width);
         }
-        let (long, short, role) = match node.price.cost() {
+        let priced = match node.price.cost() {
             Cost::Cold(reread) => {
                 let tokens = at_most(reread.tokens);
                 let secs = reread
                     .seconds
                     .map_or(String::new(), |s| format!(" ~ {s} s"));
-                (
+                Some((
                     format!("re-reads {tokens} tokens{secs}"),
                     format!("re-reads {tokens}"),
                     Role::Cold,
-                )
+                ))
             }
-            Cost::Warm(Tail::Nothing) => (
+            Cost::Warm(Tail::Nothing) => Some((
                 "re-reads nothing: the engine still holds it".to_owned(),
                 "warm".to_owned(),
                 Role::Accent,
-            ),
+            )),
             Cost::Warm(Tail::Reads(reread)) => {
                 let tokens = at_most(reread.tokens);
-                (
+                Some((
                     format!("the engine keeps it and re-reads {tokens} tokens"),
                     format!("warm, re-reads {tokens}"),
                     Role::Accent,
-                )
+                ))
             }
-            Cost::Unknown => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
+            Cost::Unknown => None,
         };
         let label = clean(&node.label);
-        let form = |head: &str, label: Option<&str>, price: &str| {
+        let form = |head: &str, label: Option<&str>, price: Option<(&str, Role)>| {
             let mut line = Line::styled("⏎ ", palette.style(Role::Text));
             line.push_text(head, dim);
             if let Some(label) = label {
                 line.push_text(" · ", palette.style(Role::Faint));
                 line.push_text(label, palette.style(Role::Text));
             }
-            line.push_text(" · ", palette.style(Role::Faint));
-            line.push_text(price, palette.style(role));
+            if let Some((price, role)) = price {
+                line.push_text(" · ", palette.style(Role::Faint));
+                line.push_text(price, palette.style(role));
+            }
             line
         };
         let head = format!("switches to turn {}", node.turn);
         let turn = format!("turn {}", node.turn);
-        first_fitting(
-            [
-                form(&head, Some(&label), &long),
-                form(&head, Some(&label), &short),
-                form(&head, None, &short),
-                form(&turn, None, &short),
-            ],
-            width,
-        )
+        match &priced {
+            Some((long, short, role)) => first_fitting(
+                [
+                    form(&head, Some(&label), Some((long, *role))),
+                    form(&head, Some(&label), Some((short, *role))),
+                    form(&head, None, Some((short, *role))),
+                    form(&turn, None, Some((short, *role))),
+                ],
+                width,
+            ),
+            None => first_fitting(
+                [
+                    form(&head, Some(&label), None),
+                    form(&head, None, None),
+                    form(&turn, None, None),
+                ],
+                width,
+            ),
+        }
     }
 }
 
 fn tokens_text(tokens: Option<Tokens>) -> String {
-    tokens.map_or_else(|| "?".to_owned(), format_tokens)
+    tokens.map_or_else(String::new, format_tokens)
 }
 
 fn price_text(price: Price, active: bool) -> (String, Role) {
@@ -678,7 +690,7 @@ fn price_text(price: Price, active: bool) -> (String, Role) {
                 Role::Cold,
             )
         }
-        Cost::Unknown => ("re-read ?".to_owned(), Role::Dim),
+        Cost::Unknown => (String::new(), Role::Dim),
     }
 }
 
@@ -873,6 +885,45 @@ mod tests {
         );
         assert_eq!(footer(30), "⏎ turn 3 · re-reads up to 6.2k");
     }
+    #[test]
+    fn a_node_with_no_stated_price_or_count_draws_no_word_and_no_question_mark() {
+        let mut start = node(1, None, "start", 1, 0);
+        start.tokens = None;
+        start.price = Price::default();
+        let mut unpriced = node(2, Some(1), "try nom", 2, 0);
+        unpriced.price = Price::default();
+        let mut model = TreeModel::default();
+        model.set(TreeSnapshot {
+            nodes: vec![start, unpriced],
+            active: NodeId(1),
+        });
+        model.move_selection(true);
+        let mut buf = Buffer::new(64, 9);
+        model.draw(&mut buf, palette());
+        let rows: Vec<String> = (0..9).map(|y| buf.row_text(y)).collect();
+        for row in &rows {
+            assert!(
+                !row.contains('?') && !row.contains("re-read") && !row.contains("price"),
+                "a word nobody can act on in {row:?}"
+            );
+        }
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("start") && row.trim_end().ends_with("here")),
+            "the active node still says it is here: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("try nom") && row.trim_end().ends_with("2.0k")),
+            "a node with a count and no price says its count: {rows:?}"
+        );
+        assert_eq!(
+            rows.last().map(|row| row.trim_end()),
+            Some("⏎ switches to turn 2 · try nom"),
+            "the footer says what Enter does and no price"
+        );
+    }
+
     fn price_grid() -> Vec<Price> {
         let mut grid = Vec::new();
         for reread in [None, Some(0), Some(1_000), Some(5_000)] {

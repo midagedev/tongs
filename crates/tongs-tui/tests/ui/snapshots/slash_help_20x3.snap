@@ -3,6 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 tongs
 
+/help
   /help
     list these
     commands
@@ -131,7 +132,7 @@ tongs
     message, not as
     a command
 
-  ↑ 128 lines above
+  ↑ 129 lines above
 ────────────────────
 ›
 --
