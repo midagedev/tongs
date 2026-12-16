@@ -277,7 +277,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def forward(self, st, rid, t0, row):
         declared = (self.headers.get("Content-Length") or "0").strip()
-        if not st.allowed(self.command, self.path):
+        # WHY: http.server folds a leading `//` of self.path into `/`; the key's two targets are matched as the client wrote them
+        words = self.requestline.split(" ")
+        target = words[1] if len(words) == 3 else ""
+        if not st.allowed(self.command, target):
             row["declared_bytes"] = declared[:20]
             return self.refuse(row, 404, "not exactly POST /v1/chat/completions or GET /v1/models, and the proxy holds a key")
         if not (declared.isascii() and declared.isdigit()):
@@ -295,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(body) != length:
             return self.refuse(row, 400, "the connection ended %d bytes into a body declared as %d" % (len(body), length))
         parsed = parse_body(body) if body else None
-        chat = st.is_chat(self.command, self.path)
+        chat = st.is_chat(self.command, target)
         # WHY: forwarding what cannot be read would let the sender leave the merged fields out, a provider pin among them
         judged = chat and bool(st.key or st.merge is not None or st.pin_model is not None)
         if judged and not isinstance(parsed, dict):
