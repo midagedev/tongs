@@ -427,6 +427,7 @@ impl Mapper {
                     .to_owned(),
             }),
             Event::RunStarted { .. }
+            | Event::BudgetLifted { .. }
             | Event::Slip { .. }
             | Event::Posted { .. }
             | Event::RepeatBlocked { .. }

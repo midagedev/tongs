@@ -159,6 +159,11 @@ fn one_of_each() -> Vec<Event> {
         received(),
         refused(),
         Event::TurnStarted { turn: 1 },
+        Event::BudgetLifted {
+            turn: 2,
+            cap: Tokens::new(4_096),
+            thought: Tokens::new(4_124),
+        },
         Event::Waiting {
             wait: Wait::RequestSent {
                 reread_estimate: Some(Tokens::new(5)),
@@ -374,11 +379,12 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
-    let expect: [(&str, &[&str]); 31] = [
+    let expect: [(&str, &[&str]); 32] = [
         ("run_started", &["engine", "event", "how"]),
         ("noted", &["entry", "event", "note", "text"]),
         ("checked", &["check", "entry", "event"]),
         ("turn_started", &["event", "turn"]),
+        ("budget_lifted", &["cap", "event", "thought", "turn"]),
         ("waiting", &["event", "since", "wait"]),
         ("first_token", &["event", "waited_ms"]),
         ("text_delta", &["event", "text"]),

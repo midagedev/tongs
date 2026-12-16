@@ -208,6 +208,18 @@ fn run_cases() -> Vec<Case> {
     ]
 }
 
+fn thought_cases() -> Vec<Case> {
+    vec![(
+        "budget_lifted",
+        Event::BudgetLifted {
+            turn: 2,
+            cap: Tokens::new(4_096),
+            thought: Tokens::new(4_124),
+        },
+        places(&[]),
+    )]
+}
+
 fn call_cases() -> Vec<Case> {
     let server = ServerName::new("notes").expect("notes is a server's name");
     vec![
@@ -554,6 +566,7 @@ fn every_kind_s_line_on_standard_error_is_written_out_and_reads_back_as_the_even
     let all: Vec<Case> = run_cases()
         .into_iter()
         .chain(hook_cases())
+        .chain(thought_cases())
         .chain(call_cases())
         .chain(approval_cases())
         .chain(session_cases())

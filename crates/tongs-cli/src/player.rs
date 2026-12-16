@@ -162,6 +162,7 @@ impl<'a> Printer<'a> {
             | Event::InboxRefused { .. }
             | Event::Posted { .. }
             | Event::TurnStarted { .. }
+            | Event::BudgetLifted { .. }
             | Event::Waiting { .. }
             | Event::FirstToken { .. }
             | Event::CallStart { .. }

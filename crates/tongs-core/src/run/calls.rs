@@ -24,6 +24,7 @@ use crate::tools::{
     Admission, Admitted, Allowance, Answer, ApprovalError, ApprovalRequest, Bar, Effect,
     FROZEN_ERROR_NAME, FROZEN_RESTORE_FAILED_NAME, FrozenRestoreError, FrozenVerdict,
     FrozenViolation, FrozenWatchError, Judgment, Plan, Prepared, ToolError, ToolOutput, Toolbox,
+    does_nothing,
 };
 use crate::units::{Bytes, Millis};
 use crate::workfolder::WorkPath;
@@ -123,12 +124,17 @@ impl Named {
         })
     }
 
-    fn repeat(limit: u32) -> Result<Self, NameError> {
+    fn repeat(limit: u32, call: &Call) -> Result<Self, NameError> {
+        let way_on = if does_nothing(call.name.as_str(), &call.arguments) {
+            "it does nothing, so act on the plan you already have instead of calling again"
+        } else {
+            "use the result you have or change the call"
+        };
         Ok(Self {
             name: ErrorName::new(REPEAT_BLOCKED)?,
             for_model: format!(
                 "this call, with these arguments, gave the same result {limit} times in a row, so it was not run \
-                 again; use the result you have or change the call. The same call once more ends the run."
+                 again; {way_on}. The same call once more ends the run."
             ),
             refusal: Refusal::of(&format!(
                 "repeat_blocked: the model made the same call with the same result {limit} times in a row, so it \
@@ -371,7 +377,7 @@ impl Run<'_, '_> {
                 });
                 let limit = repeats.limit();
                 let entry = self
-                    .failed(call, Named::repeat(limit)?, None, false)
+                    .failed(call, Named::repeat(limit, call)?, None, false)
                     .await?;
                 return Ok(Answered::usable(entry));
             }
@@ -1281,6 +1287,15 @@ fn error_result(named: &Named) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::CallId;
+
+    fn call_of(tool: &str, arguments: &str) -> Call {
+        Call {
+            id: CallId::new("c1"),
+            name: ToolName::new(tool),
+            arguments: arguments.to_owned(),
+        }
+    }
 
     fn usable(stands: &Answering) -> bool {
         matches!(stands, Answering::Open(Open::Usable))
@@ -1321,8 +1336,9 @@ mod tests {
     #[test]
     fn the_repeat_message_says_how_many_results_in_a_row_reached_the_limit() {
         for limit in [1, 2, 3] {
-            let named =
-                Named::repeat(limit).expect("`repeat_blocked` is a name a tool entry carries");
+            let read = call_of("read", r#"{"path":"a.txt"}"#);
+            let named = Named::repeat(limit, &read)
+                .expect("`repeat_blocked` is a name a tool entry carries");
             assert_eq!(
                 named.for_model,
                 format!(
@@ -1345,5 +1361,29 @@ mod tests {
                 "the entry's error name"
             );
         }
+    }
+
+    #[test]
+    fn the_repeat_message_of_a_command_that_does_nothing_says_to_act_on_the_plan_instead() {
+        let idle = call_of("shell", r#"{"command":"true"}"#);
+        let named =
+            Named::repeat(2, &idle).expect("`repeat_blocked` is a name a tool entry carries");
+        assert_eq!(
+            named.for_model,
+            "this call, with these arguments, gave the same result 2 times in a row, so it was not run again; it \
+             does nothing, so act on the plan you already have instead of calling again. The same call once more \
+             ends the run.",
+            "a call that does nothing is told what to do instead of calling it again"
+        );
+        let other = call_of("shell", r#"{"command":"echo true"}"#);
+        let named =
+            Named::repeat(2, &other).expect("`repeat_blocked` is a name a tool entry carries");
+        assert!(
+            named
+                .for_model
+                .contains("use the result you have or change the call"),
+            "a command that does something keeps the text it had: {}",
+            named.for_model
+        );
     }
 }

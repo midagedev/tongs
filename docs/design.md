@@ -457,6 +457,13 @@ One engine is asked for something unasked: a `reasoning_budget` engine with no e
 anywhere is sent `medium`, as a state of its own that is not an asked effort, so a reopened session that carries a budget keeps
 it and the line that says the default is derived from what the session sends.
 
+A budget that cuts a thought is not sliced over filler calls (#37). A reply that ends in a tool call and whose thought
+reached the budget minus a sixteenth leaves the run in `Thought::Cut` (`run/thought.rs`), and the next request is sent
+with `reasoning_budget` -1 where the request carried a token budget; the one after it is `Thought::Capped` again. No
+server tongs reads reports a thought's tokens, so they are taken as the reply's completion tokens in the share the
+reasoning's bytes are of the reply's bytes (a design value, the sixteenth's `PIN` in `run/thought.rs` derives its error).
+The event is `budget_lifted { turn, cap, thought }`.
+
 M0 ships the `OpenAi` adapter (§4.2), `DirStore` (§3.5; the lock is `std::fs::File::try_lock` [u: stable since Rust
 1.89]) and `MemStore`, `SystemClock` and `RandomIds`, and the test seats `FixedClock` and `SeqIds`. Timeouts run on
 tokio's clock, which a test pauses. Counts are R7's newtypes (`Tokens`, `Bytes`, `Millis`, `UnixMillis`).
@@ -1770,7 +1777,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   read it, or has let it go) or `over_bound` (§3.1).
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
   verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `summary_again { why, usage }` (`why`: `called`, `cut`, `marked`, `short`), `compacted { entry, summarized, kept, usage }`,
-  `compaction_stopped { refusal }` (§8); `call_planned`, `slip`, `repeat_blocked`; `checked
+  `compaction_stopped { refusal }` (§8); `budget_lifted { turn, cap, thought }`; `call_planned`, `slip`, `repeat_blocked`; `checked
   { entry, check }` (§7.10); `received { entry, from, offset, text }`, `inbox_refused { offset, bytes, cause, name }` and
   `posted { call, turn, text }` (§7.8, §7.9); `fast_path_refused
   { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`; `job_progress`,

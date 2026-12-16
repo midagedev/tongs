@@ -16,6 +16,7 @@ pub(crate) mod requests;
 mod retry;
 mod session;
 mod site;
+mod thought;
 mod timer;
 mod told;
 mod tools;

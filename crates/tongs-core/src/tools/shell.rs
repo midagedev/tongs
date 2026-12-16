@@ -45,12 +45,22 @@ fn description() -> String {
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line, run with sh -c."},"cwd":{"type":"string","description":"The folder to run in. Default: the work folder."},"timeout_s":{"type":"integer","description":"Seconds before the command is ended. There is a default and a limit."}},"required":["command"],"additionalProperties":false}"#;
 
+const NAME: &str = "shell";
+
+const IDLE_COMMANDS: [&str; 3] = ["", "true", ":"];
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
     command: String,
     cwd: Option<String>,
     timeout_s: Option<u64>,
+}
+
+pub(crate) fn does_nothing(tool: &str, arguments: &str) -> bool {
+    tool == NAME
+        && serde_json::from_str::<Args>(arguments)
+            .is_ok_and(|args| IDLE_COMMANDS.contains(&args.command.trim()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,7 +436,7 @@ impl ShellTool {
 
     fn made(whose: Whose) -> Result<Self, ToolError> {
         Ok(Self {
-            spec: ToolSpec::new(ToolName::new("shell")?.as_str(), &description(), SCHEMA)?,
+            spec: ToolSpec::new(ToolName::new(NAME)?.as_str(), &description(), SCHEMA)?,
             whose,
         })
     }
@@ -708,6 +718,47 @@ mod tests {
 
     fn two() -> (CancellationToken, CancellationToken) {
         (CancellationToken::new(), CancellationToken::new())
+    }
+
+    #[test]
+    fn only_a_shell_call_whose_command_is_empty_true_or_a_colon_does_nothing() {
+        for command in ["", "  ", "true", " true\n", ":", "\t:"] {
+            let arguments = serde_json::json!({ "command": command }).to_string();
+            assert!(
+                does_nothing("shell", &arguments),
+                "{command:?} runs nothing"
+            );
+        }
+        for command in [
+            "true && ls",
+            ": x",
+            "false",
+            "echo true",
+            "exit 0",
+            "./true",
+        ] {
+            let arguments = serde_json::json!({ "command": command }).to_string();
+            assert!(
+                !does_nothing("shell", &arguments),
+                "{command:?} runs something"
+            );
+        }
+        assert!(
+            !does_nothing("read", r#"{"command":"true"}"#),
+            "only the shell tool's command is read"
+        );
+        assert!(
+            !does_nothing("shell", r#"{"command":"true","stray":1}"#),
+            "arguments the tool would refuse are not a command that does nothing"
+        );
+        assert!(
+            !does_nothing("shell", "not json"),
+            "unreadable arguments run nothing and say nothing"
+        );
+        assert!(
+            does_nothing("shell", r#"{"command":"true","timeout_s":5,"cwd":"."}"#),
+            "the other fields the schema has do not change what the command does"
+        );
     }
 
     #[test]
