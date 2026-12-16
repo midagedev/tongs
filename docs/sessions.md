@@ -30,8 +30,9 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
   `rfcs/0001-trajectory-format.md`), from the journal alone: no server is asked.
   - The root has `schema_version`, `session_id` (the session's id), `agent` (`tongs`, its version, the model of the last
     answer and the tools of the last header as `tool_definitions`, left out when that header lists none), `steps`,
-    `final_metrics` and `extra` (the head, the folder, the turns). A path with no entry that is a step is refused as
-    `no_steps` and nothing is written, because a trajectory needs one step.
+    `final_metrics` and `extra` (the head, the folder, the turns). Tools that are not a list of JSON objects are written
+    as their text in `agent.extra.tool_definitions_text` instead, since ATIF's list holds objects alone. A path with no
+    entry that is a step is refused as `no_steps` and nothing is written, because a trajectory needs one step.
   - A step is numbered from 1 and has its time in UTC. The header that starts the session, and one that changes the
     system prompt, is a `system` step whose message is the prompt. A user's words are a `user` step. An answer is an
     `agent` step: its text as `message`, its reasoning as `reasoning_content`, its calls as `tool_calls` (arguments that
