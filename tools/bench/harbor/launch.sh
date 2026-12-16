@@ -56,7 +56,8 @@ except Exception as exc: sys.exit(f"launch.sh: {exc}")
 if not isinstance(v,list) or not v or not all(isinstance(n,str) and n and not n.startswith("-") and not any(c.isspace() for c in n) for n in v): sys.exit(1)
 print(" ".join(v))' "$LF" "$LK") || { echo "launch.sh: no list of task names under '$LK' in $LF; refusing" >&2; exit 66; }
 fi
-INC=(); for t in $TASKS; do INC+=(-i "$t"); done
+# WHY: a name is passed to harbor as written; `x*` must not become the files of this directory
+set -f; INC=(); for t in $TASKS; do INC+=(-i "$t"); done; set +f
 if [ ${#INC[@]} -eq 0 ]; then echo "launch.sh: the task list is empty; refusing (harbor would run every task of the dataset)" >&2; exit 64; fi
 NCARGS=(); if [ -n "${NCA:-}" ]; then NCARGS=(--n-concurrent-agents "$NCA"); fi
 if [ -n "${TB_BUILD_MULT:-}" ]; then NCARGS+=(--environment-build-timeout-multiplier "$TB_BUILD_MULT"); fi
