@@ -778,3 +778,180 @@ fn the_pieces_still_add_up_to_the_text_with_a_language() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+const RULES_DOC: &str = include_str!("../../../../docs/system-rules.md");
+
+const IN_THE_TEXT: &str = "in the text";
+const STATUSES: [&str; 3] = [IN_THE_TEXT, "carried elsewhere", "not in the text"];
+const CLASSES: [&str; 4] = ["A", "B", "C", "D"];
+
+#[derive(Default)]
+struct Rule<'a> {
+    id: &'a str,
+    class: Option<&'a str>,
+    status: Option<&'a str>,
+    texts: Vec<&'a str>,
+}
+
+fn rules(doc: &str) -> Vec<Rule<'_>> {
+    let mut found: Vec<Rule<'_>> = Vec::new();
+    for line in doc.lines() {
+        if let Some(heading) = line.strip_prefix("### ") {
+            found.push(Rule {
+                id: heading.split(' ').next().unwrap_or(heading),
+                ..Rule::default()
+            });
+        } else if let Some(rule) = found.last_mut() {
+            if let Some(class) = line.strip_prefix("- class: ") {
+                rule.class = Some(class);
+            } else if let Some(status) = line.strip_prefix("- status: ") {
+                rule.status = Some(status);
+            } else if let Some(text) = line.strip_prefix("- text: ") {
+                rule.texts.push(text);
+            }
+        }
+    }
+    found
+}
+
+fn unclaimed(core: &str, phrases: &[&str]) -> Vec<String> {
+    let mut claimed = vec![false; core.len()];
+    for phrase in phrases.iter().filter(|phrase| !phrase.is_empty()) {
+        for (at, hit) in core.match_indices(phrase) {
+            claimed[at..at + hit.len()].fill(true);
+        }
+    }
+    let mut says = Vec::new();
+    let mut start = 0;
+    for (number, line) in core.split('\n').enumerate() {
+        let body = line.strip_prefix("- ").unwrap_or(line);
+        let from = start + (line.len() - body.len());
+        let bare: String = body
+            .char_indices()
+            .filter(|(at, letter)| !claimed[from + at] && !letter.is_whitespace())
+            .map(|(_, letter)| letter)
+            .collect();
+        if !line.starts_with("# ") && !bare.is_empty() {
+            says.push(format!(
+                "line {} of core.md has words no rule quotes: `{bare}`",
+                number + 1
+            ));
+        }
+        start += line.len() + 1;
+    }
+    says
+}
+
+fn untied(doc: &str, core: &str, others: &[&str]) -> Vec<String> {
+    let rules = rules(doc);
+    let mut says = Vec::new();
+    if rules.is_empty() {
+        says.push("the list holds no `### S-id` entry".to_owned());
+    }
+    for (at, rule) in rules.iter().enumerate() {
+        let id = rule.id;
+        if !id.starts_with("S-") {
+            says.push(format!("{id}: an entry's id starts with `S-`"));
+        }
+        if rules[..at].iter().any(|earlier| earlier.id == id) {
+            says.push(format!("{id}: the id is used twice"));
+        }
+        if !rule.class.is_some_and(|class| CLASSES.contains(&class)) {
+            says.push(format!("{id}: `- class:` is one of A, B, C, D"));
+        }
+        let Some(status) = rule.status.filter(|status| STATUSES.contains(status)) else {
+            says.push(format!("{id}: `- status:` is one of {STATUSES:?}"));
+            continue;
+        };
+        if status == IN_THE_TEXT && rule.texts.is_empty() {
+            says.push(format!(
+                "{id}: a rule in the text quotes it in a `- text:` line"
+            ));
+        }
+        if status != IN_THE_TEXT && !rule.texts.is_empty() {
+            says.push(format!(
+                "{id}: a rule that is {status} has no `- text:` line"
+            ));
+        }
+        for text in &rule.texts {
+            if text.is_empty()
+                || !(core.contains(text) || others.iter().any(|other| other.contains(text)))
+            {
+                says.push(format!("{id}: no system text holds the phrase `{text}`"));
+            }
+        }
+    }
+    let phrases: Vec<&str> = rules
+        .iter()
+        .flat_map(|rule| rule.texts.iter().copied())
+        .collect();
+    says.extend(unclaimed(core, &phrases));
+    says
+}
+
+// PIN(2026-12-17): `docs/system-rules.md` is the source of core.md, and the two are tied here so that neither moves
+// alone: each rule the list says is in the text quotes a phrase a system text file holds, and each sentence of core.md
+// lies inside a phrase some rule quotes. FAIL-first, observed: with one sentence's rule taken out of the list the test
+// read `S-secrets: a rule in the text quotes it in a `- text:` line` and `line 29 of core.md has words no rule quotes`.
+#[test]
+fn every_rule_in_the_text_quotes_it_and_every_line_of_the_text_has_a_rule() {
+    let says = untied(RULES_DOC, CORE, &[NO_TOOLS, OUTBOX]);
+    assert!(
+        says.is_empty(),
+        "docs/system-rules.md and core.md disagree:\n{}",
+        says.join("\n")
+    );
+}
+
+const PLANT_CORE: &str = "Opening words.\n\n# Care\n- Keep this. And that.\n";
+
+fn plant(entries: &str) -> Vec<String> {
+    untied(entries, PLANT_CORE, &["Words of another file."])
+}
+
+const PLANT_CLEAN: &str = "### S-a — one\n- class: A\n- status: in the text\n- text: Opening words.\n- text: Keep this.\n\
+    ### S-b — two\n- class: C\n- status: in the text\n- text: And that.\n- text: Words of another file.\n\
+    ### S-c — three\n- class: D\n- status: not in the text\n- where: no evidence\n";
+
+#[test]
+fn the_tie_passes_a_clean_plant_and_names_each_planted_fault() {
+    assert_eq!(plant(PLANT_CLEAN), Vec::<String>::new());
+    let faults = [
+        (
+            PLANT_CLEAN.replace("- text: And that.\n", ""),
+            "line 4 of core.md has words no rule quotes: `Andthat.`",
+        ),
+        (
+            PLANT_CLEAN.replace("Keep this.", "Keep that."),
+            "S-a: no system text holds the phrase `Keep that.`",
+        ),
+        (
+            PLANT_CLEAN.replace("### S-b", "### S-a"),
+            "S-a: the id is used twice",
+        ),
+        (
+            PLANT_CLEAN.replace("- class: C", "- class: E"),
+            "S-b: `- class:` is one of A, B, C, D",
+        ),
+        (
+            PLANT_CLEAN.replace("- status: not in the text", "- status: dropped"),
+            "S-c: `- status:` is one of",
+        ),
+        (
+            PLANT_CLEAN.replace("- where: no evidence", "- text: Keep this."),
+            "S-c: a rule that is not in the text has no `- text:` line",
+        ),
+        (
+            PLANT_CLEAN.replace("- text: And that.\n- text: Words of another file.\n", ""),
+            "S-b: a rule in the text quotes it in a `- text:` line",
+        ),
+        (String::new(), "the list holds no `### S-id` entry"),
+    ];
+    for (planted, named) in faults {
+        let says = plant(&planted);
+        assert!(
+            says.iter().any(|line| line.contains(named)),
+            "the planted fault `{named}` was not named: {says:?}"
+        );
+    }
+}
