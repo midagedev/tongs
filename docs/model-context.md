@@ -15,7 +15,9 @@ there is.
   `tongs run -p`), or what `system` says. `tongs config --system` prints exactly the text a new session started in this
   folder would send, and one line a part on stderr with its source and byte length; with `--no-tools` it prints the text
   of a session with none (with a reply language set, that text holds its sentence, which a `-p` run is never told). The built-in text is 3105 bytes for a session with tools and 727 for one with none, as sent (a
-  trailing newline is not sent), in the header once.
+  trailing newline is not sent), in the header once. For a session with tools it tells the model to install a program
+  or a package that the task, or checking it, needs and the machine lacks, and to name it in its last message; whether
+  such a command runs is decided by the mode and the rules (`docs/permissions.md`), not by the text.
 - **Replace it or switch it off.** `--system SETTING` (the config file's `system`; the flag wins) is `default`, `none`
   or the path of a text file. `none` is no text of its own: the project file alone, or no system message at all. A path
   replaces the built-in text with the file's, read once when the session starts, from the folder `tongs` was started
