@@ -14,16 +14,19 @@ Agent options (--ak key=value):
   apt_extra=curl,git,build-essential   apt-get install these in the container before the run. Harbor's installers add curl (pi, opencode, mini,
                         aider), git (mini, aider), build-essential (mini) and nodejs/npm (opencode) to the task image; tongs installs nothing, so
                         without this the arms start in different containers. Default: none.
-  atif=true             after the run, write the session as an ATIF trajectory to /logs/agent/trajectory.json (host: <trial>/agent/),
-                        with `tongs sessions export --format atif`. A failed export is named in the trial's log and in
-                        tongs-atif.rc / tongs-atif.stderr beside it, and changes nothing else. Default: true.
-  atif_timeout_sec=N    the export's own limit in seconds; it runs inside the trial's agent limit. Default: 10.
+  atif=true             after the trial's agent phase, on the host, write the session as an ATIF trajectory to <trial>/agent/trajectory.json
+                        with the host's own binary of binary_dir (`tongs sessions export --format atif` on the trial's state folder).
+                        It runs outside the agent's time limit and for a run Harbor cancelled too. A failed export is named in the
+                        trial's log, in tongs-atif.rc / tongs-atif.stderr beside it and in the result's metadata, and changes
+                        nothing else. Default: true.
+  atif_timeout_sec=N    the export's own limit in seconds. Default: 60.
 """
 
-import contextlib
 import json
+import platform
 import re
 import shlex
+import subprocess
 import tomllib
 import uuid
 from pathlib import Path
@@ -55,10 +58,11 @@ _LOGS = "/logs/agent"  # Harbor's agent log mount: whatever lands here is in <tr
 _OUT = "tongs.jsonl"  # --json stdout: the events and the last `result` object
 _ERR = "tongs.stderr"
 _RC = "tongs.rc"
-_STATE = f"{_LOGS}/tongs-state"
+_STATE_NAME = "tongs-state"
+_STATE = f"{_LOGS}/{_STATE_NAME}"
 # Harbor reads <trial>/agent/trajectory.json (trial.py, _sync_agent_output); the other two say how the export ended
 _ATIF = "trajectory.json"
-_ATIF_RC = "tongs-atif.rc"  # 0, or the export's exit, or no_session / empty_output / exec_failed
+_ATIF_RC = "tongs-atif.rc"  # 0, or why not: no_session, several_sessions, no_binary, exit N, empty_output, timeout, exec_failed
 _ATIF_ERR = "tongs-atif.stderr"
 # exits tongs documents for a run that happened: the verifier, not the exit, decides the score
 _RAN = {0, 79, 80, 81}
@@ -79,8 +83,8 @@ class TongsOptions(InstalledAgentOptions):
     # tongs's own `--timeout <agent cap - cap_margin_sec>` so a run ends itself, journals and exits 81 before Harbor
     # cancels the docker exec (which leaves the tongs process running as an orphan). Off unless set.
     cap_margin_sec: int | None = Field(default=None, ge=1, description="Pass tongs --timeout = the trial's agent cap minus this many seconds.")
-    atif: bool = Field(default=True, description="Write the session as ATIF to the agent log dir's trajectory.json after the run.")
-    atif_timeout_sec: int = Field(default=10, ge=1, description="Limit of the ATIF export, in seconds.")
+    atif: bool = Field(default=True, description="Write the session as ATIF to the agent log dir's trajectory.json after the run, on the host.")
+    atif_timeout_sec: int = Field(default=60, ge=1, description="Limit of the ATIF export, in seconds.")
 
 
 class Tongs(BaseInstalledAgent):
@@ -173,37 +177,6 @@ class Tongs(BaseInstalledAgent):
             f"> {_LOGS}/{_OUT} 2> {_LOGS}/{_ERR}; echo $? > {_LOGS}/{_RC}"
         )
 
-    @staticmethod
-    def _atif_command() -> str:
-        # The session is the one the run's first event names: the state folder also holds what is not a session (sessions/facts).
-        # The trajectory appears only whole (written beside, then moved).
-        t, e, r = f"{_LOGS}/{_ATIF}", f"{_LOGS}/{_ATIF_ERR}", f"{_LOGS}/{_ATIF_RC}"
-        find_id = f"""sed -n 's/^{{"event":"session",.*"session":"\\([A-Za-z0-9_-]*\\)".*/\\1/p' {_LOGS}/{_OUT} 2>/dev/null | head -n 1"""
-        return (
-            f'rm -f {t}.tmp; id=$({find_id}); '
-            f'if [ -z "$id" ]; then echo "no session event in {_LOGS}/{_OUT}" > {e}; echo no_session > {r}; '
-            f'else {_BIN} sessions export "$id" --state-dir {_STATE} --format atif > {t}.tmp 2> {e}; rc=$?; '
-            f'if [ $rc -ne 0 ]; then rm -f {t}.tmp; echo $rc > {r}; '
-            f'elif [ ! -s {t}.tmp ]; then rm -f {t}.tmp; echo empty_output > {r}; '
-            f'else mv {t}.tmp {t} && echo 0 > {r}; fi; fi; '
-            f'cat {r}; tail -c 1000 {e}'
-        )
-
-    async def _export_atif(self, environment: BaseEnvironment) -> None:
-        """Writes the trajectory, or says by name why not. Never raises: the trial's outcome is the run's, not the export's."""
-        try:
-            out = (await environment.exec(command=self._atif_command(), timeout_sec=self.options.atif_timeout_sec)).stdout or ""
-        except Exception as exc:  # any failure of the exec is the same named event
-            status, why = "exec_failed", f"{type(exc).__name__}: {exc}"
-            with contextlib.suppress(OSError):
-                (self.logs_dir / _ATIF_RC).write_text(f"{status}\n")
-                (self.logs_dir / _ATIF_ERR).write_text(f"{why}\n")
-        else:
-            status, _, why = out.partition("\n")
-            status = status.strip() or "unreadable"
-        if status != "0":
-            self.logger.warning(f"tongs: atif_export_failed ({status}); no {_ATIF} for this trial; the run goes on: {why.strip()}")
-
     def _agent_cap_sec(self) -> float:
         """The trial's agent cap as Harbor computes it: the task's [agent].timeout_sec (or the override) x the agent/global multiplier.
         Read from the trial's own config.json (written by Harbor beside the agent log dir) and the task.toml it names. Named failure if unreadable."""
@@ -231,8 +204,6 @@ class Tongs(BaseInstalledAgent):
             if timeout_sec < 60:
                 raise ValueError(f"tongs: agent cap minus margin is {timeout_sec} s; refusing")
         await environment.exec(command=self._command(access, key_env, path, timeout_sec), env=dict(access.env))
-        if self.options.atif:
-            await self._export_atif(environment)
         rc_txt = (await environment.exec(command=f"cat {_LOGS}/{_RC} 2>/dev/null || echo missing")).stdout or ""
         rc = rc_txt.strip()
         if not rc.isdigit() or int(rc) not in _RAN:
@@ -243,20 +214,79 @@ class Tongs(BaseInstalledAgent):
             err = {69: NetworkConnectionError, 75: NetworkConnectionError, 76: NetworkConnectionError, 77: AgentAuthenticationError}.get(code, NonZeroAgentExitCodeError)
             raise err(f"tongs exit {rc or 'unreadable'}: {tail}")
 
-    def _atif_outcome(self) -> str:
-        if not self.options.atif:
-            return "off"
-        try:
-            status = (self.logs_dir / _ATIF_RC).read_text().strip()
-        except OSError:
-            return "not_attempted"
-        return "written" if status == "0" else f"failed: {status}"
+    @staticmethod
+    def _host_binary_name() -> str | None:
+        return {"x86_64": "tongs-linux-x86_64", "amd64": "tongs-linux-x86_64", "aarch64": "tongs-linux-aarch64", "arm64": "tongs-linux-aarch64"}.get(platform.machine().lower())
 
-    @override
-    def populate_context_post_run(self, context: AgentContext) -> None:
+    def _session_id(self) -> tuple[str | None, str]:
+        """The session to export: the one the run's first event names, else the state folder's only journal. (id, why not)."""
+        out = self.logs_dir / _OUT
+        try:
+            with out.open(errors="replace") as lines:
+                first = json.loads(lines.readline() or "null")
+            if isinstance(first, dict) and first.get("event") == "session" and isinstance(first.get("session"), str) and first["session"]:
+                return first["session"], ""
+        except (OSError, ValueError):
+            pass
+        sessions = self.logs_dir / _STATE_NAME / "sessions"
+        try:
+            found = sorted(d.name for d in sessions.iterdir() if (d / "journal.jsonl").is_file())
+        except OSError as exc:
+            return None, f"no_session: no session event in {out.name} and {sessions} is unreadable ({exc})"
+        if len(found) == 1:
+            return found[0], ""
+        if not found:
+            return None, f"no_session: no session event in {out.name} and no journal under {sessions}"
+        return None, f"several_sessions: no session event in {out.name} and {len(found)} journals under {sessions}"
+
+    def _export_atif(self) -> str:
+        """Writes <trial>/agent/trajectory.json on the host and returns `written`, or `failed: REASON` with the reason named in the
+        trial's log and beside the trajectory. Never raises: the trial's outcome is the run's, not the export's."""
+        target, rc_file, err_file = self.logs_dir / _ATIF, self.logs_dir / _ATIF_RC, self.logs_dir / _ATIF_ERR
+        if target.is_file():
+            return "written"
+        status, why = self._try_export(target)
+        try:
+            rc_file.write_text(f"{status}\n")
+            err_file.write_text(why if why.endswith("\n") or not why else f"{why}\n")
+        except OSError as exc:
+            self.logger.warning(f"tongs: atif_status_unwritten: {exc}")
+        if status == "0":
+            return "written"
+        self.logger.warning(f"tongs: atif_export_failed ({status}); no {_ATIF} for this trial; its outcome is unchanged: {why.strip()[-1000:]}")
+        return f"failed: {status}"
+
+    def _try_export(self, target: Path) -> tuple[str, str]:
+        session, why = self._session_id()
+        if session is None:
+            return why.split(":", 1)[0], why
+        name = self._host_binary_name()
+        binary = Path(self.options.binary_dir or "") / (name or "")
+        if not self.options.binary_dir or name is None or not binary.is_file():
+            return "no_binary", f"no tongs binary for this host ({platform.machine()}) in binary_dir {self.options.binary_dir!r}"
+        argv = [str(binary), "sessions", "export", session, "--state-dir", str(self.logs_dir / _STATE_NAME), "--format", "atif"]
+        tmp = target.with_name(f"{target.name}.tmp")
+        try:
+            with tmp.open("wb") as out:
+                done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.PIPE, timeout=self.options.atif_timeout_sec, check=False)
+            err = done.stderr.decode(errors="replace")
+            if done.returncode != 0:
+                return f"exit {done.returncode}", err
+            if tmp.stat().st_size == 0:
+                return "empty_output", err
+            tmp.replace(target)
+            return "0", err
+        except subprocess.TimeoutExpired:
+            return "timeout", f"the export did not end in {self.options.atif_timeout_sec} s"
+        except OSError as exc:
+            return "exec_failed", f"{type(exc).__name__}: {exc}"
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _last_result(self) -> dict | None:
         out = self.logs_dir / _OUT
         if not out.is_file():
-            return
+            return None
         result = None
         # tongs writes object keys sorted, so the line starts with {"bounds": ... "event":"result" ...; the last one wins
         for line in out.read_text(errors="replace").splitlines():
@@ -267,11 +297,19 @@ class Tongs(BaseInstalledAgent):
                     continue
                 if obj.get("event") == "result":
                     result = obj
+        return result
+
+    @override
+    def populate_context_post_run(self, context: AgentContext) -> None:
+        # WHY: Harbor calls this on the host after the agent phase, a cancelled one too, outside the agent's time limit
+        atif = self._export_atif() if self.options.atif else "off"
+        result = self._last_result()
         if result is None:
+            context.metadata = {"atif": atif}
             return
         t = result.get("tokens") or {}
         context.n_input_tokens = t.get("prompt")  # Harbor: input includes cached
         context.n_cache_tokens = t.get("cached")
         context.n_output_tokens = t.get("completion")
         context.metadata = {k: result.get(k) for k in ("stop", "cause", "exit", "code", "turns", "tool_calls", "refusals", "retries", "speed", "sandbox", "session", "error")}
-        context.metadata["atif"] = self._atif_outcome()
+        context.metadata["atif"] = atif
