@@ -16,7 +16,7 @@ use tongs_core::units::Millis;
 
 use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec};
 
-const START: &str = "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC (`date -u` shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end.";
+const START: &str = "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end.";
 
 const HALF: &str = "Context from tongs, not from the user: half of this run's time is used: 4 minutes left of its 10 minutes.";
 
@@ -414,6 +414,105 @@ async fn a_second_run_on_the_same_handle_is_not_told_again_and_a_limit_set_again
 }
 
 #[tokio::test]
+async fn a_later_run_on_the_same_handle_is_told_the_half_and_the_short_note_when_their_time_comes()
+{
+    let rig = rig().build(vec![
+        Step::reply(&["One."]),
+        Step::reply(&["Two."]),
+        Step::reply(&["Three."]),
+        Step::reply(&["Four."]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    session.set_deadline(Some(ten_minutes(&rig))).unwrap();
+    let mut told = Vec::new();
+    for (prompt, wait) in [
+        ("one", 310_000),
+        ("two", 200_000),
+        ("three", 10_000),
+        ("four", 0),
+    ] {
+        session
+            .prompt(UserInput::typed(prompt), CancellationToken::new())
+            .await
+            .unwrap();
+        told.push(notes(&rig, &session).await.len());
+        rig.clock.advance(Millis::new(wait));
+    }
+    assert_eq!(
+        told,
+        [1, 2, 3, 3],
+        "the limit is one clock for the handle: the start, the half at 310 s, the short at 510 s, then nothing"
+    );
+    let seen = rig.engine.seen();
+    assert!(
+        seen[1].last.contains(
+            "Context from tongs, not from the user: half of this run's time is used: 4 minutes left of its 10 minutes.\\n\\ntwo"
+        ),
+        "the second run's request carries the half note before its prompt: {}",
+        seen[1].last
+    );
+    assert!(
+        seen[2].last.contains(
+            "Context from tongs, not from the user: a quarter of this run's time is left: 90 seconds of its 10 minutes."
+        ) && seen[2].last.ends_with("\\n\\nthree\"}"),
+        "the third run's request carries the short note before its prompt: {}",
+        seen[2].last
+    );
+    assert_eq!(
+        (
+            times_in(&rig, 3, "this run has 10 minutes"),
+            times_in(&rig, 3, HALF_LEAD),
+            times_in(&rig, 3, SHORT_LEAD)
+        ),
+        (1, 1, 1),
+        "each note once on the path"
+    );
+}
+
+async fn first_request_after(used_ms: u64) -> (usize, String) {
+    let rig = rig().build(vec![Step::reply(&["Done."])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    session.set_deadline(Some(ten_minutes(&rig))).unwrap();
+    rig.clock.advance(Millis::new(used_ms));
+    session
+        .prompt(UserInput::typed("Do it."), CancellationToken::new())
+        .await
+        .unwrap();
+    let count = notes(&rig, &session).await.len();
+    (count, rig.engine.seen()[0].last.clone())
+}
+
+#[tokio::test]
+async fn a_first_request_carries_one_deadline_note_that_is_true_for_where_the_run_stands() {
+    let (count, ample) = first_request_after(100_000).await;
+    assert_eq!(count, 1);
+    assert!(
+        ample.contains(START) && !ample.contains(HALF_LEAD) && !ample.contains(SHORT_LEAD),
+        "more than half left: the start as it always is: {ample}"
+    );
+
+    let (count, past_half) = first_request_after(350_000).await;
+    assert_eq!(count, 1, "one note, not the start and the half");
+    assert!(
+        past_half.contains(
+            "Context from tongs, not from the user: this run has 4 minutes left of its 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). You will be told when a quarter of the time is left; until you are told, more than a quarter is left. Have a usable result in place before the end.\\n\\nDo it."
+        ) && !past_half.contains("more than half is left")
+            && !past_half.contains(HALF_LEAD),
+        "half used: what is left, and only the note still to come: {past_half}"
+    );
+
+    let (count, short) = first_request_after(500_000).await;
+    assert_eq!(count, 1, "one note, not the start and the short");
+    assert!(
+        short.contains(
+            "Context from tongs, not from the user: this run has 100 seconds left of its 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). That is a quarter of its time or less, and you will not be told again. Start nothing that cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is not.\\n\\nDo it."
+        ) && !short.contains("You will be told")
+            && !short.contains(SHORT_LEAD),
+        "a quarter or less: what is left and the rule, and no note promised: {short}"
+    );
+}
+
+#[tokio::test]
 async fn a_session_opened_again_is_told_by_its_new_limit_and_the_earlier_note_stays_as_written() {
     let rig = rig().build(vec![Step::reply(&["One."]), Step::reply(&["Two."])]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
@@ -446,7 +545,7 @@ async fn a_session_opened_again_is_told_by_its_new_limit_and_the_earlier_note_st
     let seen = rig.engine.seen();
     assert!(
         seen[1].last.contains(
-            "Context from tongs, not from the user: this run has 5 minutes, and ends at 06:51:40 UTC (`date -u` shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end.\\n\\ntwo"
+            "Context from tongs, not from the user: this run has 5 minutes, and ends at 06:51:40 UTC (`date -u`, where you can run it, shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end.\\n\\ntwo"
         ),
         "the second run's request carries its own start note before its prompt: {}",
         seen[1].last

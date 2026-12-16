@@ -4005,7 +4005,7 @@ fn start_note_in(sent: &str, span: &str) -> String {
         })
         .unwrap_or("no end time in the note");
     format!(
-        "{lead}{end} UTC (`date -u` shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end."
+        "{lead}{end} UTC (`date -u`, where you can run it, shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end."
     )
 }
 

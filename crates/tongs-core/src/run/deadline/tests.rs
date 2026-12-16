@@ -78,8 +78,8 @@ fn what_was_told_moves_forward_by_the_table_and_never_back() {
     use Told::{Half, Nothing, Short as ToldShort, Start};
     let table = [
         (Nothing, Ample, Start, Some(Say::Start)),
-        (Nothing, HalfUsed, Start, Some(Say::Start)),
-        (Nothing, Short, Start, Some(Say::Start)),
+        (Nothing, HalfUsed, Half, Some(Say::StartPastHalf)),
+        (Nothing, Short, ToldShort, Some(Say::StartShort)),
         (Start, Ample, Start, None),
         (Start, HalfUsed, Half, Some(Say::Half)),
         (Start, Short, ToldShort, Some(Say::Short)),
@@ -118,7 +118,7 @@ fn a_limit_tells_the_start_the_half_and_the_short_once_each_and_nothing_else() {
     let (next, note) = timing.owes(at(0));
     assert_eq!(
         text_of(note),
-        "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC (`date -u` shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end."
+        "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). You will be told when half of the time is used and when a quarter is left; until you are told, more than half is left. Have a usable result in place before the end."
     );
     timing = next;
     for now in [1_000, 60_000, 299_999] {
@@ -174,24 +174,45 @@ fn a_first_later_reading_already_short_skips_the_half_note_for_good() {
 }
 
 #[test]
-fn a_run_that_starts_short_is_told_the_start_first_and_the_short_note_at_the_next_boundary() {
+fn a_run_that_starts_past_half_is_told_what_is_left_in_one_note_and_then_only_the_short_note() {
+    let timing = Timing::of(Some(limit(600)));
+    let (after_start, first) = timing.owes(at(350_000));
+    assert_eq!(
+        text_of(first),
+        "Context from tongs, not from the user: this run has 4 minutes left of its 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). You will be told when a quarter of the time is left; until you are told, more than a quarter is left. Have a usable result in place before the end."
+    );
+    for now in [350_000, 400_000, 449_999] {
+        assert_eq!(
+            after_start.owes(at(now)),
+            (after_start, None),
+            "nothing at {now} ms: the start said that half is used"
+        );
+    }
+    let (after_short, second) = after_start.owes(at(450_000));
+    assert!(
+        text_of(second).starts_with(
+            "Context from tongs, not from the user: a quarter of this run's time is left: 2 minutes of its 10 minutes."
+        ),
+        "the short note comes in its time"
+    );
+    assert_eq!(after_short.owes(at(500_000)), (after_short, None));
+}
+
+#[test]
+fn a_run_that_starts_short_is_told_what_is_left_and_the_rule_in_one_note_and_nothing_after() {
     let timing = Timing::of(Some(limit(600)));
     let (after_start, first) = timing.owes(at(500_000));
-    assert!(
-        text_of(first).contains("this run has 10 minutes, and ends at 05:56:40 UTC"),
-        "the start is always the first note, and never the two in one"
-    );
-    let (after_short, second) = after_start.owes(at(500_000));
     assert_eq!(
-        text_of(second),
-        "Context from tongs, not from the user: a quarter of this run's time is left: 100 seconds of its 10 minutes. Start nothing that cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is not.",
-        "the short note follows at the next boundary, with the time left then"
+        text_of(first),
+        "Context from tongs, not from the user: this run has 100 seconds left of its 10 minutes, and ends at 05:56:40 UTC (`date -u`, where you can run it, shows the time now). That is a quarter of its time or less, and you will not be told again. Start nothing that cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is not."
     );
-    assert_eq!(
-        after_short.owes(at(500_000)).1,
-        None,
-        "and nothing after the two"
-    );
+    for now in [500_000, 550_000, 900_000] {
+        assert_eq!(
+            after_start.owes(at(now)),
+            (after_start, None),
+            "nothing at {now} ms: the one note said it all"
+        );
+    }
 }
 
 #[test]
@@ -213,7 +234,7 @@ fn the_end_is_the_utc_time_of_day_of_the_deadline_s_instant_on_whichever_day_it_
     );
     assert!(
         start_note(late).contains(
-            "this run has 10 minutes, and ends at 00:05:00 UTC (`date -u` shows the time now)."
+            "this run has 10 minutes, and ends at 00:05:00 UTC (`date -u`, where you can run it, shows the time now)."
         ),
         "a run that crosses midnight ends at a time of the next day"
     );
