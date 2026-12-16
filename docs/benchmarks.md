@@ -205,7 +205,7 @@ measured.
 
 Measured 2026-12-13 with tongs build `b32c9e1` (`tongs 0.1.0 (b32c9e1d0 x86_64-unknown-linux-gnu)`, read from the binary
 the jobs ran), OpenCode 1.19.6 and Pi 1.9.1, Harbor 0.28.0, dataset `terminal-bench/terminal-bench-2-1` (digest
-`7d7bdc1c...0699a`).
+`7d7bdc1c...0699a`). The adapter and the scripts that started the jobs are in `tools/bench/harbor/`.
 
 **Conditions.** Qwen4-35B-A3B (`UD-Q4_K_XL`, alias `qwen4`) on `bloomery-serve` 0.4.7, one RTX 5090, 4 slots. One server
 was shared by the three harnesses running at the same time (one trial per harness at a time), so 2.5 to 2.8 model
