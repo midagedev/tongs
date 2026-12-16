@@ -3,7 +3,7 @@
 #   writes no file. Each check prints one line, `ok NAME: ...` or `FAIL NAME: ...`; every check runs, and the exit is 1 when any failed
 #   (64 for a usage error). The port check binds each proxy port for an instant and lets it go, so run it before `proxies.sh start`.
 #   BUILD names the tongs build, as in launch.sh.
-# Checks: bash, tools, harbor, docker, platform, disk, dataset, tongs, server, ports. Then, when `nvidia-smi` is on this host, the card's
+# Checks: bash, tools, harbor, docker, platform, disk, dataset, tongs, glibc, server, ports. Then, when `nvidia-smi` is on this host, the card's
 #   memory and processes are printed for a person to read: nothing is judged from them.
 # Environment (README.md has the table; the first four are launch.sh's and proxies.sh's):
 #   TB_ROOT TB_BIND UPSTREAM         required
@@ -11,7 +11,9 @@
 #   TB_MIN_FREE_GB   required: free space the Docker data root must have, in GiB. No default: nothing here measured what a batch takes
 #   TB_HARBOR_VERSION  the version `harbor --version` must print, default 0.28.0 (the one tongs_harbor.py was written for)
 #   TB_PLATFORM      the Docker server's platform, default linux/amd64 (the platform the task images were pulled as)
-#   TB_ARMS          the arms whose proxy ports are checked, default "tongs pi opencode" (proxies.sh starts all three)
+#   TB_MAX_GLIBC     the newest glibc version the tongs binary's symbols may ask for, default 2.28: the floor of the released Linux
+#                    binaries (docs/install.md; tools/release/package.sh refuses above it). The host's glibc says nothing of a task image's
+#   TB_ARMS          the arms whose proxy ports are checked, default "tongs pi opencode" (the same name in proxies.sh)
 set -u
 FAILED=0
 ok() { echo "ok $1: $2"; }
@@ -81,6 +83,27 @@ else
     *"$BUILD"*) ok tongs "$TV";;
     *) fail tongs "$TONGS --version says '$TV', which does not contain $BUILD";;
   esac
+fi
+
+MAX_GLIBC=${TB_MAX_GLIBC:-2.28}
+if [ ! -f "$TONGS" ]; then
+  fail glibc "not read: no binary at $TONGS"
+elif ! [[ $MAX_GLIBC =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+  fail glibc "TB_MAX_GLIBC='$MAX_GLIBC' is not a version"
+else
+  if command -v objdump > /dev/null 2>&1; then SYMS=$(objdump -T "$TONGS" 2>&1); SYM_RC=$?; SYM_TOOL="objdump -T"
+  elif command -v readelf > /dev/null 2>&1; then SYMS=$(readelf --version-info "$TONGS" 2>&1); SYM_RC=$?; SYM_TOOL="readelf --version-info"
+  else SYM_TOOL=""; fi
+  if [ -z "$SYM_TOOL" ]; then
+    fail glibc "not read: neither objdump nor readelf is on PATH, so the glibc the binary needs is unknown"
+  elif [ "$SYM_RC" -ne 0 ]; then
+    fail glibc "$SYM_TOOL failed on $TONGS: $(echo "$SYMS" | tail -n 1)"
+  else
+    NEED=$(echo "$SYMS" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//; s/\.$//' | sort -V | tail -n 1)
+    if [ -z "$NEED" ]; then fail glibc "$SYM_TOOL names no GLIBC version in $TONGS (not a glibc binary?)"
+    elif [ "$(printf '%s\n%s\n' "$NEED" "$MAX_GLIBC" | sort -V | tail -n 1)" = "$MAX_GLIBC" ]; then ok glibc "the binary needs glibc $NEED, limit $MAX_GLIBC ($SYM_TOOL)"
+    else fail glibc "the binary needs glibc $NEED, above $MAX_GLIBC (TB_MAX_GLIBC): a task image with an older glibc cannot start it; build it as the release does (README.md)"; fi
+  fi
 fi
 
 if [ -z "$UP" ]; then
