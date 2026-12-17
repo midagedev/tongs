@@ -98,7 +98,13 @@ measured, or that the journals show the model citing and acting on; C, style and
   build is named by its short sha: fb595149 (the text before the install rule), c12a370b (the install rule's first
   sentence), e63a4aa5 (both sentences), ab93ceca (the rewritten text, a draft of 2,400 bytes; the text here differs
   from it by two restored clauses and one cut phrase), 2f4f2ba3 (fb595149's text with the time stamp and its two
-  notes). Three runs a task: a difference of one or two runs is not a finding.
+  notes), 37c8f48f (the text here, the time stamp and the install rule together), c42dba8f (37c8f48f with the two
+  wordings of S-check-constraints and S-test-assumptions, run beside it on the same host). Three runs a task: a
+  difference of one or two runs is not a finding, and neither is 53 against 42 passes before the runs are read.
+- `[m: failed runs read]`: the 39 failed runs of ab93ceca (18) and 2f4f2ba3 (21) that the model ended itself under half
+  its time limit, each read whole with the verifier's output, the task's tests and its reference solution, by one
+  reader, 2026-12-17. A short run is the normal shape: over all 150 runs of the two builds, passed runs that ended
+  themselves used 9 % of their limit at the median and failed ones 10 %, so no rule here asks for more time.
 - `[r: prompt study, 2026-12-11]`: a reading of the default prompts of 19 other agent harnesses, done before the
   first text was written. `[r: run-bounds study, 2026-12-11]`: the reading of how those harnesses end a run, and the
   measured run that prompted it.
@@ -458,6 +464,24 @@ measured, or that the journals show the model citing and acting on; C, style and
 - prevents: A run that ends on a question nobody reads.
 - evidence: The note is cited in 78 of 451 runs; 0 final messages end in a question and 232 of 261 state assumptions [m: journals].
 - enforced: It is true only now, so it is a note and not system text (design §7.6).
+
+### S-check-constraints — What the task forbids or fixes is checked as its goal is
+- class: D
+- status: not in the text
+- where: tried in a trial build and dropped on 2026-12-17 (the words "Check each constraint it states too: what must not change, exact names, formats, order.", in place of "A check of your own proves only what it covers.")
+- rule: Beside the goal, a task states constraints: what must not change, and what is fixed literally (an exact name, a string that must be present, a format, an order of columns, arguments or lines). Each is put against the result by a command where one can do it: a diff against a kept copy, a search for the literal string.
+- prevents: Work whose goal passed the real check and whose stated constraint was never compared with the result: 7 of 39 failed runs [m: failed runs read].
+- evidence: The fault is real; these words do not reach it. Without them (37c8f48f) and with them (c42dba8f), 25 tasks x 3 side by side: runs of the one-task case "change only the listed words" that failed on it 1 of 3 and 1 of 3, runs of it that ran a diff 0 of 3 and 0 of 3. One run with the words wrote that it would test the required `:wq`, saw `wq` work, and left `wq` [m: builds, one reader]. A third wording that asks for better checking is not worth a build; a change in what tongs shows may be.
+- enforced: Nothing.
+
+### S-test-assumptions — An assumption a command can test is tested, not stated
+- class: D
+- status: not in the text
+- where: tried in the `unattended` note of a trial build and dropped on 2026-12-17 (the words "decide and go on. Test an assumption a command can test; state the rest in your last message.")
+- rule: In an unattended run, what the model took for granted and a command can settle is settled before the end; the last message states only what nothing could settle.
+- prevents: A last message that names the very point the work fails on as an "assumption": 19 of 39 failed runs, and in 14 of them one command would have settled it [m: failed runs read].
+- evidence: The model changed its word and not its work. Without the words (37c8f48f) and with them (c42dba8f): last messages with "assum..." 72 of 74 and 16 of 75, with "unchecked" or "not verified" 4 of 74 and 27 of 75; failed runs whose last message names the failed point as assumed or unchecked 13 or 14 of 21 and 18 of 33. Passes were 53 of 75 and 42 of 75, the last attempt of the first scored after its words were counted; of the 20 failures on the tasks that lost, 0 were traced to the words and 1 was plausibly theirs [m: builds, one reader]. A count of words is fooled by a change of wording: count the act.
+- enforced: Nothing.
 
 ### S-time-left — How much time is left, and not guessing it
 - class: B
