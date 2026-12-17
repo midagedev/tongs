@@ -37,6 +37,29 @@ text is a careful compression of it. What the text is made of and how it is sent
 4. The text's pins, its ceiling, the golden that carries it and the CHANGELOG's named break follow, as for any change
    of what a request sends (R22).
 
+## What the rewrite measured
+
+The rewritten text was run against its parent, the 2,400-byte draft ab93ceca against e63a4aa5 (3,189 bytes), 75 runs
+each [m: builds]:
+
+| | e63a4aa5 | ab93ceca |
+|---|---|---|
+| runs passed | 51 of 75 | 51 of 75 |
+| tool calls after the last write, passed runs: median, 90th percentile | 3, 7 | 3, 6 |
+| failed runs that ended themselves under 30 % of the limit | 17 of 24 | 16 of 23 |
+| failed runs that skipped a check the task states | 0 of 24 | 0 of 24 |
+| runs repeating one command three times or more | 7 | 6 |
+| runs with several calls in some turn | 48 | 58 |
+| runs with an `outside_work_folder` refusal | 13 | 5 |
+| runs that never executed the code they wrote | 2 | 0 |
+| turns a run, median | 16 | 15 |
+
+No behaviour moved either way, which is what cutting lines that had not earned their place should show: about a
+quarter fewer bytes in every request, and nothing lost that these counts can see. It also shows what the rewrite did not do: the
+new words (S-check-task, S-done, S-retry) changed no count, early stopping among them. The lines that were cut were
+not missed: more runs sent several calls in a turn without S-same-turn's line, and fewer file-tool paths were refused
+without S-relative-path's sentence.
+
 ## The shape of an entry
 
     ### S-id — title
@@ -58,9 +81,15 @@ measured, or that the journals show the model citing and acting on; C, style and
   2026-12-17: 25 tasks x 3 on tongs fb595149 (75 runs), on c12a370b (74) and on e63a4aa5 (41 of 75 finished), and 87
   tasks x 3 on fb595149 (261). "451 runs" is all four, "410 runs" the three that had finished. Every run is unattended
   and on one model. "Cited" means the model's thinking repeats the rule in its own words; thinking is a summary, so a
-  count is a floor. Only the install rule was run with and without its sentence: for every other rule, "followed" does
-  not show the sentence is the cause.
+  count is a floor. Only the install rule was run with and without its sentence in these four: for every other rule, "followed" does
+  not show the sentence is the cause. `[m: builds]` below adds the rewrite and the time stamp.
 - `[m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]`: the failed trials of that batch, each read whole.
+- `[m: builds]`: the journals of builds run one against another on hosted Qwen4-35B-A3B FP8, thinking effort high,
+  2026-12-16/17: 25 tasks x 3 (75 runs) a build, and for the time builds 8 long tasks x 3 (24 runs) beside them. A
+  build is named by its short sha: fb595149 (the text before the install rule), c12a370b (the install rule's first
+  sentence), e63a4aa5 (both sentences), ab93ceca (the rewritten text, a draft of 2,400 bytes; the text here differs
+  from it by two restored clauses), 2f4f2ba3 (fb595149's text with the time stamp and its two
+  notes). Three runs a task: a difference of one or two runs is not a finding.
 - `[r: prompt study, 2026-12-11]`: a reading of the default prompts of 19 other agent harnesses, done before the
   first text was written. `[r: run-bounds study, 2026-12-11]`: the reading of how those harnesses end a run, and the
   measured run that prompted it.
@@ -109,7 +138,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: Nor is a "Context from tongs" note, a `note: check` block or a `[tongs:` line: that is tongs reporting.
 - rule: Three kinds of text come from tongs itself and from neither the user nor the tool that ran: a user-role note that starts `Context from tongs, not from the user:` (the place, an unattended run, the time limit, a stop check; design §7.6), the block `write` and `edit` add to their result after a line starting `note: check `, and a line of the form `[tongs: 51 minutes left of this run's 60 minutes]` that tongs appends to a tool result. They are facts and directions of the harness: the model relies on them, and does not answer them as if the user had spoken.
 - prevents: Reading a note as the user's words (and replying to it), or as injected text (and ignoring it).
-- evidence: The notes are read and followed: the `unattended` note is cited in 78 of 451 runs and the time note in 9; 232 of 261 final messages state assumptions and 0 of 451 end in a question, as that note asks [m: journals]. The `[tongs:` line is not yet written by this branch's code [d]: named here so the line is covered when it is.
+- evidence: The notes are read and followed: the `unattended` note is cited in 78 of 451 runs and the time note in 9; 232 of 261 final messages state assumptions and 0 of 451 end in a question, as that note asks [m: journals]. The `[tongs:` line is written since the time stamp was merged (S-time-left), and it was measured on a build whose text does not name it: in 0 of 99 runs of 2f4f2ba3 do the stamp's words appear in the model's thinking, its answers, its files or its commands as anything but the time left [m: builds]. So the three words `[tongs:` in this sentence are class D, unproven: no run read the stamp as the user's or as planted text without them.
 - enforced: Each `Context from tongs` note says "not from the user" itself. The `note: check` block and the `[tongs:` line do not, and sit inside a tool's result, where S-tool-result would otherwise class them as the tool's output.
 
 ### S-install — Install what the task or its check needs
@@ -118,7 +147,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: If the task, or checking it, needs a program or a package that is missing, install it, and say in the last message what you installed.
 - rule: When doing the task, or running the check of S-check-task, needs an interpreter, a compiler, a library or a tool the machine lacks, the model installs it with the system's package manager or the language's, and names what it installed in its last message. It does not stop unverified for want of a program it could install.
 - prevents: Work delivered without ever being run, for want of an interpreter.
-- evidence: Measured before and after, 25 tasks x 3, hosted Qwen4, 2026-12-17: runs that cite the old rule against installing 22 of 75, then 0 of 74; runs with an install command 26, then 39; runs that never executed the code they wrote 6, then 1 [m: CHANGELOG, "Model context"]. Final messages name the install in 36 of 39 runs that installed [m: journals].
+- evidence: Measured before and after, 25 tasks x 3, hosted Qwen4, 2026-12-17: runs that cite the old rule against installing 22 of 75, then 0 of 74; runs with an install command 26, then 39; runs that never executed the code they wrote 6, then 1 [m: CHANGELOG, "Model context"]. Final messages name the install in 36 of 39 runs that installed [m: journals]. It held on the next build: over fb595149, c12a370b and e63a4aa5, runs that cite a rule as a reason not to install 22 of 75, 0 of 74, 0 of 75; runs that install 26, 39, 37; runs that never executed the code they delivered 6, 1, 2 [m: builds].
 - enforced: The approval layer decides whether the command runs.
 
 ### S-install-deliver — What is delivered works without what was installed
@@ -127,7 +156,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: What you deliver must work without what you installed, unless the task asks for it.
 - rule: An install serves doing and checking the work. The files the model hands over must run where the installed thing is absent: a tool used only to check is fine, a delivered script that imports a package the model added is not, unless the task names that package or asks for the install.
 - prevents: A deliverable that works only on the machine the model changed.
-- evidence: With S-install alone one task went from 2 of 3 passed to 0 of 3: each run installed a Python package and delivered a script importing it, which the checker's interpreter lacks; over three batches the runs that installed it passed 0 of 4 and the others 5 of 5 [m: CHANGELOG, "Model context"]. The text with both sentences was being measured when this was written (41 of 75 runs done) [u].
+- evidence: With S-install alone one task went from 2 of 3 passed to 0 of 3: each run installed a Python package and delivered a script importing it, which the checker's interpreter lacks; over three batches the runs that installed it passed 0 of 4 and the others 5 of 5 [m: CHANGELOG, "Model context"]. Measured since, and not shown to work as worded: on the one task that shows the fault, runs that delivered on a package they installed were 1, 3 and 2 of 3 over fb595149, c12a370b and e63a4aa5 (the last has the sentence), and passes 2, 0 and 1 of 3 [m: builds]. The fault is real: across six builds such runs failed 8 of 8 and the runs that did not passed 10 of 10 [m: builds]. So the class is what the fault deserves and the sentence is unproven [u]: it is the first line to reword or cut at the next measurement.
 - enforced: Nothing.
 
 ### S-install-narrowest — Install in the narrowest place that works
@@ -223,10 +252,10 @@ measured, or that the journals show the model citing and acting on; C, style and
 ### S-same-turn — Independent calls go in the same turn
 - class: D
 - status: not in the text
-- where: no evidence that the line changes anything, and one suspected harm
+- where: measured without the line: no fewer runs send several calls in a turn; and one suspected harm
 - rule: When several tool calls do not need each other's results (reading three files, two searches), the model sends them in one answer, and tongs runs them and returns all results before the next request. Calls where one may change what another reads are not independent.
 - prevents: One call a turn: more requests, more waiting.
-- evidence: 47 of 75, 56 of 74 and 181 of 261 runs do it in some turn, but the median run does it in 5 to 7 % of its turns, and the rule is never cited [m: journals]. No run with and without the line exists [u]. One suspected harm, not confirmed: a run opened a database beside its first look at it, and the open deleted the log it was to recover [r: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]. 10 of 19 other harnesses state it [r: prompt study, 2026-12-11].
+- evidence: 47 of 75, 56 of 74 and 181 of 261 runs do it in some turn, but the median run does it in 5 to 7 % of its turns, and the rule is never cited [m: journals]. Run without the line since: runs with several calls in some turn 48 of 75 with it (e63a4aa5), 58 of 75 without (ab93ceca), so nothing was lost [m: builds]. One suspected harm, not confirmed: a run opened a database beside its first look at it, and the open deleted the log it was to recover [r: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]. 10 of 19 other harnesses state it [r: prompt study, 2026-12-11].
 - enforced: Nothing; the wire allows several calls in a turn whether or not the text says so.
 
 ### S-thinking-cut — Thinking may be cut: settle the shared names first
@@ -246,7 +275,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: A check of your own proves only what it covers.
 - rule: The work is checked with what the request itself gives: its acceptance test, the command it says will be run, the exact invocation and user it names, every case and edge it lists. Where it gives none, the check is what the request implies (the program run on its real input, the build, the page opened). A test the model writes for itself is welcome as a step, and proves only the cases the model thought of: it does not stand for the task's check, and a pass on it is reported as what it is.
 - prevents: Stopping after a check that could not see the fault: the model tests what it built, not what was asked.
-- evidence: Of 23 short failed trials 14 ended after one check of the model's own that could not fail on the fault: one task tested with a single job where the task names the queued case (3 of 3), a filter run on a sample page the model wrote, an accuracy measured on preprocessed input where the checker feeds the raw one, a push tested as root over a local path where the task names ssh [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]. In 59 of 90 failed runs the final message says the work passes [m: journals]. The new sentence itself is not yet measured [u].
+- evidence: Of 23 short failed trials 14 ended after one check of the model's own that could not fail on the fault: one task tested with a single job where the task names the queued case (3 of 3), a filter run on a sample page the model wrote, an accuracy measured on preprocessed input where the checker feeds the raw one, a push tested as root over a local path where the task names ssh [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]. In 59 of 90 failed runs the final message says the work passes [m: journals]. That reading is why the rule was rewritten; the measurement did not confirm an effect. With the old words (e63a4aa5) and the new (ab93ceca): failed runs that ended themselves under 30 % of the limit 17 of 24 and 16 of 23, failed runs that skipped a check the task states 0 of 24 and 0 of 24, passes 51 of 75 and 51 of 75 [m: builds]. The sentence is not shown to reduce early stopping [u]; it stays as the rule the 14 of 23 call for, at no measured cost.
 - enforced: A configured stop check runs the person's own command (design §7.10); a run has none by default.
 
 ### S-check-once — Check once, in the cheapest way that can fail
@@ -255,7 +284,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - where: replaced by S-check-task and S-done: suspected, not shown, of ending runs after one self-made check; the bound against endless checking is kept by S-no-polish
 - rule: After a change the model runs one check, the least costly one that would fail if the change were wrong.
 - prevents: No check at all; and, with S-no-polish, checking without end.
-- evidence: "Once" and "cheapest" are cited 0 of 451 times [m: journals]. The behaviour fits the words: 14 of 23 short failed trials ended after one self-made check, 21 of 22 with under 30 % of their time used [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]; failed runs that ended themselves under 30 % of their time: 20 of 31 and 21 of 28 in the 25-task batches [m: journals]. That the words cause it is not shown [u].
+- evidence: "Once" and "cheapest" are cited 0 of 451 times [m: journals]. The behaviour fits the words: 14 of 23 short failed trials ended after one self-made check, 21 of 22 with under 30 % of their time used [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]; failed runs that ended themselves under 30 % of their time: 20 of 31 and 21 of 28 in the 25-task batches [m: journals]. That the words cause it is not shown [u], and taking them out did not move it: 17 of 24 with them, 16 of 23 without [m: builds].
 - enforced: Nothing.
 
 ### S-page — For a page, the page tool
@@ -300,7 +329,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: If the check fails, read the error and fix the cause; after the same failure twice, change the approach or stop and say what you tried.
 - rule: A failed check is read (the message, the line), its cause is fixed, and the check is run again. When the same failure comes back twice, the same kind of fix will not help: the model takes another approach, and where it has none left it stops and says what it tried. The old text said only to stop; the five other harnesses that bound retries say to change strategy.
 - prevents: Retrying without reading; an endless loop on one error; and, from the old words, giving up where another approach was open.
-- evidence: 0 citations in 451 runs [m: journals]. Runs with one command three times or more: 1 of 75, 9 of 74, 18 of 261 [m: journals]. 5 of 19 other harnesses bound retries with a number [r: prompt study, 2026-12-11]. The change from "stop" to "change the approach or stop" is not measured [u].
+- evidence: 0 citations in 451 runs [m: journals]. Runs with one command three times or more: 1 of 75, 9 of 74, 18 of 261 [m: journals]. 5 of 19 other harnesses bound retries with a number [r: prompt study, 2026-12-11]. The change from "stop" to "change the approach or stop" moved nothing that was counted: runs with one command three times or more 7 of 75 before (e63a4aa5), 6 of 75 after (ab93ceca) [m: builds].
 - enforced: The run's `repeat_limit` stops an identical call; the turn limit and the time limit bound the rest.
 
 ### S-unchecked — What cannot run is said not checked
@@ -328,7 +357,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: Then, or when the work cannot go further, stop calling tools and answer;
 - rule: The work is done when the check of S-check-task has passed, not when a file has been written and not when some check has. From then the model calls no more tools and writes its last message; an answer without a tool call is what ends a run. Work that cannot go further ends the same way, with S-unchecked and S-last-message saying what is missing.
 - prevents: A run that never ends; and a run that ends on the first green check.
-- evidence: The first text was written for a measured failure: an earlier model, its work written, did not end its own run in 3 of 3 attempts within 1,800 s, verifying what it had no means to verify [r: run-bounds study, 2026-12-11]. Every run read here that was not cut by time ended itself [m: journals]. 18 of 19 other harnesses define the end [r: prompt study, 2026-12-11]. "Done means that check passed" is new and not measured [u].
+- evidence: The first text was written for a measured failure: an earlier model, its work written, did not end its own run in 3 of 3 attempts within 1,800 s, verifying what it had no means to verify [r: run-bounds study, 2026-12-11]. Every run read here that was not cut by time ended itself [m: journals]. 18 of 19 other harnesses define the end [r: prompt study, 2026-12-11]. "Done means that check passed" moved no count: tool calls after the last write in passed runs, median 3 and 3, 90th percentile 7 and 6, and failed runs that ended themselves under 30 % of the limit 17 of 24 and 16 of 23 (e63a4aa5, ab93ceca) [m: builds].
 - enforced: The turn limit (500, with a last turn asked to answer without tools) and the time limit end a run mechanically.
 
 ### S-no-polish — A passed check is not repeated, and nothing is polished
@@ -337,7 +366,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: do not repeat a passed check or polish.
 - rule: Once the check has passed, the model does not run it again, does not re-read its files "to be sure", and does not improve what was not asked. A check is repeated only after a new edit or for a requirement not yet covered: that is S-check-task, not polishing.
 - prevents: The failure of S-done: checking without end after the work is finished.
-- evidence: No polishing in the runs read: tool calls after the last write in passed runs, median 2 to 3.5 and 90th percentile 7 to 9; the rule is cited 0 of 451 times [m: journals]. Suspected of the opposite harm, not shown: words like "good enough" or "skip" are in the last two thoughts of 9 of 20, 12 of 21 and 29 of 46 failed runs that ended under 30 % of their time [m: journals]. Kept because its reason is a measured run that never ended [r: run-bounds study, 2026-12-11].
+- evidence: No polishing in the runs read: tool calls after the last write in passed runs, median 2 to 3.5 and 90th percentile 7 to 9; the rule is cited 0 of 451 times [m: journals]. Suspected of the opposite harm, not shown: words like "good enough" or "skip" are in the last two thoughts of 9 of 20, 12 of 21 and 29 of 46 failed runs that ended under 30 % of their time [m: journals]. One case of what the line is for, with the line there: a run of ab93ceca measured again after its own comparison had said IDENTICAL, and went on until the time limit cut it [m: builds]; one run, so not a finding. Kept because its reason is a measured run that never ended [r: run-bounds study, 2026-12-11].
 - enforced: The turn and time limits.
 
 ### S-stop-check — Fix what tongs's own checks hand back, or say why it stays
@@ -391,7 +420,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - where: the descriptions of `list`, `grep` and `shell` say "Default: the work folder" and "runs in the work folder", and a path outside is refused by name (`outside_work_folder`) with the folder's path
 - rule: A path without a leading `/` is resolved against the work folder by every tool; a path outside the folder (and the folders added beside it) is refused by the file tools.
 - prevents: A wrong base for a relative path; file tools pointed outside the folder.
-- evidence: Broken with the sentence there: the file tools refused a path outside the folder 13, 15 and 42 times in 10 of 75, 13 of 74 and 36 of 261 runs, each recovered in one turn through `shell` [m: journals].
+- evidence: Broken with the sentence there: the file tools refused a path outside the folder 13, 15 and 42 times in 10 of 75, 13 of 74 and 36 of 261 runs, each recovered in one turn through `shell` [m: journals]. Without the sentence: runs with such a refusal 13 of 75 (e63a4aa5), then 5 of 75 (ab93ceca) [m: builds].
 - enforced: The tool descriptions and the refusal.
 
 ### S-language — Answer in the user's language
@@ -424,10 +453,10 @@ measured, or that the journals show the model citing and acting on; C, style and
 ### S-time-left — How much time is left, and not guessing it
 - class: B
 - status: carried elsewhere
-- where: the `deadline` notes (design §7.6); a `[tongs: N left of this run's M]` line on tool results is proposed on another branch, and S-tongs-notes names that line
+- where: the line that ends each turn's last tool result, `[tongs: 51 minutes left of this run's 60 minutes]`, and the two `deadline` notes, at the start and at a quarter left (design §7.6, docs/model-context.md); the start note points at the line ("go by that, not by a guess")
 - rule: A run with a time limit is told the limit, and the model must not estimate the time used from memory: it reads what tongs says, or the clock.
-- prevents: A run that stops early because the model believes its time is gone.
-- evidence: Without a clock the model's belief was wrong, always toward too little time left, in 13 of 25 and 13 of 36 failed runs read; 10 of 36 gave up early on it [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16].
+- prevents: A run that states or plans on a wrong time left.
+- evidence: Without a clock the model's belief was wrong, always toward too little time left, in 13 of 25 and 13 of 36 failed runs read; 10 of 36 gave up early on it [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]. With the stamp and the two notes (fb595149, then 2f4f2ba3): runs that state the time wrong by more than a factor of two 4 of 75, then 1 of 75, and on the long tasks 10 of 24, then 1 of 24 [m: builds]. An earlier design, three notes and no stamp, made it worse (8 of 75 and 16 of 23) and sent the model to `date` in 36 of 75 runs [m: builds]. Giving up early did not move: failed runs that ended themselves under half the limit 22 of 28, then 21 of 28 [m: builds]. So early stopping is not a fault of the clock: it needs a rule of its own or none, and no line of this text is shown to hold it (S-check-task, S-check-once).
 - enforced: A fact that is true only now is a note, never system text (design §7.6).
 
 ### S-container-limits — The CPU and memory the run really has
@@ -474,3 +503,12 @@ measured, or that the journals show the model citing and acting on; C, style and
 - prevents: A known disagreement shipped.
 - evidence: 1 failed run read: the final message itself names a verification run whose numbers were in range, and the file held the first run's, which were not [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16].
 - enforced: Nothing.
+
+### S-image-refusal — A refusal's next step must be one the run can take
+- class: D
+- status: carried elsewhere
+- where: a tool-result text to fix, not a system rule: the `too_many_images` refusal's next step in `crates/tongs-core/src/image.rs`, which reads "ask the user to send one more message and then run /compact … or to branch back before an earlier image"
+- rule: What a refusal tells the model to do next is something the model can do in the session it is in. In an unattended run nobody can be asked and no `/compact` can be typed: there the step is the model's own (go on without the image, or read it another way), and S-unattended already says not to ask.
+- prevents: A model sent to wait for a person who is not there, or to report a step it cannot take as the way forward.
+- evidence: The refusal's own text [d]; how many runs met it was not counted [u].
+- enforced: Nothing yet: the refusal's text is the same in a chat and in a run.

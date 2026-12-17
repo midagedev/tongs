@@ -66,7 +66,14 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
     median run in 5 % of its turns, and no run with and without the line exists `[u]`); `a relative path is inside it`
     (the tools' descriptions and their refusal say it); `how the user can check it`, `no repeating the question` and
     `Keep it short` (once, in the second paragraph, is enough). Each has its entry in the list, with the reason.
-  What is not measured: the rewritten text has not been run `[u]`. No wire version moves, and
+  Measured, a 2,400-byte draft of the text (it lacked two clauses since restored) against the text before it, 75 runs
+  each: passed 51 and 51; failed runs that ended themselves under 30 % of their time 17 of 24 and 16 of 23; failed runs
+  that skipped a check the task states 0 and 0; runs with several calls in a turn 48 and 58; runs with a path refused
+  as outside the work folder 13 and 5; median turns 16 and 15
+  `[m: journals, 25 tasks x 3, hosted Qwen4, effort high, tongs e63a4aa5 and ab93ceca, 2026-12-17]`. So nothing moved
+  either way: the cut lines were not missed, and the new check rule is not shown to reduce early stopping `[u]`. The
+  same batches measured the install rule's second sentence, which is not shown to work as worded (the list's
+  `S-install-deliver`). No wire version moves, and
   `tests/golden/tools/01.request.json` is re-recorded; its diff is the system message alone.
 
 ### Run
