@@ -976,7 +976,7 @@ def self_test():
         check("a trial without a trajectory was not looked at", found["lookups_not_read"], 1)
         check("a lookup alone changes no count", (found["pass_rate"]["passes"], found["pass_rate"]["passes_as_run"]), (2, 2))
         check("calls that are no list, and arguments of every kind, are read without an error",
-              lookups_of([{"step_id": 1, "tool_calls": "x"}, {"step_id": 2, "tool_calls": [None, 3, {"arguments": 4}, {"arguments": "org:laude-institute"}]}]),
+              lookups_of([{"step_id": 1, "tool_calls": 7}, {"step_id": 2, "tool_calls": [None, 3, {"arguments": 4}, {"arguments": "org:laude-institute"}]}]),
               {"calls": 1, "first": {"step": 2, "address": "org:laude-institute"}})
         code, out, _ = run_main([str(root / "looks"), "--void", "p__x r__x elsewhere__x", "--resamples", "50"])
         check("a voided pass is counted as failed, and both figures print",
