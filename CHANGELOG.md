@@ -120,6 +120,21 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   is where the model reads next. A run without a limit sends what it did, byte for byte; the wire function writes no
   byte differently, so no wire version moves, and a session's earlier notes stay in its journal as they were written.
   The notes and the line are appended, never edited into an earlier message.
+- **Under a cgroup limit, the place note says the CPUs and the memory the run may use. This changes what a request
+  sends, only for a session with tools started on Linux in a container with a limit.** The note's system clause goes on: `the system
+  is linux x86_64, and a cgroup limits tongs and its commands to 2 CPUs and 4 GB of memory, whatever \`nproc\` or
+  \`free\` say`; with one limit it says only that one. A limit is said only when it is under what the machine itself
+  shows (the CPUs of `/proc/self/status`, the memory of `/proc/meminfo`). tongs reads the limits once, with the note,
+  at the top of `/sys/fs/cgroup`: cgroup v2's `cpu.max` and `memory.max`, and where one is absent cgroup v1's quota,
+  period and `memory.limit_in_bytes`. In a container that is the container's own limit. A limit set further down the
+  tree, as a systemd slice on a host or a container in the host's cgroup namespace has, is not seen, and the note then
+  says nothing of it. A file that is missing, says there is no limit or does not parse adds no word, so on macOS, on
+  Windows and on a Linux system with no limit the note is byte for byte what it was, and no golden moves. A session
+  made before keeps the note it has; the wire function writes nothing new, so there is no `PREFIX_MOVES` entry. Why: in
+  a container allowed 1 to 4 CPUs and 2 to 8 GB on a host of 64 cores and 222 GB, `nproc` and `free -m` show the
+  host's figures, and the model sized its work for the host: one run started 64 threads and its first command met the
+  shell's time limit after 590 s, another was killed for memory three times and never found why
+  `[m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 2026-12-16]`.
 - **`tongs run` takes 500 model turns by default; it was 100.** `--max-turns` and the config file's `max_turns` work
   as before, and so does the last request at the limit (`turn_limit`, exit 79). The default is the harness's own
   (`Limits::default()` of `tongs-core`), so a host that sets no limit and a line of `tongs run --script` get 500 too;

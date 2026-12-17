@@ -140,8 +140,7 @@ fn the_place_note_says_the_folder_the_platform_the_utc_date_and_the_repository_i
     assert_eq!(
         place_text(
             "/work/app",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Inside,
             Listing::Tools,
@@ -152,8 +151,7 @@ fn the_place_note_says_the_folder_the_platform_the_utc_date_and_the_repository_i
     assert_eq!(
         place_text(
             "/w",
-            "macos",
-            "aarch64",
+            System::of("macos", "aarch64"),
             date,
             Git::Outside,
             Listing::Tools,
@@ -161,6 +159,68 @@ fn the_place_note_says_the_folder_the_platform_the_utc_date_and_the_repository_i
         ),
         "Context from tongs, not from the user: the work folder is /w; the system is macos aarch64; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository."
     );
+}
+
+fn limits_of(cpu_max: &'static str, memory_max: &'static str) -> Limits {
+    Limits::read_with(|file| match file {
+        "cpu.max" => Some(cpu_max.to_owned()),
+        "memory.max" => Some(memory_max.to_owned()),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_place_note_says_a_cgroup_s_limits_with_the_system_and_nothing_when_there_are_none() {
+    let date = ymd(2026, 12, 12);
+    let note = |limits| {
+        place_text(
+            "/w",
+            System::of("linux", "x86_64").limited(limits),
+            date,
+            Git::Outside,
+            Listing::Tools,
+            &Also::default(),
+        )
+    };
+    assert_eq!(
+        note(limits_of("200000 100000", "4294967296")),
+        "Context from tongs, not from the user: the work folder is /w; the system is linux x86_64, and a cgroup limits tongs and its commands to 2 CPUs and 4 GB of memory, whatever `nproc` or `free` say; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository."
+    );
+    assert_eq!(
+        note(limits_of("100000 100000", "max")),
+        "Context from tongs, not from the user: the work folder is /w; the system is linux x86_64, and a cgroup limits tongs and its commands to 1 CPU, whatever `nproc` says; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository."
+    );
+    assert_eq!(
+        note(limits_of("max 100000", "max")),
+        "Context from tongs, not from the user: the work folder is /w; the system is linux x86_64; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository.",
+        "with no limit the note is the words it was before it knew of limits"
+    );
+    assert_eq!(
+        note(limits_of("max 100000", "max")),
+        note(Limits::default())
+    );
+    let without_tools = |limits| {
+        place_text(
+            "/w",
+            System::of("linux", "x86_64").limited(limits),
+            date,
+            Git::Outside,
+            Listing::NoTools,
+            &Also::default(),
+        )
+    };
+    assert_eq!(
+        without_tools(limits_of("200000 100000", "4294967296")),
+        without_tools(Limits::default()),
+        "a session with no tool runs no command, so no limit of one is said"
+    );
+}
+
+#[test]
+fn off_linux_no_cgroup_file_is_read_and_no_limit_is_known() {
+    if !cfg!(target_os = "linux") {
+        assert_eq!(Limits::here(), Limits::default());
+    }
 }
 
 #[test]
@@ -174,8 +234,7 @@ fn the_place_note_names_the_extra_variables_the_shell_has_and_never_a_value_and_
     assert_eq!(
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Outside,
             Listing::Tools,
@@ -186,8 +245,7 @@ fn the_place_note_names_the_extra_variables_the_shell_has_and_never_a_value_and_
     assert_eq!(
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Outside,
             Listing::NoTools,
@@ -195,8 +253,7 @@ fn the_place_note_names_the_extra_variables_the_shell_has_and_never_a_value_and_
         ),
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Outside,
             Listing::NoTools,
@@ -212,8 +269,7 @@ fn the_place_note_of_a_session_with_no_tool_leaves_out_the_clause_about_the_shel
     assert_eq!(
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             date,
             Git::Outside,
             Listing::NoTools,
@@ -397,8 +453,7 @@ fn the_place_note_names_the_folders_beside_the_work_folder_and_which_are_read_on
     assert_eq!(
         place_text(
             "/w",
-            "linux",
-            "x86_64",
+            System::of("linux", "x86_64"),
             ymd(2026, 12, 12),
             Git::Outside,
             Listing::Tools,
@@ -412,8 +467,7 @@ fn the_place_note_names_the_folders_beside_the_work_folder_and_which_are_read_on
 fn the_place_note_is_drawn_as_one_whole_sentence_and_every_other_note_in_its_own_words() {
     let place = place_text(
         "/a/long/folder/the/row/would/have/cut",
-        "macos",
-        "aarch64",
+        System::of("macos", "aarch64"),
         ymd(2026, 12, 16),
         Git::Inside,
         Listing::Tools,

@@ -470,12 +470,12 @@ measured, or that the journals show the model citing and acting on; C, style and
 
 ### S-container-limits — The CPU and memory the run really has
 - class: D
-- status: not in the text
-- where: a fact of the place, so a matter for the `place` note (proposed on another branch), not for the system text
+- status: carried elsewhere
+- where: the `place` note, after the system: "a cgroup limits tongs and its commands to 2 CPUs and 4 GB of memory, whatever `nproc` or `free` say", for a session with tools, only where a limit is under what the machine shows
 - rule: Inside a container the machine's own counts mislead (`nproc` and `free` show the host): the limits that apply are the control group's.
 - prevents: Threads and memory sized for a host the run does not have: commands that time out or are killed.
 - evidence: 2 of 36 failed runs read: one sized its threads for 64 cores under a limit of 1 to 4, one was killed for memory three times after reading the host's figures [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16].
-- enforced: Nothing yet.
+- enforced: The kernel, by throttling and by killing; the note is what says so beforehand. Its effect on a run is not measured yet [u].
 
 ### S-shell-is-sh — Commands run with sh, not bash
 - class: D
