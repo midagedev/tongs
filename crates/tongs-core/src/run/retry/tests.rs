@@ -40,6 +40,7 @@ fn decide(error: &EngineError, tries: Tries, earlier: Earlier) -> Next {
         tries,
         earlier,
         NOW,
+        None,
         &FixedJitter::middle(),
         &Retries::default(),
     )
@@ -220,6 +221,7 @@ fn the_summary_rule_keeps_the_schedules_five_for_a_429() {
             tries(made),
             Earlier::NoAnswer,
             NOW,
+            None,
             &FixedJitter::middle(),
             &rule,
         )
@@ -425,6 +427,7 @@ fn a_full_context_and_an_unreadable_call_keep_their_own_handling() {
             Tries::NONE,
             Earlier::NoAnswer,
             NOW,
+            None,
             &FixedJitter::middle(),
             &rule
         ),
@@ -453,6 +456,7 @@ fn the_spread_moves_a_scheduled_wait_by_a_fifth_either_way_and_never_a_retry_aft
                     tries(made),
                     Earlier::NoAnswer,
                     NOW,
+                    None,
                     &seat,
                     &Retries::default()
                 ),
@@ -467,6 +471,7 @@ fn the_spread_moves_a_scheduled_wait_by_a_fifth_either_way_and_never_a_retry_aft
             Tries::NONE,
             Earlier::NoAnswer,
             NOW,
+            None,
             &FixedJitter::highest(),
             &Retries::default()
         ),
@@ -487,6 +492,7 @@ fn a_rule_with_no_spread_waits_the_schedule_and_one_with_too_much_is_held_to_the
             Tries::NONE,
             Earlier::NoAnswer,
             NOW,
+            None,
             &seat,
             &rule(spread_permille),
         )
@@ -520,6 +526,7 @@ fn a_rule_with_no_waits_gives_up_at_once() {
             Tries::NONE,
             Earlier::NoAnswer,
             NOW,
+            None,
             &FixedJitter::middle(),
             &rule
         ),
@@ -622,6 +629,7 @@ fn an_unreadable_call_in_the_stream_is_the_unreadable_rows_even_when_its_code_na
                 Tries::NONE,
                 Earlier::Answered,
                 NOW,
+                None,
                 &FixedJitter::middle(),
                 &rule
             ),
@@ -691,5 +699,133 @@ fn what_an_attempt_that_failed_says_of_whether_the_server_has_spoken() {
             Answered,
             "{name}, once answered: the server never un-speaks"
         );
+    }
+}
+
+fn by_the_end(error: &EngineError, made: u32, left: u64) -> Next {
+    next(
+        error,
+        tries(made),
+        Earlier::Answered,
+        NOW,
+        Some(Deadline::counted_from(NOW, Millis::new(left))),
+        &FixedJitter::middle(),
+        &Retries::default(),
+    )
+}
+
+fn retry_of(after: u64, of: u32) -> Next {
+    Next::Retry {
+        after: Millis::new(after),
+        cause: RetryCause::Status(429),
+        of,
+    }
+}
+
+#[test]
+fn under_a_time_limit_a_429_goes_on_past_the_fifteenth_retry_while_the_wait_and_a_step_fit() {
+    let refused = http(429, None);
+    assert_eq!(
+        by_the_end(&refused, 15, 697_000),
+        retry_of(30_000, 37),
+        "697 s left: 22 more steps of 30 s fit and leave more than 30 s"
+    );
+    assert_eq!(by_the_end(&refused, 36, 60_001), retry_of(30_000, 37));
+    assert_eq!(by_the_end(&refused, 37, 60_000), exhausted(37));
+    assert_eq!(
+        by_the_end(&http(429, Some(delay(45_000))), 15, 75_001),
+        retry_of(45_000, 16),
+        "a hint of the step or more is the wait that must fit"
+    );
+    assert_eq!(
+        by_the_end(&http(429, Some(delay(45_000))), 15, 75_000),
+        exhausted(15)
+    );
+    assert_eq!(
+        by_the_end(&http(429, Some(delay(61_000))), 15, 3_600_000),
+        asked(61_000, 15),
+        "the cap on a hint is the same"
+    );
+}
+
+#[test]
+fn a_time_limit_changes_no_wait_inside_the_old_bounds_and_nothing_for_any_other_error() {
+    let stream = EngineError::StreamError {
+        error: ServerError {
+            kind: None,
+            code: Some("429".to_owned()),
+            message: "busy".to_owned(),
+        },
+        partial: Box::default(),
+    };
+    let lost = EngineError::Connect {
+        url: "u".to_owned(),
+        detail: "refused".to_owned(),
+    };
+    let spent = EngineError::Http {
+        status: 429,
+        error: ServerError {
+            kind: None,
+            code: Some("1309".to_owned()),
+            message: "expired".to_owned(),
+        },
+        retry_after: None,
+    };
+    let hints = [
+        None,
+        Some(delay(1_000)),
+        Some(delay(45_000)),
+        Some(delay(61_000)),
+    ];
+    let rate = hints.map(|hint| (http(429, hint), 15));
+    let others = hints.map(|hint| (http(503, hint), 20)).into_iter().chain([
+        (http(529, None), 20),
+        (stream, 20),
+        (lost, 20),
+        (spent, 20),
+    ]);
+    for (error, until) in rate.into_iter().chain(others) {
+        for made in 0..until {
+            for left in [0, 10_000, 60_000, 3_600_000] {
+                assert_eq!(
+                    by_the_end(&error, made, left),
+                    decide(&error, tries(made), Earlier::Answered),
+                    "{error:?} after {made} retries with {left} ms left"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_count_a_retry_names_is_never_under_its_own_number_and_one_past_the_bound_leaves_a_step() {
+    for seat in [
+        FixedJitter::lowest(),
+        FixedJitter::middle(),
+        FixedJitter::highest(),
+    ] {
+        for hint in [None, Some(delay(0)), Some(delay(50_000))] {
+            let limit = 1_180_000;
+            let deadline = Deadline::counted_from(NOW, Millis::new(limit));
+            let mut tries = Tries::NONE;
+            while let Next::Retry { after, of, .. } = next(
+                &http(429, hint),
+                tries,
+                Earlier::Answered,
+                UnixMillis::new(NOW.get() + tries.waited.get()),
+                Some(deadline),
+                &seat,
+                &Retries::default(),
+            ) {
+                tries = tries.then(after);
+                assert!(tries.retried <= of, "{} of {of}", tries.retried);
+            }
+            assert!(tries.retried > 15, "{}", tries.retried);
+            assert!(
+                limit - tries.waited.get() > 30_000,
+                "{} ms waited of {limit}",
+                tries.waited.get()
+            );
+        }
     }
 }

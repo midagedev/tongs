@@ -1641,6 +1641,7 @@ impl<'s, 'c> Run<'s, 'c> {
                         error,
                         attempt,
                         seats.clock.now(),
+                        self.state.timing.deadline(),
                         seats.jitter.as_ref(),
                         rule,
                     );
