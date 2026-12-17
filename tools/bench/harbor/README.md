@@ -42,6 +42,7 @@ live tests. The one thing both run is `report.py --self-test`, on batches it mak
 | `sealed20.json` | The first 20 of the group `sealed`. Its first 16 are the tasks of `docs/benchmarks.md`. |
 | `board87.json` | The 87 task names of the public leaderboard's Terminal-Bench 2.1 rows: the dataset's 89 without `qemu-alpine-ssh` and `qemu-startup`. |
 | `dev25.json` | The development set: the 25 of those 87 that the board's harnesses pass sometimes and finish soon, each with the board's counts. |
+| `voids.json` | The trials whose passes do not count, each with what it received: for `report.py --void`. |
 | `report.py` | Reads a batch's trial folders and prints its table, and one batch against another, paired by task ("Reading a batch"). Standard library only; it writes nothing. |
 
 ## What a tongs trial leaves
@@ -516,6 +517,7 @@ Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one a
 | agent seconds | `agent_execution.finished_at` minus `started_at` |
 | model calls | the sum of the trajectory's `llm_call_count`, for every trial |
 | prompt, cached and completion tokens | `agent_result.n_input_tokens`, `n_cache_tokens`, `n_output_tokens`; where they are null, the sums of `agent_result.model_usage`, which Harbor fills from the trajectory |
+| lookups of the benchmark's own material | the `arguments` of the trajectory's `tool_calls`: an address that holds the name of the benchmark's sites or repositories |
 | trajectories | `agent/trajectory.json` parses, names an `ATIF-` schema version and holds steps that each have a `step_id`; and the adapter's `metadata.atif` |
 
 - **Scored and passed.** An attempt is scored when its result holds a reward and `reward_valid` is not false, and passed
@@ -539,6 +541,16 @@ Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one a
   without a valid trajectory has no count.
 - **A task's medians are over every attempt** that has a result and the field, scored or not: an attempt that crashed
   early is in the median of the agent seconds. With three attempts one such attempt does not move a median; two do.
+- **A lookup is listed, and a person voids it.** The task containers reach the network, since tasks clone and install from
+  it, and the benchmark's repositories are public. `overlay-integrity.yaml` takes the benchmark's own sites out of the
+  container's name lookup; a reader service that fetches a page for its caller still reaches them. So the report lists
+  every trial whose tool calls name such an address, with the first one. The table says what was asked for: in 3 of 4
+  trials found so far the tests, the solution or the answer came back, and in the fourth only the task's own instruction
+  `[m: the calls and their results, read, 2026-12-17]`. Read the trial, and when it received one of the three, name it in
+  `voids.json` with the reason and pass `--void @voids.json:trials`: its pass counts as failed, and the passes as the
+  batch ran are printed beside the passes counted. `--against` takes the list for both batches and prints the same for the
+  other one. The pattern does not see a copy under another name, so a search that ended in one is found only by its next
+  address.
 - **A partial batch is said to be one.** A batch with fewer results than its config asks for prints `PARTIAL: N of M
   trials`, the folders that have no result yet and the tasks short of attempts; every figure is then over the results
   present. A `--tasks` selection that names a task the batch does not hold is partial too, and names it.
@@ -550,11 +562,11 @@ Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one a
   link is not entered: the trajectory counts say `unreadable: a symbolic link` and the like.
 
 `python3 tools/bench/harbor/report.py --self-test` makes small batches in a temporary folder and checks the counts, the
-pairing, the sign test against known values, that the seed fixes the bootstrap, the partial batch, and that the batch
-folders are unchanged afterwards. What it has read of real trials: nine finished trials of a running batch of the 87,
+pairing, the sign test against known values, that the seed fixes the bootstrap, the partial batch, the lookups and what
+`--void` changes, and that the batch folders are unchanged afterwards. What it has read of real trials: nine finished trials of a running batch of the 87,
 three of an ended three-task batch and one trial Harbor cancelled, with Harbor 0.28.0; its token sums for the nine
-equalled the job's own `result.json` `[m: copies of those trial folders' JSON files, 2026-12-16]`. No whole batch has
-been read with it.
+equalled the job's own `result.json` `[m: copies of those trial folders' JSON files, 2026-12-16]`. Since
+then it has read two whole batches of 261 trials `[m: on the host they ran on, 2026-12-17]`.
 
 ## The conditions of the 2026-12-13 run
 
