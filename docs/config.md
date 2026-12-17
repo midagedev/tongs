@@ -104,7 +104,7 @@ request), and **structured** when it holds several values and is edited in the f
 What a session sends is recorded with the session already (its header holds the system text and the tools), so a session
 reopened later is read as it was made. `max_turns` and `idle_timeout` change no byte of any request: they bound the run, and
 the run's result reports `max_turns`. `timeout` bounds the run too, and the result reports it; when it is set the run also tells the model: a `deadline` note when the run starts and one when a quarter of
-the time is left, appended after the messages before them (a run with no `timeout` sends what it always did). No `show` key changes a byte of a request either: they decide what is drawn, not what is
+the time is left, and one line with the time left at the end of the last tool result of each turn, all appended after the messages before them (a run with no `timeout` sends what it always did). No `show` key changes a byte of a request either: they decide what is drawn, not what is
 sent. `effort` changes a request only when it is set (the engine's entry declares how it is sent; with none set the
 request is the one it always was), with one exception: an engine whose `effort_field` is `reasoning_budget` (or that sets `budget_field`) asks for
 `medium` when no flag, engine key or file key sets an effort, and tongs says so once (`budget 4096 (medium, unconfirmed; --effort max lifts it)`; with `budget_field` set, the line names that field instead; for an engine that takes a budget by `/props` or its kept facts and not its entry, the line says whose word it rests on and never claims the server confirmed it). The tokens

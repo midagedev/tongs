@@ -5,6 +5,7 @@ use super::attempts::{Attempt, Phase};
 use super::calls::{Answering, Halt, Open, TurnCalls};
 use super::compact::Summarized;
 use super::counting::{Capacity, Size, count_within};
+use super::deadline::Stamp;
 use super::error::RunError;
 use super::idle::{Pulse, idle_within};
 use super::input::{RunEnd, Stop, TurnMode, UserInput};
@@ -489,6 +490,7 @@ pub(super) struct Run<'s, 'c> {
     pub(super) thought: Thought,
     pub(super) stop_hook_returns: u32,
     pub(super) frozen: Option<FrozenWatch>,
+    pub(super) time_stamp: Stamp,
 }
 
 pub(super) enum BaselineStart {
@@ -521,6 +523,7 @@ impl<'s, 'c> Run<'s, 'c> {
             thought: Thought::Capped,
             stop_hook_returns: 0,
             frozen: None,
+            time_stamp: Stamp::Settled,
         }
     }
 
