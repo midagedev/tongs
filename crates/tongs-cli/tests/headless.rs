@@ -2278,6 +2278,59 @@ async fn a_long_thought_goes_back_only_when_the_configs_window_holds_it_with_com
 }
 
 #[tokio::test]
+async fn a_script_and_a_p_run_keep_a_long_thought_only_when_the_configs_window_holds_it() -> Res<()>
+{
+    let thought = "a long plan; ".repeat(1_400);
+    for (context, flag, kept) in [
+        (10_000, "--script", false),
+        (1_000_000, "--script", true),
+        (10_000, "-p", false),
+        (1_000_000, "-p", true),
+    ] {
+        let rig = Rig::new()?;
+        let server = fake(vec![
+            Reply::Answer(Answer::text("").with_reasoning(thought.as_str())),
+            Reply::text("alpha."),
+        ])
+        .await?;
+        let config = rig.tmp.path().join("config.json");
+        fs::write(
+            &config,
+            json!({"default": "fake", "engines": {"fake": {"endpoint": server.url(), "context": context}}})
+                .to_string(),
+        )?;
+        let script = rig.tmp.path().join("script.txt");
+        fs::write(&script, "user say it\n")?;
+        let (state, config) = (rig.state(), config.display().to_string());
+        let script = script.display().to_string();
+        let source = if flag == "-p" { "say it" } else { &script };
+        let words = [
+            "run",
+            "--state-dir",
+            &state,
+            "--config",
+            &config,
+            flag,
+            source,
+        ];
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let ran = tongs_with(DEADLINE, &args, &[], Setup::default()).await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        assert_eq!(
+            chats(&server).len(),
+            2,
+            "{flag}: asked again once, never compacted"
+        );
+        assert_eq!(
+            chats(&server)[1].body.contains(&thought),
+            kept,
+            "{flag} with a window of {context}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn json_says_an_empty_answer_in_its_turn_end_and_its_note_and_counts_each_attempt() -> Res<()>
 {
     let rig = Rig::new()?;

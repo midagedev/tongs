@@ -103,7 +103,7 @@ fn window_of(settings: &Resolved, engine: &OpenAi) -> Window {
     Window::settle(settings.context, engine.loaded_window())
 }
 
-fn context_of(settings: &Resolved, engine: &OpenAi) -> Context {
+pub(crate) fn context_of(settings: &Resolved, engine: &OpenAi) -> Context {
     Context::of(window_of(settings, engine).tokens(), settings.compact_at)
 }
 
