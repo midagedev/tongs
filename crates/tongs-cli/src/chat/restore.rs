@@ -476,6 +476,16 @@ impl Player<'_> {
         }
     }
 
+    fn moved(&mut self, entry: EntryId, usage: &Usage) {
+        let read = self
+            .firsts
+            .get(&entry)
+            .and_then(|what| move_read_event(*what, None, usage));
+        if let Some(read) = read {
+            self.event(read);
+        }
+    }
+
     fn entry(&mut self, entry: &Arc<Entry>, answer: &mut Option<EntryId>) {
         let at = entry.at.get();
         match &entry.body {
@@ -491,13 +501,7 @@ impl Player<'_> {
             EntryBody::Assistant(assistant) => {
                 self.at(at);
                 self.answer(&assistant.answer, &assistant.usage, &assistant.verdict);
-                if let Some(read) = self
-                    .firsts
-                    .get(&entry.id)
-                    .and_then(|what| move_read_event(*what, None, &assistant.usage))
-                {
-                    self.event(read);
-                }
+                self.moved(entry.id, &assistant.usage);
                 *answer = Some(entry.id);
             }
             EntryBody::Partial(partial) => {
@@ -525,13 +529,7 @@ impl Player<'_> {
             EntryBody::Empty(empty) => {
                 self.at(at);
                 self.answer(&empty.answer, &empty.usage, &empty.verdict);
-                if let Some(read) = self
-                    .firsts
-                    .get(&entry.id)
-                    .and_then(|what| move_read_event(*what, None, &empty.usage))
-                {
-                    self.event(read);
-                }
+                self.moved(entry.id, &empty.usage);
                 self.event(empty_row(empty.reask));
             }
             EntryBody::Tool(tool) => self.tool(&tool.call, &tool.result, at, *answer),
