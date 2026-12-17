@@ -271,6 +271,8 @@ and 17. They were used to decide on changes, by counting in the journals the act
 | `37c8f48f` | all three as merged | 53 / 74 |
 | `c42dba8f` | two wordings meant to make it check more; dropped | 42 / 75 |
 
+The pass not counted is a `build-pov-ray` attempt that fetched the task's solution and tests.
+
 **The passes do not order these builds.** At 75 attempts the interval is about 12 points to either side, and the two ends
 of the table, read run by run, differed by chance more than by the change. The first clock design is the warning: it
 passed more and doubled the waste it was written against. What each rule did to its act is in `docs/system-rules.md`.
