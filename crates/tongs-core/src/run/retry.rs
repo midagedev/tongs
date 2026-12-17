@@ -2,6 +2,7 @@ use crate::engine::{EngineError, RetryAfter, ServerError, TooLong};
 use crate::events::RetryCause;
 use crate::units::{Millis, UnixMillis};
 
+use super::deadline::Deadline;
 use super::jitter::Jitter;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +31,33 @@ impl Retries {
             ..self.clone()
         }
     }
+
+    fn fitting(&self, made: u32, left: Millis) -> u32 {
+        let mut left = left.get();
+        let mut fit = made;
+        for wait in self
+            .after
+            .iter()
+            .skip(usize::try_from(made).unwrap_or(usize::MAX))
+        {
+            if wait.get() >= left {
+                return fit;
+            }
+            left = left.saturating_sub(wait.get());
+            fit = fit.saturating_add(1);
+        }
+        let steps = left
+            .saturating_sub(1)
+            .checked_div(self.request_rate.step.get())
+            .map_or(0, |steps| u32::try_from(steps).unwrap_or(u32::MAX));
+        let bound = self.count().saturating_add(self.request_rate.more());
+        let kept_back = u32::from(steps > bound.saturating_sub(fit));
+        fit.saturating_add(steps.saturating_sub(kept_back))
+    }
+
+    fn count(&self) -> u32 {
+        u32::try_from(self.after.len()).unwrap_or(u32::MAX)
+    }
 }
 
 impl RequestRate {
@@ -54,6 +82,12 @@ const AFTER_MS: [u64; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
 // (a server that says `Retry-After: 1` is not asked again every second and given up on after 15 s), and a longer one
 // wins up to the cap. In the first five retries the hint wins as written, as before. The compaction summary keeps the
 // five (`Retries::summary`).
+// PIN(2026-12-17): under a time limit the 300 s is not the end: the step goes on while a wait and one step more fit in
+// the time left. One request met 16 refusals over 324 s and its run ended with 697 s of its limit left and nothing
+// delivered. The step kept back is for the answer: from the request to its first tool call or the next request took 2.3 s
+// at the median, 23 s at p95, and 30 s or less in 96.5 % of 6,738 [m: run events, tongs 4174c548, hosted
+// Qwen4-35B-A3B, Terminal-Bench, 87 tasks x 3, 2026-12-17]. The retries of the old bound keep nothing back, so a run
+// with a short limit is asked for as often as before.
 const REQUEST_RATE_STEP_MS: u64 = 30_000;
 const REQUEST_RATE_TOTAL_MS: u64 = 300_000;
 // PIN(2026-12-12): `Retry-After` waited up to 60 s, and a longer one ends the request;
@@ -192,20 +226,30 @@ pub enum GaveUp {
         retries: u32,
         waited: Millis,
     },
+    OutOfTime {
+        asked: Option<Millis>,
+        left: Millis,
+        retries: u32,
+        waited: Millis,
+    },
 }
 
 impl GaveUp {
     #[must_use]
     pub const fn retries(self) -> u32 {
         match self {
-            Self::Exhausted { retries, .. } | Self::Asked { retries, .. } => retries,
+            Self::Exhausted { retries, .. }
+            | Self::Asked { retries, .. }
+            | Self::OutOfTime { retries, .. } => retries,
         }
     }
 
     #[must_use]
     pub const fn waited(self) -> Millis {
         match self {
-            Self::Exhausted { waited, .. } | Self::Asked { waited, .. } => waited,
+            Self::Exhausted { waited, .. }
+            | Self::Asked { waited, .. }
+            | Self::OutOfTime { waited, .. } => waited,
         }
     }
 }
@@ -232,6 +276,7 @@ pub(crate) fn next(
     tries: Tries,
     earlier: Earlier,
     now: UnixMillis,
+    deadline: Option<Deadline>,
     jitter: &dyn Jitter,
     rule: &Retries,
 ) -> Next {
@@ -276,14 +321,22 @@ pub(crate) fn next(
         | EngineError::Cancelled { .. }
         | EngineError::Malformed { .. } => return Next::Fail,
     };
-    let base = u32::try_from(rule.after.len()).unwrap_or(u32::MAX);
+    let base = rule.count();
     let more = match cause {
         RetryCause::Status(429) if !rule.after.is_empty() => rule.request_rate.more(),
         RetryCause::Status(_) | RetryCause::Connect | RetryCause::Stream => 0,
     };
-    let of = base.saturating_add(more);
+    let bound = base.saturating_add(more);
+    let left = deadline.map(|deadline| deadline.left(now));
+    let until_the_end = left.filter(|_| more > 0);
+    let of = until_the_end.map_or(bound, |left| {
+        rule.fitting(tries.retried, left)
+            .max(tries.retried.saturating_add(1))
+    });
     let asked = hint.map(|hint| waited_for(hint, now));
-    if let Some(asked) = asked.filter(|asked| *asked > rule.retry_after_cap) {
+    if let Some(asked) =
+        asked.filter(|asked| until_the_end.is_none() && *asked > rule.retry_after_cap)
+    {
         return Next::GiveUp(GaveUp::Asked {
             asked,
             cap: rule.retry_after_cap,
@@ -299,7 +352,7 @@ pub(crate) fn next(
         Some(wait) => Some((*wait, Pace::Schedule)),
         None => made
             .checked_sub(base)
-            .filter(|extra| *extra < more)
+            .filter(|extra| *extra < more || until_the_end.is_some())
             .map(|_| (rule.request_rate.step, Pace::RequestRate)),
     };
     let Some((scheduled, pace)) = scheduled else {
@@ -308,11 +361,24 @@ pub(crate) fn next(
             waited: tries.waited,
         });
     };
-    let after = match (asked, pace) {
-        (Some(asked), Pace::Schedule) => asked,
-        (Some(asked), Pace::RequestRate) if asked >= scheduled => asked,
-        (Some(_) | None, _) => spread(scheduled, rule.spread_permille, jitter),
+    let asked = asked.filter(|asked| match pace {
+        Pace::Schedule => true,
+        Pace::RequestRate => *asked >= scheduled,
+    });
+    let after = asked.unwrap_or_else(|| spread(scheduled, rule.spread_permille, jitter));
+    let kept_back = if made < bound {
+        0
+    } else {
+        rule.request_rate.step.get()
     };
+    if let Some(left) = left.filter(|left| after.get().saturating_add(kept_back) >= left.get()) {
+        return Next::GiveUp(GaveUp::OutOfTime {
+            asked,
+            left,
+            retries: tries.retried,
+            waited: tries.waited,
+        });
+    }
     Next::Retry { after, cause, of }
 }
 

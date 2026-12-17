@@ -10,10 +10,10 @@ use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Why};
 use tongs_core::events::{Event, RunStart, Wait};
 use tongs_core::outcome::Reused;
 use tongs_core::run::{
-    Limits, RunEnd, RunError, Session, SessionSpec, Stop, UnreadableMark, UserInput,
+    Deadline, Limits, RunEnd, RunError, Session, SessionSpec, Stop, UnreadableMark, UserInput,
 };
 use tongs_core::tools::AllowAll;
-use tongs_core::units::Tokens;
+use tongs_core::units::{Millis, Tokens, UnixMillis};
 use tongs_core::wire::{Reasoning, ReasoningBudget};
 
 use super::support::{
@@ -333,6 +333,26 @@ async fn a_summary_request_refused_with_429s_keeps_the_schedules_five_retries() 
         "an optional compaction does not hold a run for the request-rate phase of a turn: {error:?}"
     );
     assert_eq!(sent, 6, "the request and the schedule's five retries");
+}
+
+#[tokio::test]
+async fn a_summary_request_keeps_the_five_retries_under_a_time_limit_too() {
+    let refusals = (0..8)
+        .map(|_| Step::refuse(http(429, "rate_limit_error", None)))
+        .collect();
+    let (result, _, _, sent) = attempted_steps(refusals, async |session| {
+        let now = UnixMillis::new(1_765_000_000_000);
+        session
+            .set_deadline(Some(Deadline::counted_from(now, Millis::new(36_000_000))))
+            .unwrap();
+        let result = session.compact(None, token()).await;
+        session.set_deadline(None).unwrap();
+        result
+    })
+    .await;
+    let error = result.unwrap().unwrap_err().to_string();
+    assert!(error.contains("after 5 retries over 31 s"), "{error}");
+    assert_eq!(sent, 6);
 }
 
 #[tokio::test]

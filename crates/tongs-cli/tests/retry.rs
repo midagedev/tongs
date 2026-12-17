@@ -27,7 +27,6 @@ const GONE: Duration = Duration::from_secs(20);
 const OK: i32 = 0;
 const UNAVAILABLE: i32 = 69;
 const TRY_AGAIN: i32 = 75;
-const TIMED_OUT: i32 = 81;
 const TERMINATED: i32 = 143;
 
 fn refusal(status: StatusCode, after: Option<Duration>) -> Reply {
@@ -282,7 +281,7 @@ async fn six_refusals_end_the_run_rate_limited_with_its_exit_and_the_next_step()
 }
 
 #[tokio::test]
-async fn a_429_past_the_fifth_retry_waits_the_step_even_when_the_server_says_0() -> Res<()> {
+async fn a_429_past_the_fifth_retry_needs_the_step_even_when_the_server_says_0() -> Res<()> {
     let rig = Rig::new()?;
     let server = FakeServer::start(
         (0..6)
@@ -292,30 +291,32 @@ async fn a_429_past_the_fifth_retry_waits_the_step_even_when_the_server_says_0()
     .await?;
     let began = Instant::now();
     let ran = rig
-        .run(&server.url(), &["--timeout", "1", "--json"])
+        .run(&server.url(), &["--timeout", "20", "--json"])
         .await?;
-    assert_eq!(ran.code, Some(TIMED_OUT), "stderr: {}", ran.stderr);
+    assert_eq!(ran.code, Some(TRY_AGAIN), "stderr: {}", ran.stderr);
     assert!(
         began.elapsed() < Duration::from_secs(15),
-        "the step was cut at the 1 s bound: {:?}",
+        "a step that does not fit in the limit is not begun: {:?}",
         began.elapsed()
     );
     assert_eq!(
         chats(&server).len(),
         6,
-        "the first request and five retries; the sixth retry was waiting"
+        "the first request and five retries"
     );
     let waits = waits_of(&ran)?;
-    assert_eq!(waits.len(), 6, "{waits:?}");
+    assert_eq!(waits.len(), 5, "{waits:?}");
     assert!(
-        waits[..5].iter().all(|wait| wait.2 == 0),
+        waits.iter().all(|wait| wait.2 == 0 && wait.0 <= wait.1),
         "the schedule's five keep the server's 0: {waits:?}"
     );
-    let (attempt, of, after, status) = &waits[5];
-    assert_eq!((*attempt, *of, status), (6, 15, &json!(429)), "{waits:?}");
+    let result = result_of(&ran)?;
+    assert_eq!(result["retries"], 5);
     assert!(
-        (24_000..=36_000).contains(after),
-        "the 30 s step moved up to 20 % either way: {after} ms"
+        result["error"].as_str().is_some_and(|error| error
+            .contains("after 5 retries over 0 s, this run has ")
+            && error.contains("too little for another retry")),
+        "{result}"
     );
     Ok(())
 }
@@ -453,7 +454,7 @@ async fn a_server_that_is_not_there_fails_at_once_and_is_not_waited_for() -> Res
 }
 
 #[tokio::test]
-async fn timeout_counts_the_waits_and_ends_a_run_that_is_waiting_81() -> Res<()> {
+async fn a_wait_the_timeout_would_cut_is_not_begun_and_the_run_ends_75_at_once() -> Res<()> {
     let rig = Rig::new()?;
     let server = FakeServer::start([
         refusal(StatusCode::TOO_MANY_REQUESTS, Some(Duration::from_secs(30))),
@@ -462,12 +463,12 @@ async fn timeout_counts_the_waits_and_ends_a_run_that_is_waiting_81() -> Res<()>
     .await?;
     let began = Instant::now();
     let ran = rig
-        .run(&server.url(), &["--timeout", "1", "--json"])
+        .run(&server.url(), &["--timeout", "20", "--json"])
         .await?;
-    assert_eq!(ran.code, Some(TIMED_OUT), "stderr: {}", ran.stderr);
+    assert_eq!(ran.code, Some(TRY_AGAIN), "stderr: {}", ran.stderr);
     assert!(
         began.elapsed() < Duration::from_secs(15),
-        "the 30 s wait was cut at the 1 s bound: {:?}",
+        "the 30 s wait does not fit in the 20 s limit: {:?}",
         began.elapsed()
     );
     assert_eq!(chats(&server).len(), 1, "the retry never went");
@@ -479,16 +480,14 @@ async fn timeout_counts_the_waits_and_ends_a_run_that_is_waiting_81() -> Res<()>
             &result["code"],
             &result["retries"]
         ),
-        (
-            &json!("timeout"),
-            &json!("timed_out"),
-            &json!(81),
-            &json!(1)
-        )
+        (&Value::Null, &json!("try_again"), &json!(75), &json!(0))
     );
-    assert_eq!(
-        result["retry_wait_ms"], 30_000,
-        "the wait it began counts whole, as the result's own help says"
+    assert_eq!(result["retry_wait_ms"], 0, "no wait was begun");
+    assert!(
+        result["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("it asked to wait 30 s, and this run has ")),
+        "{result}"
     );
     Ok(())
 }

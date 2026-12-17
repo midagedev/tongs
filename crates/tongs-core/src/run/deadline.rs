@@ -101,6 +101,13 @@ impl Timing {
         }
     }
 
+    pub(crate) const fn deadline(self) -> Option<Deadline> {
+        match self {
+            Self::Limited { deadline, .. } => Some(deadline),
+            Self::Open => None,
+        }
+    }
+
     pub(crate) fn owes(self, now: UnixMillis) -> (Self, Option<NoteEntry>) {
         let Self::Limited { deadline, told } = self else {
             return (self, None);

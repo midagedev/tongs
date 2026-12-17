@@ -193,6 +193,17 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   OpenAI `insufficient_quota`) is not retried, in a turn or in a compaction: the run ends `quota_spent` (exit 69) and
   says to renew or top up. The chat row and the `waiting` event count the retries as before (`retry 1 of 15` for a
   request-rate 429, `of 5` for the rest).
+- **Under a time limit a request-rate 429 is asked again until the limit is near.** In a run with a `--timeout` (or the
+  file's `timeout`) the 30 s step goes on past the 15th retry for as long as a wait and 30 s more fit in the time left,
+  and a 429's `Retry-After` is waited when it fits, over 60 s too. Why: one request met 16 refusals over 324 s and its
+  unattended run ended `try_again` with 697 s of its limit left and nothing delivered; that more waiting would have got
+  through is not shown `[u]`. The 30 s kept back is for the answer, which took 30 s or less in 96.5 % of 6,738 requests
+  `[m: run events, tongs 4174c548, hosted Qwen4-35B-A3B, Terminal-Bench, 87 tasks x 3, 2026-12-17]`. A wait that would
+  not end before the limit is no longer begun, for any status: the run ends at once with the failure's own name and exit
+  75, where `--timeout` cut the wait and it ended 81, and the line says the time left and what the server asked. In the
+  `waiting` event and the stderr row `of` is then how many retries fit in the time left, reckoned again at each wait. A
+  chat, a run with no limit, a compaction's summary, the other statuses' five retries and a spent quota are as before,
+  and no byte of a request changes. `tongs-core`: `GaveUp` has a new variant, `OutOfTime`.
 
 ### Chat
 

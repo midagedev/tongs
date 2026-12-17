@@ -1614,11 +1614,11 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Sending {
         let seats = self.ctx.seats;
         let summary_rule;
-        let rule = match asking {
-            Asking::Turn => &seats.limits.retries,
+        let (rule, deadline) = match asking {
+            Asking::Turn => (&seats.limits.retries, self.state.timing.deadline()),
             Asking::Summary => {
                 summary_rule = seats.limits.retries.summary();
-                &summary_rule
+                (&summary_rule, None)
             }
         };
         let reread_estimate = match asking {
@@ -1641,6 +1641,7 @@ impl<'s, 'c> Run<'s, 'c> {
                         error,
                         attempt,
                         seats.clock.now(),
+                        deadline,
                         seats.jitter.as_ref(),
                         rule,
                     );

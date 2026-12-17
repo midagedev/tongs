@@ -103,7 +103,8 @@ a server address to a first useful session.
 - `tongs server` (and `/server` in the chat) shows what the server reports now — health, slots, cache and
   metrics — with no model request ([`docs/servers.md`](docs/servers.md), "Seeing the server").
 - A server still loading its model is waited for, and a busy or rate-limited answer is sent again with the wait on
-  screen: a request-rate `429` up to 15 times over about five and a half minutes, the rest up to five times; a spent
+  screen: a request-rate `429` up to 15 times over about five and a half minutes (with a `--timeout`, until it is near), the
+  rest up to five times; a spent
   quota or balance is not retried ([`docs/servers.md`](docs/servers.md)).
 
 ## Measured
