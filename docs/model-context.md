@@ -56,7 +56,9 @@ there is.
   you assumed. The `attended` note at the start of a chat run when the last one was `unattended`: a person is back. The
   `memory` note, after the place note and before the unattended one, when a notes file holds a line (see "Memory"). The
   `limit` note at the last turn. The `length` note after an answer the server's length limit cut: go on from where it
-  stopped, in smaller steps (at most two in a row). The `deadline` note, only for a `tongs run PROMPT --timeout S` (or the
+  stopped, in smaller steps (at most two in a row). The `empty` note after an answer that held neither text nor a tool
+  call; when that answer was a long thought (16 KiB or more), the thought goes back to the model before the note and
+  stays in the session (`docs/design.md`, §6.2). The `deadline` note, only for a `tongs run PROMPT --timeout S` (or the
   file's `timeout`): the run's first note says the limit and the UTC time of day it ends at ("this run has 10 minutes, and ends
   at 05:56:40 UTC") and to go by the time left that the last tool result of each turn ends with; once, when a quarter of
   the time or less is left and a request follows, a second says how much is left, to start nothing that cannot finish

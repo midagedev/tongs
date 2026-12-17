@@ -15,6 +15,7 @@ use tongs_core::run::{Session, Stop, UserInput};
 use tongs_core::tools::AllowAll;
 use tongs_core::units::Tokens;
 
+use super::empty::long_thought;
 use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec, wait_for, within};
 
 fn armed() -> Upkeep {
@@ -178,6 +179,45 @@ async fn a_run_compacts_its_tool_loop_and_sends_the_opening_the_summary_and_the_
             }]
         ),
         "one compaction, of a round, and no stop: {compacted:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_kept_thought_over_the_line_is_summarized_after_the_round_the_re_ask_began() {
+    let thought = long_thought();
+    let dir = TempDir::new("rounds-thought");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 3_000),
+        Step::reply(&[])
+            .reasoning(&[thought])
+            .usage(20_000, 0)
+            .completion(5_000),
+        round("r2", 26_000),
+        summary(),
+        Step::reply(&["Both say hello."]).usage(3_000, 0),
+    ]);
+    let session = session(&rig, &dir).await;
+    session
+        .set_upkeep(Upkeep::Armed(Line::new(Tokens::new(40_000), 60).unwrap()))
+        .unwrap();
+    let end = session
+        .prompt(
+            UserInput::typed("<task> read r1, then r2"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 4));
+    assert_eq!(rig.engine.left(), 0, "four turns and one summary");
+    let carries = |at: usize| {
+        messages(&rig, at)
+            .iter()
+            .any(|message| message["reasoning_content"] == thought)
+    };
+    assert_eq!(
+        [1, 2, 3, 4].map(carries),
+        [false, true, true, false],
+        "the re-ask and the summary request read the thought, and the summary stands for it after"
     );
 }
 

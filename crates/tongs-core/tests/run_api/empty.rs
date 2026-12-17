@@ -771,7 +771,7 @@ async fn the_re_ask_request_is_the_history_and_the_note_byte_for_byte_after_a_to
     );
 }
 
-fn long_thought() -> &'static str {
+pub(super) fn long_thought() -> &'static str {
     Box::leak("a long plan; ".repeat(1_400).into_boxed_str())
 }
 
@@ -904,4 +904,34 @@ async fn a_session_that_sends_no_reasoning_back_asks_again_without_the_thought()
         ["header", "user", "empty", "note", "empty"]
     );
     assert!(!body(&rig, 1).contains(r#""role":"assistant""#));
+}
+
+#[tokio::test]
+async fn a_resumed_run_sends_the_re_ask_with_the_kept_thought_as_the_stopped_one_did() {
+    let rig = rig().build(vec![
+        cut_thought(long_thought()),
+        Step::hang(&[]),
+        Step::reply(&["Fine."]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let cancel = CancellationToken::new();
+    let run = tokio::spawn({
+        let (session, cancel) = (session.clone(), cancel.clone());
+        async move { session.prompt(typed("Go."), cancel).await }
+    });
+    within(async {
+        while rig.engine.seen().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    cancel.cancel();
+    assert_eq!(run.await.unwrap().unwrap().stop, Stop::Cancelled);
+    let id = session.id();
+    drop(session);
+    let session = rig.harness.open_session(&id).await.unwrap();
+    let end = session.resume_run(go()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
+    assert!(body(&rig, 1).contains(long_thought()));
+    assert_eq!(body(&rig, 2), body(&rig, 1));
 }

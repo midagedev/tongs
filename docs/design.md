@@ -815,7 +815,7 @@ whole of it in `reasoning_content`), then the same `empty` note. It stays on the
 resumed session have it, and the cache prefix only grows. Why: a hosted endpoint ends some thoughts in mid-sentence
 with `stop` (nothing in the answer tells such an end from the model's own), and a model asked again without its thought
 began it anew and was cut again. Replayed, the re-ask was readable 7 of 16 times without the thought (median 28,491
-tokens, 190 s) and 18 of 19 with it (168 tokens, 3 s); with only the thought's end in the note it was 2 of 9
+tokens, 190 s) and 18 of 19 with it (168 tokens, 3 s; one of the 19 sent it under the key `reasoning`); with only the thought's end in the note it was 2 of 9
 `[m: 77 replayed requests from 8 cut turns, hosted Qwen4-35B-A3B, one provider, effort high, 2026-12-17]`. So nothing is
 cut from it: it is sent whole, or not at all. It is not kept, and the empty answer is treated as any other, when the
 session's wire profile sends no reasoning back (`reasoning: drop`), or when the window is known and the request, the
