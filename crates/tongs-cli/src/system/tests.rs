@@ -56,12 +56,17 @@ fn digest(text: &str) -> String {
 // same turn, and "a relative path is inside it" (the tools' descriptions and refusals say it). New: a line starting
 // `[tongs:` is tongs reporting. FAIL-first: the old pins read `left: 2468 right: 3190`, then the digest
 // `left: "5027629d…" right: "8b3aaf2d…"`.
+// RE-PIN(2026-12-17): the tool-result sentence no longer names a `[tongs:` line: 2,468 - 18 = 2,450 bytes (`wc -c` of
+// the file as written). On a build whose text does not name it the stamp's words were in the model's thinking,
+// answers, files and commands only as the time left, in 0 of 99 runs [m: journals of hosted Qwen4, 25 tasks x 3 and 8
+// long tasks x 3, tongs 2f4f2ba3, 2026-12-17], and the run's start note names the line. FAIL-first: the old pins read
+// `left: 2450 right: 2468`, then the digest `left: "1e70058d…" right: "5027629d…"`.
 #[test]
 fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
-    assert_eq!(CORE.len(), 2468, "core.md's bytes");
+    assert_eq!(CORE.len(), 2450, "core.md's bytes");
     assert_eq!(
         digest(CORE),
-        "5027629d5b0c5eb28e818d10c02d6c7a9edfff5ebd600d1d2cbf96aaebb62333",
+        "1e70058d37d5887ba53a319c19e162f163d7221a118e834a28588ec9c2a62346",
         "core.md's digest"
     );
     assert_eq!(NO_TOOLS.len(), 728, "no_tools.md's bytes");
@@ -153,7 +158,8 @@ fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
     // asking first. With a 40-character language the text as sent is 3,189 + 169 = 3,358, under 3,200 + 169 = 3,369 [d].
     // RE-PIN(2026-12-17): 2,500 bytes, about 625 tokens [d: 4 bytes a token], down from 3,200 with the rewrite of the
     // same day's re-pin above (2,468 bytes): the ceiling sits just over the text, so a line is added by cutting one.
-    // With a 40-character language the text as sent is 2,467 + 169 = 2,636, under 2,500 + 169 = 2,669 [d].
+    // With a 40-character language the text as sent is 2,467 + 169 = 2,636, under 2,500 + 169 = 2,669 [d]. Since
+    // the next re-pin of that day the text is 2,450 bytes, and as sent 2,449 + 169 = 2,618 [d].
     const CORE_CEILING: usize = 2_500;
     // RE-PIN(2026-12-13): the reply language. With one set, the text as sent holds a longer sentence in place of the
     // default one, and the ceiling counts the text as sent with a value of the longest length (40 characters, taken as
@@ -282,7 +288,7 @@ fn a_session_has_a_tool_when_it_lists_one_name() {
 // Approved by the maintainer on 2026-12-17, as the core ceiling's re-pin of that day says. As sent with a 40-character
 // language the text is 3,514 + 169 = 3,683, under 3,600 + 169 = 3,769 [d].
 // RE-PIN(2026-12-17): 2,900 bytes, the core ceiling (2,500 since the same day's re-pin) and the same 400 bytes.
-// core.md and outbox.md are 2,468 + 1 + 324 = 2,793 bytes [d].
+// core.md and outbox.md are 2,468 + 1 + 324 = 2,793 bytes [d]; 2,450 + 1 + 324 = 2,775 since the cut of that day.
 const TELLING_CEILING: usize = 2_900;
 
 // PIN(2026-12-12): outbox.md is the one paragraph a session with an outbox carries after core.md; written once, in the same

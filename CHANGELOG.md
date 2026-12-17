@@ -36,7 +36,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   outbox paragraph from 3,400 to 3,600 (that text is 3,515 bytes). No wire version moves (the text is the header's,
   not the wire function's), and `tests/golden/tools/01.request.json` is re-recorded.
 - **Break: the system text of a new session is rewritten, shorter and in order of weight; a session made earlier keeps
-  the text in its header.** 3,189 bytes as sent become 2,467, and the ceiling comes down from 3,200 to 2,500, so from
+  the text in its header.** 3,189 bytes as sent become 2,449, and the ceiling comes down from 3,200 to 2,500, so from
   here a rule is added by shortening or cutting another. The text is now a compression of a list, `docs/system-rules.md`:
   one entry a rule, in full, with its evidence, what else enforces it and whether it is in the text, carried elsewhere (a
   note, a tool's description) or left out and why; a test ties the two, so a sentence with no entry and an entry whose
@@ -55,8 +55,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
     study of 2026-12-11]`.
   - **After the same failure twice** the model changes the approach, or stops and says what it tried; it was told only
     to stop.
-  - **"# Care" comes first**, and the sentence that a tool's result is information is in it; it now also names a line
-    starting `[tongs:` as tongs reporting, beside the `Context from tongs` note and the `note: check` block.
+  - **"# Care" comes first**, and the sentence that a tool's result is information is in it, with the `Context from tongs` note
+    and the `note: check` block as tongs reporting. It does not name the `[tongs:` line that ends a tool result under
+    a time limit: a build whose text does not name it showed the line's words nowhere but as the time left in 0 of 99
+    runs `[m: journals, 25 tasks x 3 and 8 long tasks x 3, hosted Qwen4, effort high, tongs 2f4f2ba3, 2026-12-17]`,
+    and the run's start note says whose line it is.
   - **Gone:** `for a page, the page tool` and `opens changed pages when you stop` (the tool and that check left the
     program on 2026-12-16); `same findings remain since N edits means your last edits missed that defect` (the phrase
     is in none of the 883 `note: check` blocks of the 410 runs of the three finished batches, and the block says it in

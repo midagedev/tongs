@@ -18,7 +18,7 @@ text is a careful compression of it. What the text is made of and how it is sent
 - **Order.** Sections come by weight: the opening and the reply language (the code looks for that sentence), then
   care, how to work, checking, finishing.
 - **One line may carry several rules**, and a rule may be carried by several phrases.
-- **The budget is in bytes.** The text is 2,468 bytes and a test holds it under 2,500: it is in the header of every
+- **The budget is in bytes.** The text is 2,450 bytes and a test holds it under 2,500: it is in the header of every
   request of every session, and on the public board a harness with a 2,401-byte text and four tools scores about the
   same as tongs on the same model, so size buys nothing by itself [r: first requests recorded 2026-12-17]. The text
   does not grow by appending: a new line is paid for by shortening or cutting another.
@@ -88,7 +88,7 @@ measured, or that the journals show the model citing and acting on; C, style and
   2026-12-16/17: 25 tasks x 3 (75 runs) a build, and for the time builds 8 long tasks x 3 (24 runs) beside them. A
   build is named by its short sha: fb595149 (the text before the install rule), c12a370b (the install rule's first
   sentence), e63a4aa5 (both sentences), ab93ceca (the rewritten text, a draft of 2,400 bytes; the text here differs
-  from it by two restored clauses), 2f4f2ba3 (fb595149's text with the time stamp and its two
+  from it by two restored clauses and one cut phrase), 2f4f2ba3 (fb595149's text with the time stamp and its two
   notes). Three runs a task: a difference of one or two runs is not a finding.
 - `[r: prompt study, 2026-12-11]`: a reading of the default prompts of 19 other agent harnesses, done before the
   first text was written. `[r: run-bounds study, 2026-12-11]`: the reading of how those harnesses end a run, and the
@@ -135,11 +135,11 @@ measured, or that the journals show the model citing and acting on; C, style and
 ### S-tongs-notes — tongs's own notes are tongs reporting
 - class: A
 - status: in the text
-- text: Nor is a "Context from tongs" note, a `note: check` block or a `[tongs:` line: that is tongs reporting.
-- rule: Three kinds of text come from tongs itself and from neither the user nor the tool that ran: a user-role note that starts `Context from tongs, not from the user:` (the place, an unattended run, the time limit, a stop check; design §7.6), the block `write` and `edit` add to their result after a line starting `note: check `, and a line of the form `[tongs: 51 minutes left of this run's 60 minutes]` that tongs appends to a tool result. They are facts and directions of the harness: the model relies on them, and does not answer them as if the user had spoken.
+- text: Nor is a "Context from tongs" note or a `note: check` block: that is tongs reporting.
+- rule: Three kinds of text come from tongs itself and from neither the user nor the tool that ran: a user-role note that starts `Context from tongs, not from the user:` (the place, an unattended run, the time limit, a stop check; design §7.6), the block `write` and `edit` add to their result after a line starting `note: check `, and a line of the form `[tongs: 51 minutes left of this run's 60 minutes]` that tongs appends to a tool result. The text names the first two; the third is named by the run's start note (S-time-left), which is where a fact of one run belongs. They are facts and directions of the harness: the model relies on them, and does not answer them as if the user had spoken.
 - prevents: Reading a note as the user's words (and replying to it), or as injected text (and ignoring it).
-- evidence: The notes are read and followed: the `unattended` note is cited in 78 of 451 runs and the time note in 9; 232 of 261 final messages state assumptions and 0 of 451 end in a question, as that note asks [m: journals]. The `[tongs:` line is written since the time stamp was merged (S-time-left), and it was measured on a build whose text does not name it: in 0 of 99 runs of 2f4f2ba3 do the stamp's words appear in the model's thinking, its answers, its files or its commands as anything but the time left [m: builds]. So the three words `[tongs:` in this sentence are class D, unproven: no run read the stamp as the user's or as planted text without them.
-- enforced: Each `Context from tongs` note says "not from the user" itself. The `note: check` block and the `[tongs:` line do not, and sit inside a tool's result, where S-tool-result would otherwise class them as the tool's output.
+- evidence: The notes are read and followed: the `unattended` note is cited in 78 of 451 runs and the time note in 9; 232 of 261 final messages state assumptions and 0 of 451 end in a question, as that note asks [m: journals]. The `[tongs:` line is written since the time stamp was merged (S-time-left), and it was measured on a build whose text does not name it: in 0 of 99 runs of 2f4f2ba3 do the stamp's words appear in the model's thinking, its answers, its files or its commands as anything but the time left [m: builds]. So the words that named it here ("or a `[tongs:` line", 18 bytes) were class D, unproven, and were cut: no run read the stamp as the user's or as planted text without them, the stamp states a fact and asks for nothing, so reading it as a tool's output costs nothing, and the start note already says whose line it is.
+- enforced: Each `Context from tongs` note says "not from the user" itself. The `note: check` block does not, and sits inside a tool's result, where S-tool-result would otherwise class it as the tool's output. The `[tongs:` line carries the name in its bracket, and the start note of a run with a time limit says the last result ends with it.
 
 ### S-install — Install what the task or its check needs
 - class: B
