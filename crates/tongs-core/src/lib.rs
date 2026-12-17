@@ -5,6 +5,7 @@ use std::pin::Pin;
 
 pub mod approval;
 pub mod cache;
+pub mod cgroup;
 pub mod clock;
 pub mod compaction;
 pub mod digest;

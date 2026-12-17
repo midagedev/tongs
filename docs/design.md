@@ -1096,11 +1096,12 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   which happened (`timed_out`, `cancelled`); neither is reported as an exit code. The tool's description names the two
   limits (2026-12-13: the default, 120 s, and the longest, 600 s, written once as the constants `ShellConfig` starts
   from, so the words cannot drift; a host that sets others still gets results that name the real ones) and that a process
-  a command leaves running is ended with it, so a longer job is split into steps that each finish in time; it never
-  tells a model to leave a job running to poll it, since nothing outlives the call. **Accepted risk, a group id that
-  names another group**: `killpg` names a group by number, and a number is safe while one member of the group lives
-  (POSIX forbids giving a new process an id that is still a live group's); once the last member is gone, a late signal
-  reaches a stranger only if the number was handed out again, the stranger leads a group of its own, and the signal is sent
+  a command leaves running is ended with it, so a longer job is split into steps that each finish in time; the
+  description does not say how to leave a job running, which only a session of its own does: the two results that need
+  it say it (below). **Accepted risk, a group id that names another group**: `killpg` names a group by number, and a
+  number is safe while one member of the group lives (POSIX forbids giving a new process an id that is still a live
+  group's); once the last member is gone, a late signal reaches a stranger only if the number was handed out again,
+  the stranger leads a group of its own, and the signal is sent
   after that, a wrap of the whole id space (32 768 ids by default on Linux) inside the short window between the last
   member's end and the kill (every 10 ms poll finds a member alive or sees `ESRCH`/`EPERM` and disarms the group). The harm
   is one `SIGKILL` to a group of the same user. Closing it fully needs the leader kept unreaped until the group is empty
@@ -1113,11 +1114,27 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   `left`, a `LeftBehind`); what leaves the group is not the command's and is not seen. A command the timeout or a cancel
   ended says so in its first line and gets no second one. A result that ended on the timeout
   keeps its first line (`timed_out after {limit}` is the time elapsed, since the process group is ended at the limit,
-  and the command and the processes it started were ended), the output so far under the cap, and ends with one line that names which limit it was and what to do: `Default` (the call
-  named no `timeout_s`: "no timeout_s was given, so the default of 120 s ended it", then that `timeout_s` takes up to the
-  longest and a longer job is split), `Asked` (the call's own, below the longest) or `Ceiling` (the longest, asked, cut
-  to or the default: "600 s is the longest a command may run. Split the job into steps that each finish in time"). The
-  line is the model's result only: a person's `!` line is journaled as `timed_out` with its output, as before.
+  and the command and the processes it started were ended), the output so far under the cap, and ends with one line that
+  names which limit it was and what to do: `Default` (the call named no `timeout_s`: "no timeout_s was given, so the
+  default of 120 s ended it", then that `timeout_s` takes up to the longest and a longer job is split), `Asked` (the
+  call's own, below the longest) or `Ceiling` (the longest, asked, cut to or the default: "600 s is the longest a
+  command may run. Split the job into steps that each finish in time, or start it in a session of its own and look at
+  its log in later calls:", then the command line that the result of a stopped background job gives, one constant for
+  both; a result ends in one of the two ways, so it is never there twice, and where a larger `timeout_s` is possible
+  that stays the advice). The line is the model's result only: a person's `!` line is journaled as `timed_out` with
+  its output, as before.
+- **A kill for memory is said** (2026-12-17). In a container the kernel's kill reaches the model as `Killed`, a 137 or
+  nothing at all, and `free` shows the host's memory, so a model rules memory out. When the cgroup's count of such kills
+  rose while the command ran, the result has one line after the output: `note: the kernel killed a process for memory
+  while this command ran: one of this command's, or another in the same cgroup. That cgroup's memory limit is 8 GB,
+  whatever `free` says.` The count is the `oom_kill` line at the top of `/sys/fs/cgroup`: v2's `memory.events`, or v1's
+  `memory/memory.oom_control` where that file is absent. It belongs to the cgroup and not to the command, so the line
+  claims neither whose process it was nor that the named limit is what it met (a limit further up counts here too). The
+  limit is named only when it is under the `MemTotal` of `/proc/meminfo`. A file that is missing or does not parse is a
+  count not known, which says nothing and never fails the command; no other system reads a file. The count is of the
+  machine tongs runs on: a host whose executor runs commands elsewhere would get tongs's own cgroup. The two reads run off
+  the async threads (R19). `ShellReport::memory_kill` holds the fact; a person's `!` line and a stop check do not say it.
+  Tests: `tools::shell::oom` and `tools::shell::tests::kills`.
 - **The output enters the prefix, so it is bounded and deterministic**: stdout and stderr in arrival order under a byte
   cap (the host's; a default pinned in code); past it the result keeps the head and the tail and names the bytes
   dropped; invalid UTF-8 is replaced, and the result says so; the exit code is always in it. The line of the time left
