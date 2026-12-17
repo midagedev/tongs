@@ -255,6 +255,30 @@ Paired by task the newer batch is 4.5 points higher, interval -2.1 to +11.3, exa
 lower, 53 tied). **The difference is not separable from noise, and the changed conditions are part of it. It is not a
 measure of what the changes to tongs did.**
 
+Where the 11 more passes come from, read from the runs of the 11 tasks that moved by two or three `[m: one reader]`:
+
+| from | passes | what |
+|---|---|---|
+| tongs | +4 | the install rule: +4 on two tasks whose older runs never ran their own code, -2 on two where the new run handed over work that needs a package it had installed; the time left on each result: +2 on one task, plausible and not shown |
+| the conditions | +3 | pictures +3 on one task; effort high +3 on one, -2 and -1 on two where a long thought was cut |
+| the measurement | -1 | one request refused as over the rate 16 times, with 11 minutes of the run left |
+| no cause found | -3 | five tasks, up and down |
+| tasks that moved by one | +8 | not read |
+
+### What the failures were
+
+The 79 attempts that do not count as passed were read one by one, each with the verifier's output `[m: one reader, once]`.
+Most are out of a harness's reach: the check wants a detail the task does not state, or the work is over this model's
+head. What a harness can change, by the attempts it touched:
+
+| what happened | attempts |
+|---|---|
+| the kernel killed a command for memory under the container's limit, and the model did not know; no attempt that passed had one | 6 |
+| a long thought was cut by the endpoint with no answer, twice, and the run ended; in 11,534 turns on local servers it never happened | 5 |
+| a command was killed at tongs's 600 s ceiling and started again the same way | 3 |
+| the work handed over needs a package the run had installed, and the place it is checked has none | 2 |
+| the rate-limit refusals above | 1 |
+
 ### The smaller runs between builds
 
 25 tasks three times each (`tools/bench/harbor/dev25.json`), the same model, provider and effort, pictures off, 2026-12-16
