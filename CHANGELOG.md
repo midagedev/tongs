@@ -35,6 +35,58 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   2,986 to 3,189 bytes as sent; its ceiling goes from 3,000 to 3,200 bytes, and the ceiling of the text with the
   outbox paragraph from 3,400 to 3,600 (that text is 3,515 bytes). No wire version moves (the text is the header's,
   not the wire function's), and `tests/golden/tools/01.request.json` is re-recorded.
+- **Break: the system text of a new session is rewritten, shorter and in order of weight; a session made earlier keeps
+  the text in its header.** 3,189 bytes as sent become 2,449, and the ceiling comes down from 3,200 to 2,500, so from
+  here a rule is added by shortening or cutting another. The text is now a compression of a list, `docs/system-rules.md`:
+  one entry a rule, in full, with its evidence, what else enforces it and whether it is in the text, carried elsewhere (a
+  note, a tool's description) or left out and why; a test ties the two, so a sentence with no entry and an entry whose
+  quoted phrase is not in the text both fail. Nothing was appended: each rule was read against the
+  journals of 451 runs of one model for whether the model cites it, follows it or is hurt by it
+  `[m: tongs.jsonl, 25 tasks x 3 on tongs fb595149, c12a370b and e63a4aa5 (41 of 75 finished), 87 tasks x 3 on
+  fb595149, hosted Qwen4, Terminal-Bench 2.1, 2026-12-17]`. What changed in meaning:
+  - **The check is the task's own.** `After a change, check it once, in the cheapest way that can fail` is now `Check
+    with what the task states or implies: its tests, its real command, each case it names. A check of your own proves
+    only what it covers.`, and `When the work is done and checked` is `Done means that check passed.` Why: of 23 short
+    failed trials 14 ended on a check the model made up and that could not see the fault (one task of three where the
+    task names the queued case; a sample page of its own) `[m: the readers' notes on the 87 x 3 batch, 2026-12-16]`. No
+    run quotes "once" or "cheapest", so that the old words caused it is not shown `[u]`. The line against checking
+    again stays, shorter (`do not repeat a passed check or polish`): it is there because an earlier model, its work
+    written, never ended a run in 3 of 3 attempts, looking for a way to verify that it did not have `[r: the run-bounds
+    study of 2026-12-11]`.
+  - **After the same failure twice** the model changes the approach, or stops and says what it tried; it was told only
+    to stop.
+  - **"# Care" comes first**, and the sentence that a tool's result is information is in it, with the `Context from tongs` note
+    and the `note: check` block as tongs reporting. It does not name the `[tongs:` line that ends a tool result under
+    a time limit: a build whose text does not name it showed the line's words nowhere but as the time left in 0 of 99
+    runs `[m: journals, 25 tasks x 3 and 8 long tasks x 3, hosted Qwen4, effort high, tongs 2f4f2ba3, 2026-12-17]`,
+    and the run's start note says whose line it is.
+  - **Gone:** `for a page, the page tool` and `opens changed pages when you stop` (the tool and that check left the
+    program on 2026-12-16); `same findings remain since N edits means your last edits missed that defect` (the phrase
+    is in none of the 883 `note: check` blocks of the 410 runs of the three finished batches; the block prints the
+    phrase and nothing now says what it means); `If one part is
+    blocked, finish the parts that are not` (quoted in 1 of 451 runs; `all of it` and the last message's `left undone`
+    hold it); `Calls that do not depend on each other go in the same turn` (181 of 261 runs do it in some turn, the
+    median run in 5 % of its turns; run without the line, more runs did it, 58 of 75 against 48, as measured below); `a relative path is inside it`
+    (the tools' descriptions and their refusal say it); `how the user can check it`, `no repeating the question` and
+    `Keep it short` (once, in the second paragraph, is enough). Each has its entry in the list, with the reason.
+  - **Narrowed, with no measured reason either way `[u]`:** the opening no longer says `on code, files and commands,
+    and on questions about them` (the list's `S-identity`, and `S-question-only` for a request that is only a
+    question, which `Done means that check passed` has no check for); `Find out with a tool what a tool can find out;
+    do not ask the user for it` is now a clause of the question rule, `never for what a tool can find out`, so the
+    text says not to ask and no longer says to find out (`S-tool-not-user`); `Fix first the place a note: check block
+    names` is `fix the place the block names` (`S-check-note`); and of `tongs checks syntax as you write …; fix what
+    it hands back or say why it stays` the fix stays in that same clause, while `or say why it stays` is said of a
+    syntax finding nowhere (`S-stop-check`).
+  Measured, a 2,400-byte draft of the text (it lacked two clauses since restored) against the text before it, 75 runs
+  each: passed 51 and 51; of the failed runs that ended themselves, those under 30 % of their time 17 of 24 and 16 of 23 (24 failed in each;
+  one of the draft's was cut by the limit); failed runs
+  that skipped a check the task states 0 and 0; runs with several calls in a turn 48 and 58; runs with a path refused
+  as outside the work folder 13 and 5; median turns 16 and 15
+  `[m: journals, 25 tasks x 3, hosted Qwen4, effort high, tongs e63a4aa5 and ab93ceca, 2026-12-17]`. So nothing moved
+  either way: the cut lines were not missed, and the new check rule is not shown to reduce early stopping `[u]`. The
+  same batches measured the install rule's second sentence, which is not shown to work as worded (the list's
+  `S-install-deliver`). No wire version moves, and
+  `tests/golden/tools/01.request.json` is re-recorded; its diff is the system message alone.
 
 ### Run
 

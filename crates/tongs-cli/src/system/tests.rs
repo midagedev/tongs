@@ -46,12 +46,27 @@ fn digest(text: &str) -> String {
 // (`wc -c` of the file as written), under the 3,200 ceiling; with outbox.md 3190 + 1 + 324 = 3515, under 3,600 [d];
 // as sent with a 40-character language 3,189 + 169 = 3,358, under 3,369 [d]. FAIL-first: the old digest pin read
 // `left: "8b3aaf2d…" right: "d1ac40b7…"`.
+// RE-PIN(2026-12-17): core.md written again from the list of rules (`docs/system-rules.md`), shorter and in order of
+// weight ("# Care" first): 3,190 to 2,468 bytes (`wc -c` of the file as written). Each rule was read against 451 run
+// journals of one model [m: tongs.jsonl of 25 tasks x 3 on fb595149, c12a370b and e63a4aa5 (41 of 75 done), and 87
+// tasks x 3 on fb595149, hosted Qwen4, 2026-12-17]. Gone: the page tool and the page check at a stop (both left the program on
+// 2026-12-16), "check it once, in the cheapest way" (the check is now the one the task states or implies, and done
+// means it passed), `same findings remain since N edits` (in none of the 883 `note: check` blocks of the three
+// finished batches), the blocked-part line (the last message's "left undone" and "all of it" hold it), calls in the
+// same turn, and "a relative path is inside it" (the tools' descriptions and refusals say it). New: a line starting
+// `[tongs:` is tongs reporting. FAIL-first: the old pins read `left: 2468 right: 3190`, then the digest
+// `left: "5027629d…" right: "8b3aaf2d…"`.
+// RE-PIN(2026-12-17): the tool-result sentence no longer names a `[tongs:` line: 2,468 - 18 = 2,450 bytes (`wc -c` of
+// the file as written). On a build whose text does not name it the stamp's words were in the model's thinking,
+// answers, files and commands only as the time left, in 0 of 99 runs [m: journals of hosted Qwen4, 25 tasks x 3 and 8
+// long tasks x 3, tongs 2f4f2ba3, 2026-12-17], and the run's start note names the line. FAIL-first: the old pins read
+// `left: 2450 right: 2468`, then the digest `left: "1e70058d…" right: "5027629d…"`.
 #[test]
 fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
-    assert_eq!(CORE.len(), 3190, "core.md's bytes");
+    assert_eq!(CORE.len(), 2450, "core.md's bytes");
     assert_eq!(
         digest(CORE),
-        "8b3aaf2ded7030eb784080d4fd0152d15e8fa1f9902d242bca444969799a218d",
+        "1e70058d37d5887ba53a319c19e162f163d7221a118e834a28588ec9c2a62346",
         "core.md's digest"
     );
     assert_eq!(NO_TOOLS.len(), 728, "no_tools.md's bytes");
@@ -141,7 +156,11 @@ fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
     // [d: 3,190 > 3,000]; the next hundred above the text. Approved by the maintainer, who said on 2026-12-17 that
     // tuning of the system text, the notes and tool-result text may be merged after review and measurement without
     // asking first. With a 40-character language the text as sent is 3,189 + 169 = 3,358, under 3,200 + 169 = 3,369 [d].
-    const CORE_CEILING: usize = 3_200;
+    // RE-PIN(2026-12-17): 2,500 bytes, about 625 tokens [d: 4 bytes a token], down from 3,200 with the rewrite of the
+    // same day's re-pin above (2,468 bytes): the ceiling sits just over the text, so a line is added by cutting one.
+    // With a 40-character language the text as sent is 2,467 + 169 = 2,636, under 2,500 + 169 = 2,669 [d]. Since
+    // the next re-pin of that day the text is 2,450 bytes, and as sent 2,449 + 169 = 2,618 [d].
+    const CORE_CEILING: usize = 2_500;
     // RE-PIN(2026-12-13): the reply language. With one set, the text as sent holds a longer sentence in place of the
     // default one, and the ceiling counts the text as sent with a value of the longest length (40 characters, taken as
     // 40 bytes: the person's own words count for what they are). Derivation: the sentence is 159 bytes with an empty
@@ -268,7 +287,9 @@ fn a_session_has_a_tool_when_it_lists_one_name() {
 // next hundred above the text. core.md and outbox.md are 3,190 + 1 + 324 = 3,515 bytes [d], over the old 3,400.
 // Approved by the maintainer on 2026-12-17, as the core ceiling's re-pin of that day says. As sent with a 40-character
 // language the text is 3,514 + 169 = 3,683, under 3,600 + 169 = 3,769 [d].
-const TELLING_CEILING: usize = 3_600;
+// RE-PIN(2026-12-17): 2,900 bytes, the core ceiling (2,500 since the same day's re-pin) and the same 400 bytes.
+// core.md and outbox.md are 2,468 + 1 + 324 = 2,793 bytes [d]; 2,450 + 1 + 324 = 2,775 since the cut of that day.
+const TELLING_CEILING: usize = 2_900;
 
 // PIN(2026-12-12): outbox.md is the one paragraph a session with an outbox carries after core.md; written once, in the same
 // way as the two texts above. 324 bytes (`wc -c`), which with the 2,987 of core.md and the blank line is under the 3,400
@@ -781,4 +802,288 @@ fn the_pieces_still_add_up_to_the_text_with_a_language() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+const RULES_DOC: &str = include_str!("../../../../docs/system-rules.md");
+
+const IN_THE_TEXT: &str = "in the text";
+const STATUSES: [&str; 3] = [IN_THE_TEXT, "carried elsewhere", "not in the text"];
+const CLASSES: [&str; 4] = ["A", "B", "C", "D"];
+
+#[derive(Default)]
+struct Rule<'a> {
+    id: &'a str,
+    class: Option<&'a str>,
+    status: Option<&'a str>,
+    texts: Vec<&'a str>,
+}
+
+fn rules(doc: &str) -> Vec<Rule<'_>> {
+    let mut found: Vec<Rule<'_>> = Vec::new();
+    for line in doc.lines() {
+        if let Some(heading) = line.strip_prefix("### ") {
+            found.push(Rule {
+                id: heading.split(' ').next().unwrap_or(heading),
+                ..Rule::default()
+            });
+        } else if let Some(rule) = found.last_mut() {
+            if let Some(class) = line.strip_prefix("- class: ") {
+                rule.class = Some(class);
+            } else if let Some(status) = line.strip_prefix("- status: ") {
+                rule.status = Some(status);
+            } else if let Some(text) = line.strip_prefix("- text: ") {
+                rule.texts.push(text);
+            }
+        }
+    }
+    found
+}
+
+const HEADINGS: [&str; 4] = [
+    "# Care",
+    "# How to work",
+    "# Checking your work",
+    "# Finishing",
+];
+const SHORTEST_CLAIM: usize = 16;
+const CLAUSE_ENDS: [char; 4] = ['.', ';', ':', ','];
+
+fn starts_a_clause(text: &str, at: usize) -> bool {
+    let before = &text[..at];
+    before.is_empty()
+        || before.ends_with('\n')
+        || before.ends_with("\n- ")
+        || before == "- "
+        || CLAUSE_ENDS.iter().any(|mark| {
+            before
+                .strip_suffix(' ')
+                .is_some_and(|cut| cut.ends_with(*mark))
+        })
+}
+
+fn ends_a_clause(text: &str, end: usize) -> bool {
+    let after = &text[end..];
+    after.is_empty()
+        || after.starts_with('\n')
+        || (after.starts_with(' ') && text[..end].ends_with(CLAUSE_ENDS))
+}
+
+fn claims<'a>(text: &'a str, phrase: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(phrase)
+        .map(|(at, _)| at)
+        .filter(move |at| starts_a_clause(text, *at) && ends_a_clause(text, at + phrase.len()))
+}
+
+fn unclaimed(core: &str, phrases: &[&str]) -> Vec<String> {
+    let mut claimed = vec![false; core.len()];
+    for phrase in phrases
+        .iter()
+        .filter(|phrase| phrase.len() >= SHORTEST_CLAIM)
+    {
+        for at in claims(core, phrase) {
+            claimed[at..at + phrase.len()].fill(true);
+        }
+    }
+    let mut says = Vec::new();
+    let mut start = 0;
+    for (number, line) in core.split('\n').enumerate() {
+        let body = line.strip_prefix("- ").unwrap_or(line);
+        let from = start + (line.len() - body.len());
+        let bare: String = body
+            .char_indices()
+            .filter(|(at, letter)| !claimed[from + at] && !letter.is_whitespace())
+            .map(|(_, letter)| letter)
+            .collect();
+        if line.starts_with("# ") {
+            if !HEADINGS.contains(&line) {
+                says.push(format!(
+                    "line {} of core.md is a heading the test does not name: `{line}`",
+                    number + 1
+                ));
+            }
+        } else if !bare.is_empty() {
+            says.push(format!(
+                "line {} of core.md has words no rule quotes: `{bare}`",
+                number + 1
+            ));
+        }
+        start += line.len() + 1;
+    }
+    says
+}
+
+fn untied(doc: &str, core: &str, others: &[&str]) -> Vec<String> {
+    let rules = rules(doc);
+    let mut says = Vec::new();
+    if rules.is_empty() {
+        says.push("the list holds no `### S-id` entry".to_owned());
+    }
+    for (at, rule) in rules.iter().enumerate() {
+        let id = rule.id;
+        if !id.starts_with("S-") {
+            says.push(format!("{id}: an entry's id starts with `S-`"));
+        }
+        if rules[..at].iter().any(|earlier| earlier.id == id) {
+            says.push(format!("{id}: the id is used twice"));
+        }
+        if !rule.class.is_some_and(|class| CLASSES.contains(&class)) {
+            says.push(format!("{id}: `- class:` is one of A, B, C, D"));
+        }
+        let Some(status) = rule.status.filter(|status| STATUSES.contains(status)) else {
+            says.push(format!("{id}: `- status:` is one of {STATUSES:?}"));
+            continue;
+        };
+        if status == IN_THE_TEXT && rule.texts.is_empty() {
+            says.push(format!(
+                "{id}: a rule in the text quotes it in a `- text:` line"
+            ));
+        }
+        if status != IN_THE_TEXT && !rule.texts.is_empty() {
+            says.push(format!(
+                "{id}: a rule that is {status} has no `- text:` line"
+            ));
+        }
+        for text in &rule.texts {
+            let holders = || std::iter::once(&core).chain(others);
+            if text.is_empty() || !holders().any(|holder| holder.contains(text)) {
+                says.push(format!("{id}: no system text holds the phrase `{text}`"));
+            } else if text.len() < SHORTEST_CLAIM {
+                says.push(format!(
+                    "{id}: the phrase `{text}` is shorter than {SHORTEST_CLAIM} bytes"
+                ));
+            } else if !holders().any(|holder| claims(holder, text).next().is_some()) {
+                says.push(format!(
+                    "{id}: the phrase `{text}` does not begin and end with a sentence or clause"
+                ));
+            }
+        }
+    }
+    let phrases: Vec<&str> = rules
+        .iter()
+        .flat_map(|rule| rule.texts.iter().copied())
+        .collect();
+    says.extend(unclaimed(core, &phrases));
+    says
+}
+
+// PIN(2026-12-17): `docs/system-rules.md` is the source of core.md, and the two are tied here so that neither moves
+// alone: each rule the list says is in the text quotes a phrase a system text file holds, and each sentence of core.md
+// lies inside a phrase some rule quotes. FAIL-first, observed: with one sentence's rule taken out of the list the test
+// read `S-secrets: a rule in the text quotes it in a `- text:` line` and `line 29 of core.md has words no rule quotes`.
+// WHY: a claim is a whole sentence or clause of at least 16 bytes [d: under the shortest phrase quoted, 24 bytes], and
+// a heading is one of four named here; letters quoted one by one, or a rule written as a heading, would pass otherwise.
+#[test]
+fn every_rule_in_the_text_quotes_it_and_every_line_of_the_text_has_a_rule() {
+    let says = untied(RULES_DOC, CORE, &[NO_TOOLS, OUTBOX]);
+    assert!(
+        says.is_empty(),
+        "docs/system-rules.md and core.md disagree:\n{}",
+        says.join("\n")
+    );
+}
+
+const PLANT_CORE: &str = "Opening words of the text.\n\n# Care\n- Keep this line whole. And that one as well, to its end.\n";
+
+fn plant_in(core: &str, entries: &str) -> Vec<String> {
+    untied(entries, core, &["Words of another file."])
+}
+
+fn plant(entries: &str) -> Vec<String> {
+    plant_in(PLANT_CORE, entries)
+}
+
+const PLANT_CLEAN: &str = "### S-a — one\n- class: A\n- status: in the text\n- text: Opening words of the text.\n\
+    - text: Keep this line whole.\n\
+    ### S-b — two\n- class: C\n- status: in the text\n- text: And that one as well, to its end.\n\
+    - text: Words of another file.\n\
+    ### S-c — three\n- class: D\n- status: not in the text\n- where: no evidence\n";
+
+#[test]
+fn the_tie_passes_a_clean_plant_and_names_each_planted_fault() {
+    assert_eq!(plant(PLANT_CLEAN), Vec::<String>::new());
+    let mut letters = String::new();
+    for letter in '!'..='~' {
+        letters.push_str("- text: ");
+        letters.push(letter);
+        letters.push('\n');
+    }
+    let faults = [
+        (
+            PLANT_CLEAN.replace("- text: And that one as well, to its end.\n", ""),
+            "line 4 of core.md has words no rule quotes: `Andthatoneaswell,toitsend.`",
+        ),
+        (
+            PLANT_CLEAN.replace("- text: And that one as well, to its end.\n", &letters),
+            "line 4 of core.md has words no rule quotes: `Andthatoneaswell,toitsend.`",
+        ),
+        (
+            PLANT_CLEAN.replace("- text: And that one as well, to its end.\n", &letters),
+            "S-b: the phrase `A` is shorter than 16 bytes",
+        ),
+        (
+            PLANT_CLEAN.replace(
+                "And that one as well, to its end.",
+                "that one as well, to its end.",
+            ),
+            "S-b: the phrase `that one as well, to its end.` does not begin and end with a sentence or clause",
+        ),
+        (
+            PLANT_CLEAN.replace(
+                "And that one as well, to its end.",
+                "And that one as well, to its",
+            ),
+            "S-b: the phrase `And that one as well, to its` does not begin and end with a sentence or clause",
+        ),
+        (
+            PLANT_CLEAN.replace("Keep this line whole.", "Keep that line whole."),
+            "S-a: no system text holds the phrase `Keep that line whole.`",
+        ),
+        (
+            PLANT_CLEAN.replace("### S-b", "### S-a"),
+            "S-a: the id is used twice",
+        ),
+        (
+            PLANT_CLEAN.replace("### S-c", "### T-c"),
+            "T-c: an entry's id starts with `S-`",
+        ),
+        (
+            PLANT_CLEAN.replace("- class: C", "- class: E"),
+            "S-b: `- class:` is one of A, B, C, D",
+        ),
+        (
+            PLANT_CLEAN.replace("- status: not in the text", "- status: dropped"),
+            "S-c: `- status:` is one of",
+        ),
+        (
+            PLANT_CLEAN.replace("- where: no evidence", "- text: Keep this line whole."),
+            "S-c: a rule that is not in the text has no `- text:` line",
+        ),
+        (
+            PLANT_CLEAN.replace(
+                "- text: And that one as well, to its end.\n- text: Words of another file.\n",
+                "",
+            ),
+            "S-b: a rule in the text quotes it in a `- text:` line",
+        ),
+        (String::new(), "the list holds no `### S-id` entry"),
+    ];
+    for (planted, named) in faults {
+        let says = plant(&planted);
+        assert!(
+            says.iter().any(|line| line.contains(named)),
+            "the planted fault `{named}` was not named: {says:?}"
+        );
+    }
+}
+
+#[test]
+fn a_heading_the_test_does_not_name_is_a_fault_of_the_text() {
+    let grown = format!("{PLANT_CORE}# Never check anything.\n");
+    assert_eq!(
+        plant_in(&grown, PLANT_CLEAN),
+        ["line 5 of core.md is a heading the test does not name: `# Never check anything.`"]
+    );
+    for heading in HEADINGS {
+        assert!(CORE.contains(&format!("\n{heading}\n")), "{heading}");
+    }
 }

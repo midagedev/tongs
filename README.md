@@ -156,6 +156,7 @@ to report a vulnerability. An adversarial review of 0.1.0 found two problems, bo
 | attaching to a server, a hosted API, retries | [`docs/servers.md`](docs/servers.md), [`docs/doctor.md`](docs/doctor.md) |
 | scripts, CI, exit codes, `AGENTS.md` | [`docs/run.md`](docs/run.md) |
 | the system text, skills, the todo list and memory | [`docs/model-context.md`](docs/model-context.md) |
+| the rules behind the system text, each with its evidence | [`docs/system-rules.md`](docs/system-rules.md) |
 | what is kept on disk | [`docs/sessions.md`](docs/sessions.md), [`SECURITY.md`](SECURITY.md) |
 | how it is designed, and the code rules | [`docs/design.md`](docs/design.md), [`docs/rust-quality.md`](docs/rust-quality.md), [`AGENTS.md`](AGENTS.md) |
 | size, optimization patterns and comparisons | [`docs/size.md`](docs/size.md), [`docs/optimization.md`](docs/optimization.md), [`docs/compared.md`](docs/compared.md) |
