@@ -1251,7 +1251,7 @@ fn an_answer_that_is_not_whole_says_what_ended_it_and_where_what_arrived_is() {
     assert!(text.contains("no text"), "{text}");
     let text = play(PlayError::Incomplete(Incomplete::EmptyTwice)).to_string();
     assert!(
-        text.contains("no text") && text.contains("twice") && text.contains("asked it once more"),
+        text.contains("again with no text when tongs asked it once more"),
         "{text}"
     );
 }

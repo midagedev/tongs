@@ -972,10 +972,10 @@ async fn an_empty_answer_is_asked_again_once_and_a_whole_answer_after_it_is_exit
 
 // RE-PIN(2026-12-12): this was `an_empty_answer_is_exit_79_and_says_so`, one scripted empty answer and exit 79. The run
 // now asks once more after an empty answer, so one empty answer is followed by a second request and the script, out of
-// replies, answers 500 (exit 75); exit 79 is two empty answers in a row, and its line says it was asked twice. FAIL-first:
+// replies, answers 500 (exit 75); exit 79 is two empty answers in a row, and its line says it was asked again. FAIL-first:
 // the old test against the new run read `left: Some(75) right: Some(79)` on `1 201 0 201 - no_floor empty:asked`.
 #[tokio::test]
-async fn two_empty_answers_in_a_row_are_exit_79_and_say_it_was_asked_twice() -> Res<()> {
+async fn two_empty_answers_in_a_row_are_exit_79_and_say_it_was_asked_again() -> Res<()> {
     let server = FakeServer::start([nothing(), nothing(), Reply::text("never asked")]).await?;
     let place = Place::new()?;
     let ran = place
@@ -986,9 +986,9 @@ async fn two_empty_answers_in_a_row_are_exit_79_and_say_it_was_asked_twice() -> 
     let last = ran.stderr.lines().last().unwrap_or_default().to_owned();
     assert!(
         last.starts_with("tongs: incomplete_answer: ")
-            && last.contains("no text twice")
+            && last.contains("again with no text when tongs asked it once more")
             && last.contains(" — "),
-        "the refusal line names the reason, that it was asked twice, and a next step: {}",
+        "the refusal line names the reason, that it was asked again, and a next step: {}",
         ran.stderr
     );
     let ends: Vec<&str> = ran

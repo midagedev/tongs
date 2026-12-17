@@ -657,7 +657,7 @@ fn an_answer_that_held_nothing_is_one_row_whose_words_say_what_the_run_does_next
         (
             Reask::Twice,
             note(
-                "the model answered with no text and no call, twice",
+                "the model was asked once more, and again answered with no text and no call",
                 "say it another way, or try another model",
             ),
         ),
