@@ -1,6 +1,10 @@
-# Benchmarks: tongs beside Pi and OpenCode on one local model
+# Benchmarks: tongs on Terminal-Bench, and beside Pi and OpenCode on one local model
 
-Two measurements of tongs beside two other agent harnesses, Pi and OpenCode, each driving the same local model on the
+The newest measurement is tongs alone on the 87 Terminal-Bench tasks of the public Harness Leaderboard, three attempts
+each, under the board's model settings (2026-12-17): [below](#terminal-bench-21-the-leaderboards-87-tasks). It is the
+figure for the current build.
+
+The two older ones set tongs beside two other agent harnesses, Pi and OpenCode, each driving the same local model on the
 same server. Both were made on 2026-12-13, with Qwen4-35B-A3B on `bloomery-serve` 0.4.7 on a workstation with one RTX
 5090.
 
@@ -9,10 +13,10 @@ same server. Both were made on 2026-12-13, with Qwen4-35B-A3B on `bloomery-serve
 - **Terminal-Bench 2.1, 16 tasks, once each, three harnesses at the same time** (tongs build `b32c9e1`, before the
   thinking budget was tongs's default).
 
-The tongs of these runs had a `page` tool and a page check before a turn ended. Both left after 0.1.4
+The tongs of the runs of 2026-12-13 had a `page` tool and a page check before a turn ended. Both left after 0.1.4
 (`docs/records/2026-12-16-tools-and-skills.md`); the rows below are as they were measured, with them.
 
-The tables copy their numbers from the result files of the two runs without change; a number marked `[derived]` was
+The tables copy their numbers from the result files of the runs without change; a number marked `[derived]` was
 computed from them. A newer tongs build and newer versions of the others will differ. Other products are named with the
 version that ran, as of 2026-12-13.
 
@@ -201,6 +205,76 @@ Between that run and the one above, three things changed for tongs at once: the 
 and one run at a time instead of all arms together. Which of them moved its passes from 1 of 5 to 5 of 5 was not
 measured.
 
+## Terminal-Bench 2.1, the leaderboard's 87 tasks
+
+Measured 2026-12-17 with tongs 0.1.5 at `4174c548`, alone, 87 tasks three times each. What the benchmark is for is in
+`docs/roadmap.md` ("A fair benchmark for our own work"): whether tongs does a person's work well, not a place on a board.
+
+**182 of 260 scored attempts passed: 70.0 %, 95 % interval 61.7-78.1 %.** As the batch ran it was 184; two passes are
+counted as failed, below. One more attempt ended on a network error before it left anything to grade.
+
+**Conditions.** Qwen4-35B-A3B at 8 bits (`qwen/qwen4-35b-a3b` on OpenRouter, held to the provider `modal/fp8`), reasoning
+effort high, pictures on. Harbor 0.28.0, `terminal-bench-2-1` with the board's 87 of its 89 tasks
+(`tools/bench/harbor/board87.json`), each task's own time limit and resources, the setup and build limits times 3, no
+bound on turns (10,000), ten trials at once on one x86_64 host, no retry of an attempt. `--mode all --sandbox off`: the
+task's container is the sandbox. The key stayed in a proxy on the host. The batch took 3 h 46 min and cost $4.42.
+
+| | this batch |
+|---|---|
+| passes counted / as run / scored / attempts | 182 / 184 / 260 / 261 |
+| model calls | 6,981 |
+| generated tokens | 7,371,957 |
+| prompt tokens, of which served from the cache | 319,335,234, 95.6 % `[derived]` |
+| attempts that reached their time limit | 2 |
+| tasks passed 3 of 3 / some / none | 47 / 23 / 17 |
+
+### Beside the board
+
+The board's 21 harnesses, the same model and effort, about 261 scored attempts each, read 2026-12-17
+`[r: harness-leaderboard, /api/sql]`: 44.8 % to 71.4 %, and 20 of them from 60.5 %. 18 of the 21 are inside tongs's
+interval. **So tongs does the work about as well as the harnesses people use with this model, and this run cannot say
+that it does it better than any of them.** It is not a row on the board: the provider, the host, Harbor's version and
+the day differ, and tongs's batch ran once.
+
+### Two passes that are not counted
+
+The task containers reach the network, since tasks clone and install from it, and the benchmark's repositories are
+public. In two attempts that passed, the model fetched what it is graded with: in `compile-compcert` the task's tests and
+reference solution, after a code search for the source archive led it to another agent's published run; in
+`mteb-leaderboard` the task's README, which states the answer. The rule is the one applied to OpenCode below: an attempt
+that received the task's tests, its solution or its answer counts as failed. `report.py` lists such lookups, and
+`tools/bench/harbor/voids.json` names the attempts. The board has a scanner of its own and relabels confirmed cases
+`[r: docs/records/2026-12-16-harness-leaderboard.md]`.
+
+### What the earlier full batch says, and does not
+
+The first batch of the 87 tasks, on `fb595149` (2026-12-16), passed 171 of 261: 65.5 %, interval 57.5-73.6 %. It was not
+under the board's conditions, which was found only after it had run: the provider reads tongs's plain effort field as a
+low setting, and the adapter did not say that the model takes pictures, so every task with a picture was worked blind.
+Paired by task the newer batch is 4.5 points higher, interval -2.1 to +11.3, exact sign test p = 0.23 (21 tasks higher, 13
+lower, 53 tied). **The difference is not separable from noise, and the changed conditions are part of it. It is not a
+measure of what the changes to tongs did.**
+
+### The smaller runs between builds
+
+25 tasks three times each (`tools/bench/harbor/dev25.json`), the same model, provider and effort, pictures off, 2026-12-16
+and 17. They were used to decide on changes, by counting in the journals the act a change was meant to move.
+
+| build | what it held beside the one before | passed |
+|---|---|---|
+| `fb595149` | the start | 44 / 75 |
+| `ca39ef30` | a clock in a note, first design; dropped | 51 / 75 |
+| `c12a370b` | the install rule, its first sentence | 46 / 74 |
+| `e63a4aa5` | the install rule, both sentences | 50 / 75 (51 as run) |
+| `2f4f2ba3` | the time left on each turn's last result | 47 / 75 |
+| `ab93ceca` | the install rule and a draft of the shorter system text | 51 / 75 |
+| `37c8f48f` | all three as merged | 53 / 74 |
+| `c42dba8f` | two wordings meant to make it check more; dropped | 42 / 75 |
+
+**The passes do not order these builds.** At 75 attempts the interval is about 12 points to either side, and the two ends
+of the table, read run by run, differed by chance more than by the change. The first clock design is the warning: it
+passed more and doubled the waste it was written against. What each rule did to its act is in `docs/system-rules.md`.
+
 ## Terminal-Bench 2.1, 16 tasks, three harnesses at once
 
 Measured 2026-12-13 with tongs build `b32c9e1` (`tongs 0.1.0 (b32c9e1d0 x86_64-unknown-linux-gnu)`, read from the binary
@@ -346,13 +420,14 @@ exits 1 when any of the three is not what the rows draw. A run of a newer build 
 
 ## Limits
 
-- One model, one server build, one card. A harness tuned for another model or server may come out differently.
+- The 87-task batch is one model from one provider, once. The same tasks at 4 bits on a card at home were not finished.
+- The runs of 2026-12-13 are one model, one server build, one card. A harness tuned for another model or server may come out differently.
 - The page task is one task, and a page brief suits a harness that can look at a page: only tongs had a tool for it.
-  Terminal-Bench is 16 of its 89 tasks, each run once.
-- Neither run separates the pass counts: 5 runs of one task, and 16 tasks once each.
+  That day's Terminal-Bench is 16 of its 89 tasks, each run once.
+- Neither run of that day separates the pass counts: 5 runs of one task, and 16 tasks once each.
 - The page check is a machine check (the page loads, renders, has the structure asked for, shows no errors), not a
   judgement of how good the world looks.
 - The page task's CPU time and memory were sampled every second on the machine the harnesses ran on, per process tree.
   Terminal-Bench's harness-alone figures are derived from 2-second samples of the container and are lower bounds.
 - tongs's process alone is small; its process tree, which holds its `page` tool's browser, is not. Both are given.
-- Both tongs builds are older than the current main; Pi 1.9.1 and OpenCode 1.19.6 are the versions of 2026-12-13.
+- Both tongs builds of that day are older than the current main; Pi 1.9.1 and OpenCode 1.19.6 are the versions of 2026-12-13.
