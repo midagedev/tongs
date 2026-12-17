@@ -356,7 +356,7 @@ impl Mapper {
                     TurnEnd::Refused { error } => {
                         out.push(unreadable(error, "tongs asks the model once more"));
                     }
-                    TurnEnd::Empty { reask } => out.push(empty_row(*reask)),
+                    TurnEnd::Empty { reask, .. } => out.push(empty_row(*reask)),
                     TurnEnd::Answered { .. } | TurnEnd::Partial { .. } => {}
                 }
             }

@@ -180,7 +180,8 @@ async fn each_attempt_is_announced_as_its_own_turn_with_its_own_figures_and_the_
         ends(&events),
         [
             TurnEnd::Empty {
-                reask: Reask::Asked
+                reask: Reask::Asked,
+                kept: false
             },
             TurnEnd::Answered {
                 finish: Some("stop".to_owned())
@@ -286,10 +287,12 @@ async fn two_empty_answers_in_a_turn_end_the_run_and_the_second_is_not_asked_aga
         ends(&drain(&mut events)),
         [
             TurnEnd::Empty {
-                reask: Reask::Asked
+                reask: Reask::Asked,
+                kept: false
             },
             TurnEnd::Empty {
-                reask: Reask::Twice
+                reask: Reask::Twice,
+                kept: false
             }
         ]
     );
@@ -813,7 +816,8 @@ async fn a_long_thought_that_ended_with_nothing_is_sent_back_whole_before_the_no
         ends(&drain(&mut events)),
         [
             TurnEnd::Empty {
-                reask: Reask::Asked
+                reask: Reask::Asked,
+                kept: true
             },
             TurnEnd::Answered {
                 finish: Some("stop".to_owned())

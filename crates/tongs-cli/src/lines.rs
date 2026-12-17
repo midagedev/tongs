@@ -25,7 +25,7 @@ pub(crate) fn end(end: &TurnEnd) -> String {
         TurnEnd::Refused { error } => {
             format!("refused:{}", error.kind.as_deref().unwrap_or("unknown"))
         }
-        TurnEnd::Empty { reask } => format!("empty:{}", reask.as_str()),
+        TurnEnd::Empty { reask, .. } => format!("empty:{}", reask.as_str()),
     }
 }
 

@@ -638,7 +638,11 @@ fn an_answer_that_held_nothing_is_one_row_whose_words_say_what_the_run_does_next
     let mut said = |reask| {
         map(
             &mut mapper,
-            &turn_ended(reported(50, 0), Verdict::NoFloor, TurnEnd::Empty { reask }),
+            &turn_ended(
+                reported(50, 0),
+                Verdict::NoFloor,
+                TurnEnd::Empty { reask, kept: false },
+            ),
         )
     };
     let note = |reason: &str, next_step: &str| UiEvent::Note {
@@ -799,6 +803,7 @@ fn the_empty_note_is_not_drawn_because_the_answer_it_follows_has_the_row_that_sa
             Verdict::NoFloor,
             TurnEnd::Empty {
                 reask: Reask::Asked,
+                kept: false,
             },
         ),
     );

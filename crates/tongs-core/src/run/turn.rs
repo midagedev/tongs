@@ -1874,12 +1874,13 @@ impl<'s, 'c> Run<'s, 'c> {
                         Durability::Written,
                     )
                     .await?;
-                (entry, TurnEnd::Empty { reask }, None)
+                (entry, TurnEnd::Empty { reask, kept: false }, None)
             }
             Then::Stop(_) | Then::Calls(_) | Then::Cut(_) | Then::Thought => {
                 let end = match &then {
                     Then::Thought => TurnEnd::Empty {
                         reask: Reask::Asked,
+                        kept: true,
                     },
                     Then::Stop(_) | Then::Calls(_) | Then::Cut(_) | Then::Empty(_) => {
                         TurnEnd::Answered { finish }

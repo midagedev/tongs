@@ -5375,6 +5375,7 @@ mod notices {
 
 mod modes;
 mod sandbox;
+mod speeds;
 mod title;
 mod workspace;
 

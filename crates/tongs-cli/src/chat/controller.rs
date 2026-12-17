@@ -1188,7 +1188,7 @@ impl Controller {
         };
         self.note_run_and_hooks(event);
         if let Event::TurnEnded {
-            end: TurnEnd::Answered { .. },
+            end: TurnEnd::Answered { .. } | TurnEnd::Empty { kept: true, .. },
             usage,
             speed: Some(speed),
             ..
