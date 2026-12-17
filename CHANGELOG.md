@@ -22,7 +22,9 @@ server that says to wait, and a shorter system text.
 A build from the middle of that work (`4174c548`) passed 182 of 260 scored attempts: 70.0 %, 95 % interval 61.7-78.1 %
 `[m: 87 tasks x 3, hosted Qwen4, effort high, 2026-12-17]`. The leaderboard's 21 harnesses read 44.0 % to 69.0 % that day
 with the same model; most of them are inside that interval, so the run does not say that tongs is better than those near
-the top. It also does not show which change did what: the first full batch read 65.5 % under other conditions. Five
+the top. It also does not show which change did what: the first full batch read 65.5 % under other conditions. 25 of
+the 87 tasks were used again and again while the changes were made, and 7 of the 11 passes gained are on those 25; on the
+other 62 it passed 71.9 %, where the leaderboard's highest row has 70.7 %, so the level does not rest on them. Five
 changes came after that build, and what they do to the pass rate is not measured yet `[u]`: a container's limits in the
 place note, the line on a process killed for memory, the way to leave a long job running, a `429` asked again under a
 time limit, and a cut thought sent back. Conditions, and two passes counted as failures because the model had found the
