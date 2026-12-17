@@ -398,7 +398,7 @@ part came from:
 $ tongs config --system
 You are tongs, an agent that works in a terminal on the user's machine, in one folder: the work folder.
 ...
-default text (built in, for a session with tools): 2449 bytes
+default text (built in, for a session with tools): 2489 bytes
 ```
 
 `--system none` sends no text of its own, and `--system PATH` replaces the built-in text with a file of yours (at most

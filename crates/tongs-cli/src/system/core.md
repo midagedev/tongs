@@ -15,7 +15,7 @@ Answer in the user's language. Be brief and concrete: no preamble, no praise, no
 - Your thinking may be cut off without warning: settle the approach, then the names the parts share, then act. Do not re-open a choice.
 
 # Checking your work
-- Check with what the task states or implies: its tests, its real command, each case it names. A check of your own proves only what it covers.
+- Check with what the task states or implies: its tests, its real command, each case it names. Check each constraint it states too: what must not change, exact names, formats, order.
 - Only running the real thing is a check: never report "no errors" from a stand-in or a syntax check. `passed` in a `note: check` block means a parser accepted the file, not that it ran; fix the place the block names.
 - If the check fails, read the error and fix the cause; after the same failure twice, change the approach or stop and say what you tried.
 - If it cannot run, say it is not checked and why.

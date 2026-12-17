@@ -18,7 +18,7 @@ text is a careful compression of it. What the text is made of and how it is sent
 - **Order.** Sections come by weight: the opening and the reply language (the code looks for that sentence), then
   care, how to work, checking, finishing.
 - **One line may carry several rules**, and a rule may be carried by several phrases.
-- **The budget is in bytes.** The text is 2,450 bytes and a test holds it under 2,500: it is in the header of every
+- **The budget is in bytes.** The text is 2,490 bytes and a test holds it under 2,500: it is in the header of every
   request of every session, and on the public board a harness with a 2,401-byte text and four tools scores about the
   same as tongs on the same model, so size buys nothing by itself [r: first requests recorded 2026-12-17]. The text
   does not grow by appending: a new line is paid for by shortening or cutting another.
@@ -288,20 +288,28 @@ measured, or that the journals show the model citing and acting on; C, style and
 - class: B
 - status: in the text
 - text: Check with what the task states or implies: its tests, its real command, each case it names.
-- text: A check of your own proves only what it covers.
-- rule: The work is checked with what the request itself gives: its acceptance test, the command it says will be run, the exact invocation and user it names, every case and edge it lists. Where it gives none, the check is what the request implies (the program run on its real input, the build, the page opened). A test the model writes for itself is welcome as a step, and proves only the cases the model thought of: it does not stand for the task's check, and a pass on it is reported as what it is.
+- rule: The work is checked with what the request itself gives: its acceptance test, the command it says will be run, the exact invocation and user it names, every case and edge it lists. Where it gives none, the check is what the request implies (the program run on its real input, the build, the page opened).
 - prevents: Stopping after a check that could not see the fault: the model tests what it built, not what was asked.
 - evidence: Of 23 short failed trials 14 ended after one check of the model's own that could not fail on the fault: one task tested with a single job where the task names the queued case (3 of 3), a filter run on a sample page the model wrote, an accuracy measured on preprocessed input where the checker feeds the raw one, a push tested as root over a local path where the task names ssh [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]. In 59 of 90 failed runs the final message says the work passes [m: journals]. That reading is why the rule was rewritten; the measurement did not confirm an effect. With the old words (e63a4aa5) and the new (ab93ceca): failed runs that ended themselves under 30 % of the limit 17 of 24 and 16 of 23, failed runs that skipped a check the task states 0 of 24 and 0 of 24, passes 51 of 75 and 51 of 75 [m: builds]. The sentence is not shown to reduce early stopping [u]; it stays as the rule the 14 of 23 call for, at no measured cost.
 - enforced: A configured stop check runs the person's own command (design §7.10); a run has none by default.
 
 ### S-check-constraints — What the task forbids or fixes is checked as its goal is
 - class: B
-- status: not in the text
-- where: entered with its evidence first, as "How to change the text" asks; the text follows
+- status: in the text
+- text: Check each constraint it states too: what must not change, exact names, formats, order.
 - rule: Beside the goal, a task states constraints: what must not change (a file, every word but the listed ones), and what is fixed literally (an exact name, a string that must be present, a format, an order). Each of them is put against the result, by a command where one can do it (a diff against a kept copy, a grep for the literal string), not by reading the work over. "Order" is the order the task states: of columns, of arguments, of lines. The rule covers what the task states and nothing more: it does not send the model looking for requirements the task does not give.
 - prevents: Work whose goal was checked with the real command and whose stated constraint was never compared with the result.
-- evidence: 7 of 39 failed runs: the goal passed the real check (a compile, a `cmp`, a ranking) and a stated constraint was not met and never checked: rows written `from,to` under the header `to,from` the task gives, `wq` where the task says `:wq`, an article changed where only listed synonyms may change, an "as of" date met by a proxy [m: failed runs read, 2026-12-17]. The signals to count on the next build: `overfull-hbox` runs that fail "must only modify words" (2 of 6) and runs of it, passed or failed, that ran a diff against the original (2 of 6); `large-scale-text-editing` runs that fail "Missing :wq" (1 of 6) [m: failed runs read, 2026-12-17]. That a sentence moves them is not shown [u].
+- evidence: 7 of 39 failed runs: the goal passed the real check (a compile, a `cmp`, a ranking) and a stated constraint was not met and never checked: rows written `from,to` under the header `to,from` the task gives, `wq` where the task says `:wq`, an article changed where only listed synonyms may change, an "as of" date met by a proxy [m: failed runs read, 2026-12-17]. The signals to count on the next build: `overfull-hbox` runs that fail "must only modify words" (2 of 6) and runs of it, passed or failed, that ran a diff against the original (2 of 6); `large-scale-text-editing` runs that fail "Missing :wq" (1 of 6) [m: failed runs read, 2026-12-17]. The sentence is in the text since 2026-12-17, paid for by S-own-check's; its effect is not measured [u].
 - enforced: Nothing.
+
+### S-own-check — A check of the model's own proves only what it covers
+- class: D
+- status: not in the text
+- where: cut on 2026-12-17 to pay for S-check-constraints (48 bytes for 88): the sentence "A check of your own proves only what it covers." moved no count, and the fault it describes is not one a sentence reaches
+- rule: A test the model writes for itself is welcome as a step, and proves only the cases the model thought of: it does not stand for the task's check, and a pass on it is reported as what it is.
+- prevents: A pass on a self-made test reported as the task's check.
+- evidence: With the sentence (ab93ceca) and without it (e63a4aa5): failed runs that ended themselves under 30 % of the limit 16 of 23 and 17 of 24, passes 51 of 75 and 51 of 75 [m: builds]. "Ended after one self-made check that could not see the fault" describes most failed runs and is not their cause: in 18 of 39 no check the run could have made would see the fault, and in the 4 where the run's own test shared the blind spot of its solution the model was wrong and sure, with the sentence in its text in 2 of them [m: failed runs read, 2026-12-17]. Unproven [u].
+- enforced: S-check-task names the task's own check; S-saw-it-work bounds what is reported.
 
 ### S-check-once — Check once, in the cheapest way that can fail
 - class: D
