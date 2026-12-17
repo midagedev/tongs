@@ -51,6 +51,7 @@ jobs:
       - run: tools/check-shape.sh --self-test
       - run: tools/check-shape.sh
       - run: python3 tools/bench/harbor/report.py --self-test
+      - run: python3 tools/bench/harbor/tongs_command.py --self-test
 
   fmt:
     runs-on: ubuntu-latest

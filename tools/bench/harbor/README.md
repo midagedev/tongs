@@ -28,6 +28,7 @@ live tests. The one thing both run is `report.py --self-test`, on batches it mak
 | file | what it is |
 |---|---|
 | `tongs_harbor.py` | The Harbor installed-agent adapter for tongs (`tongs_harbor:Tongs`): uploads a tongs binary from the host, runs `tongs run - --json` on the task's instruction, maps tongs's exit to Harbor's error classes, reads tokens from the last `result` event and writes the session as `trajectory.json`. Its `--ak` options are in its first lines. |
+| `tongs_command.py` | The command line the adapter runs in a task container, built without a Harbor import so `--self-test` runs anywhere: it holds that the command is unchanged, byte for byte, by a change that should not change it. `--check ENTRY` reads an engine entry as `launch.sh` and `preflight.sh` ask it to. |
 | `tb_arms.py` | The three arms as Harbor agent classes: `TongsArm`, `PiArm`, `OpenCodeArm`. Pi and OpenCode are Harbor's built-in adapters with one shared `apt-get install` step in front, the same command the tongs arm runs for `apt_extra` (`apt_step`, below). |
 | `measured_harbor.py` | Wraps an agent class so `resmon.sh` runs beside the harness in the container. |
 | `resmon.sh` | The in-container sampler (POSIX sh and awk): the container's cgroup memory, CPU and OOM counters and the harness's process tree, one JSON line every 2 s to `<trial>/agent/resmon.jsonl`. |
@@ -145,6 +146,7 @@ printed its version in those three images, where the host-built one of the same 
 | `CAP_MARGIN` | tongs's own `--timeout` is the trial's agent limit minus this many seconds | `20` |
 | `TB_EFFORT` | tongs arm: `tongs run --effort` (`off`, `low`, `medium`, `high`, `xhigh`, `max`) | not passed: the build's own default |
 | `TB_ATIF` | tongs arm: `0` turns off the trajectory export | on, nothing passed |
+| `TB_ENGINE_ENTRY` | tongs arm: more keys of the engine's entry in tongs's config file, a JSON object or `@FILE` (`--ak engine_entry=`); [the engine's entry](#the-engines-entry) | not passed: tongs is started with `--endpoint`, `--model` and `--key-env` |
 | `NCA` | Harbor's `--n-concurrent-agents` | not passed |
 | `TB_SETUP_MULT` | Harbor's `--agent-setup-timeout-multiplier` | `2` |
 | `TB_BUILD_MULT` | Harbor's `--environment-build-timeout-multiplier` | not passed |
@@ -156,7 +158,7 @@ printed its version in those three images, where the host-built one of the same 
 | `TB_MAX_GLIBC` | `preflight.sh`: the newest glibc version the tongs binary's symbols may ask for | `2.28`, the released binaries' floor (`docs/install.md`) |
 | `TB_ARMS` | the arms `proxies.sh start` makes a proxy for, and whose ports `preflight.sh` checks | `tongs pi opencode` |
 
-`TB_EFFORT` and `TB_ATIF` reach the tongs arm only; `launch.sh` says so when they are set for another arm. Harbor has
+`TB_EFFORT`, `TB_ATIF` and `TB_ENGINE_ENTRY` reach the tongs arm only; `launch.sh` says so when they are set for another arm. Harbor has
 its own `--effort` for its built-in adapters, which can be passed as an extra argument; no run here used it.
 
 ## Before a batch
@@ -386,6 +388,78 @@ than one provider in a pinned batch means the pin did not hold.
 provider's rate limit, not the local server's slots, bounds the concurrency; `preflight.sh` asks `GET <UPSTREAM>/models`
 with the key and requires the model in the list, and prints no GPU; the task containers still run on this host, with
 the overlay.
+
+## The engine's entry
+
+tongs keeps what it is told about an engine in that engine's entry of its config file (`docs/config.md`, the
+`engines.NAME` rows): `vision`, `effort_field`, `budget_field`, `effort_budgets`, `extra_body`, `context`, `reasoning`.
+Started with `--endpoint` and `--model` alone, as every batch before this option was, it has no entry and knows of the
+engine only what the server declares. `TB_ENGINE_ENTRY` (the adapter's `--ak engine_entry=`) is a JSON object, or
+`@FILE`, of such keys. With it the adapter writes `<trial>/agent/tongs-config.json`, one engine `bench` whose
+`endpoint`, `model` and `key_env` are the three values the command line carried, plus the given keys, and the command
+changes in one place:
+
+    tongs run - --endpoint URL --model NAME --key-env LOCAL_KEY --state-dir ...                    # no entry, as before
+    tongs run - --config /logs/agent/tongs-config.json --engine bench --state-dir ...              # with one
+
+Without the variable the command is the one of before, byte for byte (`tongs_command.py --self-test` holds it).
+
+**Why: pictures.** With no entry and a server that declares nothing, tongs sends no image, and `read` of a picture
+answers `cannot_see: ... this engine takes no images (vision is not known: the server declares none and the config
+sets none)`. That answer was in 13 of 25 long failed trials read, on tasks with a screenshot, a chess board image or
+video frames `[m: trial journals, tongs fb595149, 2026-12-16]`; the other harnesses of the public board send the same
+model the picture. With `"vision": true` in the entry the same model read four digits from a PNG, and without it the
+answer was `cannot_see` `[m: tongs c12a370b, hosted qwen4, 2026-12-17]`. A batch that is compared with the board
+states what its engine takes.
+
+A hosted endpoint, where the proxy answers tongs's `/props` probe 404, so the entry is the only word there is:
+
+    export TB_ENGINE_ENTRY='{"vision":true}'
+
+A local server whose `/props` declares `modalities.vision` needs nothing: tongs reads the declaration at each start,
+and `TB_ENGINE_ENTRY` stays unset. An entry is for what the server does not say.
+
+- **A wrong `true`.** `vision: true` is believed unless the server declares at `/props` that it takes none; `false` is
+  final. A server that is believed to take images and says in its own words that it takes none fails the run
+  `image_refused` with the server's message, at the first picture; any other 400 keeps its own error and gains one hint
+  (`docs/config.md`, "vision"). So set `true` only for a model that takes images: a trial of a text-only model that
+  reads a picture then ends as an error where it had gone on with `cannot_see`.
+- **Nothing secret belongs in it.** The entry is recorded in the batch's `tongs.cmd` and in each trial's
+  `agent/tongs-config.json`, which are kept with the results, and every task container reads that file. A key goes
+  through `TB_KEY_ENV` and stays in the host's proxy. No scan here can tell a secret from a model's settings, and none
+  tries by a value's shape. One exact rule: when `TB_KEY_ENV` is set, an entry that holds the content of that variable
+  anywhere, in a name or a value, is refused by `launch.sh` and `preflight.sh` (`engine_entry_holds_key`).
+- **What is refused, by name.** `endpoint`, `model`, `key_env` and `key` (`engine_entry_reserved_key`): the first
+  three are the adapter's, from Harbor's `--base-url`, `-m` (or `TB_WIRE_MODEL`) and `--api-key-name`, and `key` is
+  no key of an engine. tongs's engine entry has no other key that carries a secret or a request header
+  (`docs/config.md`). A value that is not one JSON object (`engine_entry_not_json`, `engine_entry_not_object`); a name
+  written twice in one object (`engine_entry_duplicate_key`; in text or a file, since Harbor's own reading of
+  `--ak` keeps the last); more than 32 levels (`engine_entry_too_deep`); more than 16384 bytes as JSON
+  (`engine_entry_too_large`: the entry is one argument of the container's `sh -c`, which a Linux container refused
+  above 128 KiB `[m: the review of the change that added the option, one container, 2026-12-17]`). A key tongs does not
+  know, or a value of the wrong type, is tongs's own refusal (`config_unknown_key`, `config_wrong_type`, exit 78).
+- **A file.** `@FILE` is read beside these scripts unless FILE is absolute, as the task list's `@FILE:KEY` is.
+  (`TB_MERGE_BODY`'s `@FILE` is `proxy.py`'s and is read against the current folder.)
+- **When it is checked.** `launch.sh` runs `tongs_command.py --check` before it starts anything, and the build's own
+  `tongs config` on the file a trial would be given. An entry either of them refuses stops the launch with exit 65,
+  tongs's reason on stderr, and no `.cmd` file. A binary that gives no verdict on this host (none there, not this
+  machine's kind, cut short) is one line on stderr, `engine_entry_unchecked` with the reason, and the launch goes on:
+  the rules above still held, and an entry tongs refuses then ends each trial with exit 78. `preflight.sh` has the
+  same check as `engine-entry`, and there an unchecked entry is a failure. The adapter applies the rules of the list
+  above again when Harbor reads its options.
+- **The record.** `launch.sh` reads an `@FILE` once and passes its content, so the batch's `tongs.cmd` holds the entry
+  as JSON, and each trial's `agent/tongs-config.json` is the file tongs read.
+- **Beside `TB_MERGE_BODY` and `TB_EFFORT`.** The proxy's merge is unchanged and still replaces a field of the same
+  name in every request, whatever tongs was told to send. `TB_EFFORT` still becomes `--effort`, which is over the
+  entry's `effort`. An entry's `extra_body` and `budget_field` make tongs itself send what the merge adds today; no
+  batch has run that way `[u]`.
+
+What ran `[m: one machine, 2026-12-17, Harbor 0.28.0's classes with no container, tongs c12a370b]`: the adapter and
+`TongsArm` built both commands from Harbor's own parsing of `--ak`, and refused each case above; the command with an
+entry, its paths moved to a temporary folder and its endpoint to a closed port, wrote the file and ended with exit 69
+(`connect: no response`), tongs naming the endpoint as that of engine `bench` in the file; `launch.sh` and
+`preflight.sh` ran with a stand-in `harbor`. One smoke trial on a Linux host then ran with `{"vision":true}`: the file
+was written, pictures reached the model and no request failed `[r: the operator's run, 2026-12-17]`.
 
 ## The development set
 

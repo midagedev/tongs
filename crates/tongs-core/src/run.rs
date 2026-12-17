@@ -25,7 +25,7 @@ mod turn;
 pub use check::{NotChecked, RETURNS, StopCheck};
 pub(crate) use counting::count_within;
 pub use counting::{COUNT_LIMIT, Capacity, Size};
-pub use deadline::Deadline;
+pub use deadline::{Deadline, without_time_left};
 pub use error::{CommandError, ConfigError, RunError, SessionError, SwitchError};
 pub use harness::{
     EventCapacity, Harness, HarnessConfig, Limits, STREAM_IDLE, SessionSpec, Toolset,

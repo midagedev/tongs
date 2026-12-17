@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::deadline::Stamp;
 use super::error::RunError;
 use super::repeats::{Check, Repeats};
 use super::turn::{Run, VerifyError};
@@ -246,10 +247,11 @@ impl Run<'_, '_> {
         cancel: &CancellationToken,
         repeats: &mut Repeats,
     ) -> Result<Called, RunError> {
-        let TurnCalls { first, rest } = calls;
+        let TurnCalls { first, mut rest } = calls;
         repeats.model_turn();
         let start = Answering::Open(Open::Slipping);
         let mut post_additions: Vec<(ToolName, HookText)> = Vec::new();
+        self.time_stamp = Stamp::of_turn(rest.len() == 0);
         let (mut last, mut came) = self
             .next(
                 assistant.id,
@@ -260,7 +262,8 @@ impl Run<'_, '_> {
                 &mut post_additions,
             )
             .await?;
-        for call in rest {
+        while let Some(call) = rest.next() {
+            self.time_stamp = self.time_stamp.at_call(rest.len() == 0);
             (last, came) = self
                 .next(
                     assistant.id,
@@ -272,6 +275,7 @@ impl Run<'_, '_> {
                 )
                 .await?;
         }
+        self.time_stamp = Stamp::Settled;
         if matches!(came, Answering::Open(_) | Answering::Halted(Halt::Rejected))
             && !cancel.is_cancelled()
         {
@@ -301,11 +305,14 @@ impl Run<'_, '_> {
         calls: TurnCalls,
         named: impl Fn() -> Result<Named, NameError>,
     ) -> Result<Arc<Entry>, RunError> {
-        let TurnCalls { first, rest } = calls;
+        let TurnCalls { first, mut rest } = calls;
+        self.time_stamp = Stamp::of_turn(rest.len() == 0);
         let mut last = self.failed(&first, named()?, None, false).await?;
-        for call in rest {
+        while let Some(call) = rest.next() {
+            self.time_stamp = self.time_stamp.at_call(rest.len() == 0);
             last = self.failed(&call, named()?, None, false).await?;
         }
+        self.time_stamp = Stamp::Settled;
         Ok(last)
     }
 
@@ -708,7 +715,7 @@ impl Run<'_, '_> {
         &self,
         call: &Call,
         plan: Option<Plan>,
-        entry: &Entry,
+        result: &ToolResult,
         cancel: &CancellationToken,
         post_additions: &mut Vec<(ToolName, HookText)>,
     ) {
@@ -718,39 +725,35 @@ impl Run<'_, '_> {
         if cancel.is_cancelled() || !self.ctx.seats.hooks.has_hooks(HookEvent::PostTool) {
             return;
         }
-        let EntryBody::Tool(tool_entry) = &entry.body else {
-            return;
+        let (result_head, result_text, result_bytes, result_truncated, error_name) = match result {
+            ToolResult::Error { name, message } => {
+                let (head, truncated) = truncate_utf8(message, RESULT_HEAD_MAX_BYTES);
+                let (bounded, _) = truncate_utf8(message, FILTER_OUTPUT_MAX_BYTES);
+                (
+                    head,
+                    bounded,
+                    message.len(),
+                    truncated,
+                    Some(name.as_str().to_owned()),
+                )
+            }
+            ToolResult::Rejected { why } => {
+                let text = why.as_deref().unwrap_or("");
+                let (head, truncated) = truncate_utf8(text, RESULT_HEAD_MAX_BYTES);
+                let (bounded, _) = truncate_utf8(text, FILTER_OUTPUT_MAX_BYTES);
+                (
+                    head,
+                    bounded,
+                    text.len(),
+                    truncated,
+                    Some("rejected".to_owned()),
+                )
+            }
+            ToolResult::Output { .. }
+            | ToolResult::Cancelled
+            | ToolResult::NotRun
+            | ToolResult::Interrupted => return,
         };
-        let (result_head, result_text, result_bytes, result_truncated, error_name) =
-            match &tool_entry.result {
-                ToolResult::Error { name, message } => {
-                    let (head, truncated) = truncate_utf8(message, RESULT_HEAD_MAX_BYTES);
-                    let (bounded, _) = truncate_utf8(message, FILTER_OUTPUT_MAX_BYTES);
-                    (
-                        head,
-                        bounded,
-                        message.len(),
-                        truncated,
-                        Some(name.as_str().to_owned()),
-                    )
-                }
-                ToolResult::Rejected { why } => {
-                    let text = why.as_deref().unwrap_or("");
-                    let (head, truncated) = truncate_utf8(text, RESULT_HEAD_MAX_BYTES);
-                    let (bounded, _) = truncate_utf8(text, FILTER_OUTPUT_MAX_BYTES);
-                    (
-                        head,
-                        bounded,
-                        text.len(),
-                        truncated,
-                        Some("rejected".to_owned()),
-                    )
-                }
-                ToolResult::Output { .. }
-                | ToolResult::Cancelled
-                | ToolResult::NotRun
-                | ToolResult::Interrupted => return,
-            };
         let input = PostToolInput {
             ctx: self.hook_context(),
             call_id: call.id.clone(),
@@ -904,9 +907,10 @@ impl Run<'_, '_> {
                     let entry = self.failed(call, named, Some(took), effectful).await?;
                     return Ok(Answered::halt(entry, Halt::Cancelled));
                 }
-                repeats.record(call, &error_result(&named));
+                let result = error_result(&named);
+                repeats.record(call, &result);
                 let entry = self.failed(call, named, Some(took), effectful).await?;
-                self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+                self.run_post_tool_error_hooks(call, post_plan, &result, cancel, post_additions)
                     .await;
                 if cancel.is_cancelled() {
                     return Ok(Answered::halt(entry, Halt::Cancelled));
@@ -959,9 +963,10 @@ impl Run<'_, '_> {
             }
             Err(error) => {
                 let named = Named::of(&error)?;
-                repeats.record(call, &error_result(&named));
+                let result = error_result(&named);
+                repeats.record(call, &result);
                 let entry = self.failed(call, named, Some(took), effectful).await?;
-                self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+                self.run_post_tool_error_hooks(call, post_plan, &result, cancel, post_additions)
                     .await;
                 Ok(Answered::usable(entry))
             }
@@ -985,9 +990,10 @@ impl Run<'_, '_> {
     ) -> Result<Answered, RunError> {
         let mut output = self.todo_answered(output);
         if let Some(named) = self.grant_of(&output).await? {
-            repeats.record(call, &error_result(&named));
+            let result = error_result(&named);
+            repeats.record(call, &result);
             let entry = self.failed(call, named, Some(took), effectful).await?;
-            self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+            self.run_post_tool_error_hooks(call, post_plan, &result, cancel, post_additions)
                 .await;
             return Ok(Answered::usable(entry));
         }
@@ -1038,17 +1044,19 @@ impl Run<'_, '_> {
             }
             Kept::NoBlobStore => {
                 let named = Named::of(&ToolError::NoBlobStore)?;
-                repeats.record(call, &error_result(&named));
+                let result = error_result(&named);
+                repeats.record(call, &result);
                 let entry = self.failed(call, named, Some(took), effectful).await?;
-                self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+                self.run_post_tool_error_hooks(call, post_plan, &result, cancel, post_additions)
                     .await;
                 return Ok(Answered::usable(entry));
             }
             Kept::Full(room) => {
                 let named = Named::of(&ToolError::TooManyImages { room })?;
-                repeats.record(call, &error_result(&named));
+                let result = error_result(&named);
+                repeats.record(call, &result);
                 let entry = self.failed(call, named, Some(took), effectful).await?;
-                self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+                self.run_post_tool_error_hooks(call, post_plan, &result, cancel, post_additions)
                     .await;
                 return Ok(Answered::usable(entry));
             }
@@ -1195,6 +1203,13 @@ impl Run<'_, '_> {
             Durability::Synced
         } else {
             Durability::Written
+        };
+        let result = if self.time_stamp.falls_on(&result) {
+            self.time_stamp = Stamp::Settled;
+            let now = self.ctx.seats.clock.now();
+            self.state.timing.stamped(result, now)
+        } else {
+            result
         };
         let entry = self
             .append_path_as(

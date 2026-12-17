@@ -184,7 +184,9 @@ Event-specific fields:
   at 256 KiB on stdin), `result_bytes` (exact UTF-8 byte length of the full tool output — the ceiling `replace` must
   not exceed), `result_head` (first 4 KiB), `result_truncated` (whether `result_head` was cut at 4 KiB), `exit`,
   `is_error`, `error_name`, and `tool_response` (`{ "text": ..., "text_head": ..., "bytes": ..., "truncated": ...,
-  "exit": ..., "is_error": ..., "error_name": ... }`).
+  "exit": ..., "is_error": ..., "error_name": ... }`). Under a `--timeout` the line of the time left that ends a turn's
+  last result in the journal (`[tongs: … left of this run's …]`) is added after the hook ran: no field holds it, an
+  output's or a refusal's, and a `replace` is not counted against it.
 - `stop`: `stop_reason`, `stop_returns`, `stop_returns_max`, `stop_hook_active` (`true` when `stop_returns > 0`),
   `last_assistant_message` (bounded to 4 KiB).
 - `pre_compact`: `trigger` (`"manual"` or `"auto"`), `summarized_turns`.

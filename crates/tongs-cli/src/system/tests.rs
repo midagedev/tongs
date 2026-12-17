@@ -146,9 +146,11 @@ fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
     // read once per session and kept warm in the prefix; 2,600 bytes is about 650 tokens at 4 bytes a token [u].
     // RE-PIN(2026-12-13): 3,000 bytes, about 750 tokens [d: 4 bytes a token], approved by the maintainer for the two
     // measured additions of the same day's re-pin above (2,987 bytes); no older line was cut to make room for them.
-    // RE-PIN(2026-12-17): 3,200 bytes, about 800 tokens [d: 4 bytes a token], proposed with the install line of the
-    // same day's re-pin above (3,106 bytes), which does not fit under 3,000 with no older line cut [d: 3,106 > 3,000].
-    // With a 40-character language the text as sent is 3,105 + 169 = 3,274, under 3,200 + 169 = 3,369 [d].
+    // RE-PIN(2026-12-17): 3,200 bytes, about 800 tokens [d: 4 bytes a token], for the install line of the same day's
+    // two re-pins above (3,190 bytes, `wc -c`), which does not fit under 3,000 with no older line cut
+    // [d: 3,190 > 3,000]; the next hundred above the text. Approved by the maintainer, who said on 2026-12-17 that
+    // tuning of the system text, the notes and tool-result text may be merged after review and measurement without
+    // asking first. With a 40-character language the text as sent is 3,189 + 169 = 3,358, under 3,200 + 169 = 3,369 [d].
     // RE-PIN(2026-12-17): 2,500 bytes, about 625 tokens [d: 4 bytes a token], down from 3,200 with the rewrite of the
     // same day's re-pin above (2,468 bytes): the ceiling sits just over the text, so a line is added by cutting one.
     // With a 40-character language the text as sent is 2,467 + 169 = 2,636, under 2,500 + 169 = 2,669 [d].
@@ -275,8 +277,10 @@ fn a_session_has_a_tool_when_it_lists_one_name() {
 // RE-PIN(2026-12-13): 3,400 bytes, the core ceiling (3,000 since the same day's re-pin) and the 400 bytes the two
 // ceilings were apart before it, left for the blank line and outbox.md. FAIL-first: with core.md at 2,974 (a draft of
 // the same lines) the old value read `core.md and outbox.md are 3299 bytes; the ceiling is 3000` (2,974 + 1 + 324).
-// RE-PIN(2026-12-17): 3,600 bytes, the core ceiling (3,200 since the same day's re-pin) and the same 400 bytes.
-// core.md and outbox.md are 3,106 + 1 + 324 = 3,431 bytes [d], over the old 3,400.
+// RE-PIN(2026-12-17): 3,600 bytes, the core ceiling (3,200 since the same day's re-pin) and the same 400 bytes; the
+// next hundred above the text. core.md and outbox.md are 3,190 + 1 + 324 = 3,515 bytes [d], over the old 3,400.
+// Approved by the maintainer on 2026-12-17, as the core ceiling's re-pin of that day says. As sent with a 40-character
+// language the text is 3,514 + 169 = 3,683, under 3,600 + 169 = 3,769 [d].
 // RE-PIN(2026-12-17): 2,900 bytes, the core ceiling (2,500 since the same day's re-pin) and the same 400 bytes.
 // core.md and outbox.md are 2,468 + 1 + 324 = 2,793 bytes [d].
 const TELLING_CEILING: usize = 2_900;
