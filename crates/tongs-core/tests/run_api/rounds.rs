@@ -319,6 +319,36 @@ async fn a_summary_that_fails_stops_the_runs_compactions_and_the_run_goes_on() {
 }
 
 #[tokio::test]
+async fn a_thought_that_does_not_fit_is_not_kept_after_a_compaction_failed_and_stopped() {
+    let dir = TempDir::new("rounds-failed-thought");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 1_000),
+        round("r2", 8_000),
+        Step::reply(&["Read r1 and"]).finish("length"),
+        Step::reply(&["Read r1 and"]).finish("length"),
+        Step::reply(&[])
+            .reasoning(&[long_thought()])
+            .usage(8_100, 0)
+            .completion(5_000),
+        Step::reply(&["Both say hello."]),
+    ]);
+    let session = session(&rig, &dir).await;
+    session
+        .prompt(
+            UserInput::typed("<task> read r1, then r2"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rig.engine.left(), 0, "the summary failed twice");
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await)[6..],
+        ["tool", "empty", "note", "assistant"],
+        "the window is known though nothing compacts any more"
+    );
+}
+
+#[tokio::test]
 async fn a_summary_cut_once_is_asked_again_and_the_run_compacts() {
     let dir = TempDir::new("rounds-cut-once");
     let rig = rig().tools(Arc::new(AllowAll)).build(vec![

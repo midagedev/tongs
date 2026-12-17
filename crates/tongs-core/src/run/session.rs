@@ -78,6 +78,7 @@ pub(crate) struct State {
     pub(crate) recorded: Recorded,
     pub(crate) inbox: Wiring,
     pub(crate) upkeep: Upkeep,
+    pub(crate) window: Option<Tokens>,
     pub(crate) countings: Countings,
     pub(crate) timing: Timing,
     pub(crate) nudge: Nudge,
@@ -87,6 +88,13 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(super) fn window(&self) -> Option<Tokens> {
+        self.window.or(match self.upkeep {
+            Upkeep::Armed(line) => Some(line.window()),
+            Upkeep::Off => None,
+        })
+    }
+
     fn new(
         mut journal: Journal,
         engine: Arc<dyn Engine>,
@@ -114,6 +122,7 @@ impl State {
             recorded,
             inbox: Wiring::Off,
             upkeep: Upkeep::Off,
+            window: None,
             countings: Countings::default(),
             timing: Timing::Open,
             nudge: Nudge::Off,
@@ -802,6 +811,17 @@ impl Session {
             .hold()
             .map_err(|Busy| RunError::Busy { session })?;
         state.upkeep = upkeep;
+        Ok(())
+    }
+
+    pub fn set_window(&self, window: Option<Tokens>) -> Result<(), RunError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| RunError::Busy { session })?;
+        state.window = window;
         Ok(())
     }
 

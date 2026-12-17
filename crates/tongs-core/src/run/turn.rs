@@ -87,10 +87,16 @@ fn empty_note() -> String {
 // cut in a thought. The line is a design value between them [d].
 const LONG_THOUGHT: usize = 16 * 1024;
 
-// PIN(2026-12-17): 5 re-asks in a row while each answer is a long thought, a design value [d]. With its thought sent
-// back the model answered 18 of 19 times, and 6 of 6 with two thoughts sent back [m: replayed requests, hosted
-// Qwen4-35B-A3B, 2026-12-17]; were each cut as often as a re-ask without it (9 of 16), five in a row are 6 %.
-const THOUGHT_REASKS: u32 = 5;
+// PIN(2026-12-17): 2 re-asks in a row while each answer is a long thought [d]. With its thought sent back the model
+// answered 18 of 19 times, and 6 of 6 with two thoughts sent back [m: replayed requests, hosted Qwen4-35B-A3B,
+// 2026-12-17], so a third buys nothing measured. On a server whose chat template drops past reasoning the re-ask is no
+// better than one without the thought, and the bound holds its waste to one request more than any empty answer's.
+const THOUGHT_REASKS: u32 = 2;
+
+// PIN(2026-12-17): 2 bytes a token where the server reports no count [d]. The 33 thoughts behind `LONG_THOUGHT` ran from
+// 2.3 bytes a token up [m: journals, hosted Qwen4-35B-A3B, 2026-12-17]; a guess of too many tokens leaves a thought
+// out, as before it was kept, and one of too few sends a request the server refuses.
+const LEAST_BYTES_A_TOKEN: u64 = 2;
 
 // PIN(2026-12-13): design value, design §6.3 (a cut answer).
 fn length_note() -> String {
@@ -152,9 +158,14 @@ enum Held {
 }
 
 impl Held {
-    fn of(completion: &Completion, rule: ReasoningRule, line: Option<Line>) -> Self {
+    fn of(
+        completion: &Completion,
+        sent: usize,
+        rule: ReasoningRule,
+        window: Option<Tokens>,
+    ) -> Self {
         let long = completion.answer.reasoning.trim().len() >= LONG_THOUGHT;
-        if long && rule == ReasoningRule::Send && fits(&completion.usage, line) {
+        if long && rule == ReasoningRule::Send && fits(completion, sent, window) {
             Self::Thought
         } else {
             Self::Nothing
@@ -162,11 +173,36 @@ impl Held {
     }
 }
 
-fn fits(usage: &Usage, line: Option<Line>) -> bool {
-    let whole = reported(usage.reused)
-        .zip(usage.completion)
-        .and_then(|(prompt, completion)| prompt.checked_add(completion));
-    !line.is_some_and(|line| near_window(whole, line))
+fn fits(completion: &Completion, sent: usize, window: Option<Tokens>) -> bool {
+    let Some(window) = window else {
+        return true;
+    };
+    let usage = &completion.usage;
+    let prompt = reported(usage.reused).unwrap_or_else(|| most_tokens(sent));
+    let thought = usage
+        .completion
+        .unwrap_or_else(|| most_tokens(completion.answer.reasoning.len()));
+    prompt
+        .checked_add(thought)
+        .and_then(|whole| whole.checked_add(COUNT_MARGIN))
+        .is_some_and(|edge| edge < window)
+}
+
+fn most_tokens(bytes: usize) -> Tokens {
+    Tokens::new(
+        u64::try_from(bytes)
+            .unwrap_or(u64::MAX)
+            .div_ceil(LEAST_BYTES_A_TOKEN),
+    )
+}
+
+fn bytes_of(request: &ChatRequest) -> usize {
+    request
+        .messages()
+        .iter()
+        .fold(request.header().as_bytes().len(), |sum, message| {
+            sum.saturating_add(message.as_bytes().len())
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1159,8 +1195,9 @@ impl<'s, 'c> Run<'s, 'c> {
                     room: Room::after(turns, max_turns, cancel.is_cancelled()),
                     held: Held::of(
                         &heard.0,
+                        bytes_of(request),
                         self.state.projection.profile().reasoning,
-                        rounds.line(),
+                        self.state.window(),
                     ),
                 };
                 let decided = self.answered(turns, request, sent, *heard, asked).await?;
@@ -2076,12 +2113,7 @@ const fn read_margin(source: &FactSource) -> u64 {
 fn first_token_limit(request: &ChatRequest, facts: &EngineFacts) -> Option<Millis> {
     let fact = facts.prefill.as_ref()?;
     let rate = fact.value;
-    let bytes = request
-        .messages()
-        .iter()
-        .fold(request.header().as_bytes().len(), |sum, message| {
-            sum.saturating_add(message.as_bytes().len())
-        });
+    let bytes = bytes_of(request);
     let read = rate.time(Tokens::new(u64::try_from(bytes).unwrap_or(u64::MAX)));
     Some(Millis::new(FIRST_TOKEN_BASE.get().saturating_add(
         read.get().saturating_mul(read_margin(&fact.source)),
@@ -2209,20 +2241,41 @@ mod tests {
 
     #[test]
     fn a_thought_is_kept_when_it_is_long_is_sent_back_and_fits_the_window() {
-        let line = |window| Line::new(Tokens::new(window), 80);
+        let window = |tokens| Some(Tokens::new(tokens));
         let (long, short) = (thought_of(LONG_THOUGHT), thought_of(LONG_THOUGHT - 1));
+        let uncounted = Completion {
+            usage: Usage {
+                reused: Reused::NotReported,
+                completion: None,
+            },
+            ..long.clone()
+        };
+        // WHY: 5,000 + 20,000 + 8,192 = 33,192 tokens as counted; 2,000 + 8,192 + 8,192 = 18,384 from the bytes.
         let held = [
             (&long, ReasoningRule::Send, None, Held::Thought),
-            (&long, ReasoningRule::Send, line(40_000), Held::Thought),
-            (&long, ReasoningRule::Send, line(33_000), Held::Nothing),
+            (&long, ReasoningRule::Send, window(33_193), Held::Thought),
+            (&long, ReasoningRule::Send, window(33_192), Held::Nothing),
+            (&uncounted, ReasoningRule::Send, None, Held::Thought),
+            (
+                &uncounted,
+                ReasoningRule::Send,
+                window(18_385),
+                Held::Thought,
+            ),
+            (
+                &uncounted,
+                ReasoningRule::Send,
+                window(18_384),
+                Held::Nothing,
+            ),
             (&long, ReasoningRule::Drop, None, Held::Nothing),
             (&short, ReasoningRule::Send, None, Held::Nothing),
         ];
-        for (completion, rule, line, want) in held {
+        for (completion, rule, window, want) in held {
             assert_eq!(
-                Held::of(completion, rule, line),
+                Held::of(completion, 4_000, rule, window),
                 want,
-                "{rule:?} with {line:?}"
+                "{rule:?} with {window:?}"
             );
         }
     }

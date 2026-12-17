@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use serde_json::json;
+use tongs_core::compaction::{Line, Upkeep};
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{EntryBody, NOTE_LEAD, NoteKind, Reask};
 use tongs_core::events::{Event, TurnEnd};
@@ -830,26 +831,22 @@ async fn a_long_thought_that_ended_with_nothing_is_sent_back_whole_before_the_no
 #[tokio::test]
 async fn thoughts_cut_in_a_row_are_each_kept_and_asked_again_until_the_bound_ends_the_run() {
     let thought = long_thought();
-    let rig = rig().build((0..8).map(|_| cut_thought(thought)).collect());
+    let rig = rig().build((0..4).map(|_| cut_thought(thought)).collect());
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let end = session.prompt(typed("Go."), go()).await.unwrap();
     assert_eq!(
         (end.stop, end.turns),
-        (Stop::EndTurn, 6),
-        "five re-asks, then the run ends"
+        (Stop::EndTurn, 3),
+        "two re-asks, then the run ends"
     );
     let entries = rig.entries(session.id()).await;
     let kinds = kinds(&entries);
-    assert_eq!(kinds.iter().filter(|kind| **kind == "assistant").count(), 5);
+    assert_eq!(kinds.iter().filter(|kind| **kind == "assistant").count(), 2);
     let EntryBody::Empty(empty) = &end.last.body else {
         panic!("the run ends on an empty entry");
     };
     assert_eq!(empty.reask, Reask::Twice);
-    assert_eq!(
-        body(&rig, 5).matches(thought).count(),
-        5,
-        "all five are kept"
-    );
+    assert_eq!(body(&rig, 2).matches(thought).count(), 2, "both are kept");
 }
 
 #[tokio::test]
@@ -934,4 +931,52 @@ async fn a_resumed_run_sends_the_re_ask_with_the_kept_thought_as_the_stopped_one
     assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
     assert!(body(&rig, 1).contains(long_thought()));
     assert_eq!(body(&rig, 2), body(&rig, 1));
+}
+
+const OFF_THE_PATH: [&str; 5] = ["header", "user", "empty", "note", "assistant"];
+const KEPT: [&str; 5] = ["header", "user", "assistant", "note", "assistant"];
+
+#[tokio::test]
+async fn a_known_window_bounds_the_kept_thought_with_no_compaction_line() {
+    for (window, want) in [
+        (Some(40_000), OFF_THE_PATH),
+        (Some(80_000), KEPT),
+        (None, KEPT),
+    ] {
+        let rig = rig().build(vec![
+            Step::reply(&[])
+                .reasoning(&[long_thought()])
+                .usage(20_000, 0)
+                .completion(35_000),
+            Step::reply(&["Fine."]),
+        ]);
+        let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+        session.set_window(window.map(Tokens::new)).unwrap();
+        session.prompt(typed("Go."), go()).await.unwrap();
+        assert_eq!(
+            kinds(&rig.entries(session.id()).await),
+            want,
+            "window {window:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_thought_the_server_did_not_count_is_measured_by_its_bytes_against_the_window() {
+    for (window, want) in [(16_000, OFF_THE_PATH), (40_000, KEPT)] {
+        let rig = rig().build(vec![
+            Step::reply(&[]).reasoning(&[long_thought()]),
+            Step::reply(&["Fine."]),
+        ]);
+        let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+        session
+            .set_upkeep(Upkeep::Armed(Line::new(Tokens::new(window), 80).unwrap()))
+            .unwrap();
+        session.prompt(typed("Go."), go()).await.unwrap();
+        assert_eq!(
+            kinds(&rig.entries(session.id()).await),
+            want,
+            "window {window}"
+        );
+    }
 }

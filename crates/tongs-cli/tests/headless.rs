@@ -2250,6 +2250,34 @@ async fn an_empty_answer_is_asked_again_once_said_in_one_line_and_the_run_ends_o
 }
 
 #[tokio::test]
+async fn a_long_thought_goes_back_only_when_the_configs_window_holds_it_with_compaction_off()
+-> Res<()> {
+    let thought = "a long plan; ".repeat(1_400);
+    for (context, kept) in [(10_000, false), (1_000_000, true)] {
+        let rig = Rig::new()?;
+        let server = fake(vec![
+            Reply::Answer(Answer::text("").with_reasoning(thought.as_str())),
+            Reply::text("alpha."),
+        ])
+        .await?;
+        let config = rig.tmp.path().join("config.json");
+        fs::write(
+            &config,
+            json!({"default": "fake", "engines": {"fake": {"endpoint": server.url(), "context": context, "compact_at": "off"}}})
+                .to_string(),
+        )?;
+        let ran = rig.run_engine(&config, &[], "say it").await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        assert_eq!(
+            chats(&server)[1].body.contains(&thought),
+            kept,
+            "a window of {context}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn json_says_an_empty_answer_in_its_turn_end_and_its_note_and_counts_each_attempt() -> Res<()>
 {
     let rig = Rig::new()?;
@@ -2293,7 +2321,7 @@ async fn json_says_an_empty_answer_in_its_turn_end_and_its_note_and_counts_each_
 }
 
 #[tokio::test]
-async fn two_empty_answers_in_a_turn_are_exit_79_and_the_refusal_says_it_was_asked_twice() -> Res<()>
+async fn two_empty_answers_in_a_turn_are_exit_79_and_the_refusal_says_it_was_asked_again() -> Res<()>
 {
     let rig = Rig::new()?;
     let server = fake(vec![nothing(), nothing(), Reply::text("never asked")]).await?;
@@ -2302,9 +2330,11 @@ async fn two_empty_answers_in_a_turn_are_exit_79_and_the_refusal_says_it_was_ask
     assert_eq!(chats(&server).len(), 2, "asked once more and no more");
     assert!(
         ran.stderr.contains("incomplete_answer: ")
-            && ran.stderr.contains("no text twice")
+            && ran
+                .stderr
+                .contains("again with no text when tongs asked it once more")
             && ran.stderr.contains(" — "),
-        "the named refusal on stderr says it was asked twice: {}",
+        "the named refusal on stderr says it was asked again: {}",
         ran.stderr
     );
     let lines = objects(&ran.stdout)?;
