@@ -718,3 +718,44 @@ async fn live_refreshed_on_shed_session_matches_live_node_ids_and_stays_bounded(
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_an_edit_forks_the_live_rows_leave_the_other_branch_out_until_the_whole_tree_is_read()
+{
+    let dir = Dir::new("live-fork");
+    let (session, _fake) = two_turns(&dir, Some("live-append:1"), &["Edited second."]).await;
+    let view = session.tree().await.unwrap();
+    let before = shown(&view, &[]);
+    let two = before.snapshot.nodes.last().unwrap().id;
+    session
+        .branch(
+            before.choices[&two].edit.unwrap(),
+            HeadName::new("b1").unwrap(),
+        )
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("two again"), CancellationToken::new())
+        .await
+        .unwrap();
+
+    let snap = session.snapshot().unwrap();
+    assert!(!snap.is_hydrated(), "a new head sheds the path it left");
+    let live = live_refreshed(&snap);
+    let whole = refreshed(
+        &session.tree().await.unwrap(),
+        &session.prices().await.unwrap(),
+        None,
+        false,
+    );
+    let names = |shown: &super::Shown| -> Vec<String> {
+        labels(shown)
+            .into_iter()
+            .skip(1)
+            .map(|(_, _, label)| label)
+            .collect()
+    };
+    assert_eq!(names(&live.shown), ["one", "two again"]);
+    assert!(live.shed, "and says that rows are left out");
+    assert_eq!(names(&whole.shown), ["one", "two", "two again"]);
+}
