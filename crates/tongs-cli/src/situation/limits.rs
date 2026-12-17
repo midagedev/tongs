@@ -107,10 +107,10 @@ fn tenths_of_a_cpu(quota: Option<&str>, period: Option<&str>) -> Option<u64> {
 
 // WHY: this list is the set `nproc` counts; `std::thread::available_parallelism` already takes the quota off.
 fn cpus_allowed(status: &str) -> Option<u64> {
-    let list = status
+    let allowed = status
         .lines()
         .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?;
-    list.trim().split(',').try_fold(0_u64, |count, range| {
+    allowed.trim().split(',').try_fold(0_u64, |count, range| {
         let (first, last) = range.split_once('-').unwrap_or((range, range));
         let (first, last) = (first.parse::<u64>().ok()?, last.parse::<u64>().ok()?);
         count.checked_add(last.checked_sub(first)?.checked_add(1)?)

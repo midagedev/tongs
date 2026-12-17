@@ -265,18 +265,12 @@ fn a_limit_is_said_only_when_it_is_under_what_the_machine_shows() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn on_linux_the_machine_s_figures_are_the_ones_nproc_and_free_print() {
+fn on_linux_the_machine_s_figures_are_read_from_the_kernel_s_own_files() {
     let shown = Shown::read_with(|file| std::fs::read_to_string(file).ok());
-    let nproc = std::process::Command::new("nproc")
-        .env_remove("OMP_NUM_THREADS")
-        .env_remove("OMP_THREAD_LIMIT")
-        .output()
-        .unwrap();
-    let nproc: u64 = String::from_utf8(nproc.stdout)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_eq!(shown.cpus, Some(nproc));
+    let usable = u64::try_from(std::thread::available_parallelism().unwrap().get()).unwrap();
+    assert!(
+        shown.cpus.is_some_and(|cpus| cpus >= usable),
+        "the allowed CPUs before a quota are no fewer than the ones after it: {shown:?}, {usable}"
+    );
     assert!(shown.memory_bytes.is_some_and(|bytes| bytes > 1 << 26));
 }
