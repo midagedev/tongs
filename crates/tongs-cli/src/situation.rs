@@ -1,3 +1,9 @@
+mod limits;
+// WHY: the integration tests take `limits.rs` by path for the sentence they expect, so it names no module of its own.
+#[cfg(test)]
+#[path = "situation/limits/tests.rs"]
+mod limits_tests;
+
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,6 +17,7 @@ use tongs_core::workfolder::WorkFolder;
 use crate::civil::Date;
 use crate::config::Memory;
 use crate::system::Listing;
+use limits::Limits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attention {
@@ -127,10 +134,38 @@ pub(crate) struct Also {
     pub(crate) folders: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct System {
+    os: &'static str,
+    arch: &'static str,
+    limits: Limits,
+}
+
+impl System {
+    pub(crate) async fn here() -> Self {
+        // WHY: a worker that panicked read nothing, which is what no known limit is.
+        let limits = tokio::task::spawn_blocking(Limits::here)
+            .await
+            .unwrap_or_default();
+        Self::of(std::env::consts::OS, std::env::consts::ARCH).limited(limits)
+    }
+
+    pub(crate) fn of(os: &'static str, arch: &'static str) -> Self {
+        Self {
+            os,
+            arch,
+            limits: Limits::default(),
+        }
+    }
+
+    pub(crate) const fn limited(self, limits: Limits) -> Self {
+        Self { limits, ..self }
+    }
+}
+
 pub(crate) fn place_text(
     folder: &str,
-    os: &str,
-    arch: &str,
+    system: System,
     date: Date,
     git: Git,
     listing: Listing,
@@ -152,8 +187,13 @@ pub(crate) fn place_text(
             also.folders.join(", ")
         )
     };
+    let System { os, arch, limits } = system;
+    let limited = match (listing, limits.clause()) {
+        (Listing::Tools | Listing::Telling, Some(clause)) => format!(", and {clause}"),
+        (Listing::NoTools, _) | (_, None) => String::new(),
+    };
     format!(
-        "{NOTE_LEAD}the work folder is {folder}; {folders}the system is {os} {arch}; {shell}today is {date} (UTC); {}.",
+        "{NOTE_LEAD}the work folder is {folder}; {folders}the system is {os} {arch}{limited}; {shell}today is {date} (UTC); {}.",
         git.clause()
     )
 }
@@ -211,8 +251,7 @@ pub(crate) async fn notes(
             NoteKind::Place => {
                 let place = place_text(
                     &here.folder,
-                    std::env::consts::OS,
-                    std::env::consts::ARCH,
+                    System::here().await,
                     here.today.date(),
                     Git::look(Path::new(&here.folder)).await,
                     here.listing,
