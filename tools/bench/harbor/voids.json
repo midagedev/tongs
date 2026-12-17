@@ -1,5 +1,5 @@
 {
-  "what": "Trials whose passes docs/benchmarks.md does not count: the run received the task's tests, its reference solution or its answer from the open network. Each was read by hand: what the tool calls asked for and what came back. A run that asked and received none of the three is not here.",
+  "what": "Trials whose passes are not counted: the run received the task's tests, its reference solution or its answer from the open network. Each was read by hand: what the tool calls asked for and what came back. A run that asked and received none of the three is not here.",
   "trials": [
     "compile-compcert__nZyVHxm",
     "mteb-leaderboard__PAuRjhh",

@@ -548,8 +548,9 @@ Harbor job folder itself. `--tasks` takes what `launch.sh` takes: names in one a
   trials found so far the tests, the solution or the answer came back, and in the fourth only the task's own instruction
   `[m: the calls and their results, read, 2026-12-17]`. Read the trial, and when it received one of the three, name it in
   `voids.json` with the reason and pass `--void @voids.json:trials`: its pass counts as failed, and the passes as the
-  batch ran are printed beside the passes counted. The pattern does not see a copy under another name, so a search that
-  ended in one is found only by its next address.
+  batch ran are printed beside the passes counted. `--against` takes the list for both batches and prints the same for the
+  other one. The pattern does not see a copy under another name, so a search that ended in one is found only by its next
+  address.
 - **A partial batch is said to be one.** A batch with fewer results than its config asks for prints `PARTIAL: N of M
   trials`, the folders that have no result yet and the tasks short of attempts; every figure is then over the results
   present. A `--tasks` selection that names a task the batch does not hold is partial too, and names it.

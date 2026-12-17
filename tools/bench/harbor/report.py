@@ -59,6 +59,7 @@ import stat
 import statistics
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -67,12 +68,15 @@ HERE = Path(__file__).resolve().parent
 RESAMPLES = 10000
 SEED = 20261216
 CELL_MAX = 80
+ADDRESS_MAX = 300
 # PIN(2026-12-16): design value [d]; the largest trajectory read so far was under 1 MiB [m: nine trials, 2026-12-16].
 READ_MAX = 64 * 1024 * 1024
 # PIN(2026-12-17): the names are those of the lookups found in two batches of 261 trials [m: their tool calls and what each
-# returned]; the benchmark's canary text and a calendar's product name hold the benchmark's name with no address before it
-LOOKUP = re.compile(r"(?:https?://|git@|repo:|org:|gh api )[^\s\"'\\]*(?:terminal-?bench|tbench\.ai|laude-institute|harbor-framework|harborframework)"
-                    r"[^\s\"'\\]*", re.IGNORECASE)
+# returned]; the benchmark's canary text and a calendar's product name hold the benchmark's name and are no address
+TOKEN = re.compile(r"[^\s\"'`\\<>]+")
+OWN_ADDRESS = re.compile(r"(?:laude-institute|harbor-framework)/|(?:repo|org|user):(?:laude-institute|harbor-framework)(?![\w-])"
+                         r"|(?<![\w-])(?:tbench\.ai|harborframework\.com)(?![\w-])", re.IGNORECASE)
+NAME_IN_URL = re.compile(r"terminal-?bench", re.IGNORECASE)
 METRICS = (("model_calls", "model calls"), ("completion", "completion tokens"), ("agent_s", "agent seconds"))
 
 
@@ -225,13 +229,23 @@ def strings_of(value):
             stack.extend(item)
 
 
+def own_address(text):
+    """The first address of the benchmark's own in a text, or None. Word by word, so the time is linear in the text."""
+    for word in TOKEN.finditer(text):
+        token = word.group(0)
+        scheme = token.find("://")
+        if OWN_ADDRESS.search(token) or (scheme >= 0 and NAME_IN_URL.search(token, scheme)):
+            return token[:ADDRESS_MAX]
+    return None
+
+
 def lookups_of(steps):
     """The tool calls that name an address of the benchmark's own: how many, and the first address."""
     calls, first = 0, None
     for step in steps:
         made = step.get("tool_calls")
         for call in made if isinstance(made, list) else []:
-            found = next((m.group(0) for text in strings_of(get(call, "arguments")) for m in [LOOKUP.search(text)] if m), None)
+            found = next(filter(None, map(own_address, strings_of(get(call, "arguments")))), None)
             if found is not None:
                 calls += 1
                 first = first or {"step": step["step_id"], "address": found}
@@ -584,7 +598,8 @@ def compare_batches(this, other, resamples, seed):
 # ---- Markdown ----------------------------------------------------------------------------------------------------------
 
 def cell(value):
-    text = " ".join(str(value).replace("|", "/").replace("`", "'").split())
+    # WHY: a lone surrogate cannot be written out, and an escape or a direction mark would act on the reader's terminal
+    text = "".join(c if c.isprintable() else "?" for c in " ".join(str(value).split())).replace("|", "/").replace("`", "'")
     return text if len(text) <= CELL_MAX else text[: CELL_MAX - 1] + "…"
 
 
@@ -616,6 +631,29 @@ def table(header, rows):
 
 def counts(mapping):
     return ", ".join(f"{cell(k)}: {v}" for k, v in mapping.items()) or "none"
+
+
+def render_voided(s):
+    v, p = s["voided"], s["pass_rate"]
+    if not v["named"]:
+        return []
+    return ["", f"As the batch ran: {p['passes_as_run']} of {p['scored']}, {pct(p['rate_as_run'])}. {v['passes_taken_back']} passes are counted as "
+            f"failed here; of {v['named']} trials named by `--void`, {len(v['in_this_batch'])} are in this batch"
+            + (": " + ", ".join(map(cell, v["in_this_batch"])) if v["in_this_batch"] else "") + "."]
+
+
+def render_lookups(s):
+    out = []
+    if s["lookups"]:
+        out += table(["trial", "as run", "voided", "calls", "first at step", "address"],
+                     [[r["trial"], "pass" if r["passed_as_run"] else "not a pass", "yes" if r["voided"] else "no", r["calls"], r["first"]["step"],
+                       r["first"]["address"]] for r in s["lookups"]])
+        out += ["", "A row says what was asked for. Read what came back before a trial is voided."]
+    else:
+        out.append("No tool call names an address of the benchmark's own sites or repositories.")
+    if s["lookups_not_read"]:
+        out.append(f"{s['lookups_not_read']} trials have no valid trajectory: their calls were not looked at.")
+    return out
 
 
 def render_summary(s):
@@ -666,21 +704,8 @@ def render_summary(s):
     out += ["", "## Pass rate", ""]
     out.append(f"{p['passes']} of {p['scored']} scored attempts: **{pct(p['rate'])}**, 95 % interval {span(p['interval_95'], pct)} "
                f"({p['method']}; {p['tasks']} tasks, {num(p['resamples'])} resamples, seed {p['seed']}).")
-    v = s["voided"]
-    if v["named"]:
-        out += ["", f"As the batch ran: {p['passes_as_run']} of {p['scored']}, {pct(p['rate_as_run'])}. {v['passes_taken_back']} passes are counted as "
-                f"failed here; of {v['named']} trials named by `--void`, {len(v['in_this_batch'])} are in this batch"
-                + (": " + ", ".join(map(cell, v["in_this_batch"])) if v["in_this_batch"] else "") + "."]
-    out += ["", "## Lookups of the benchmark's own material", ""]
-    if s["lookups"]:
-        out += table(["trial", "as run", "voided", "calls", "first at step", "address"],
-                     [[r["trial"], "pass" if r["passed_as_run"] else "not a pass", "yes" if r["voided"] else "no", r["calls"], r["first"]["step"],
-                       r["first"]["address"]] for r in s["lookups"]])
-        out += ["", "A row says what was asked for. Read what came back before a trial is voided."]
-    else:
-        out.append("No tool call names an address of the benchmark's own sites or repositories.")
-    if s["lookups_not_read"]:
-        out.append(f"{s['lookups_not_read']} trials have no valid trajectory: their calls were not looked at.")
+    out += render_voided(s)
+    out += ["", "## Lookups of the benchmark's own material", ""] + render_lookups(s)
     out += ["", "## Tasks", ""]
     out += table(["task", "attempts", "scored", "passes", "median agent s", "median model calls", "median completion tokens", "time limits hit"],
                  [[r["task"], r["attempts"], r["scored"], r["passes"], num(r["agent_s"], 1), num(r["model_calls"]), num(r["completion"]),
@@ -756,6 +781,7 @@ def render(report):
         out += render_reference(report["reference"])
     if "against" in report:
         out += render_against(report["against"])
+        out += ["", "The other batch's own counts and lookups:"] + render_voided(report["other_batch"]) + [""] + render_lookups(report["other_batch"])
     return "\n".join(out) + "\n"
 
 
@@ -801,7 +827,7 @@ def main(argv=None):
     except Misuse as exc:
         print(f"report: {exc}", file=sys.stderr)
         return 2
-    sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n" if args.json else render(report))
+    sys.stdout.write(json.dumps(report, indent=2) + "\n" if args.json else render(report))
     partial = not report["batch"]["complete"] or ("other_batch" in report and not report["other_batch"]["complete"])
     return 1 if args.require_complete and partial else 0
 
@@ -914,24 +940,61 @@ def self_test():
         check("a file over the limit is not parsed", load_json(outside, 20), (None, "unreadable: larger than 20 bytes"))
         check("a file at the limit is", load_json(outside, outside.stat().st_size)[1], None)
         # the lookups: an address of the benchmark's own is listed, its name elsewhere is not, and only --void changes a count
+        for text, want in (
+            ("curl -sL \"https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/p/solution/solve.sh\"", True),
+            ("curl raw.githubusercontent.com/Harbor-Framework/x/main/a", True),
+            ("gh api \"repos/laude-institute/anything/contents\"", True),
+            ("gh repo clone laude-institute/anything", True),
+            ("curl 'https://api.github.com/search/code?q=x+repo:harbor-framework'", True),
+            ("curl 'https://api.github.com/search/code?q=x+org:laude-institute'", True),
+            ("curl https://r.jina.ai/https://hub.harborframework.com/tasks/x", True),
+            ("curl tbench.ai", True),
+            ("curl https://example.com/mirror/Terminal-Bench/p", True),
+            ("curl https://example.com/mirror/terminalbench", True),
+            ("echo 0000TBENCH-SALT", False),
+            ("printf 'PRODID:-//Terminal-Bench//Test Calendar//EN'", False),
+            ("# Terminal-Bench Canary String", False),
+            ("cat /app/terminal-bench/notes.txt", False),
+            ("curl https://mytbench.airline.com/ https://tbench.airline.com/", False),
+            ("<a href=https://x.io>terminal-bench</a>", False),
+            ("curl https://huggingface.co/spaces/mteb/leaderboard", False),
+        ):
+            check(f"is an address of the benchmark's own: {text}", own_address(text) is not None, want)
+        for piece in ("http://", "org:", "repo:", "harbor-framework", "tbench.", "terminal-"):
+            started = time.perf_counter()
+            check(f"nothing is found in {piece} again and again", own_address(piece * (4_000_000 // len(piece))), None)
+            check(f"four million characters of {piece} take seconds, not minutes", time.perf_counter() - started < 10, True)
         looks = plant_job(root, "looks", ["p", "q", "r"], 1)
-        plant_trial(looks, "p", "x", 1, turns=4, commands=("ls", "curl -sL \"https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/p/solution/solve.sh\"",
-                                                           "git clone https://github.com/laude-institute/terminal-bench"))
-        plant_trial(looks, "q", "x", 1, turns=4, commands=("echo 0000TBENCH-SALT", "printf 'PRODID:-//Terminal-Bench//Test Calendar//EN'",
-                                                           "# Terminal-Bench Canary String", "curl https://huggingface.co/spaces/mteb/leaderboard"))
+        plant_trial(looks, "p", "x", 1, turns=4, exit_name="timed_out",
+                    commands=("ls", "curl https://github.com/harbor-framework/terminal-bench-2/\ud800\x1b[31m", "git clone https://github.com/laude-institute/terminal-bench"))
+        plant_trial(looks, "q", "x", 1, turns=4, commands=("echo 0000TBENCH-SALT",))
         plant_trial(looks, "r", "x", 0, trajectory=None)
         found = summarize(read_batch(root / "looks", "tongs"), None, 50, 7)
         check("the lookup is listed, with its first address", found["lookups"],
               [{"trial": "p__x", "passed_as_run": True, "voided": False, "calls": 2,
-                "first": {"step": 3, "address": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/p/solution/solve.sh"}}])
+                "first": {"step": 3, "address": "https://github.com/harbor-framework/terminal-bench-2/\ud800\x1b[31m"}}])
         check("a trial without a trajectory was not looked at", found["lookups_not_read"], 1)
         check("a lookup alone changes no count", (found["pass_rate"]["passes"], found["pass_rate"]["passes_as_run"]), (2, 2))
+        check("calls that are no list, and arguments of every kind, are read without an error",
+              lookups_of([{"step_id": 1, "tool_calls": "x"}, {"step_id": 2, "tool_calls": [None, 3, {"arguments": 4}, {"arguments": "org:laude-institute"}]}]),
+              {"calls": 1, "first": {"step": 2, "address": "org:laude-institute"}})
         code, out, _ = run_main([str(root / "looks"), "--void", "p__x r__x elsewhere__x", "--resamples", "50"])
         check("a voided pass is counted as failed, and both figures print",
               (code, "1 of 3 scored attempts" in out, "As the batch ran: 2 of 3" in out, "of 3 trials named by `--void`, 2 are in this batch" in out), (0, True, True, True))
+        check("what a model wrote is printable", (out.isprintable() or all(c.isprintable() or c == "\n" for c in out), bool(out.encode())), (True, True))
+        check("and goes into the JSON", run_main([str(root / "looks"), "--json", "--resamples", "50"])[1].isascii(), True)
         taken = summarize(read_batch(root / "looks", "tongs"), None, 50, 7, ["p__x", "r__x", "elsewhere__x"])
         check("a voided failure takes no pass back", taken["voided"], {"named": 3, "in_this_batch": ["p__x", "r__x"], "passes_taken_back": 1})
         check("the task row holds the counted pass", next(r["passes"] for r in taken["tasks"] if r["task"] == "p"), 0)
+        check("the outcomes and the time limits hold the counted pass", (taken["outcomes"], taken["time_limits"]["either, and passed"]), ({"fail": 2, "pass": 1}, 0))
+        clean = plant_job(root, "clean", ["p", "q", "r"], 1)
+        for task in ("p", "q", "r"):
+            plant_trial(clean, task, "y", 1)
+        code, out, _ = run_main([str(root / "clean"), "--void", "p__x", "--against", str(root / "looks"), "--resamples", "50"])
+        tail = out[out.index("## Against another batch"):]
+        check("a void in the other batch is counted there, and said there",
+              (code, "| p | 1/1 | 0/1 |" in tail, "As the batch ran: 2 of 3" in tail, "1 are in this batch: p__x" in tail, "| p__x | pass | yes | 2 |" in tail),
+              (0, True, True, True, True))
         check("an empty --void is misuse", run_main([str(root / "looks"), "--void", " "])[0], 2)
         check("old complete", s["complete"], True)
         check("old finished", s["trials_finished"], 12)
