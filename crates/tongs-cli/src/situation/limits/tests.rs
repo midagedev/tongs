@@ -1,3 +1,5 @@
+use tongs_core::units::Bytes;
+
 use super::limits::Shown;
 use super::*;
 
@@ -196,7 +198,7 @@ fn the_machine_s_own_figures_are_the_allowed_cpus_and_the_total_memory() {
         Shown::read_with(files(MACHINE)),
         Shown {
             cpus: Some(8),
-            memory_bytes: Some(16 << 30),
+            memory: Some(Bytes::new(16 << 30)),
         }
     );
     for status in [
@@ -272,5 +274,9 @@ fn on_linux_the_machine_s_figures_are_read_from_the_kernel_s_own_files() {
         shown.cpus.is_some_and(|cpus| cpus >= usable),
         "the allowed CPUs before a quota are no fewer than the ones after it: {shown:?}, {usable}"
     );
-    assert!(shown.memory_bytes.is_some_and(|bytes| bytes > 1 << 26));
+    assert!(
+        shown
+            .memory
+            .is_some_and(|total| total > Bytes::new(1 << 26))
+    );
 }

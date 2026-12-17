@@ -1,6 +1,7 @@
 mod capture;
 mod executor;
 mod local;
+mod oom;
 mod sandbox;
 
 use std::future::{Future, poll_fn};
@@ -17,12 +18,14 @@ pub use executor::{
     NoExecutor, OutputEnd, RunningCommand,
 };
 pub use local::LocalExecutor;
+pub use oom::{MEMORY_KILL_NOTICE, MemoryKill};
 pub use sandbox::{
     Confine, Engine, Kept, Probe, Sandbox, SandboxChoice, SandboxError, SandboxState, Unavailable,
     WorkConfinement,
 };
 
 pub(crate) use self::capture::Capture;
+use self::oom::KillCount;
 use super::cx::{DEFAULT_SHELL_TIMEOUT, MAX_SHELL_TIMEOUT, PersonEnv, ShellConfig, ToolCx};
 use super::error::ToolError;
 use super::name::ToolName;
@@ -83,7 +86,9 @@ impl From<ExitReport> for Ended {
 const OUTPUT_HELD_OPEN: &str =
     "[output may be incomplete: a process the command left behind still holds its output]";
 
-const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
+const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then:";
+
+const IN_ITS_OWN_SESSION: &str = "perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
 
 pub const STOPPED_BACKGROUND_NOTICE: &str =
     "a background process was still running when the command ended and was stopped";
@@ -122,7 +127,7 @@ impl Limit {
                 ceiling.words()
             ),
             Self::Ceiling => format!(
-                "note: {} is the longest a command may run. Split the job into steps that each finish in time.",
+                "note: {} is the longest a command may run. Split the job into steps that each finish in time, or start it in a session of its own and look at its log in later calls: {IN_ITS_OWN_SESSION}",
                 timeout.words()
             ),
         }
@@ -139,6 +144,7 @@ pub struct ShellReport {
     pub limit: Limit,
     pub denial_hint: Option<Sandbox>,
     pub left: LeftBehind,
+    pub memory_kill: Option<MemoryKill>,
 }
 
 impl ShellReport {
@@ -157,6 +163,7 @@ impl ShellReport {
         }
         self.push_output(&mut out);
         self.push_held_open(&mut out);
+        self.push_memory_kill(&mut out);
         self.push_left_running(&mut out);
         self.push_denial_hint(&mut out);
         self.push_timeout_advice(&mut out);
@@ -234,13 +241,22 @@ impl ShellReport {
         out.push('\n');
     }
 
+    fn push_memory_kill(&self, out: &mut String) {
+        if let Some(kill) = self.memory_kill {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&kill.note());
+            out.push('\n');
+        }
+    }
+
     fn push_left_running(&self, out: &mut String) {
         if self.stopped_background() {
             if !out.ends_with('\n') {
                 out.push('\n');
             }
-            out.push_str(LEFT_RUNNING);
-            out.push('\n');
+            push_fmt(out, format_args!("{LEFT_RUNNING} {IN_ITS_OWN_SESSION}\n"));
         }
     }
 
@@ -405,6 +421,7 @@ pub(crate) async fn launch(
 pub struct ShellTool {
     spec: ToolSpec,
     whose: Whose,
+    kill_count: KillCount,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,6 +455,7 @@ impl ShellTool {
         Ok(Self {
             spec: ToolSpec::new(ToolName::new(NAME)?.as_str(), &description(), SCHEMA)?,
             whose,
+            kill_count: KillCount::of_this_machine(),
         })
     }
 
@@ -466,7 +484,9 @@ impl ShellTool {
             confine,
         };
         let cap = usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX);
+        let kills = self.kill_count.so_far(cancel).await;
         let (done, output) = launch(cx, &request, cancel, timeout, cap).await?;
+        let memory_kill = self.kill_count.since(kills, cancel).await;
         let denial_hint = denial_hint(command, request.confine.level(), done.ended, &output);
         Ok(ShellReport {
             ended: done.ended,
@@ -477,6 +497,7 @@ impl ShellTool {
             limit,
             denial_hint,
             left: done.left,
+            memory_kill,
         })
     }
 
@@ -1242,6 +1263,7 @@ mod tests {
             limit: Limit::Ceiling,
             denial_hint: None,
             left: LeftBehind::Nothing,
+            memory_kill: None,
         }
     }
 
@@ -1292,7 +1314,7 @@ mod tests {
             };
             assert_eq!(
                 leaving.render(),
-                format!("{status}\nstarted\n{LEFT_RUNNING}\n"),
+                format!("{status}\nstarted\n{LEFT_RUNNING} {IN_ITS_OWN_SESSION}\n"),
                 "{ended:?}: one line more at the end, in bytes that do not change, and nothing else moved"
             );
             assert_eq!(
@@ -1316,6 +1338,39 @@ mod tests {
                 plain(ended).render(),
                 "{ended:?}: the first line already says the processes it started were ended"
             );
+        }
+    }
+
+    #[test]
+    fn the_way_to_start_a_job_in_its_own_session_is_said_once_at_the_longest_limit_or_after_a_stopped_job()
+     {
+        let ceiling = Millis::new(600_000);
+        for ended in [
+            Ended::Exited { code: 0 },
+            Ended::Signaled { signal: 9 },
+            Ended::TimedOut,
+            Ended::Cancelled,
+        ] {
+            for left in [LeftBehind::Nothing, LeftBehind::Running] {
+                for limit in [
+                    Limit::Default { ceiling },
+                    Limit::Asked { ceiling },
+                    Limit::Ceiling,
+                ] {
+                    let report = ShellReport {
+                        ended,
+                        limit,
+                        left,
+                        ..report(captured("made\n", 0), OutputEnd::Closed)
+                    };
+                    let at_the_longest = ended == Ended::TimedOut && limit == Limit::Ceiling;
+                    assert_eq!(
+                        report.render().matches(IN_ITS_OWN_SESSION).count(),
+                        usize::from(at_the_longest || report.stopped_background()),
+                        "{ended:?}, {left:?}, {limit:?}: where a larger timeout_s is possible that stays the advice"
+                    );
+                }
+            }
         }
     }
 
@@ -1490,6 +1545,144 @@ mod tests {
             Said::Nothing,
             "a hint on a command that succeeded is not a reason"
         );
+    }
+
+    #[test]
+    fn a_kill_for_memory_is_one_line_after_the_output_whichever_way_the_command_ended() {
+        let note = "note: the kernel killed a process for memory while this command ran: one of this command's, or another in the same cgroup.\n";
+        for ended in [
+            Ended::Exited { code: 0 },
+            Ended::Exited { code: 137 },
+            Ended::Signaled { signal: 9 },
+            Ended::TimedOut,
+            Ended::Cancelled,
+        ] {
+            for left in [LeftBehind::Nothing, LeftBehind::Running] {
+                let plain = ShellReport {
+                    ended,
+                    left,
+                    ..report(captured("made x", 0), OutputEnd::Closed)
+                };
+                let killed = ShellReport {
+                    memory_kill: Some(MemoryKill { limit: None }),
+                    ..plain.clone()
+                };
+                let text = killed.render();
+                assert!(
+                    text.contains(&format!("\nmade x\n{note}")),
+                    "{ended:?}: on a line of its own, under the output: {text}"
+                );
+                assert_eq!(
+                    text.replacen(note, "", 1).trim_end(),
+                    plain.render().trim_end(),
+                    "{ended:?}: and nothing else of the result moved"
+                );
+                assert_eq!(
+                    killed.output_text(),
+                    "made x",
+                    "{ended:?}: a person's line keeps the command's own bytes"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    mod kills {
+        use std::path::PathBuf;
+
+        use super::*;
+        use crate::workfolder::WorkFolder;
+
+        struct Rig {
+            folder: PathBuf,
+            cx: ToolCx,
+            tool: ShellTool,
+        }
+
+        impl Rig {
+            fn new(test: &str) -> Self {
+                let folder =
+                    std::env::temp_dir().join(format!("tongs-oom-{}-{test}", std::process::id()));
+                std::fs::create_dir_all(&folder).expect("a folder");
+                let folder = folder.canonicalize().expect("it is there");
+                for (file, text) in [
+                    ("memory.events", "oom 4\noom_kill 4\n"),
+                    ("memory.max", "8589934592\n"),
+                    ("meminfo", "MemTotal: 263000000 kB\n"),
+                ] {
+                    std::fs::write(folder.join(file), text).expect("written");
+                }
+                let mut tool = ShellTool::for_model().expect("the built-in spec is valid");
+                tool.kill_count = KillCount::read_from(folder.clone(), folder.join("meminfo"));
+                Self {
+                    cx: ToolCx::new(
+                        WorkFolder::new([&folder]).expect("a work folder"),
+                        Arc::new(LocalExecutor::default()),
+                    ),
+                    folder,
+                    tool,
+                }
+            }
+
+            async fn text(&self, command: &str) -> String {
+                let arguments = serde_json::json!({ "command": command }).to_string();
+                let plan = self.tool.plan(&arguments, &self.cx).expect("plans");
+                self.tool
+                    .execute(&plan, &self.cx, &CancellationToken::new())
+                    .await
+                    .expect("runs")
+                    .render()
+            }
+
+            fn lose(&self, file: &str) {
+                std::fs::remove_file(self.folder.join(file)).expect("removed");
+            }
+        }
+
+        impl Drop for Rig {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.folder).ok();
+            }
+        }
+
+        const KILLS_ONE: &str = "echo 'oom_kill 5' > memory.events; echo made";
+        const NOTE: &str = "note: the kernel killed a process for memory while this command ran: one of this command's, or another in the same cgroup. That cgroup's memory limit is 8 GB, whatever `free` says.\n";
+
+        #[tokio::test]
+        async fn a_count_that_rose_while_the_command_ran_is_said_and_an_earlier_one_is_not() {
+            let rig = Rig::new("rose");
+            assert_eq!(
+                rig.text("echo made").await,
+                "exit_code: 0\nmade\n",
+                "four kills before the command are not its news"
+            );
+            assert_eq!(
+                rig.text(KILLS_ONE).await,
+                format!("exit_code: 0\nmade\n{NOTE}"),
+                "a fifth while it ran is, though the command itself exited 0"
+            );
+            assert_eq!(
+                rig.text("echo made").await,
+                "exit_code: 0\nmade\n",
+                "and it is said once, not by every command after it"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_count_not_known_before_or_after_the_command_says_nothing() {
+            let rig = Rig::new("unknown");
+            rig.lose("memory.events");
+            assert_eq!(
+                rig.text(KILLS_ONE).await,
+                "exit_code: 0\nmade\n",
+                "with nothing to compare with, a count of 5 is no news"
+            );
+            assert_eq!(
+                rig.text("rm memory.events; echo made").await,
+                "exit_code: 0\nmade\n",
+                "nor is a count that went away, and the command's result stands"
+            );
+        }
     }
 
     #[test]

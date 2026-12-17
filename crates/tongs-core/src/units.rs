@@ -66,6 +66,26 @@ impl Bytes {
     pub fn of_len(len: usize) -> Self {
         Self(u64::try_from(len).unwrap_or(u64::MAX))
     }
+
+    // WHY: a limit is said cut, never rounded up: more than there is would mislead.
+    #[must_use]
+    pub fn memory_words(self) -> String {
+        let bytes = u128::from(self.0);
+        let mib = bytes >> 20;
+        if mib < 1024 {
+            format!("{} MB", mib.max(1))
+        } else {
+            format!("{} GB", one_decimal((bytes * 10) >> 30))
+        }
+    }
+}
+
+#[must_use]
+pub fn one_decimal(tenths: u128) -> String {
+    match (tenths / 10, tenths % 10) {
+        (whole, 0) => whole.to_string(),
+        (whole, tenth) => format!("{whole}.{tenth}"),
+    }
 }
 
 #[cfg(test)]
@@ -89,5 +109,21 @@ mod tests {
             None,
             "a negative duration is refused, not wrapped"
         );
+    }
+
+    #[test]
+    fn an_amount_of_memory_is_said_in_gigabytes_or_megabytes_and_cut_to_one_decimal() {
+        for (bytes, want) in [
+            (1, "1 MB"),
+            (268_435_456, "256 MB"),
+            (1_073_741_823, "1023 MB"),
+            (1_073_741_824, "1 GB"),
+            (1_717_986_917, "1.5 GB"),
+            (2_147_483_647, "1.9 GB"),
+            (8_589_934_592, "8 GB"),
+            (u64::MAX, "17179869183.9 GB"),
+        ] {
+            assert_eq!(Bytes::new(bytes).memory_words(), want, "{bytes} bytes");
+        }
     }
 }
