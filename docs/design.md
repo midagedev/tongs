@@ -749,7 +749,7 @@ writes the `limit` note (§7.6) and makes one more request, of the same shape an
 answer gets the named refusal `turn_limit` and does not run; the run ends with the limit's own stop, and the answer's
 text is the run's last message. The extra request counts as a turn (a run that reached the limit shows N + 1).
 **The time limit** (2026-12-13). A run the host gave a time limit ([`Session::set_deadline`], which `tongs run PROMPT` calls
-with `--timeout` or the file's `timeout`, counted from the clock seat; the run is stopped at a monotonic instant counted from the same start, which is the authority, so a laptop's sleep or a stepped clock changes what the notes say and never when the run ends) tells the model in two ways.
+with `--timeout` or the file's `timeout`, counted from the clock seat; the run is stopped at a monotonic instant counted from the same start, which is the authority, so a laptop's sleep or a stepped clock changes what the notes say and how long a 429 is asked again past the 15th retry (§6.3), and never when the run is stopped) tells the model in two ways.
 **The time left on tool results** (2026-12-17): the last tool result of each turn's calls ends with one more line,
 `[tongs: {N minutes} left of this run's {M minutes}]`, with the spans the notes use (§7.6). The run adds it to the
 result's text as it writes the result to the journal, from the clock seat's reading then: to an output, to a named
@@ -768,8 +768,9 @@ since the line took the newline's place. The repeat guard and the hooks read the
 result before the line is added, so two identical results stay identical, and a `call_finished` event's `bytes` and
 preview are the tool's own. A result that shows an image has the line in its text, which is the tool message, and the
 image follows in the user message after the turn's results as it did (§3.4). A result written after the limit's end says
-`0 seconds left` (the host stops the run and the core cancels nothing, so there can be one). A run without a limit adds
-nothing. Why: a
+`0 seconds left` (the host stops the run and the core cancels nothing, so there can be one). A request sent again after
+a refusal is the same bytes, so its last line is the time before the waits; the next result has the time after them. A
+run without a limit adds nothing. Why: a
 model does not keep a clock from one reading. Told only a span, it made up the time used, too high, in 13 of 25 long
 runs ("about 55 minutes have elapsed" at 815 s of 2,380 s; "I've used ~13 min" at 127 s of 880 s) [m: trial journals,
 tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 2026-12-16]. Given the end as a clock time and the command that
@@ -840,7 +841,7 @@ each row from the fields named; the baseline classifier knows every row but the 
 
 | failure | read from | what tongs does | from |
 |---|---|---|---|
-| `Http` 429, 502, 503, 504 or 529 before any stream; `Connect` after an earlier request of the run was answered | status, `Retry-After` | a request-rate 429 is retried up to 15 times: after 1, 2, 4, 8 and 16 s, then a fixed 30 s step for 10 more (331 s in all, spread ±20 % each; past the fifth retry a `Retry-After` under 30 s waits the 30 s, so the ten always cover 300 s, and the compaction summary request keeps the five); a spent quota or balance (code `1309` or `insufficient_quota`) is not retried and ends `quota_spent` at once (exit 69); the rest are retried up to 5 times after 1, 2, 4, 8 and 16 s (each moved up to ±20 % by the run's jitter seat), or after `Retry-After` (seconds or a date; waited as written, not spread) when it is at most 60 s; one over 60 s is not waited and the run ends naming how long the server asked [design values, 2026-12-12]; each wait a `retry` event; the retried request is byte for byte the first and no attempt is journaled; retries exhausted: `rate_limited` (429 request-rate, 529) or `engine_unavailable` (the rest), exit 75, the server's message quoted; the `--timeout` counts the waits and a signal or Esc ends one at once | M2a |
+| `Http` 429, 502, 503, 504 or 529 before any stream; `Connect` after an earlier request of the run was answered | status, `Retry-After` | a request-rate 429 is retried up to 15 times: after 1, 2, 4, 8 and 16 s, then a fixed 30 s step for 10 more (331 s in all, spread ±20 % each; past the fifth retry a `Retry-After` under 30 s waits the 30 s, so the ten always cover 300 s, and the compaction summary request keeps the five); under a time limit (§6.2) the 30 s step goes on past the 15th while the wait and one step more fit in the time left, and the event's `of` is then the retries made and the steps that still fit (one request met 16 refusals over 324 s and its unattended run ended with 697 s of its limit left and nothing delivered [m: run events of one attempt, tongs 4174c548, hosted Qwen4-35B-A3B, Terminal-Bench, 2026-12-17]; the step kept back is for the answer: from the request to its first tool call or the next request took 30 s or less in 96.5 % of 6,738 [m: run events of that batch, 87 tasks x 3]); the fit is judged by the wall clock, so a laptop's sleep can end these retries early; a 429 that names a spent quota in words tongs does not know counts as a request-rate one, so under a limit it costs one request every 30 s until the limit is near; a spent quota or balance (code `1309` or `insufficient_quota`) is not retried and ends `quota_spent` at once (exit 69); the rest are retried up to 5 times after 1, 2, 4, 8 and 16 s (each moved up to ±20 % by the run's jitter seat), or after `Retry-After` (seconds or a date; waited as written, not spread) when it is at most 60 s; one over 60 s is not waited and the run ends naming how long the server asked [design values, 2026-12-12]; each wait a `retry` event; the retried request is byte for byte the first and no attempt is journaled; retries exhausted: `rate_limited` (429 request-rate, 529) or `engine_unavailable` (the rest), exit 75, the server's message quoted; the `--timeout` counts the waits and a signal or Esc ends one at once | M2a |
 | `Connect` with no earlier request of the run answered | — | the run fails at once (`connect`, exit 69): a server that was never there is not waited for | M2a |
 | `StreamError` that names a load the server is under: `code` 429, 502, 503, 504, 529 or 1305, or `type` `rate_limit_error` or `overloaded_error`; a stream that said nothing for the idle limit after its first delta (`StreamStalled`) | `error.type`, `code`; the gap between deltas | the same five retries and waits (1, 2, 4, 8 and 16 s) as the first row's first five: the request is sent again as it was and the attempt that failed leaves no entry; the text it streamed is dropped from the result and the retry event says so (a consumer clears what it showed); a call runs only from a journaled answer (§6.2), so a request sent again never runs a call again: the boundary is the request, and a stream that failed has no call in flight to repeat; retries exhausted: `engine_unavailable` (exit 75), the last attempt's `partial` entry journaled (`ended`: the error, or `stalled`); the codes are an allow-list [u]: an error that names neither ends the run as the `StreamCut` row below says | M2a |
 | the idle limit | the clock between reads of the stream's body, from the first delta of an attempt on | `idle_timeout` (default 300 s, `--idle-timeout SECONDS` for `tongs run PROMPT`; named default in `STREAM_IDLE` [u]) bounds how long a stream that began may say nothing: any bytes the transport reads after the first delta (a comment, a keep-alive line, an empty delta, a usage chunk) are the connection speaking and count the limit again, so a server that keeps a long call alive is not cut, and the limit means "the connection said nothing", not "no visible text"; the attempt is then stopped, its partial kept, and the request retried as the row above; the wait before the first delta is not under it (the first-token row below and the transport's own limits); a server that sends its response head or a role chunk and then nothing stays unbounded here until `--timeout` or a signal, open in this release because with no delta yet it cannot be told from a cold prompt still being read (the first-token limit exists only for an engine whose prompt rate is recorded) | M2a |
@@ -1071,11 +1072,12 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   which happened (`timed_out`, `cancelled`); neither is reported as an exit code. The tool's description names the two
   limits (2026-12-13: the default, 120 s, and the longest, 600 s, written once as the constants `ShellConfig` starts
   from, so the words cannot drift; a host that sets others still gets results that name the real ones) and that a process
-  a command leaves running is ended with it, so a longer job is split into steps that each finish in time; it never
-  tells a model to leave a job running to poll it, since nothing outlives the call. **Accepted risk, a group id that
-  names another group**: `killpg` names a group by number, and a number is safe while one member of the group lives
-  (POSIX forbids giving a new process an id that is still a live group's); once the last member is gone, a late signal
-  reaches a stranger only if the number was handed out again, the stranger leads a group of its own, and the signal is sent
+  a command leaves running is ended with it, so a longer job is split into steps that each finish in time; the
+  description does not say how to leave a job running, which only a session of its own does: the two results that need
+  it say it (below). **Accepted risk, a group id that names another group**: `killpg` names a group by number, and a
+  number is safe while one member of the group lives (POSIX forbids giving a new process an id that is still a live
+  group's); once the last member is gone, a late signal reaches a stranger only if the number was handed out again,
+  the stranger leads a group of its own, and the signal is sent
   after that, a wrap of the whole id space (32 768 ids by default on Linux) inside the short window between the last
   member's end and the kill (every 10 ms poll finds a member alive or sees `ESRCH`/`EPERM` and disarms the group). The harm
   is one `SIGKILL` to a group of the same user. Closing it fully needs the leader kept unreaped until the group is empty
@@ -1088,11 +1090,27 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   `left`, a `LeftBehind`); what leaves the group is not the command's and is not seen. A command the timeout or a cancel
   ended says so in its first line and gets no second one. A result that ended on the timeout
   keeps its first line (`timed_out after {limit}` is the time elapsed, since the process group is ended at the limit,
-  and the command and the processes it started were ended), the output so far under the cap, and ends with one line that names which limit it was and what to do: `Default` (the call
-  named no `timeout_s`: "no timeout_s was given, so the default of 120 s ended it", then that `timeout_s` takes up to the
-  longest and a longer job is split), `Asked` (the call's own, below the longest) or `Ceiling` (the longest, asked, cut
-  to or the default: "600 s is the longest a command may run. Split the job into steps that each finish in time"). The
-  line is the model's result only: a person's `!` line is journaled as `timed_out` with its output, as before.
+  and the command and the processes it started were ended), the output so far under the cap, and ends with one line that
+  names which limit it was and what to do: `Default` (the call named no `timeout_s`: "no timeout_s was given, so the
+  default of 120 s ended it", then that `timeout_s` takes up to the longest and a longer job is split), `Asked` (the
+  call's own, below the longest) or `Ceiling` (the longest, asked, cut to or the default: "600 s is the longest a
+  command may run. Split the job into steps that each finish in time, or start it in a session of its own and look at
+  its log in later calls:", then the command line that the result of a stopped background job gives, one constant for
+  both; a result ends in one of the two ways, so it is never there twice, and where a larger `timeout_s` is possible
+  that stays the advice). The line is the model's result only: a person's `!` line is journaled as `timed_out` with
+  its output, as before.
+- **A kill for memory is said** (2026-12-17). In a container the kernel's kill reaches the model as `Killed`, a 137 or
+  nothing at all, and `free` shows the host's memory, so a model rules memory out. When the cgroup's count of such kills
+  rose while the command ran, the result has one line after the output: `note: the kernel killed a process for memory
+  while this command ran: one of this command's, or another in the same cgroup. That cgroup's memory limit is 8 GB,
+  whatever `free` says.` The count is the `oom_kill` line at the top of `/sys/fs/cgroup`: v2's `memory.events`, or v1's
+  `memory/memory.oom_control` where that file is absent. It belongs to the cgroup and not to the command, so the line
+  claims neither whose process it was nor that the named limit is what it met (a limit further up counts here too). The
+  limit is named only when it is under the `MemTotal` of `/proc/meminfo`. A file that is missing or does not parse is a
+  count not known, which says nothing and never fails the command; no other system reads a file. The count is of the
+  machine tongs runs on: a host whose executor runs commands elsewhere would get tongs's own cgroup. The two reads run off
+  the async threads (R19). `ShellReport::memory_kill` holds the fact; a person's `!` line and a stop check do not say it.
+  Tests: `tools::shell::oom` and `tools::shell::tests::kills`.
 - **The output enters the prefix, so it is bounded and deterministic**: stdout and stderr in arrival order under a byte
   cap (the host's; a default pinned in code); past it the result keeps the head and the tail and names the bytes
   dropped; invalid UTF-8 is replaced, and the result says so; the exit code is always in it. The line of the time left

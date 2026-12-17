@@ -58,9 +58,9 @@ pub use seam::{BoxFuture, Bytes, Millis};
 pub(crate) use shell::{Capture, does_nothing};
 pub use shell::{
     Captured, Confine, EndOutcome, Ended, Engine, Event, ExecEnv, ExecError, ExecRequest, Executor,
-    ExitReport, Kept, LeftBehind, Limit, LocalExecutor, NoExecutor, OutputEnd, Probe,
-    RunningCommand, STOPPED_BACKGROUND_NOTICE, Sandbox, SandboxChoice, SandboxError, SandboxState,
-    ShellReport, ShellTool, Unavailable, WorkConfinement,
+    ExitReport, Kept, LeftBehind, Limit, LocalExecutor, MEMORY_KILL_NOTICE, MemoryKill, NoExecutor,
+    OutputEnd, Probe, RunningCommand, STOPPED_BACKGROUND_NOTICE, Sandbox, SandboxChoice,
+    SandboxError, SandboxState, ShellReport, ShellTool, Unavailable, WorkConfinement,
 };
 pub use skill::{SKILL_TOOL_DESCRIPTION, SKILL_TOOL_NAME, SkillTool};
 pub use spec::ToolSpec;

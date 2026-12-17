@@ -1,3 +1,4 @@
+use super::deadline::Deadline;
 use super::jitter::Jitter;
 use super::retry::{Earlier, GaveUp, Next, Retries, Tries, next};
 use super::turn::Sending;
@@ -53,10 +54,19 @@ impl Phase {
         error: EngineError,
         attempt: Attempt,
         now: UnixMillis,
+        deadline: Option<Deadline>,
         jitter: &dyn Jitter,
         rule: &Retries,
     ) -> Result<Self, Box<Sending>> {
-        match next(&error, attempt.tries, attempt.earlier, now, jitter, rule) {
+        match next(
+            &error,
+            attempt.tries,
+            attempt.earlier,
+            now,
+            deadline,
+            jitter,
+            rule,
+        ) {
             Next::Retry { after, cause, of } => Ok(Self::Waiting(Waiting {
                 attempt,
                 after,

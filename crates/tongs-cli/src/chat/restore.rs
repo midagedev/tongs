@@ -15,7 +15,9 @@ use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::skills::typed_form;
 use tongs_core::todo::{Edit, Edits, TodoList};
-use tongs_core::tools::{Recorded, STOPPED_BACKGROUND_NOTICE, Said, Sandbox, recorded_mode};
+use tongs_core::tools::{
+    MEMORY_KILL_NOTICE, Recorded, STOPPED_BACKGROUND_NOTICE, Said, Sandbox, recorded_mode,
+};
 use tongs_core::tree::Tree;
 use tongs_tui::{
     Mono, MoveKind, Msg, Reason, SETTLE_MS, ShellEnd, Stop, TodoChange, ToolOutcome, UiEvent,
@@ -662,9 +664,11 @@ fn is_tool_line(line: &str) -> bool {
         "[sandbox:",
     ];
     PREFIXES.iter().any(|prefix| line.starts_with(prefix))
-        || line
-            .strip_prefix("note: ")
-            .is_some_and(|rest| rest.starts_with(STOPPED_BACKGROUND_NOTICE))
+        || line.strip_prefix("note: ").is_some_and(|rest| {
+            [STOPPED_BACKGROUND_NOTICE, MEMORY_KILL_NOTICE]
+                .iter()
+                .any(|notice| rest.starts_with(notice))
+        })
 }
 
 fn last_output_line(text: &str) -> Option<&str> {

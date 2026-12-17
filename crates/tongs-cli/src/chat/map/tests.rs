@@ -1943,6 +1943,7 @@ fn shell_result(output: &str, denial_hint: Option<Sandbox>) -> (ShellReport, Cal
         limit: Limit::Ceiling,
         denial_hint,
         left: tongs_core::tools::LeftBehind::Nothing,
+        memory_kill: None,
     };
     let text = report.render();
     let outcome = CallOutcome::Output {
