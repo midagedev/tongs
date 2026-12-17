@@ -356,5 +356,5 @@ pub enum TurnEnd {
     Answered { finish: Option<String> },
     Partial { ended: Ended },
     Refused { error: ServerError },
-    Empty { reask: Reask },
+    Empty { reask: Reask, kept: bool },
 }

@@ -187,9 +187,16 @@ says; tongs does not start or stop one.
 - **A model that answers with nothing is asked once more.** An answer that ends with `stop` and holds no text and no tool
   call (a model that reasoned, then stopped) is kept in the journal off the path and sent in no request. The run asks
   again in the same turn, after a note that says the last answer held neither text nor a tool call, and goes on if the
-  answer is readable. A second empty answer in the turn ends the run: exit 79, and the line says it was asked twice. The
-  re-ask counts as a turn toward `--max-turns` and as a request in the speed figures. It is shown: one row in the chat,
-  an outcome line of `tongs run` that ends `empty:asked`, and the same word on `turn_ended` in `--json`.
+  answer is readable. A second empty answer in the turn ends the run: exit 79, and the line says it was asked again. A
+  long thought (16 KiB or more) that ended this way is kept instead, unless it would not fit the known window or the
+  session sends no reasoning: some hosted endpoints end a thought in mid-sentence with `stop`, so the thought is sent
+  back with the note and the model goes on from it, up to 2 times in a row. It goes back as an assistant message with
+  empty `content` and the thought in `reasoning_content`. For a server that refuses such a message, set
+  `"reasoning": "drop"` in the engine's entry. That leaves the reasoning of every turn out of the requests, not only such
+  a thought, and only a new session takes it: it does not free a session that is already refused. A server whose chat
+  template drops past reasoning gains nothing from the kept thought. The re-ask counts as a turn toward `--max-turns`
+  and as a request in the speed figures. It is shown: one row in the chat, an outcome line of `tongs run` that ends
+  `empty:asked`, and the same word on `turn_ended` in `--json`.
 - **A router in front of several providers is pinned to one.** A router such as OpenRouter serves one model name from
   several providers and picks one for each request. A prompt cache belongs to a provider, so a request that lands on
   another one reads the whole conversation again, and tongs's verdict for it is a miss it cannot explain. An engine

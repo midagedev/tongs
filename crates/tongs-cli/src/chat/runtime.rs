@@ -8,7 +8,6 @@ use tokio::select;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 use tongs_core::clock::{Clock as _, SystemClock};
-use tongs_core::compaction::Upkeep;
 use tongs_core::engine::CancellationToken;
 use tongs_core::events::{EventStream, Refusal};
 use tongs_core::hooks::SessionEndReason;
@@ -814,11 +813,11 @@ fn first_cause(ended: Result<Exit, ChatError>, tasks: &mut Tasks) -> Result<Exit
 async fn ready(
     placed: &Placed,
     session: &Session,
-    upkeep: Upkeep,
+    context: Context,
     nudge: Nudge,
 ) -> Result<(), RunError> {
     placed.keep(session).await?;
-    session.set_upkeep(upkeep)?;
+    context.bound(session)?;
     session.set_todo_nudge(nudge)
 }
 
@@ -830,7 +829,7 @@ fn act(
     session: &Session,
     saved: &Saved,
 ) -> Result<(), ChatError> {
-    let upkeep = controller.upkeep();
+    let context = controller.planned();
     let nudge = saved.fixed.todo_nudge.nudge();
     for action in controller.actions() {
         match action {
@@ -839,7 +838,7 @@ fn act(
                 let here = saved.place();
                 tasks.spawn(async move {
                     let run = async {
-                        ready(&placed, &session, upkeep, nudge).await?;
+                        ready(&placed, &session, context, nudge).await?;
                         let notes = situation::notes(&session, &here, Attention::Attended).await?;
                         session
                             .prompt(UserInput::typed(text).noted(notes), cancel.clone())
@@ -852,7 +851,7 @@ fn act(
                 let (session, placed) = (session.clone(), saved.placed.clone());
                 tasks.spawn(async move {
                     let run = async {
-                        ready(&placed, &session, upkeep, nudge).await?;
+                        ready(&placed, &session, context, nudge).await?;
                         session.resume_run(cancel.clone()).await
                     };
                     Done::Run(Box::pin(with_grace(run, cancel.clone())).await)

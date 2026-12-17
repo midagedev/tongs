@@ -78,7 +78,7 @@ are never on a path, so no branch reaches one.
 | `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown). Under a time limit the text of the last output, error or rejection of a turn ends with the line of the time left (§6.2): it is written here once, and every reader of the journal gets it as text |
 | `partial` | off-path | a cancelled, cut, failed or stalled (silent past the idle limit, §6.3) answer: the request digest, what arrived, why it ended; the next `prompt` copies a cancelled one that has text into a `cut` entry (above) |
 | `refused` | off-path | an answer tongs could not use (an unreadable call), with the engine's error as sent |
-| `empty` | off-path | an answer the model ended with `stop` and no text and no call (§6.3): the answer as received (its reasoning included), the request's fields, `digest` and `engine`, usage, optional `speed`, floor and verdict, and `reask`: `asked` (the run asked once more), `twice` (this was the re-ask's answer, and the run ends) or `barred` (the run ends without asking: it was the retry of an unreadable call, the last turn, or no turn was left) |
+| `empty` | off-path | an answer the model ended with `stop` and no text and no call (§6.3), unless it is a long thought the run asks on from (§6.2; that one is an `assistant` entry): the answer as received (its reasoning included), the request's fields, `digest` and `engine`, usage, optional `speed`, floor and verdict, and `reask`: `asked` (the run asked once more), `twice` (this was a re-ask's answer, and the run ends) or `barred` (the run ends without asking: it was the retry of an unreadable call, the last turn, or no turn was left) |
 | `job`, `item` | off-path | a job's spec and base digest; one item's key, text, answer, scores and outcome (M3; not built: a reserved kind no build writes) |
 | `head` | side | `name`, `to`: sets that head and makes it active |
 | `started` | side | `entry`, `call`: an effectful call is about to run (§6.2) |
@@ -801,13 +801,37 @@ the line as damaged (`malformed`: `NoteKind` is closed), as for `message` and `l
 writes none.
 
 **An answer that held nothing** (finish `stop`, no text beyond blank space, no call: a model that reasoned and then ended
-its turn) is written as an off-path `empty` entry, never on the path, so no later request carries it or its reasoning.
+its turn) is written as an off-path `empty` entry, never on the path, so no later request carries it or its reasoning
+(a long thought is the exception, below).
 The run then asks once more in the same turn: it writes an `empty` note (§7.6), which joins the user message before it,
 or is a user message of its own after a tool result, and sends the path as it was with that note after it; no
 `tool_choice` is forced. The re-ask is a request of the run and counts as a turn toward the limit, so a run with no turn
 left writes no note and ends. A second empty answer in the turn, the answer to the re-ask, ends the run (`tongs run`
-exits 79 and says it was asked twice); a readable answer to the re-ask clears it, so a later empty answer of the run is
+exits 79 and says it was asked again); a readable answer to the re-ask clears it, so a later empty answer of the run is
 asked again once too. The retry of an unreadable call (§6.3) and the last turn are never asked again.
+**A long thought that ended with nothing** (2026-12-17) is work, so it is kept. When the empty answer holds 16 KiB of
+reasoning or more (`LONG_THOUGHT`) and the run may ask again, it is written as an `assistant` entry, as an answer cut by
+`length` is (§6.3): the next request is the path as it was, the thought as an assistant message (`content` empty, the
+whole of it in `reasoning_content`), then the same `empty` note. It stays on the path, so every later request and a
+resumed session have it, and the cache prefix only grows. Why: a hosted endpoint ends some thoughts in mid-sentence
+with `stop` (nothing in the answer tells such an end from the model's own), and a model asked again without its thought
+began it anew and was cut again. Replayed, the re-ask was readable 7 of 16 times without the thought (median 28,491
+tokens, 190 s) and 18 of 19 with it (168 tokens, 3 s; one of the 19 sent it under the key `reasoning`). With the whole
+thought inside the note it was 12 of 15, and with only the thought's end there 2 of 9 `[m: 77 replayed requests from 8
+cut turns of 4 tasks, hosted Qwen4-35B-A3B, one provider, effort high, 2026-12-17]`. The rounds were not equal: the
+first tried every way on two of the turns, and the way that won it was run more in the second. So nothing is cut from
+the thought: it is sent whole, or not at all. It is not kept, and the empty answer is treated as any other, when the
+session's wire profile sends no reasoning back (`reasoning: drop`), or when the window is known and the request, the
+thought and `COUNT_MARGIN` do not fit in it. The host says the window (`Session::set_window`), apart from whether a run
+may compact, so it bounds the thought with `compact_at: off` and after a compaction that failed; a count the server does
+not report is taken from the bytes, at 2 bytes a token. With no window known the thought is kept. While each answer is
+such a thought the run asks again up to 2 times in a row (`THOUGHT_REASKS`), each a turn toward the limit and each with
+the thoughts before it; a readable answer sets the count back, and an empty answer with no long thought after a re-ask
+ends the run. The answer that ends the run is an `empty` entry. `turn_ended` says `empty:asked` for a kept thought too.
+The entry kinds and the wire function do not change, and an older build reads such a journal. A server whose chat
+template leaves out the reasoning of an earlier assistant message reads the re-ask as one without the thought, so it
+gains nothing and may spend one request more than before `[u]`. A process that dies between the thought and its note
+leaves the thought last on the path: there is nothing to resume, and the next prompt goes on after it.
 In M0 no tool is registered: a call gets a `tool` entry with the named error
 `unknown_tool`, a slip.
 **The re-ask and the inbox** (§7.8). The re-ask is a request of the turn, not a turn boundary, so it reads no inbox: what
@@ -850,7 +874,7 @@ each row from the fields named; the baseline classifier knows every row but the 
 | context full: `Http` 400, `type` `exceed_context_size_error` (`docs/serving.md:1507`) | `type` | predicted and compacted first; refused anyway, one more compaction, then `ContextFull` | M2b (M0: `ContextFull`) |
 | a named cache refused | `type` | §5.2 | M3 |
 | the model's call cannot be parsed: a 500 or an in-stream error, `type` `server_error`, message starting `tool-call markup:` (`crates/serve/src/api.rs:6049-6056`, streamed `:6371-6374`) | `type` and the message's first words: bloomery gives it no code of its own (ask 8) | a `refused` entry; one retry with `tool_choice: "required"` when every tool is constrainable (§7.2), else with one context note; a second failure ends the run `Unreadable` | M2a |
-| the model ends its turn with `stop`, no text and no call (`Answer::held_nothing`: reasoning does not count; an answer cut by `length`, or one with another finish reason, is not this case) | finish reason, text, calls | an `empty` entry (§3.1) and, with a turn left, an `empty` note and one more request with the path as it was, the answer and its reasoning in no request; a second empty answer in the turn ends the run (`tongs run` exit 79, "asked twice"); no wait, no retry policy of its own: a refusal of the re-ask is retried as any request's is | M2a |
+| the model ends its turn with `stop`, no text and no call (`Answer::held_nothing`: reasoning does not count; an answer cut by `length`, or one with another finish reason, is not this case) | finish reason, text, calls | an `empty` entry (§3.1) and, with a turn left, an `empty` note and one more request with the path as it was, the answer and its reasoning in no request, unless it is a long thought, which is kept on the path and asked on from up to 2 times in a row (§6.2); a second empty answer in the turn ends the run otherwise (`tongs run` exit 79, which says it was asked again); no wait, no retry policy of its own: a refusal of the re-ask is retried as any request's is | M2a |
 | the answer is cut at the server's length limit (finish `length`), with or without calls (2026-12-13) | finish reason, calls | the `assistant` entry on the path as it came; each of its calls answered `cut_call` and none run, since a cut call's arguments can read as whole (a server that builds them from its own markup closes the JSON); then, while `Limits::cuts` go-ons in a row (2) and a turn are left, a `length` note ("your answer was cut at the server's length limit; continue from where it stopped, and prefer smaller steps") and one more request, a turn; an answer that was not cut sets the count back; past it, `Stop::Length` (`tongs run PROMPT` exit 79); a script and `-p` run with `cuts: 0`, since they measure the requests they name; no output cap is sent by default, so the limit is the server's | M2a |
 
 ### 6.4 What a failed tool call does to the tree (D5)

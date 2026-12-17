@@ -892,7 +892,8 @@ async fn a_message_that_arrives_while_the_empty_answer_is_given_waits_for_the_en
             .map(|end| matches!(
                 end,
                 TurnEnd::Empty {
-                    reask: Reask::Asked
+                    reask: Reask::Asked,
+                    kept: false
                 }
             ))
             .collect::<Vec<_>>(),

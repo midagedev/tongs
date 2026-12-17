@@ -47,7 +47,7 @@ use crate::store::Durability;
 use crate::todo::{self, Nudged};
 use crate::tools::{FrozenRestoreError, FrozenVerdict, FrozenWatch, FrozenWatchError, ToolError};
 use crate::units::{Millis, Tokens};
-use crate::wire::{ChatRequest, RequestFields, ToolChoice};
+use crate::wire::{ChatRequest, ReasoningRule, RequestFields, ToolChoice};
 use crate::workfolder::WorkPath;
 
 pub(crate) struct Ctx<'a> {
@@ -82,6 +82,22 @@ fn empty_note() -> String {
     )
 }
 
+// PIN(2026-12-17): 16 KiB of reasoning. The 34 answers that held nothing in our hosted batches are one of 200 bytes and
+// 33 of 40,479 bytes or more [m: journals, hosted Qwen4-35B-A3B, 2026-12-17]: the first ended its turn, the others were
+// cut in a thought. The line is a design value between them [d].
+const LONG_THOUGHT: usize = 16 * 1024;
+
+// PIN(2026-12-17): 2 re-asks in a row while each answer is a long thought [d]. With its thought sent back the model
+// answered 18 of 19 times, and 6 of 6 with two thoughts sent back [m: replayed requests, hosted Qwen4-35B-A3B,
+// 2026-12-17], so a third buys nothing measured. On a server whose chat template drops past reasoning the re-ask is no
+// better than one without the thought, and the bound holds its waste to one request more than any empty answer's.
+const THOUGHT_REASKS: u32 = 2;
+
+// PIN(2026-12-17): 2 bytes a token where the server reports no count [d]. The 33 thoughts behind `LONG_THOUGHT` ran from
+// 2.3 bytes a token up [m: journals, hosted Qwen4-35B-A3B, 2026-12-17]; a guess of too many tokens leaves a thought
+// out, as before it was kept, and one of too few sends a request the server refuses.
+const LEAST_BYTES_A_TOKEN: u64 = 2;
+
 // PIN(2026-12-13): design value, design §6.3 (a cut answer).
 fn length_note() -> String {
     format!(
@@ -109,7 +125,7 @@ pub(crate) async fn drive(
 enum Ask {
     Fresh,
     Retry(Retry),
-    Reasked,
+    Reasked(u32),
     Limit,
 }
 
@@ -136,15 +152,70 @@ impl Room {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    Nothing,
+    Thought,
+}
+
+impl Held {
+    fn of(
+        completion: &Completion,
+        sent: usize,
+        rule: ReasoningRule,
+        window: Option<Tokens>,
+    ) -> Self {
+        let long = completion.answer.reasoning.trim().len() >= LONG_THOUGHT;
+        if long && rule == ReasoningRule::Send && fits(completion, sent, window) {
+            Self::Thought
+        } else {
+            Self::Nothing
+        }
+    }
+}
+
+fn fits(completion: &Completion, sent: usize, window: Option<Tokens>) -> bool {
+    let Some(window) = window else {
+        return true;
+    };
+    let usage = &completion.usage;
+    let prompt = reported(usage.reused).unwrap_or_else(|| most_tokens(sent));
+    let thought = usage
+        .completion
+        .unwrap_or_else(|| most_tokens(completion.answer.reasoning.len()));
+    prompt
+        .checked_add(thought)
+        .and_then(|whole| whole.checked_add(COUNT_MARGIN))
+        .is_some_and(|edge| edge < window)
+}
+
+fn most_tokens(bytes: usize) -> Tokens {
+    Tokens::new(
+        u64::try_from(bytes)
+            .unwrap_or(u64::MAX)
+            .div_ceil(LEAST_BYTES_A_TOKEN),
+    )
+}
+
+fn bytes_of(request: &ChatRequest) -> usize {
+    request
+        .messages()
+        .iter()
+        .fold(request.header().as_bytes().len(), |sum, message| {
+            sum.saturating_add(message.as_bytes().len())
+        })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Asked {
     ask: Ask,
     room: Room,
+    held: Held,
 }
 
 impl Ask {
     fn fields(self, fields: RequestFields) -> RequestFields {
         match self {
-            Self::Fresh | Self::Retry(Retry::Noted) | Self::Reasked | Self::Limit => fields,
+            Self::Fresh | Self::Retry(Retry::Noted) | Self::Reasked(_) | Self::Limit => fields,
             Self::Retry(Retry::Forced) => {
                 let mut fields = fields;
                 fields.tool_choice = Some(ToolChoice::Required);
@@ -156,7 +227,7 @@ impl Ask {
     const fn note(self) -> Option<&'static str> {
         match self {
             Self::Retry(Retry::Noted) => Some(UNREADABLE_NOTE),
-            Self::Fresh | Self::Retry(Retry::Forced) | Self::Reasked | Self::Limit => None,
+            Self::Fresh | Self::Retry(Retry::Forced) | Self::Reasked(_) | Self::Limit => None,
         }
     }
 
@@ -164,7 +235,7 @@ impl Ask {
         match self {
             Self::Fresh
             | Self::Retry(Retry::Forced | Retry::Noted)
-            | Self::Reasked
+            | Self::Reasked(_)
             | Self::Limit => Self::Fresh,
         }
     }
@@ -173,24 +244,30 @@ impl Ask {
         match self {
             Self::Fresh if all_constrainable => Some(Self::Retry(Retry::Forced)),
             Self::Fresh => Some(Self::Retry(Retry::Noted)),
-            Self::Retry(Retry::Forced | Retry::Noted) | Self::Reasked | Self::Limit => None,
+            Self::Retry(Retry::Forced | Retry::Noted) | Self::Reasked(_) | Self::Limit => None,
         }
     }
 
-    const fn after_empty(self, room: Room) -> Reask {
+    const fn after_empty(self, room: Room, held: Held) -> Reask {
         match self {
             Self::Fresh => match room {
                 Room::Left => Reask::Asked,
                 Room::Spent => Reask::Barred,
             },
-            Self::Reasked => Reask::Twice,
+            Self::Reasked(asked) => match (room, held) {
+                (Room::Left, Held::Thought) if asked < THOUGHT_REASKS => Reask::Asked,
+                (Room::Left | Room::Spent, Held::Thought | Held::Nothing) => Reask::Twice,
+            },
             Self::Retry(Retry::Forced | Retry::Noted) | Self::Limit => Reask::Barred,
         }
     }
 
-    const fn after_reask(reask: Reask) -> Option<Self> {
+    const fn after_reask(self, reask: Reask) -> Option<Self> {
         match reask {
-            Reask::Asked => Some(Self::Reasked),
+            Reask::Asked => Some(Self::Reasked(match self {
+                Self::Reasked(asked) => asked.saturating_add(1),
+                Self::Fresh | Self::Retry(Retry::Forced | Retry::Noted) | Self::Limit => 1,
+            })),
             Reask::Twice | Reask::Barred => None,
         }
     }
@@ -382,7 +459,7 @@ impl Cuts {
     const fn after(self, then: &Then) -> Self {
         match then {
             Then::Cut(_) => Self(self.0.saturating_add(1)),
-            Then::Stop(_) | Then::Calls(_) | Then::Empty(_) => Self::NONE,
+            Then::Stop(_) | Then::Calls(_) | Then::Empty(_) | Then::Thought => Self::NONE,
         }
     }
 
@@ -428,6 +505,7 @@ enum Then {
     Calls(TurnCalls),
     Cut(Option<TurnCalls>),
     Empty(Reask),
+    Thought,
 }
 
 impl Then {
@@ -435,7 +513,12 @@ impl Then {
         match TurnCalls::of(answer.calls.clone()) {
             calls if answer.finish.as_deref() == Some(LENGTH) => Self::Cut(calls),
             Some(calls) => Self::Calls(calls),
-            None if answer.held_nothing() => Self::Empty(asked.ask.after_empty(asked.room)),
+            None if answer.held_nothing() => {
+                match (asked.ask.after_empty(asked.room, asked.held), asked.held) {
+                    (Reask::Asked, Held::Thought) => Self::Thought,
+                    (reask, Held::Thought | Held::Nothing) => Self::Empty(reask),
+                }
+            }
             None => Self::Stop(Stop::EndTurn),
         }
     }
@@ -955,13 +1038,8 @@ impl<'s, 'c> Run<'s, 'c> {
             }
             Then::Stop(_) | Then::Empty(_) if last_turn => Next::Stop(Stop::TurnLimit),
             Then::Stop(stop) => Next::Stop(stop),
-            Then::Empty(reask) => match self.reask(reask).await? {
-                Some((next, note)) => {
-                    *last = note;
-                    Next::Ask(next)
-                }
-                None => Next::Stop(Stop::EndTurn),
-            },
+            Then::Empty(reask) => self.reask(ask, reask, last).await?,
+            Then::Thought => self.reask(ask, Reask::Asked, last).await?,
             Then::Calls(calls) => Next::Calls(calls),
             Then::Cut(calls) => {
                 if let Some(calls) = calls {
@@ -1115,6 +1193,12 @@ impl<'s, 'c> Run<'s, 'c> {
                 let asked = Asked {
                     ask,
                     room: Room::after(turns, max_turns, cancel.is_cancelled()),
+                    held: Held::of(
+                        &heard.0,
+                        bytes_of(request),
+                        self.state.projection.profile().reasoning,
+                        self.state.window(),
+                    ),
                 };
                 let decided = self.answered(turns, request, sent, *heard, asked).await?;
                 if empty_at_length(&decided.entry) {
@@ -1719,14 +1803,19 @@ impl<'s, 'c> Run<'s, 'c> {
         Ok((completion, observed))
     }
 
-    async fn reask(&mut self, reask: Reask) -> Result<Option<(Ask, Arc<Entry>)>, JournalError> {
-        let Some(next) = Ask::after_reask(reask) else {
-            return Ok(None);
+    async fn reask(
+        &mut self,
+        ask: Ask,
+        reask: Reask,
+        last: &mut Arc<Entry>,
+    ) -> Result<Next, JournalError> {
+        let Some(next) = ask.after_reask(reask) else {
+            return Ok(Next::Stop(Stop::EndTurn));
         };
-        let note = self
+        *last = self
             .append_note(NoteEntry::of(NoteKind::Empty, empty_note()))
             .await?;
-        Ok(Some((next, note)))
+        Ok(Next::Ask(next))
     }
 
     async fn answered(
@@ -1766,7 +1855,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 self.thought
                     .after_calls(sent.fields.reasoning_budget, &answer, usage.completion)
             }
-            Then::Stop(_) | Then::Cut(_) | Then::Empty(_) => Thought::Capped,
+            Then::Stop(_) | Then::Cut(_) | Then::Empty(_) | Then::Thought => Thought::Capped,
         };
         let (entry, end, held) = match then {
             Then::Empty(reask) => {
@@ -1786,9 +1875,18 @@ impl<'s, 'c> Run<'s, 'c> {
                         Durability::Written,
                     )
                     .await?;
-                (entry, TurnEnd::Empty { reask }, None)
+                (entry, TurnEnd::Empty { reask, kept: false }, None)
             }
-            Then::Stop(_) | Then::Calls(_) | Then::Cut(_) => {
+            Then::Stop(_) | Then::Calls(_) | Then::Cut(_) | Then::Thought => {
+                let end = match &then {
+                    Then::Thought => TurnEnd::Empty {
+                        reask: Reask::Asked,
+                        kept: true,
+                    },
+                    Then::Stop(_) | Then::Calls(_) | Then::Cut(_) | Then::Empty(_) => {
+                        TurnEnd::Answered { finish }
+                    }
+                };
                 let entry = self
                     .append_path(EntryBody::Assistant(AssistantEntry {
                         answer,
@@ -1803,7 +1901,7 @@ impl<'s, 'c> Run<'s, 'c> {
                     .state
                     .projection
                     .digest_at(request.messages().len().saturating_add(1));
-                (entry, TurnEnd::Answered { finish }, held)
+                (entry, end, held)
             }
         };
         self.state
@@ -2017,12 +2115,7 @@ const fn read_margin(source: &FactSource) -> u64 {
 fn first_token_limit(request: &ChatRequest, facts: &EngineFacts) -> Option<Millis> {
     let fact = facts.prefill.as_ref()?;
     let rate = fact.value;
-    let bytes = request
-        .messages()
-        .iter()
-        .fold(request.header().as_bytes().len(), |sum, message| {
-            sum.saturating_add(message.as_bytes().len())
-        });
+    let bytes = bytes_of(request);
     let read = rate.time(Tokens::new(u64::try_from(bytes).unwrap_or(u64::MAX)));
     Some(Millis::new(FIRST_TOKEN_BASE.get().saturating_add(
         read.get().saturating_mul(read_margin(&fact.source)),
@@ -2053,6 +2146,7 @@ mod tests {
     use super::*;
     use crate::engine::ServerError;
     use crate::ids::{Ids, SeqIds};
+    use crate::speed::Told;
     use crate::units::UnixMillis;
 
     #[test]
@@ -2100,11 +2194,12 @@ mod tests {
         RequestFields::model(crate::engine::ModelName::new("m"))
     }
 
-    const ASKS: [Ask; 5] = [
+    const ASKS: [Ask; 6] = [
         Ask::Fresh,
         Ask::Retry(Retry::Forced),
         Ask::Retry(Retry::Noted),
-        Ask::Reasked,
+        Ask::Reasked(1),
+        Ask::Reasked(THOUGHT_REASKS),
         Ask::Limit,
     ];
 
@@ -2114,47 +2209,139 @@ mod tests {
             for ask in ASKS {
                 let want = match (ask, room) {
                     (Ask::Fresh, Room::Left) => Reask::Asked,
-                    (Ask::Reasked, Room::Left | Room::Spent) => Reask::Twice,
+                    (Ask::Reasked(_), Room::Left | Room::Spent) => Reask::Twice,
                     (Ask::Fresh, Room::Spent)
                     | (Ask::Retry(_) | Ask::Limit, Room::Left | Room::Spent) => Reask::Barred,
                 };
-                assert_eq!(ask.after_empty(room), want, "{ask:?} with {room:?}");
+                assert_eq!(
+                    ask.after_empty(room, Held::Nothing),
+                    want,
+                    "{ask:?} with {room:?}"
+                );
+            }
+        }
+    }
+
+    fn thought_of(bytes: usize) -> Completion {
+        Completion {
+            answer: Answer {
+                reasoning: "p".repeat(bytes),
+                ..Answer::default()
+            },
+            usage: Usage {
+                reused: Reused::Reported {
+                    prompt: Tokens::new(5_000),
+                    cached: Tokens::new(0),
+                },
+                completion: Some(Tokens::new(20_000)),
+            },
+            cache_refused: None,
+            told: Told::default(),
+            model: None,
+        }
+    }
+
+    #[test]
+    fn a_thought_is_kept_when_it_is_long_is_sent_back_and_fits_the_window() {
+        let window = |tokens| Some(Tokens::new(tokens));
+        let (long, short) = (thought_of(LONG_THOUGHT), thought_of(LONG_THOUGHT - 1));
+        let uncounted = Completion {
+            usage: Usage {
+                reused: Reused::NotReported,
+                completion: None,
+            },
+            ..long.clone()
+        };
+        // WHY: 5,000 + 20,000 + 8,192 = 33,192 tokens as counted; 2,000 + 8,192 + 8,192 = 18,384 from the bytes.
+        let held = [
+            (&long, ReasoningRule::Send, None, Held::Thought),
+            (&long, ReasoningRule::Send, window(33_193), Held::Thought),
+            (&long, ReasoningRule::Send, window(33_192), Held::Nothing),
+            (&uncounted, ReasoningRule::Send, None, Held::Thought),
+            (
+                &uncounted,
+                ReasoningRule::Send,
+                window(18_385),
+                Held::Thought,
+            ),
+            (
+                &uncounted,
+                ReasoningRule::Send,
+                window(18_384),
+                Held::Nothing,
+            ),
+            (&long, ReasoningRule::Drop, None, Held::Nothing),
+            (&short, ReasoningRule::Send, None, Held::Nothing),
+        ];
+        for (completion, rule, window, want) in held {
+            assert_eq!(
+                Held::of(completion, 4_000, rule, window),
+                want,
+                "{rule:?} with {window:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_thought_differs_only_after_a_re_ask_with_room_and_re_asks_left() {
+        for room in [Room::Left, Room::Spent] {
+            for ask in ASKS {
+                let want = if (ask, room) == (Ask::Reasked(1), Room::Left) {
+                    Reask::Asked
+                } else {
+                    ask.after_empty(room, Held::Nothing)
+                };
+                assert_eq!(
+                    ask.after_empty(room, Held::Thought),
+                    want,
+                    "{ask:?} with {room:?}"
+                );
             }
         }
     }
 
     #[test]
     fn only_asking_again_goes_on_and_the_re_ask_is_the_one_state_that_follows_it() {
-        assert_eq!(Ask::after_reask(Reask::Asked), Some(Ask::Reasked));
-        assert_eq!(Ask::after_reask(Reask::Twice), None);
-        assert_eq!(Ask::after_reask(Reask::Barred), None);
+        assert_eq!(Ask::Fresh.after_reask(Reask::Asked), Some(Ask::Reasked(1)));
+        assert_eq!(
+            Ask::Reasked(1).after_reask(Reask::Asked),
+            Some(Ask::Reasked(2)),
+            "re-asks in a row are counted"
+        );
+        assert_eq!(Ask::Fresh.after_reask(Reask::Twice), None);
+        assert_eq!(Ask::Fresh.after_reask(Reask::Barred), None);
     }
 
     #[test]
     fn no_request_kind_loops_on_empty_answers_alone() {
-        for start in ASKS {
-            let mut ask = start;
-            let mut steps = 0;
-            while let Some(next) = Ask::after_reask(ask.after_empty(Room::Left)) {
-                ask = next;
-                steps += 1;
-                assert!(steps <= 1, "{start:?}: empty answers alone loop");
+        for (held, most) in [(Held::Nothing, 1), (Held::Thought, THOUGHT_REASKS)] {
+            for start in ASKS {
+                let mut ask = start;
+                let mut steps = 0;
+                while let Some(next) = ask.after_reask(ask.after_empty(Room::Left, held)) {
+                    ask = next;
+                    steps += 1;
+                    assert!(
+                        steps <= most,
+                        "{start:?}: empty answers alone loop ({held:?})"
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn a_re_ask_unreadable_answer_ends_the_run_and_a_usable_one_asks_afresh() {
-        assert_eq!(Ask::Reasked.after_unreadable(true), None);
-        assert_eq!(Ask::Reasked.after_unreadable(false), None);
-        assert_eq!(Ask::Reasked.after_readable(), Ask::Fresh);
+        assert_eq!(Ask::Reasked(1).after_unreadable(true), None);
+        assert_eq!(Ask::Reasked(1).after_unreadable(false), None);
+        assert_eq!(Ask::Reasked(1).after_readable(), Ask::Fresh);
         assert_eq!(
-            Ask::Reasked.note(),
+            Ask::Reasked(1).note(),
             None,
             "the re-ask's note is a `note` entry the run wrote, not a user entry"
         );
         assert_eq!(
-            Ask::Reasked.fields(fields()),
+            Ask::Reasked(1).fields(fields()),
             fields(),
             "no call is required"
         );
@@ -2179,6 +2366,7 @@ mod tests {
             Asked {
                 ask: Ask::Fresh,
                 room: Room::Left,
+                held: Held::Nothing,
             },
         )
     }

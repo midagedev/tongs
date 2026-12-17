@@ -27,10 +27,10 @@ use crate::args::{
 use crate::config::{self, Origin, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure, KeyError};
-use crate::player::{self, Lines, Printer};
+use crate::player::{self, Lines, PlayError, Printer};
 use crate::printed::{Stdout, best_effort_line};
 use crate::reach;
-use crate::script::{self, Script};
+use crate::script::{self, Place, Script};
 use crate::situation::Today;
 use crate::state_dir::{self, Os};
 use crate::system::{self, Base, Listing, Parts};
@@ -394,6 +394,7 @@ fn run(
             }
         }
         let id = engine.id().clone();
+        let window = headless::context_of(&settings, &engine).window();
         let journal = state.join(SESSIONS);
         let served = chat::Served {
             engine,
@@ -423,6 +424,12 @@ fn run(
             spec = spec.settings(settings);
         }
         let session = harness.new_session(spec).await.map_err(Failure::Session)?;
+        session.set_window(window).map_err(|error| {
+            Failure::Play(Box::new(PlayError::Run {
+                at: Place::Prompt,
+                error,
+            }))
+        })?;
         printer
             .log(&eventlog::session_line(&session.id(), &journal))
             .map_err(|error| Failure::Play(Box::new(error)))?;

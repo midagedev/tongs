@@ -356,7 +356,7 @@ impl Mapper {
                     TurnEnd::Refused { error } => {
                         out.push(unreadable(error, "tongs asks the model once more"));
                     }
-                    TurnEnd::Empty { reask } => out.push(empty_row(*reask)),
+                    TurnEnd::Empty { reask, .. } => out.push(empty_row(*reask)),
                     TurnEnd::Answered { .. } | TurnEnd::Partial { .. } => {}
                 }
             }
@@ -773,7 +773,7 @@ pub(crate) fn empty_row(reask: Reask) -> UiEvent {
             "tongs asks it once more",
         ),
         Reask::Twice => (
-            "the model answered with no text and no call, twice",
+            "the model was asked once more, and again answered with no text and no call",
             "say it another way, or try another model",
         ),
         Reask::Barred => (
