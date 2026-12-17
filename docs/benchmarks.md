@@ -268,7 +268,7 @@ and 17. They were used to decide on changes, by counting in the journals the act
 | `e63a4aa5` | the install rule, both sentences | 50 / 75 (51 as run) |
 | `2f4f2ba3` | the time left on each turn's last result | 47 / 75 |
 | `ab93ceca` | the install rule and a draft of the shorter system text | 51 / 75 |
-| `37c8f48f` | all three as merged | 53 / 74 |
+| `37c8f48f` | all three as merged | 53 / 75 |
 | `c42dba8f` | two wordings meant to make it check more; dropped | 42 / 75 |
 
 The pass not counted is a `build-pov-ray` attempt that fetched the task's solution and tests.
