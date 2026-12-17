@@ -1631,7 +1631,10 @@ impl Controller {
         let left_out = matches!(&result, Ok(refreshed) if refreshed.shed) && self.hold_open_tree();
         let ended = !left_out && !matches!(result, Err(SessionError::Busy { .. }));
         let (then, drawn, edits) = match result {
-            Ok(_) if left_out => (Some(Request::full().after(then)), false, Edits::Go),
+            Ok(_) if left_out => {
+                self.here.tree_shed = true;
+                (Some(Request::full().after(then)), false, Edits::Go)
+            }
             Ok(refreshed) => {
                 self.take_tree(refreshed);
                 (then, drew, Edits::Go)
