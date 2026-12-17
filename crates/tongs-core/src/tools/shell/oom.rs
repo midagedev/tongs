@@ -142,6 +142,49 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_the_files_are_the_kernels_own() {
+        let files = KillCount::of_this_machine()
+            .0
+            .expect("a Linux machine has files to look at, whether or not they are there");
+        assert_eq!(
+            (files.cgroup.to_str(), files.meminfo.to_str()),
+            (Some("/sys/fs/cgroup"), Some("/proc/meminfo"))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn on_linux_the_count_is_the_kernels_and_is_unknown_where_the_kernel_keeps_none() {
+        let kept = || {
+            let text = [
+                "/sys/fs/cgroup/memory.events",
+                "/sys/fs/cgroup/memory/memory.oom_control",
+            ]
+            .iter()
+            .find_map(|file| std::fs::read_to_string(file).ok())?;
+            let mut words = text.split_whitespace();
+            words.find(|word| *word == "oom_kill")?;
+            words.next()?.parse::<u64>().ok()
+        };
+        let before = kept();
+        let count = KillCount::of_this_machine()
+            .so_far(&CancellationToken::new())
+            .await;
+        if let (Some(before), Some(after)) = (before, kept()) {
+            assert!(
+                count.is_some_and(|count| (before..=after).contains(&count)),
+                "{count:?} is not between the kernel's {before} and {after}"
+            );
+        } else {
+            eprintln!(
+                "no oom_kill count at the top of /sys/fs/cgroup: only 'unknown' is checked here"
+            );
+            assert_eq!(count, None, "a count the kernel does not keep is unknown");
+        }
+    }
+
     #[test]
     fn the_note_names_the_limit_only_when_it_is_known() {
         assert_eq!(
