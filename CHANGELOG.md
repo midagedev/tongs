@@ -62,15 +62,24 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
     and the run's start note says whose line it is.
   - **Gone:** `for a page, the page tool` and `opens changed pages when you stop` (the tool and that check left the
     program on 2026-12-16); `same findings remain since N edits means your last edits missed that defect` (the phrase
-    is in none of the 883 `note: check` blocks of the 410 runs of the three finished batches, and the block says it in
-    its own words); `If one part is
+    is in none of the 883 `note: check` blocks of the 410 runs of the three finished batches; the block prints the
+    phrase and nothing now says what it means); `If one part is
     blocked, finish the parts that are not` (quoted in 1 of 451 runs; `all of it` and the last message's `left undone`
     hold it); `Calls that do not depend on each other go in the same turn` (181 of 261 runs do it in some turn, the
-    median run in 5 % of its turns, and no run with and without the line exists `[u]`); `a relative path is inside it`
+    median run in 5 % of its turns; run without the line, more runs did it, 58 of 75 against 48, as measured below); `a relative path is inside it`
     (the tools' descriptions and their refusal say it); `how the user can check it`, `no repeating the question` and
     `Keep it short` (once, in the second paragraph, is enough). Each has its entry in the list, with the reason.
+  - **Narrowed, with no measured reason either way `[u]`:** the opening no longer says `on code, files and commands,
+    and on questions about them` (the list's `S-identity`, and `S-question-only` for a request that is only a
+    question, which `Done means that check passed` has no check for); `Find out with a tool what a tool can find out;
+    do not ask the user for it` is now a clause of the question rule, `never for what a tool can find out`, so the
+    text says not to ask and no longer says to find out (`S-tool-not-user`); `Fix first the place a note: check block
+    names` is `fix the place the block names` (`S-check-note`); and of `tongs checks syntax as you write …; fix what
+    it hands back or say why it stays` the fix stays in that same clause, while `or say why it stays` is said of a
+    syntax finding nowhere (`S-stop-check`).
   Measured, a 2,400-byte draft of the text (it lacked two clauses since restored) against the text before it, 75 runs
-  each: passed 51 and 51; failed runs that ended themselves under 30 % of their time 17 of 24 and 16 of 23; failed runs
+  each: passed 51 and 51; of the failed runs that ended themselves, those under 30 % of their time 17 of 24 and 16 of 23 (24 failed in each;
+  one of the draft's was cut by the limit); failed runs
   that skipped a check the task states 0 and 0; runs with several calls in a turn 48 and 58; runs with a path refused
   as outside the work folder 13 and 5; median turns 16 and 15
   `[m: journals, 25 tasks x 3, hosted Qwen4, effort high, tongs e63a4aa5 and ab93ceca, 2026-12-17]`. So nothing moved

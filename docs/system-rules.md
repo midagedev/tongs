@@ -33,9 +33,18 @@ text is a careful compression of it. What the text is made of and how it is sent
 3. A line of `core.md` that no entry quotes is removed. A test holds both directions
    (`every_rule_in_the_text_quotes_it_and_every_line_of_the_text_has_a_rule` in
    `crates/tongs-cli/src/system/tests.rs`): every `text:` phrase occurs in a system text file, and every sentence of
-   `core.md` lies inside some entry's phrase.
+   `core.md` lies inside some entry's phrase. A phrase is a whole sentence or clause: it begins at the start of a line
+   or after `.`, `;`, `:` or `,`, ends on one of those or at the line's end, and is at least 16 bytes. The four
+   headings (`# Care`, `# How to work`, `# Checking your work`, `# Finishing`) are named in the test; any other line
+   starting `# ` fails.
 4. The text's pins, its ceiling, the golden that carries it and the CHANGELOG's named break follow, as for any change
    of what a request sends (R22).
+
+Only `core.md` is held both ways. `no_tools.md` (a session with no tools) and `outbox.md` (the `tell` paragraph) may
+be quoted by an entry, but their sentences need no entry: they were not rewritten from this list, each is sent to one
+kind of session that the runs read here never were, and their bytes and digests are pinned. So `no_tools.md` still
+says "no repeating the question" where `core.md` says "no pasted code": a session that only answers has a question to
+repeat and no file to paste from.
 
 ## What the rewrite measured
 
@@ -46,7 +55,7 @@ each [m: builds]:
 |---|---|---|
 | runs passed | 51 of 75 | 51 of 75 |
 | tool calls after the last write, passed runs: median, 90th percentile | 3, 7 | 3, 6 |
-| failed runs that ended themselves under 30 % of the limit | 17 of 24 | 16 of 23 |
+| of the failed runs that ended themselves, those under 30 % of the limit (24 runs failed in each; one of ab93ceca's was cut by the limit) | 17 of 24 | 16 of 23 |
 | failed runs that skipped a check the task states | 0 of 24 | 0 of 24 |
 | runs repeating one command three times or more | 7 | 6 |
 | runs with several calls in some turn | 48 | 58 |
@@ -219,7 +228,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: never for what a tool can find out;
 - rule: What a file, a search or a command can tell (what a file holds, whether a program is installed, what a test prints) the model finds out itself. It does not ask the person to run something or paste something it can reach.
 - prevents: A person made to do the model's looking.
-- evidence: None possible in the runs read [u] (unattended). 9 of 19 other harnesses say "act without asking" [r: prompt study, 2026-12-11].
+- evidence: None possible in the runs read [u] (unattended). 9 of 19 other harnesses say "act without asking" [r: prompt study, 2026-12-11]. The old line was a rule of its own, "Find out with a tool what a tool can find out; do not ask the user for it": it shrank to a clause that limits the question of S-ask, so the text no longer says to find out, only not to ask. Not measured either way [u].
 - enforced: The `unattended` note in a run.
 
 ### S-look — Look before you change
@@ -311,17 +320,17 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: `passed` in a `note: check` block means a parser accepted the file, not that it ran; fix the place the block names.
 - rule: After a `write` or `edit`, tongs may add a block starting `note: check ` with the verdict of a syntax reader for that file. `passed` there says only that the file parses: it is not a check in the sense of S-check-real. A finding names a file and line, and that place is fixed before other work goes on over it.
 - prevents: Reading tongs's own "passed" as "it works"; building further on a file with a syntax error already shown.
-- evidence: 853 of 883 blocks in 410 runs say `passed`; no final message was found that offers the block's verdict as its check. 18 blocks carry a finding and the file is written again within two calls in 14 [m: journals]. 0 citations; no run without the line [u]. The first half could move into the block (it could say `parsed`), which changes a tool result's text and its tests: not done.
+- evidence: 853 of 883 blocks in 410 runs say `passed`; no final message was found that offers the block's verdict as its check. 18 blocks carry a finding and the file is written again within two calls in 14 [m: journals]. 0 citations; no run without the line [u]. The first half could move into the block (it could say `parsed`), which changes a tool result's text and its tests: not done. The old text said "Fix first the place"; "first" was cut as class D: in 14 of the 18 blocks with a finding the file is written again within two calls, and no run without the word exists [u].
 - enforced: The block names the file and the line itself.
 
 ### S-same-findings — `same findings remain` means the edits missed the defect
 - class: D
-- status: carried elsewhere
-- where: the `note: check` block says `same findings remain since N edits` in those words; the phrase occurs in 0 of 883 blocks of 410 runs
+- status: not in the text
+- where: left out, and carried nowhere: the `note: check` block prints the words `same findings remain since N edits`, and nothing says what they mean; the phrase occurs in 0 of 883 blocks of 410 runs, so the line explained what no run met
 - rule: When a block says `same findings remain since N edits`, the model's last N edits did not touch the defect it names, and another edit of the same kind will not either: the model reads the place again.
 - prevents: Editing around a defect.
 - evidence: The phrase occurs in 0 of 883 blocks [m: journals], so nothing shows how a model reads it [u].
-- enforced: The block's own words.
+- enforced: Nothing: the block prints the phrase and not its meaning. If runs come to meet it, the meaning belongs in the block's own text.
 
 ### S-retry — Read the error, fix the cause, and bound the retries
 - class: D
@@ -372,7 +381,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 ### S-stop-check — Fix what tongs's own checks hand back, or say why it stays
 - class: C
 - status: carried elsewhere
-- where: the stop check's note ends "Fix what this shows, or say in your answer why it stays." (design §7.6, kind `check`); the syntax half is S-check-note; the page check left the program on 2026-12-16
+- where: the stop check's note ends "Fix what this shows, or say in your answer why it stays." (design §7.6, kind `check`); the old line was "tongs checks syntax as you write and opens changed pages when you stop; fix what it hands back or say why it stays": of its syntax half S-check-note keeps "fix the place the block names", and "or say why it stays" is said of a syntax finding nowhere now (class D: 18 findings in 883 blocks, none read as left with or without a word [u]); the page check left the program on 2026-12-16
 - rule: When tongs runs a check of its own (the syntax reader after a write, a configured stop check before a turn ends) and hands back findings, the model fixes them, or says in its answer why a finding stays.
 - prevents: A finding left without a word.
 - evidence: No stop check ran in the 451 runs read (none is configured by default) [m: journals], so nothing shows it [u].
@@ -411,7 +420,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - text: You are tongs, an agent that works in a terminal on the user's machine, in one folder: the work folder.
 - rule: The model is told its name, that it acts through a terminal on a person's own machine (not a sandbox of its own, not a chat window), and that its work has one folder, called the work folder in every note and refusal.
 - prevents: A model that does not know its actions are real, or what "the work folder" in a note means.
-- evidence: Not looked for [u]. 11 of 19 other harnesses name the product and a role in the first sentence [r: prompt study, 2026-12-11].
+- evidence: Not looked for [u]. 11 of 19 other harnesses name the product and a role in the first sentence [r: prompt study, 2026-12-11]. The old opening went on "on code, files and commands, and on questions about them": cut as a list of what a terminal agent plainly works on, with no measured reason found for the words [u]; what the cut may cost is S-question-only.
 - enforced: The `place` note names the folder's path.
 
 ### S-relative-path — A relative path is inside the work folder
@@ -512,3 +521,12 @@ measured, or that the journals show the model citing and acting on; C, style and
 - prevents: A model sent to wait for a person who is not there, or to report a step it cannot take as the way forward.
 - evidence: The refusal's own text [d]; how many runs met it was not counted [u].
 - enforced: Nothing yet: the refusal's text is the same in a chat and in a run.
+
+### S-question-only — A request that is only a question is answered, not worked on
+- class: D
+- status: not in the text
+- where: left out: no measured failure. The old opening said tongs works "on questions about them" too, with no recorded reason; the text now has no word for a request that asks for nothing to be changed
+- rule: When the request is a question (what does this do, why does that fail, which is better), the model finds out with its tools what the answer needs and answers; it changes nothing and runs nothing that changes anything. "Done means that check passed" has no check to point at there: the work is done when the question is answered from what was read or run.
+- prevents: A question answered with an edit nobody asked for; or a model looking for a check to pass before it may answer.
+- evidence: None [u]: every run read is a task with a deliverable, so no question-only request was seen [m: journals]. The signal that would earn a line: a question-only request answered by running or changing something.
+- enforced: S-scope ("and nothing else") covers the unasked change. Nothing covers the missing check.
