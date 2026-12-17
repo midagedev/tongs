@@ -477,6 +477,7 @@ pub(super) enum Hold {
     #[default]
     Nothing,
     Drawn(Waiting),
+    Tree(Waiting),
     Asked {
         want: Want,
         waiting: Waiting,

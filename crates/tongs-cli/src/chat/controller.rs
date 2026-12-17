@@ -878,7 +878,9 @@ impl Controller {
         match &mut self.out {
             Out::Live(lanes) => match &mut lanes.hold {
                 Hold::Nothing => Inbox::Now,
-                Hold::Drawn(waiting) | Hold::Asked { waiting, .. } => Inbox::Waits(waiting),
+                Hold::Drawn(waiting) | Hold::Tree(waiting) | Hold::Asked { waiting, .. } => {
+                    Inbox::Waits(waiting)
+                }
             },
             Out::Open(waiting) => Inbox::Waits(waiting),
             Out::Ended(_) => Inbox::Shut,
@@ -924,6 +926,7 @@ impl Controller {
 
     fn routed(&mut self, typed: Typed, route: Route) {
         let was_open = self.ui.state().tree_open();
+        let asked_at = typed.at;
         match route {
             Route::Ui => {
                 let at = self.local(typed.at);
@@ -942,9 +945,58 @@ impl Controller {
             }
         }
         if !was_open && self.ui.state().tree_open() && self.here.tree_shed {
-            self.refresh(Request::full());
+            self.open_once_whole(asked_at);
         }
         self.pacer.mark_dirty();
+    }
+
+    fn open_once_whole(&mut self, at: Mono) {
+        let reading = match &mut self.out {
+            Out::Live(lanes) if !lanes.job.holds() => {
+                let mut waiting = Waiting::default();
+                waiting.push(Typed {
+                    message: Msg::Key(Key::ctrl('t')),
+                    at,
+                });
+                lanes.hold = Hold::Tree(waiting);
+                matches!(lanes.reads, Reads::Out { .. })
+            }
+            Out::Live(_) | Out::Open(_) | Out::Ended(_) => {
+                self.refresh(Request::full());
+                return;
+            }
+        };
+        drop(self.ui.apply(Msg::Key(Key::plain(KeyCode::Esc))));
+        if !reading {
+            self.refresh(Request::full());
+        }
+    }
+
+    fn hold_open_tree(&mut self) -> bool {
+        if !self.ui.state().tree_open() {
+            return false;
+        }
+        let Out::Live(lanes) = &mut self.out else {
+            return false;
+        };
+        if lanes.job.holds() {
+            return false;
+        }
+        match &lanes.hold {
+            Hold::Nothing => {
+                lanes.hold = Hold::Tree(Waiting::default());
+                true
+            }
+            Hold::Tree(_) => true,
+            Hold::Drawn(_) | Hold::Asked { .. } => false,
+        }
+    }
+
+    fn refresh_after_job(&mut self) {
+        self.refresh(Request::plain(false, self.ui.state().tree_open()));
+        if self.here.tree_shed {
+            self.hold_open_tree();
+        }
     }
 
     fn tree_asked(&mut self) {
@@ -1072,7 +1124,10 @@ impl Controller {
     }
 
     fn draft(&mut self, waiting: Waiting, rang: bool) {
-        let mut place = Place::Composer;
+        self.draft_from(Place::Composer, waiting, rang);
+    }
+
+    fn draft_from(&mut self, mut place: Place, waiting: Waiting, rang: bool) {
         let held: Vec<(Typed, Drafted)> = waiting
             .into_typed()
             .into_iter()
@@ -1122,7 +1177,20 @@ impl Controller {
         };
         match mem::take(&mut lanes.hold) {
             Hold::Drawn(waiting) => Some(waiting),
-            hold @ (Hold::Nothing | Hold::Asked { .. }) => {
+            hold @ (Hold::Nothing | Hold::Tree(_) | Hold::Asked { .. }) => {
+                lanes.hold = hold;
+                None
+            }
+        }
+    }
+
+    fn take_for_tree(&mut self) -> Option<Waiting> {
+        let Out::Live(lanes) = &mut self.out else {
+            return None;
+        };
+        match mem::take(&mut lanes.hold) {
+            Hold::Tree(waiting) => Some(waiting),
+            hold @ (Hold::Nothing | Hold::Drawn(_) | Hold::Asked { .. }) => {
                 lanes.hold = hold;
                 None
             }
@@ -1423,7 +1491,7 @@ impl Controller {
             if own_end && doing == Doing::Turn && ended == Some(CoreStop::EndTurn) {
                 self.compact_when_due();
             }
-            self.refresh(Request::plain(false, self.ui.state().tree_open()));
+            self.refresh_after_job();
             self.actions.push(Action::ReadBranch);
             self.settle();
         }
@@ -1555,7 +1623,18 @@ impl Controller {
             Out::Open(_) | Out::Ended(_) => return,
         };
         let drew = request.draws.is_some();
+        let place = if self.ui.state().tree_open() {
+            Place::Tree
+        } else {
+            Place::Composer
+        };
+        let left_out = matches!(&result, Ok(refreshed) if refreshed.shed) && self.hold_open_tree();
+        let ended = !left_out && !matches!(result, Err(SessionError::Busy { .. }));
         let (then, drawn, edits) = match result {
+            Ok(_) if left_out => {
+                self.here.tree_shed = true;
+                (Some(Request::full().after(then)), false, Edits::Go)
+            }
             Ok(refreshed) => {
                 self.take_tree(refreshed);
                 (then, drew, Edits::Go)
@@ -1610,6 +1689,12 @@ impl Controller {
         }
         if drawn {
             self.release_drawn();
+        }
+        if ended && let Some(waiting) = self.take_for_tree() {
+            match edits {
+                Edits::Go => self.release(waiting),
+                Edits::Drop => self.draft_from(place, waiting, false),
+            }
         }
         self.settle();
         self.pacer.mark_dirty();
@@ -1865,7 +1950,7 @@ impl Controller {
         };
         match mem::take(&mut lanes.hold) {
             Hold::Asked { want, waiting } => self.start(want, waiting),
-            hold @ (Hold::Nothing | Hold::Drawn(_)) => lanes.hold = hold,
+            hold @ (Hold::Nothing | Hold::Drawn(_) | Hold::Tree(_)) => lanes.hold = hold,
         }
     }
 
@@ -2524,7 +2609,7 @@ impl Controller {
             }),
         }
         if !leaving {
-            self.refresh(Request::plain(false, self.ui.state().tree_open()));
+            self.refresh_after_job();
             self.settle();
         }
         self.pacer.mark_dirty();
@@ -2587,7 +2672,7 @@ impl Controller {
             }),
         }
         if !leaving {
-            self.refresh(Request::plain(false, self.ui.state().tree_open()));
+            self.refresh_after_job();
             self.actions.push(Action::ReadBranch);
             self.settle();
         }
