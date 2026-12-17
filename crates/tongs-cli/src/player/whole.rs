@@ -130,7 +130,7 @@ impl fmt::Display for Incomplete {
                 "the model ended its turn with no text — ask again, or check the model and the server's chat template",
             ),
             Self::EmptyTwice => f.write_str(
-                "the model ended its turn with no text twice: tongs asked it once more and the second answer was empty too — ask again, or check the model and the server's chat template",
+                "the model ended its turn with no text twice in a row, the second time after tongs asked it once more — ask again, or check the model and the server's chat template",
             ),
             Self::NoAnswer => f.write_str(
                 "the run ended with no answer of the model to read — this is a defect in tongs; report it",

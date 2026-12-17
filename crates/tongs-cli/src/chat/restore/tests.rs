@@ -1010,8 +1010,13 @@ fn empty_rows(events: &[UiEvent]) -> Vec<&UiEvent> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_answer_a_run_asked_again_replays_as_the_rows_it_drew_live_once_and_in_order() {
-    let dir = Dir::new("empty");
-    let nothing = Reply::Answer(tongs_fake::Answer::text("").with_reasoning("a long plan"));
+    replays_as_drawn("empty", "a long plan").await;
+    replays_as_drawn("empty-long", &"a long plan; ".repeat(1_400)).await;
+}
+
+async fn replays_as_drawn(name: &str, thought: &str) {
+    let dir = Dir::new(name);
+    let nothing = Reply::Answer(tongs_fake::Answer::text("").with_reasoning(thought));
     let fake = FakeServer::builder(Profile::Slot)
         .replies([nothing, Reply::text("Seen.")])
         .start()

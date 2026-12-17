@@ -125,7 +125,9 @@ pub(crate) fn ledger_of(path: &[Arc<Entry>]) -> Ledger {
             }
             EntryBody::Assistant(answer) => {
                 user_side = false;
-                if let Some(speed) = answer.speed {
+                if let Some(speed) = answer.speed
+                    && !answer.answer.held_nothing()
+                {
                     ledger.push(Requested {
                         run,
                         usage: answer.usage,

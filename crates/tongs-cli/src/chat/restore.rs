@@ -5,8 +5,8 @@ use serde_json::Value;
 use tongs_core::compaction;
 use tongs_core::engine::{Answer, CallId};
 use tongs_core::entry::{
-    Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, Folder, HeadName, Origin, ToolResult,
-    Why, note_said,
+    Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, Folder, HeadName, Origin, Reask,
+    ToolResult, Why, note_said,
 };
 use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
@@ -502,6 +502,9 @@ impl Player<'_> {
                 self.at(at);
                 self.answer(&assistant.answer, &assistant.usage, &assistant.verdict);
                 self.moved(entry.id, &assistant.usage);
+                if assistant.answer.held_nothing() {
+                    self.event(empty_row(Reask::Asked));
+                }
                 *answer = Some(entry.id);
             }
             EntryBody::Partial(partial) => {

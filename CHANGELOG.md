@@ -133,6 +133,20 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `result` reports the bound it ran with, so `bounds.max_turns` reads 500 where it read 100, and `tongs config` prints
   `max_turns 500` when nothing sets it.
 
+- **A long thought that ended with nothing is sent back when the run asks again: this changes what a request sends.** An
+  answer with finish `stop`, no text and no call used to be left out of every request, and the run asked once more with
+  a note alone. When it holds 16 KiB of reasoning or more it is now an `assistant` entry on the path, so the re-ask is
+  the request as it was, the thought in `reasoning_content` and the same note, and later requests and a resumed session
+  carry it. Such answers are asked on from up to 5 times in a row, where the run ended at the second. Why: a hosted
+  endpoint ended thoughts in mid-sentence, 15 times in 9 of 261 runs; the model began each thought anew, was cut again,
+  and 5 runs ended `incomplete` at 6-13 % of their time `[m: journals, 87 tasks x 3, hosted Qwen4, effort high, tongs
+  4174c548, 2026-12-17]`. Replayed, the re-ask was readable 7 of 16 times with the note alone (median 28,491 tokens,
+  190 s) and 18 of 19 with the thought sent back (168 tokens, 3 s) `[m: 8 cut turns, one model, one provider,
+  2026-12-17]`. That more runs pass is not measured `[u]`. An empty answer with a shorter thought, a session that sends
+  no reasoning back (`reasoning: drop`) and a thought that would not fit the known window behave as before. No wire
+  version and no journal format moves. The exit 79 line now says `no text twice in a row, the second time after tongs
+  asked it once more`.
+
 ### Sessions
 
 - **`tongs sessions export ID --format atif` writes the session as an ATIF trajectory.** The path of a head is written

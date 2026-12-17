@@ -10,6 +10,7 @@ use tongs_core::facts::Tenancy;
 use tongs_core::run::{Limits, RunError, SessionSpec, Stop, UnreadableMark, UserInput};
 use tongs_core::tools::AllowAll;
 use tongs_core::units::Tokens;
+use tongs_core::wire::{ReasoningRule, WireProfile};
 
 use super::support::{
     End, Rig, Step, TempDir, connect, drain, http, kinds, rig, server_error, tool_spec, verdicts,
@@ -643,7 +644,11 @@ async fn an_empty_answer_to_the_retry_of_an_unreadable_one_ends_the_run_without_
     assert_eq!(empty.reask, Reask::Barred);
 }
 
-async fn replayed(reopen: bool, tools: bool) -> (Vec<String>, Vec<&'static str>) {
+async fn replayed(
+    reopen: bool,
+    tools: bool,
+    thought: &'static str,
+) -> (Vec<String>, Vec<&'static str>) {
     let dir = TempDir::new("empty-reopen");
     dir.file("a.txt", "alpha\n");
     let steps = if tools {
@@ -651,13 +656,13 @@ async fn replayed(reopen: bool, tools: bool) -> (Vec<String>, Vec<&'static str>)
             Step::reply(&[])
                 .call("c1", "read", &json!({"path": "a.txt"}))
                 .usage(30, 0),
-            Step::reply(&[]).reasoning(&["plan"]).usage(50, 30),
+            Step::reply(&[]).reasoning(&[thought]).usage(50, 30),
             Step::reply(&["Read."]).usage(70, 50),
             Step::reply(&["More."]).usage(90, 70),
         ]
     } else {
         vec![
-            Step::reply(&[]).reasoning(&["plan"]).usage(30, 0),
+            Step::reply(&[]).reasoning(&[thought]).usage(30, 0),
             Step::reply(&["Fine."]).usage(40, 30),
             Step::reply(&["More."]).usage(60, 40),
         ]
@@ -691,9 +696,14 @@ async fn replayed(reopen: bool, tools: bool) -> (Vec<String>, Vec<&'static str>)
 
 #[tokio::test]
 async fn a_reopened_session_sends_what_the_live_one_did_and_reads_the_same_floors() {
-    for tools in [false, true] {
-        let straight = replayed(false, tools).await;
-        let reopened = replayed(true, tools).await;
+    for (tools, thought) in [
+        (false, "plan"),
+        (true, "plan"),
+        (false, long_thought()),
+        (true, long_thought()),
+    ] {
+        let straight = replayed(false, tools, thought).await;
+        let reopened = replayed(true, tools, thought).await;
         assert_eq!(
             straight.0, reopened.0,
             "tools {tools}: the requests after a reopen are the live session's, byte for byte"
@@ -759,4 +769,139 @@ async fn the_re_ask_request_is_the_history_and_the_note_byte_for_byte_after_a_to
         ),
         "the history before, byte for byte, and the note as a user message of its own"
     );
+}
+
+fn long_thought() -> &'static str {
+    Box::leak("a long plan; ".repeat(1_400).into_boxed_str())
+}
+
+fn cut_thought(thought: &'static str) -> Step {
+    Step::reply(&[]).reasoning(&[thought]).usage(40, 0)
+}
+
+#[tokio::test]
+async fn a_long_thought_that_ended_with_nothing_is_sent_back_whole_before_the_note() {
+    let thought = long_thought();
+    let rig = rig().build(vec![
+        cut_thought(thought),
+        Step::reply(&["Fine."]).usage(60, 40),
+        Step::reply(&["More."]).usage(80, 60),
+    ]);
+    let session = rig
+        .harness
+        .new_session(SessionSpec::new().system("Be terse."))
+        .await
+        .unwrap();
+    let mut events = session.events();
+    let end = session.prompt(typed("Say it."), go()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 2));
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        kinds(&entries),
+        ["header", "user", "assistant", "note", "assistant"],
+        "the thought is on the path, so a resumed session has it too"
+    );
+    let (first, second) = (body(&rig, 0), body(&rig, 1));
+    let history = first.strip_suffix("]}").expect("the messages end the body");
+    let kept = format!(
+        r#"{history},{{"role":"assistant","content":"","reasoning_content":"{thought}"}},{{"role":"user","content":"{}"}}"#,
+        note_text()
+    );
+    assert_eq!(second, format!("{kept}]}}"), "the thought, then the note");
+    assert_eq!(
+        ends(&drain(&mut events)),
+        [
+            TurnEnd::Empty {
+                reask: Reask::Asked
+            },
+            TurnEnd::Answered {
+                finish: Some("stop".to_owned())
+            },
+        ],
+        "a host is told the answer was empty and asked again, as for any empty answer"
+    );
+    session.prompt(typed("Go on."), go()).await.unwrap();
+    assert!(
+        body(&rig, 2).starts_with(&kept),
+        "later requests extend the same prefix"
+    );
+}
+
+#[tokio::test]
+async fn thoughts_cut_in_a_row_are_each_kept_and_asked_again_until_the_bound_ends_the_run() {
+    let thought = long_thought();
+    let rig = rig().build((0..8).map(|_| cut_thought(thought)).collect());
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let end = session.prompt(typed("Go."), go()).await.unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::EndTurn, 6),
+        "five re-asks, then the run ends"
+    );
+    let entries = rig.entries(session.id()).await;
+    let kinds = kinds(&entries);
+    assert_eq!(kinds.iter().filter(|kind| **kind == "assistant").count(), 5);
+    let EntryBody::Empty(empty) = &end.last.body else {
+        panic!("the run ends on an empty entry");
+    };
+    assert_eq!(empty.reask, Reask::Twice);
+    assert_eq!(
+        body(&rig, 5).matches(thought).count(),
+        5,
+        "all five are kept"
+    );
+}
+
+#[tokio::test]
+async fn a_second_cut_thought_goes_on_and_a_short_empty_answer_after_it_ends_the_run() {
+    let thought = long_thought();
+    let rig = rig().build(vec![
+        cut_thought(thought),
+        cut_thought(thought),
+        silent(),
+        Step::reply(&["never"]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let end = session.prompt(typed("Go."), go()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 3));
+    assert_eq!(rig.engine.left(), 1);
+}
+
+#[tokio::test]
+async fn a_long_thought_with_no_turn_left_ends_the_run_off_the_path() {
+    let one = Limits {
+        turns: 1,
+        ..Limits::default()
+    };
+    let rig = rig()
+        .limits(one)
+        .build(vec![cut_thought(long_thought()), Step::reply(&["never"])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let end = session.prompt(typed("Go."), go()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await),
+        ["header", "user", "empty"]
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_sends_no_reasoning_back_asks_again_without_the_thought() {
+    let thought = long_thought();
+    let rig = rig().build(vec![cut_thought(thought), cut_thought(thought)]);
+    let session = rig
+        .harness
+        .new_session(SessionSpec::new().wire(WireProfile {
+            reasoning: ReasoningRule::Drop,
+            ..WireProfile::default()
+        }))
+        .await
+        .unwrap();
+    let end = session.prompt(typed("Go."), go()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 2));
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await),
+        ["header", "user", "empty", "note", "empty"]
+    );
+    assert!(!body(&rig, 1).contains(r#""role":"assistant""#));
 }
