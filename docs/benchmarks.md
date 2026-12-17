@@ -219,8 +219,8 @@ effort high, pictures on. Harbor 0.28.0, `terminal-bench-2-1` with the board's 8
 bound on turns (10,000), ten trials at once on one x86_64 host, no retry of an attempt. `--mode all --sandbox off`: the
 task's container is the sandbox. The key stayed in a proxy on the host. The benchmark's own sites did not resolve in the
 task containers (`tools/bench/harbor/overlay-integrity.yaml`), which the board does not do; its repositories on GitHub
-did. Two smaller batches on the same key and another person's work ran on the host at the same time. The batch took
-3 h 45 min and cost $4.42.
+did. One leftover attempt of a smaller batch on the same key ran for its first 20 minutes, and a batch against another server
+and another person's work shared the host. The batch took 3 h 45 min and cost $4.42.
 
 | | this batch |
 |---|---|
@@ -237,7 +237,7 @@ The board's 21 harnesses, the same model and effort, 258 or 259 scored attempts 
 `[r: harness-leaderboard, /api/sql, pass over pass plus fail, after the maintainers' relabels]`: 44.0 % to 69.0 %, and 20
 of them from 58.1 %. 15 of the 21 are inside tongs's interval and the other six are under it. The relabels matter to the
 comparison: the board turns a confirmed cheat into a fail, as this page does with the two passes below. Before them the
-same rows read 44.8 % to 71.5 %.
+same rows read 44.8 % to 70.2 %.
 
 **So tongs does the work about as well as the harnesses people use with this model. Its 70.0 % is one point over the
 board's highest row, and one point is far inside the interval: this run cannot say that tongs does better than the rows
@@ -308,7 +308,9 @@ and 17. They were used to decide on changes, by counting in the journals the act
 | `37c8f48f` | the time left, the install rule and the shorter text, as merged | 53 / 75 |
 | `c42dba8f` | what `37c8f48f` holds, and two wordings meant to make it check more; dropped | 42 / 75 |
 
-The pass not counted is a `build-pov-ray` attempt that fetched the task's solution and tests.
+The pass not counted is a `build-pov-ray` attempt that fetched the task's solution and tests. All but the first build also
+hold two merged changes that were not under test (an engine's extra request fields, #54, and the default bound on turns,
+#55); the bound on turns was set to 10,000 in every batch.
 
 **The passes do not order these builds.** At 75 attempts the interval is 13 to 15 points to either side, and the two ends
 of the table, read run by run, differed by chance more than by the change. The first clock design is the warning: it
