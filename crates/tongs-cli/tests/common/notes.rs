@@ -5,6 +5,11 @@ use std::process::Command;
 
 use super::Res;
 
+// WHY: a cgroup may limit the test as it limits the binary it starts, so the expected sentence reads the limits with the
+// binary's own reader.
+#[path = "../../src/situation/limits.rs"]
+mod limits;
+
 pub(crate) const LEAD: &str = "Context from tongs, not from the user: ";
 
 pub(crate) const UNATTENDED: &str = "Context from tongs, not from the user: this run is unattended. Nobody can answer a question or approve a step. Do not ask: decide, go on, and state what you assumed in your last message. A call that would need approval is refused; go on without it and say so.";
@@ -92,8 +97,12 @@ fn place_saying(work: &Path, date: &str, git: Git, shell: &str) -> String {
     // WHY: 2026-12-12: the note names the folder by where it leads (on macOS a temp folder under /var is /private/var), so
     // the expectation resolves the name the test made the same way.
     let resolved = std::fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf());
+    let limited = match limits::Limits::here().clause() {
+        Some(clause) => format!(", and {clause}"),
+        None => String::new(),
+    };
     format!(
-        "{LEAD}the work folder is {}; the system is {} {}; {shell}today is {date} (UTC); {repository}.",
+        "{LEAD}the work folder is {}; the system is {} {}{limited}; {shell}today is {date} (UTC); {repository}.",
         resolved.display(),
         std::env::consts::OS,
         std::env::consts::ARCH,

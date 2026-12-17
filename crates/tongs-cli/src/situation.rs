@@ -1,4 +1,8 @@
 mod limits;
+// WHY: the integration tests take `limits.rs` by path for the sentence they expect, so it names no module of its own.
+#[cfg(test)]
+#[path = "situation/limits/tests.rs"]
+mod limits_tests;
 
 use std::io;
 use std::path::Path;

@@ -97,6 +97,3 @@ fn memory_said(bytes: u64) -> String {
         format!("{} GB", one_decimal((bytes * 10 + GIB / 2) / GIB))
     }
 }
-
-#[cfg(test)]
-mod tests;
