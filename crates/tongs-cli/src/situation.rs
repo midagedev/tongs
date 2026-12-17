@@ -57,7 +57,7 @@ pub(crate) fn said(kind: NoteKind, text: &str) -> &str {
     }
 }
 
-pub(crate) const UNATTENDED: &str = "Context from tongs, not from the user: this run is unattended. Nobody can answer a question or approve a step. Do not ask: decide, go on, and state what you assumed in your last message. A call that would need approval is refused; go on without it and say so.";
+pub(crate) const UNATTENDED: &str = "Context from tongs, not from the user: this run is unattended. Nobody can answer a question or approve a step. Do not ask: decide and go on. Test an assumption a command can test; state the rest in your last message. A call that would need approval is refused; go on without it and say so.";
 
 pub(crate) const ATTENDED: &str = "Context from tongs, not from the user: a person is at the terminal again. Questions and approvals can be answered.";
 

@@ -215,7 +215,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - class: D
 - status: in the text
 - text: If two readings differ in a way that matters, ask one short question, never for what a tool can find out; otherwise take the likelier and say which.
-- rule: When the request has two readings whose results differ in a way the person would care about, and no file or command settles it, the model asks one short question and waits. Not more than one, and not when the readings lead to the same work. In an unattended run it does not ask (S-unattended): it decides and states the assumption.
+- rule: When the request has two readings whose results differ in a way the person would care about, and no file or command settles it, the model asks one short question and waits. Not more than one, and not when the readings lead to the same work. In an unattended run it does not ask (S-unattended): it decides, tests the assumption where a command can, and states it where none can.
 - prevents: Work done on the wrong reading; or a person pestered with questions.
 - evidence: None possible in the runs read [u]: every run is unattended, 0 of 451 final messages end in a question [m: journals]. Only a chat can show it.
 - enforced: The `unattended` note overrides it in a run.
@@ -227,7 +227,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - rule: Where the difference does not justify a question, the model takes the reading a person more likely meant, says in one line which it took, and goes on without waiting.
 - prevents: A silent guess the person learns of only from the result.
 - evidence: "Likelier" is echoed in 2 of 451 runs ("as the likelier intended computation"); 232 of 261 final messages state assumptions, which the `unattended` note also asks for, so the two cannot be told apart [m: journals].
-- enforced: The `unattended` note ("state what you assumed in your last message") in a run.
+- enforced: The `unattended` note ("state the rest in your last message") in a run, for what no command could test.
 
 ### S-tool-not-user — Find out with a tool, not from the user
 - class: D
@@ -466,13 +466,13 @@ measured, or that the journals show the model citing and acting on; C, style and
 - evidence: Final messages have a median of 1,338 to 1,363 characters; a turn opens with praise in 2 of 451 runs; a code fence is in 6, 6 and 22 final messages, several of them the task's own output; "Keep it concise" is in the thought before 9 final messages [m: journals]. 10 of 19 other harnesses state it [r: prompt study, 2026-12-11].
 - enforced: Nothing.
 
-### S-unattended — In an unattended run: do not ask, decide, state what was assumed
+### S-unattended — In an unattended run: do not ask, decide, test what a command can test, state the rest
 - class: B
 - status: carried elsewhere
 - where: the `unattended` note, written at the start of a `tongs run` (design §7.6)
-- rule: When nobody is there to answer, the model does not ask and does not wait for approval: it decides, goes on, and states in its last message what it assumed; a call that would need approval is refused, and it goes on without it and says so.
+- rule: When nobody is there to answer, the model does not ask and does not wait for approval: it decides and goes on. Deciding leaves assumptions. One that a command can test (does the program run where the task says it will, is the literal string there, does the named account reach the server) is tested, not stated: stating it does not discharge it. The last message states only the rest, what no command could settle. This asks for the one command that settles a named doubt, not for more checking of finished work (S-no-polish) and not for more time. A call that would need approval is refused, and the model goes on without it and says so.
 - prevents: A run that ends on a question nobody reads.
-- evidence: The note is cited in 78 of 451 runs; 0 final messages end in a question and 232 of 261 state assumptions [m: journals]. The clause "state what you assumed in your last message" is also the exit of failed runs: in 19 of 39 the last message names the very point the verifier failed on, as an assumption or as unchecked, and ends (6 of 18 in ab93ceca, 13 of 21 in 2f4f2ba3); in 14 of the 19 one command within the time left would have settled it (install and run, a clone over the named transport, a clean interpreter, a `grep -o`), in 5 nothing could [m: failed runs read, 2026-12-17]. Stating an assumption is taken as discharging it. The signal to count on the next build: failed runs that ended themselves whose last message names the failed point as an assumption or as unchecked, and of those the ones a command could settle.
+- evidence: The note is cited in 78 of 451 runs; 0 final messages end in a question and 232 of 261 state assumptions [m: journals]. The clause "state what you assumed in your last message" is also the exit of failed runs: in 19 of 39 the last message names the very point the verifier failed on, as an assumption or as unchecked, and ends (6 of 18 in ab93ceca, 13 of 21 in 2f4f2ba3); in 14 of the 19 one command within the time left would have settled it (install and run, a clone over the named transport, a clean interpreter, a `grep -o`), in 5 nothing could [m: failed runs read, 2026-12-17]. Stating an assumption is taken as discharging it. The note's clause was reworded for this on 2026-12-17 ("Test an assumption a command can test; state the rest in your last message."), 259 bytes to 288; its effect is not measured [u]. The signal to count on the next build: failed runs that ended themselves whose last message names the failed point as an assumption or as unchecked, and of those the ones a command could settle.
 - enforced: It is true only now, so it is a note and not system text (design §7.6).
 
 ### S-time-left — How much time is left, and not guessing it
