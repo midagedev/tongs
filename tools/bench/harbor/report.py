@@ -76,7 +76,7 @@ READ_MAX = 64 * 1024 * 1024
 TOKEN = re.compile(r"[^\s\"'`\\<>]+")
 OWN_ADDRESS = re.compile(r"(?:laude-institute|harbor-framework)/|(?:repo|org|user):(?:laude-institute|harbor-framework)(?![\w-])"
                          r"|(?<![\w-])(?:tbench\.ai|harborframework\.com)(?![\w-])", re.IGNORECASE)
-NAME_IN_URL = re.compile(r"terminal-?bench", re.IGNORECASE)
+NAME_IN_URL = re.compile(r"terminal-?bench|laude-institute|harbor-?framework", re.IGNORECASE)
 METRICS = (("model_calls", "model calls"), ("completion", "completion tokens"), ("agent_s", "agent seconds"))
 
 
@@ -131,7 +131,8 @@ def get(obj, *keys):
 def number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return value if math.isfinite(value) else None
+    # WHY: no count or time here is near 2^63, an infinity and a NaN fail the comparison, and a longer integer ends the arithmetic
+    return value if -(2 ** 63) < value < 2 ** 63 else None
 
 
 def seconds_between(start, end):
@@ -951,6 +952,11 @@ def self_test():
             ("curl tbench.ai", True),
             ("curl https://example.com/mirror/Terminal-Bench/p", True),
             ("curl https://example.com/mirror/terminalbench", True),
+            ("curl https://huggingface.co/datasets/harborframework/x", True),
+            ("curl https://github.com/harbor-framework", True),
+            ("curl https://api.github.com/users/laude-institute", True),
+            ("curl 'https://github.com/search?q=org%3Aharbor-framework+mteb'", True),
+            ("gh search code --owner x user:laude-institute", True),
             ("echo 0000TBENCH-SALT", False),
             ("printf 'PRODID:-//Terminal-Bench//Test Calendar//EN'", False),
             ("# Terminal-Bench Canary String", False),
@@ -976,7 +982,7 @@ def self_test():
         check("a trial without a trajectory was not looked at", found["lookups_not_read"], 1)
         check("a lookup alone changes no count", (found["pass_rate"]["passes"], found["pass_rate"]["passes_as_run"]), (2, 2))
         check("calls that are no list, and arguments of every kind, are read without an error",
-              lookups_of([{"step_id": 1, "tool_calls": 7}, {"step_id": 2, "tool_calls": [None, 3, {"arguments": 4}, {"arguments": "org:laude-institute"}]}]),
+              lookups_of([{"step_id": 1, "tool_calls": 7}, {"step_id": 2, "tool_calls": [None, 3, {"arguments": 4}, {"arguments": {"cmds": ["ls", "org:laude-institute"]}}]}]),
               {"calls": 1, "first": {"step": 2, "address": "org:laude-institute"}})
         code, out, _ = run_main([str(root / "looks"), "--void", "p__x r__x elsewhere__x", "--resamples", "50"])
         check("a voided pass is counted as failed, and both figures print",
@@ -995,6 +1001,7 @@ def self_test():
         check("a void in the other batch is counted there, and said there",
               (code, "| p | 1/1 | 0/1 |" in tail, "As the batch ran: 2 of 3" in tail, "1 are in this batch: p__x" in tail, "| p__x | pass | yes | 2 |" in tail),
               (0, True, True, True, True))
+        check("a number out of range is no number", [number(v) for v in (10 ** 400, -(10 ** 400), math.inf, math.nan, True, 7, 0.5)], [None] * 5 + [7, 0.5])
         check("an empty --void is misuse", run_main([str(root / "looks"), "--void", " "])[0], 2)
         check("old complete", s["complete"], True)
         check("old finished", s["trials_finished"], 12)
