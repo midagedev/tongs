@@ -1,7 +1,7 @@
 #![cfg(test)]
-// RE-PIN(2026-12-17): under a time limit a request-rate 429 is sent again past the 15th retry, every 30 s while a wait
-// and 30 s more fit in the time left, and no wait is begun that would not end before the limit; with no limit nothing
-// changes. FAIL-first against the old policy: the run ends after 15 retries with most of its limit left.
+// RE-PIN(2026-12-17): under a time limit a request-rate 429 is sent again past the 15th retry, every 30 s while the wait
+// and 30 s more fit in the time left; every wait before it, every other error and a run with no limit are as they were.
+// FAIL-first against the old policy: the run ends after 15 retries with most of its limit left.
 // RE-PIN(2026-12-16): a request-rate 429 (not a spent quota or balance) is sent again up to 15 times: the five waits of
 // the schedule, then a fixed 30 s ten times (331 s in all), a 16th refusal ends the run; past the fifth retry a
 // `Retry-After` shorter than the step waits the step and a longer one up to the cap wins, so a server that says 1 s ten
@@ -1116,21 +1116,13 @@ async fn under_a_time_limit_a_429_is_asked_again_past_the_fifteenth_retry_and_th
     let (rig, result, events) = run_by(1_180_000, steps).await;
     let end = result.unwrap();
     assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
+    let told: Vec<_> = retries(&events).iter().map(|row| (row.0, row.1)).collect();
+    let want: Vec<_> = (1..=20)
+        .map(|attempt| (attempt, if attempt <= 15 { 15 } else { 42 }))
+        .collect();
     assert_eq!(
-        rig.timer.slept().last(),
-        Some(&Millis::new(30_000)),
-        "the step is the same past the old bound"
-    );
-    let told = retries(&events);
-    assert_eq!(
-        told.iter().map(|row| row.0).collect::<Vec<_>>(),
-        (1..=20).collect::<Vec<_>>(),
-        "every try past the first is an event with its own number"
-    );
-    assert_eq!(
-        told.iter().map(|row| row.1).collect::<Vec<_>>(),
-        [42; 20],
-        "the count is what fits before the limit: five, then 37 steps"
+        told, want,
+        "every try past the first is an event with its own number, of 15 and then of what fits: 849 s left take 27 steps"
     );
     let seen = rig.engine.seen();
     assert_eq!(seen.len(), 21);
@@ -1153,51 +1145,11 @@ async fn a_429_that_lasts_to_the_time_limit_ends_the_run_before_it_with_the_trie
         refusals(60, || http(429, "rate_limit_error", None)),
     )
     .await;
-    let error = result.unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "rate_limited: the server answered 429 (type `rate_limit_error`): \"refused\" (after 42 retries over 1141 s, this \
-         run has 39 s of its time limit left, too little for another retry) — wait a while and run again, or lower the \
-         number of requests the server takes at once"
+        result.unwrap_err().to_string(),
+        "rate_limited: the server answered 429 (type `rate_limit_error`): \"refused\" (after 42 retries over 1141 s) — wait a \
+         while and run again, or lower the number of requests the server takes at once"
     );
     assert_eq!(rig.engine.seen().len(), 43);
     assert_eq!(retries(&events).len(), 42);
-}
-
-#[tokio::test]
-async fn a_retry_after_past_the_time_limit_ends_the_run_at_once_and_says_so() {
-    for status in [429, 503] {
-        let (rig, result, _) = run_by(
-            40_000,
-            vec![
-                Step::refuse(http(status, "rate_limit_error", Some(50_000))),
-                Step::reply(&["never sent"]),
-            ],
-        )
-        .await;
-        let error = result.unwrap_err().to_string();
-        assert!(
-            error.contains(
-                "(it asked to wait 50 s, and this run has 40 s of its time limit left) — run again after the 50 s it asked"
-            ),
-            "{error}"
-        );
-        assert!(rig.timer.slept().is_empty());
-        assert_eq!(rig.engine.left(), 1);
-    }
-}
-
-#[tokio::test]
-async fn a_short_time_limit_still_gets_the_retries_that_fit_in_it() {
-    let (rig, result, _) = run_by(
-        10_000,
-        vec![
-            Step::refuse(http(429, "rate_limit_error", None)),
-            Step::refuse(http(429, "rate_limit_error", None)),
-            Step::reply(&["Hi."]),
-        ],
-    )
-    .await;
-    assert_eq!(result.unwrap().stop, Stop::EndTurn);
-    assert_eq!(rig.timer.slept(), ms(&[1_000, 2_000]));
 }

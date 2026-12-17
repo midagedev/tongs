@@ -10,7 +10,7 @@ use crate::memory::MemoryError;
 use crate::sight::Sight;
 use crate::todo::TodoError;
 use crate::tools::{FrozenRestoreError, FrozenWatchError, ToolError};
-use crate::units::{Millis, Tokens};
+use crate::units::Tokens;
 use crate::wire::WireError;
 
 #[derive(Debug, thiserror::Error)]
@@ -374,53 +374,20 @@ fn refused(error: &EngineError, gave_up: &GaveUp, trouble: Trouble) -> String {
             asked.words(),
             cap.words()
         ),
-        GaveUp::OutOfTime {
-            asked,
-            left,
-            retries,
-            waited,
-        } => {
-            let made = match retries {
-                0 => String::new(),
-                retries => format!("after {} over {}, ", retries_words(retries), waited.words()),
-            };
-            let left = Millis::new(left.get() / 1000 * 1000).words();
-            match asked {
-                Some(asked) => format!(
-                    "{made}it asked to wait {}, and this run has {left} of its time limit left",
-                    asked.words()
-                ),
-                None => format!(
-                    "{made}this run has {left} of its time limit left, too little for another retry"
-                ),
-            }
-        }
     };
     let step = match (trouble, gave_up) {
-        (Trouble::Limits, GaveUp::Exhausted { .. } | GaveUp::OutOfTime { asked: None, .. }) => {
+        (Trouble::Limits, GaveUp::Exhausted { .. }) => {
             "wait a while and run again, or lower the number of requests the server takes at once"
                 .to_owned()
         }
-        (Trouble::Failed, GaveUp::Exhausted { .. } | GaveUp::OutOfTime { asked: None, .. }) => {
+        (Trouble::Failed, GaveUp::Exhausted { .. }) => {
             "the server failed for now: run again once it is back, or look at its log".to_owned()
         }
-        (
-            Trouble::Limits,
-            GaveUp::Asked { asked, .. }
-            | GaveUp::OutOfTime {
-                asked: Some(asked), ..
-            },
-        ) => format!(
+        (Trouble::Limits, GaveUp::Asked { asked, .. }) => format!(
             "run again after the {} it asked, or lower the number of requests the server takes at once",
             asked.words()
         ),
-        (
-            Trouble::Failed,
-            GaveUp::Asked { asked, .. }
-            | GaveUp::OutOfTime {
-                asked: Some(asked), ..
-            },
-        ) => format!(
+        (Trouble::Failed, GaveUp::Asked { asked, .. }) => format!(
             "run again after the {} it asked, or look at the server's log",
             asked.words()
         ),

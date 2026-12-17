@@ -1155,9 +1155,8 @@ fn the_run_help_says_what_a_retry_shows_and_where_it_is_not_shown() {
             "one row for each wait before a retry (a request refused with 429, 529, 502, 503 or 504, or whose \
              connection was refused or reset after the server had answered this run before, is sent again: a \
              request-rate 429 up to 15 times, after 1, 2, 4, 8 and 16 s then 30 s for each of ten more (331 s in \
-             all), or under --timeout every 30 s for as long as a wait and 30 s more fit in the time left, and the \
-             rest up to five times; under --timeout no wait is begun that would not end before the limit, and the run \
-             ends with the failure's own exit, 75; the row says why, which retry of the count, and in how long; a \
+             all), and under --timeout on every 30 s while the wait and 30 s more fit in the time left; the rest up \
+             to five times; the row says why, which retry of the count, and in how long; a \
              429 whose body says the quota or balance is spent is not retried and ends `quota_spent`, exit 69)",
             "and the retries and the time they waited when there were any",
             "--quiet: only the final text (no retry row)",

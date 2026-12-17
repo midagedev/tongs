@@ -336,23 +336,28 @@ async fn a_summary_request_refused_with_429s_keeps_the_schedules_five_retries() 
 }
 
 #[tokio::test]
-async fn a_summary_request_keeps_the_five_retries_under_a_time_limit_too() {
-    let refusals = (0..8)
-        .map(|_| Step::refuse(http(429, "rate_limit_error", None)))
-        .collect();
-    let (result, _, _, sent) = attempted_steps(refusals, async |session| {
-        let now = UnixMillis::new(1_765_000_000_000);
-        session
-            .set_deadline(Some(Deadline::counted_from(now, Millis::new(36_000_000))))
-            .unwrap();
-        let result = session.compact(None, token()).await;
-        session.set_deadline(None).unwrap();
-        result
-    })
-    .await;
-    let error = result.unwrap().unwrap_err().to_string();
-    assert!(error.contains("after 5 retries over 31 s"), "{error}");
-    assert_eq!(sent, 6);
+async fn a_summary_request_keeps_the_five_retries_whatever_time_limit_the_run_has() {
+    for limit in [20_000, 40_000, 36_000_000] {
+        let refusals = (0..8)
+            .map(|_| Step::refuse(http(429, "rate_limit_error", None)))
+            .collect();
+        let (result, _, _, sent) = attempted_steps(refusals, async |session| {
+            let now = UnixMillis::new(1_765_000_000_000);
+            session
+                .set_deadline(Some(Deadline::counted_from(now, Millis::new(limit))))
+                .unwrap();
+            let result = session.compact(None, token()).await;
+            session.set_deadline(None).unwrap();
+            result
+        })
+        .await;
+        let error = result.unwrap().unwrap_err().to_string();
+        assert!(
+            error.contains("after 5 retries over 31 s"),
+            "{limit} ms: {error}"
+        );
+        assert_eq!(sent, 6, "{limit} ms");
+    }
 }
 
 #[tokio::test]
