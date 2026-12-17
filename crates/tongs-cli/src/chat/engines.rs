@@ -12,9 +12,11 @@ use tongs_core::facts::EngineFacts;
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::mcp::ListedText;
+use tongs_core::probe::AskAgain;
 use tongs_core::run::{Harness, RunError, Session, SessionError, SwitchError, Unrecorded};
 use tongs_core::sight::Sight;
 use tongs_core::store::Store;
+use tongs_core::units::Millis;
 use tongs_core::wire::ReasoningRule;
 use tongs_tui::is_terminal_hazard;
 
@@ -89,15 +91,16 @@ impl Basis {
         harness: &Harness,
         id: &EngineId,
         may_probe: bool,
+        limit: Millis,
+        told: &mut impl FnMut(AskAgain),
     ) -> Result<(Settled, Option<String>), Failure> {
-        let learning = effort::learn(
-            asker,
-            harness,
-            id,
-            &Ask::of(&self.settings),
-            may_probe && self.settings.ask_budget.may_ask(),
-        )
-        .await
+        let ask = Ask::of(&self.settings);
+        let may_ask = may_probe && self.settings.ask_budget.may_ask();
+        let learning = if ask.ends_if_unsettled() {
+            effort::learn_while_busy(asker, harness, id, &ask, may_ask, limit, told).await
+        } else {
+            effort::learn(asker, harness, id, &ask, may_ask).await
+        }
         .map_err(Failure::Open)?;
         Ok((self.effort_with(learning.learned)?, learning.not_kept))
     }

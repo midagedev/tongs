@@ -18,8 +18,8 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{
-    Answer, Caps, CountRoute, Declares, FakeServer, ModelsRoute, Page, Profile, PropsRoute,
-    RecordedRequest, Reply, ReuseModel, Spoken, StatusCode, ToolCallReply, pages,
+    Answer, Caps, CountRoute, Declares, ErrorObject, FakeServer, ModelsRoute, Page, Profile,
+    PropsRoute, RecordedRequest, Reply, ReuseModel, Spoken, StatusCode, ToolCallReply, pages,
 };
 
 #[expect(
@@ -1211,6 +1211,68 @@ fn ctrl_c_while_the_server_loads_ends_the_chat_before_the_terminal_is_taken() ->
         "the terminal was never taken"
     );
     assert!(chat.cooked()?, "and is still cooked");
+    Ok(())
+}
+
+fn limited(after: u64) -> Reply {
+    Reply::Error {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        error: ErrorObject::new("rate_limit_error", "slow down"),
+        retry_after: Some(Duration::from_secs(after).into()),
+    }
+}
+
+const ASKS: Start<'static> = Start {
+    env: &[("TONGS_ASK_BUDGET", "on")],
+    ..PLAIN
+};
+
+#[test]
+fn a_chat_whose_budget_question_is_limited_shows_the_wait_on_one_line_and_opens_by_itself()
+-> Res<()> {
+    let dir = Tmp::new("asking")?;
+    let (_runtime, server) = fake(vec![limited(1), Reply::text("ok"), Reply::text("Fine.")])?;
+    let how = Start {
+        more: &["--effort", "high"],
+        ..ASKS
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    let text = chat.text();
+    assert!(
+        !text.contains("rate limited"),
+        "the line was erased:\n{text}"
+    );
+    let bytes = String::from_utf8_lossy(&chat.bytes()).into_owned();
+    assert!(
+        bytes.contains("tongs: rate limited · retry 1 of 6 in 1s (^C quits)"),
+        "{bytes:?}"
+    );
+    assert_eq!(bodies(&server).len(), 2, "the question, twice");
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn ctrl_c_while_the_budget_question_waits_ends_the_chat_before_the_terminal_is_taken() -> Res<()> {
+    let dir = Tmp::new("asking-int")?;
+    let (_runtime, server) = fake(vec![limited(40), Reply::text("never sent")])?;
+    let how = Start {
+        more: &["--effort", "high"],
+        ..ASKS
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.until("the wait", |text| {
+        text.contains("rate limited · retry 1 of 6")
+    })?;
+    kill_process(Pid::from_child(&chat.child), Signal::INT)?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(code, Some(130), "interrupted:\n{text}");
+    assert!(!text.contains("rate limited"), "erased:\n{text}");
+    assert_eq!(bodies(&server).len(), 1);
+    assert!(chat.cooked()?, "the terminal is as it was");
     Ok(())
 }
 

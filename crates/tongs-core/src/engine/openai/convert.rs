@@ -81,7 +81,7 @@ fn server_error(error: wire::ServerError) -> ServerError {
     }
 }
 
-pub(super) fn error(failure: wire::OpenAiError) -> EngineError {
+pub(crate) fn error(failure: wire::OpenAiError) -> EngineError {
     match failure {
         wire::OpenAiError::Connect { url, detail } => EngineError::Connect { url, detail },
         wire::OpenAiError::Http {

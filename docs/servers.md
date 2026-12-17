@@ -106,7 +106,19 @@ says; tongs does not start or stop one.
     --save` probes again and undoes a kept refusal.
   - **Anything else** (401, 403, 404, 408, 429, a 5xx, no answer in 10 seconds, a server that cannot be reached, a cut
     stream): nothing is kept and no budget is sent, one row says so (`thinking_budget_unknown: …`), and the next start probes
-    again. It never fails the start.
+    again. It never fails a start that asked for no effort, which asks once and waits for nothing more.
+
+  **A start that was asked for an effort**, by `--effort` or by the `effort` of its engine's entry, cannot go on without an
+  answer. So a server that is only busy (429, 502, 503, 504, 529 or a lost connection) is asked again by the rule a run's
+  requests have (the bullet on a server that says "not now", below): after 1, 2, 4, 8 and 16 seconds and for a `429` once
+  more after 30, or after the server's `Retry-After`, the last time within 75 seconds, and each is given 10. `tongs run`
+  says each wait on standard error (`rate limited · retry 1 of 6 in 1s`; not with `--json` or `--quiet`) and `tongs chat`
+  on one line before it opens, and Ctrl-C ends it at once. A `--timeout` then counts from this
+  question: a wait that the time left cannot hold is not begun, and a server still silent at its end is exit 81. The effort
+  is never dropped: where the server settled nothing, the start ends before its first turn as `effort_unsettled`, naming
+  what it answered, exit 75 (69 when it is gone or the quota is spent); after a 401, 403 or 404 it ends as
+  `bad_value`, exit 64, or for the entry's `effort` as `config_bad_value`, exit 78.
+  A `/model` move asks once.
 
   The probe is not sent where an entry names `effort_field` or `budget_field`, where `--effort off` was given (it has no
   budget to ask about), or by `tongs run -p`, `--script` and `tongs config`. To turn it off, set `TONGS_ASK_BUDGET=off` (or

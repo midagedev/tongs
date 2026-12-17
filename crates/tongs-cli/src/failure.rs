@@ -11,6 +11,7 @@ use tongs_core::hooks::HookConfigError;
 use tongs_core::ids::{IdsError, ParseIdError, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::mcp::McpError;
+use tongs_core::probe::NoAnswer;
 use tongs_core::run::{ConfigError, RunError, SessionError};
 use tongs_core::schema::SchemaError;
 use tongs_core::store::StoreError;
@@ -63,6 +64,37 @@ impl fmt::Display for KeyError {
 }
 
 impl std::error::Error for KeyError {}
+
+#[derive(Debug)]
+pub(crate) struct EffortUnsettled {
+    pub(crate) effort: &'static str,
+    pub(crate) origin: Origin,
+    pub(crate) asked: NoAnswer,
+}
+
+impl fmt::Display for EffortUnsettled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            effort,
+            origin,
+            asked,
+        } = self;
+        f.write_str("effort_unsettled: ")?;
+        match origin {
+            Origin::File(at) => write!(
+                f,
+                "`{}` of {} asks for the effort `{effort}`",
+                at.key,
+                at.path.display()
+            ),
+            Origin::Flag | Origin::Env(_) => write!(f, "the effort `{effort}` was asked for"),
+        }?;
+        write!(
+            f,
+            " and no request was sent with it: the engine's entry declares no `effort_field`, and the server did not settle whether it takes a thinking budget ({asked}) — try again later, or set `effort_field` (reasoning_effort, thinking, template_kwargs or reasoning_budget) in the engine's entry in the config file, which asks nothing, or leave the effort out"
+        )
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum Failure {
@@ -166,6 +198,7 @@ pub(crate) enum Failure {
         name: &'static str,
         why: String,
     },
+    EffortUnsettled(EffortUnsettled),
     FolderNotRecorded {
         session: SessionId,
         here: String,
@@ -185,6 +218,9 @@ pub(crate) enum Failure {
     },
     LoadingTimedOut {
         endpoint: String,
+        seconds: NonZeroU64,
+    },
+    AskingTimedOut {
         seconds: NonZeroU64,
     },
 }
@@ -420,6 +456,14 @@ pub(crate) fn of_probe(error: &OpenAiError) -> Exit {
     }
 }
 
+const fn of_unsettled(last: NoAnswer) -> Exit {
+    match last {
+        NoAnswer::Status(status) => of_status(status),
+        NoAnswer::Connect | NoAnswer::QuotaSpent => Exit::Unavailable,
+        NoAnswer::TimedOut | NoAnswer::Stream => Exit::TryAgain,
+    }
+}
+
 fn of_run(error: &RunError) -> Exit {
     match error {
         RunError::Engine(error) | RunError::EngineWithImages { error, .. } => of_engine(error),
@@ -556,7 +600,10 @@ impl Failure {
             Self::Output(_) => Exit::Output,
             Self::Open(error) => of_open(error),
             Self::Chat(error) => error.exit(),
-            Self::TimedOut { .. } | Self::LoadingTimedOut { .. } => Exit::TimedOut,
+            Self::EffortUnsettled(error) => of_unsettled(error.asked),
+            Self::TimedOut { .. } | Self::LoadingTimedOut { .. } | Self::AskingTimedOut { .. } => {
+                Exit::TimedOut
+            }
         }
     }
 }
@@ -698,6 +745,13 @@ fn timed_out(f: &mut fmt::Formatter<'_>, seconds: NonZeroU64) -> fmt::Result {
     write!(
         f,
         "timed_out: the run was still going after --timeout {seconds} s, so it was stopped, and so was the tool it had running — the session is saved up to there: raise --timeout, or `tongs run -c PROMPT` goes on from it"
+    )
+}
+
+fn asking_timed_out(f: &mut fmt::Formatter<'_>, seconds: NonZeroU64) -> fmt::Result {
+    write!(
+        f,
+        "timed_out: the server had not settled whether it takes a thinking budget after --timeout {seconds} s, so the run did not start — raise --timeout, run again later, or set `effort_field` in the engine's entry in the config file, which asks nothing"
     )
 }
 
@@ -883,6 +937,8 @@ impl fmt::Display for Failure {
                 f,
                 "timed_out: {endpoint} was still loading its model after --timeout {seconds} s, so the run did not start — raise --timeout, or run again when the server has loaded it"
             ),
+            Self::AskingTimedOut { seconds } => asking_timed_out(f, *seconds),
+            Self::EffortUnsettled(error) => error.fmt(f),
         }
     }
 }

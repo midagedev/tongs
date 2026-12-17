@@ -17,7 +17,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::time::timeout;
-use tongs_fake::{ErrorCode, ErrorObject, FakeServer, Reply, RetryAfter, StatusCode};
+use tongs_fake::{Answer, ErrorCode, ErrorObject, FakeServer, Reply, RetryAfter, StatusCode};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
@@ -29,6 +29,9 @@ const UNAVAILABLE: i32 = 69;
 const TRY_AGAIN: i32 = 75;
 const TIMED_OUT: i32 = 81;
 const TERMINATED: i32 = 143;
+
+const USAGE: i32 = 64;
+const ASKS: (&str, &str) = ("TONGS_ASK_BUDGET", "on");
 
 fn refusal(status: StatusCode, after: Option<Duration>) -> Reply {
     Reply::Error {
@@ -69,6 +72,14 @@ impl Rig {
     }
 
     async fn run(&self, url: &str, flags: &[&str]) -> Res<Ran> {
+        self.run_with(url, flags, &[]).await
+    }
+
+    async fn asking(&self, url: &str, flags: &[&str]) -> Res<Ran> {
+        self.run_with(url, flags, &[ASKS]).await
+    }
+
+    async fn run_with(&self, url: &str, flags: &[&str], vars: &[(&str, &str)]) -> Res<Ran> {
         let state = self.state();
         let words = Self::words(url, &state, flags);
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -76,7 +87,7 @@ impl Rig {
         tongs_with(
             DEADLINE,
             &args,
-            &[],
+            vars,
             Setup {
                 dir: Some(&work),
                 stdin: None,
@@ -85,7 +96,22 @@ impl Rig {
         .await
     }
 
-    fn spawn(&self, url: &str, flags: &[&str]) -> Res<tokio::process::Child> {
+    fn kept_facts(&self) -> Res<Vec<String>> {
+        let dir = self.tmp.path().join("state/sessions/facts");
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        fs::read_dir(&dir)?
+            .map(|file| Ok(fs::read_to_string(file?.path())?))
+            .collect()
+    }
+
+    fn spawn(
+        &self,
+        url: &str,
+        flags: &[&str],
+        (asks, asking): (&str, &str),
+    ) -> Res<tokio::process::Child> {
         let state = self.state();
         let words = Self::words(url, &state, flags);
         let mut command = Command::new(common::binary());
@@ -94,7 +120,7 @@ impl Rig {
             .env_remove("HOME")
             .env_remove("TONGS_ENDPOINT")
             .env_remove("TONGS_CONFIG")
-            .env("TONGS_ASK_BUDGET", "off")
+            .env(asks, asking)
             .current_dir(self.work())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -501,7 +527,7 @@ async fn sigterm_during_a_wait_ends_the_run_at_once() -> Res<()> {
         Reply::text("never sent"),
     ])
     .await?;
-    let child = rig.spawn(&server.url(), &["--json"])?;
+    let child = rig.spawn(&server.url(), &["--json"], ("TONGS_ASK_BUDGET", "off"))?;
     let tongs = Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
     let until = Instant::now() + GONE;
     while chats(&server).is_empty() {
@@ -530,6 +556,312 @@ async fn sigterm_during_a_wait_ends_the_run_at_once() -> Res<()> {
         (&result["cause"], &result["stop"], &result["retries"]),
         (&json!("signal"), &json!("cancelled"), &json!(1)),
         "the run was in its first retry's wait when the signal came"
+    );
+    Ok(())
+}
+
+fn budgets(server: &FakeServer) -> Res<Vec<Option<i64>>> {
+    chats(server)
+        .iter()
+        .map(|request| {
+            let body: Value = serde_json::from_str(&request.body)?;
+            Ok(body["reasoning_budget"].as_i64())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_budget_question_met_by_a_429_is_asked_again_and_the_run_goes_on_with_the_effort()
+-> Res<()> {
+    for refusals in [1, 2] {
+        let rig = Rig::new()?;
+        let server = FakeServer::start(
+            (0..refusals)
+                .map(|_| limited_now())
+                .chain([Reply::text("ok"), Reply::text("Hello.")]),
+        )
+        .await?;
+        let ran = rig.asking(&server.url(), &["--effort", "high"]).await?;
+        assert_eq!(ran.code, Some(OK), "{refusals}: stderr: {}", ran.stderr);
+        assert_eq!(ran.stdout, "Hello.\n", "{refusals}");
+        let mut sent = vec![Some(4_096); refusals + 1];
+        sent.push(Some(16_384));
+        assert_eq!(
+            budgets(&server)?,
+            sent,
+            "{refusals}: the question again, then the turn with the budget of `high`"
+        );
+        let rows: Vec<&str> = ran
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with("rate limited · retry "))
+            .collect();
+        assert_eq!(rows.len(), refusals, "each wait is a row: {}", ran.stderr);
+        assert_eq!(
+            rows.first().copied(),
+            Some("rate limited · retry 1 of 6 in 0s")
+        );
+        assert_eq!(
+            rig.kept_facts()?.len(),
+            1,
+            "{refusals}: what the last answer settled is kept"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_effort_of_the_engines_entry_is_asked_about_again_as_the_flag_is() -> Res<()> {
+    let rig = Rig::new()?;
+    let server =
+        FakeServer::start([limited_now(), Reply::text("ok"), Reply::text("Hello.")]).await?;
+    let config = rig.tmp.path().join("c.json");
+    let url = server.url();
+    fs::write(
+        &config,
+        format!(r#"{{"engines":{{"e":{{"endpoint":"{url}","effort":"high"}}}}}}"#),
+    )?;
+    let config = config.display().to_string();
+    let state = rig.state();
+    let args = [
+        "run",
+        "--config",
+        &config,
+        "--engine",
+        "e",
+        "--state-dir",
+        &state,
+        "Hi.",
+    ]
+    .map(OsStr::new);
+    let work = rig.work();
+    let setup = Setup {
+        dir: Some(&work),
+        stdin: None,
+    };
+    let ran = tongs_with(DEADLINE, &args, &[ASKS], setup).await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout, "Hello.\n");
+    assert_eq!(budgets(&server)?, [Some(4_096), Some(4_096), Some(16_384)]);
+    assert!(
+        ran.stderr.contains("rate limited · retry 1 of 6 in 0s"),
+        "{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_busy_to_every_budget_question_ends_a_start_with_an_effort_try_again_and_keeps_nothing()
+-> Res<()> {
+    let busy = || refusal(StatusCode::SERVICE_UNAVAILABLE, Some(Duration::ZERO));
+    let far = || refusal(StatusCode::TOO_MANY_REQUESTS, Some(Duration::from_secs(61)));
+    for (name, replies, asks, said) in [
+        (
+            "503",
+            (0..8).map(|_| busy()).collect::<Vec<_>>(),
+            6,
+            "the server answered 503",
+        ),
+        (
+            "a 429 that asks for more than a wait may take",
+            vec![far(), Reply::text("never sent")],
+            1,
+            "the server answered 429",
+        ),
+    ] {
+        let rig = Rig::new()?;
+        let server = FakeServer::start(replies).await?;
+        let began = Instant::now();
+        let ran = rig.asking(&server.url(), &["--effort", "high"]).await?;
+        assert_eq!(ran.code, Some(TRY_AGAIN), "{name}: {}", ran.stderr);
+        assert!(began.elapsed() < Duration::from_secs(30), "{name}");
+        assert_eq!(chats(&server).len(), asks, "{name}: no turn was sent");
+        assert!(
+            ran.stderr.contains("effort_unsettled: ")
+                && ran.stderr.contains("`high`")
+                && ran.stderr.contains(said)
+                && ran.stderr.contains("`effort_field`")
+                && !ran.stderr.contains("bad_value"),
+            "{name}: the server's state is named, not a wrong word: {}",
+            ran.stderr
+        );
+        assert_eq!(rig.kept_facts()?, Vec::<String>::new(), "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_start_with_no_effort_asks_once_waits_for_nothing_and_leaves_the_question_out_of_timeout()
+-> Res<()> {
+    for (name, first, timeout, least, why) in [
+        (
+            "a 429 that asks for 6 s",
+            refusal(StatusCode::TOO_MANY_REQUESTS, Some(Duration::from_secs(6))),
+            "5",
+            Duration::ZERO,
+            "the server answered 429",
+        ),
+        (
+            "a server silent for the question's whole 10 s",
+            Reply::Stall(Answer::text("ok")),
+            "8",
+            Duration::from_secs(10),
+            "no answer in 10 s",
+        ),
+    ] {
+        let rig = Rig::new()?;
+        let server = FakeServer::start([first, Reply::text("Hello.")]).await?;
+        let began = Instant::now();
+        let ran = rig.asking(&server.url(), &["--timeout", timeout]).await?;
+        let took = began.elapsed();
+        assert_eq!(ran.code, Some(OK), "{name}: stderr: {}", ran.stderr);
+        assert_eq!(ran.stdout, "Hello.\n", "{name}");
+        assert_eq!(budgets(&server)?, [Some(4_096), None], "{name}");
+        assert!(
+            took >= least && took < least + Duration::from_secs(5),
+            "{name}: {took:?}"
+        );
+        assert!(
+            ran.stderr.contains(&format!(
+                "one probe asked for a budget via reasoning_budget and settled nothing ({why})"
+            )) && !ran.stderr.contains("retry "),
+            "{name}: {}",
+            ran.stderr
+        );
+        assert_eq!(rig.kept_facts()?, Vec::<String>::new(), "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_spent_quota_met_by_the_budget_question_is_not_asked_again_and_is_not_called_busy()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = FakeServer::start([
+        Reply::Error {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            error: ErrorObject::new("insufficient_quota", "You exceeded your current quota."),
+            retry_after: Some(RetryAfter::from(Duration::ZERO)),
+        },
+        Reply::text("never sent"),
+    ])
+    .await?;
+    let ran = rig.asking(&server.url(), &["--effort", "high"]).await?;
+    assert_eq!(ran.code, Some(UNAVAILABLE), "stderr: {}", ran.stderr);
+    assert_eq!(chats(&server).len(), 1, "asked once");
+    assert!(
+        ran.stderr.contains("the quota or balance is spent"),
+        "{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_400_to_the_budget_question_is_a_refusal_asked_once_kept_and_a_usage_error_for_an_effort()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = FakeServer::start([
+        refusal(StatusCode::BAD_REQUEST, Some(Duration::ZERO)),
+        Reply::text("never sent"),
+    ])
+    .await?;
+    for start in ["the first start", "the next, on the kept refusal"] {
+        let ran = rig.asking(&server.url(), &["--effort", "high"]).await?;
+        assert_eq!(ran.code, Some(USAGE), "{start}: {}", ran.stderr);
+        assert!(
+            ran.stderr
+                .contains("the server refused a request that carried a thinking budget"),
+            "{start}: {}",
+            ran.stderr
+        );
+        assert_eq!(chats(&server).len(), 1, "{start}");
+        let kept = rig.kept_facts()?;
+        assert!(
+            kept.len() == 1 && kept[0].contains("refused"),
+            "{start}: {kept:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_an_effort_a_wait_timeout_cannot_hold_is_not_begun_and_a_silent_server_ends_81()
+-> Res<()> {
+    for (name, first, code, said) in [
+        (
+            "busy for longer than is left",
+            refusal(StatusCode::TOO_MANY_REQUESTS, Some(Duration::from_secs(30))),
+            TRY_AGAIN,
+            ["effort_unsettled: ", "the server answered 429"],
+        ),
+        (
+            "silent",
+            Reply::Stall(Answer::text("ok")),
+            TIMED_OUT,
+            ["timed_out: ", "the run did not start"],
+        ),
+    ] {
+        let rig = Rig::new()?;
+        let server = FakeServer::start([first, Reply::text("never sent")]).await?;
+        let began = Instant::now();
+        let ran = rig
+            .asking(&server.url(), &["--effort", "high", "--timeout", "3"])
+            .await?;
+        assert_eq!(ran.code, Some(code), "{name}: stderr: {}", ran.stderr);
+        assert!(
+            began.elapsed() < Duration::from_secs(9),
+            "{name}: {:?}",
+            began.elapsed()
+        );
+        assert_eq!(chats(&server).len(), 1, "{name}");
+        assert!(
+            said.iter().all(|said| ran.stderr.contains(said)),
+            "{name}: {}",
+            ran.stderr
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_during_the_wait_of_a_budget_question_ends_the_start_at_once() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = FakeServer::start([
+        refusal(StatusCode::TOO_MANY_REQUESTS, Some(Duration::from_secs(30))),
+        Reply::text("never sent"),
+    ])
+    .await?;
+    let child = rig.spawn(&server.url(), &["--effort", "high", "--json"], ASKS)?;
+    let tongs = Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
+    let until = Instant::now() + GONE;
+    while chats(&server).is_empty() {
+        assert!(Instant::now() < until, "the question never went");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let signalled = Instant::now();
+    kill_process(tongs, Signal::TERM)?;
+    let out = timeout(GONE, child.wait_with_output()).await??;
+    assert_eq!(
+        out.status.code(),
+        Some(TERMINATED),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        signalled.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        signalled.elapsed()
+    );
+    let result = objects(&String::from_utf8_lossy(&out.stdout))?
+        .last()
+        .cloned()
+        .ok_or("no lines")?;
+    assert_eq!(
+        (&result["event"], &result["cause"]),
+        (&json!("result"), &json!("signal")),
+        "{result}"
     );
     Ok(())
 }

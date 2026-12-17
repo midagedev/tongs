@@ -451,7 +451,16 @@ the server shortens its thinking, which no request shows (a field a server ignor
 field, which would fail a start: 2xx is kept as `request` with source probed and one request, and a server that took the field
 and ignored it is told so in the start's row; 400 and 422, the statuses that say the request itself is wrong, are kept as the
 fact `refused` and send nothing; every other answer (a wrong key, a missing route, 408, 429, 5xx, a timeout, no connection, a
-cut stream) settles nothing, keeps nothing, sends no budget and is asked again at the next start, and never fails it. It is
+cut stream) settles nothing, keeps nothing, sends no budget and is asked again at the next start, and never fails a start
+that asked for no effort. Such a start asks once and does not wait, as it can go without the default; `tongs doctor` and a
+`/model` move ask once too. A start that was asked for an effort, by the flag or by its engine's entry, has no way on
+without an answer (`Ask::ends_if_unsettled`): to go on would be to drop the effort, or to send a field nothing says the server takes, which may fail every request of the session. So there alone
+(`probe::ask_budget_while_busy`) a passing refusal is asked again by the run's own rule (`run::retry::next`, §6.3), five
+retries and one 30 s step for a 429, as long as the wait ends a second before 75 s (`EFFORT_ASK_LIMIT`) and before what is
+left of a `--timeout`, which there counts the question (exit 81 where the server is silent to its end). An effort still not
+settled by a cause that may pass is `effort_unsettled` with the exit of the cause (75 for a busy or silent server, 69 for
+one that is gone or a spent quota), and not the `bad_value` (64), or `config_bad_value` (78) for
+an entry's `effort`, that a 401, 403 or 404 ends with. It is
 not asked where the entry names a field, for `--effort off`, by `tongs run -p`, `--script` or `tongs config`, or where
 `TONGS_ASK_BUDGET` or the file's `ask_budget` says off; with it off, or with no answer, the start says so once
 (`thinking_budget_unknown`) and an ask for an effort is refused naming why and the way out. `tongs doctor` makes the same

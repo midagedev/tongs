@@ -5,17 +5,18 @@ use std::fmt;
 use tongs_core::engine::openai::Declaration;
 use tongs_core::entry::FactSource;
 use tongs_core::facts::{Fact, ThinkingBudget};
-use tongs_core::probe::{BudgetAsked, NoAnswer};
+use tongs_core::probe::{AskAgain, BudgetAsked, NoAnswer};
 use tongs_core::run::{Session, SessionError};
 use tongs_core::wire::{
     BudgetField, ExtraFields, Reasoning, ReasoningBudget, ReasoningEffort, RenderSettings, Thinking,
 };
 
-pub(crate) use learn::{handle, learn};
+pub(crate) use learn::{handle, learn, learn_while_busy};
 
 use crate::args::ArgError;
 use crate::config::{self, Origin, Resolved};
-use crate::failure::Failure;
+use crate::exit::Exit;
+use crate::failure::{EffortUnsettled, Failure, of_status};
 
 const TEMPLATE_OFF: &str = r#"{"enable_thinking":false}"#;
 
@@ -305,6 +306,20 @@ impl Learned {
             BudgetAsked::Taken => Self::Takes(Source::Asked),
             BudgetAsked::Refused { status } => Self::Refused(Turned::Now(status)),
             BudgetAsked::NoAnswer(why) => Self::Unknown(Silence::NoAnswer(why)),
+        }
+    }
+
+    const fn passing(self) -> Option<NoAnswer> {
+        let Self::Unknown(Silence::NoAnswer(why)) = self else {
+            return None;
+        };
+        match why {
+            NoAnswer::Status(status) if !matches!(of_status(status), Exit::TryAgain) => None,
+            NoAnswer::Status(_)
+            | NoAnswer::QuotaSpent
+            | NoAnswer::TimedOut
+            | NoAnswer::Connect
+            | NoAnswer::Stream => Some(why),
         }
     }
 
@@ -694,6 +709,11 @@ impl Ask {
         self.entry_field().is_none() && self.effort.is_some()
     }
 
+    pub(crate) fn ends_if_unsettled(&self) -> bool {
+        let silent = BudgetAsked::NoAnswer(NoAnswer::TimedOut);
+        self.settle(Learned::asked(silent)).is_err()
+    }
+
     pub(crate) fn default_budget(&self) -> ReasoningBudget {
         self.budgets.of(DEFAULT_LEVEL)
     }
@@ -722,6 +742,15 @@ impl Ask {
                 ..Settled::declaring(field, &self.levels).by_default(self.budgets, budget_field)
             });
         };
+        if field.is_none()
+            && let Some(asked) = learned.passing()
+        {
+            return Err(Failure::EffortUnsettled(EffortUnsettled {
+                effort: effort.word(),
+                origin: origin.clone(),
+                asked,
+            }));
+        }
         express(
             *effort,
             declared,
@@ -748,6 +777,15 @@ impl Ask {
             }),
         })
     }
+}
+
+pub(crate) fn asked_again_words(again: &AskAgain) -> String {
+    tongs_tui::retry_words(
+        crate::chat::retry_why(again.cause),
+        again.attempt,
+        again.of,
+        again.after.get(),
+    )
 }
 
 pub(crate) fn settle(resolved: &Resolved) -> Result<Settled, Failure> {
@@ -1360,6 +1398,16 @@ mod tests {
                 "{field:?}: a field the entry declares refuses what it refuses before the connect"
             );
         }
+        let engine = Origin::file(
+            std::path::Path::new("config.json"),
+            "engines.a.effort".to_owned(),
+        );
+        for origin in [Origin::Flag, engine] {
+            let high = Some((Effort::Level(ReasoningEffort::High), origin));
+            assert!(ask_of(None, high.clone()).ends_if_unsettled());
+            assert!(!ask_of(Some(EffortField::ReasoningBudget), high).ends_if_unsettled());
+        }
+        assert!(!ask_of(None, None).ends_if_unsettled());
         assert_eq!(
             EffortField::kept(ThinkingBudget::PerRequest),
             Some(EffortField::ReasoningBudget)
@@ -1601,6 +1649,50 @@ mod tests {
     }
 
     #[test]
+    fn an_effort_a_server_could_not_settle_for_now_is_not_a_bad_value_wherever_it_was_written() {
+        for (why, exit, said) in [
+            (NoAnswer::Status(429), Exit::TryAgain, "answered 429"),
+            (NoAnswer::Status(500), Exit::TryAgain, "answered 500"),
+            (NoAnswer::TimedOut, Exit::TryAgain, "no answer in 10 s"),
+            (NoAnswer::Stream, Exit::TryAgain, "the answer was cut"),
+            (NoAnswer::Connect, Exit::Unavailable, "could not be reached"),
+            (
+                NoAnswer::QuotaSpent,
+                Exit::Unavailable,
+                "quota or balance is spent",
+            ),
+        ] {
+            for (origin, asked_by) in [
+                (Origin::Flag, "the effort `high` was asked for"),
+                (
+                    Origin::file(std::path::Path::new("config.json"), "effort".to_owned()),
+                    "`effort` of config.json asks for the effort `high`",
+                ),
+            ] {
+                let high = Some((Effort::Level(ReasoningEffort::High), origin));
+                let failure = ask_of(None, high.clone())
+                    .settle(Learned::asked(BudgetAsked::NoAnswer(why)))
+                    .unwrap_err();
+                assert_eq!(failure.exit(), exit, "{why:?}");
+                let text = failure.to_string();
+                assert!(
+                    text.starts_with("effort_unsettled: ")
+                        && text.contains(asked_by)
+                        && text.contains(said)
+                        && text.contains("set `effort_field`"),
+                    "{why:?}: {text}"
+                );
+                assert!(
+                    ask_of(Some(EffortField::ReasoningBudget), high)
+                        .settle(Learned::Unknown(Silence::NoAnswer(why)))
+                        .is_ok(),
+                    "an entry that names its field rests on no answer"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_effort_asked_where_nothing_says_the_server_takes_one_is_refused_naming_why_and_the_way_out()
      {
         for (learned, reason, way_out) in [
@@ -1615,7 +1707,7 @@ mod tests {
                 "`tongs doctor`",
             ),
             (
-                Learned::Unknown(Silence::NoAnswer(NoAnswer::Connect)),
+                Learned::Unknown(Silence::NoAnswer(NoAnswer::Status(401))),
                 "settled nothing",
                 "`effort_field`",
             ),

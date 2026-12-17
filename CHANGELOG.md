@@ -12,6 +12,32 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## 0.1.7 — unreleased
+
+### Retries
+
+- **A start with an effort does not end because the server was busy for a moment.** Where nothing says whether a server
+  takes a thinking budget, a start asks it with one small request. A `429` to that request settled nothing, and with an
+  `--effort`, or an `effort` in the engine's entry, the start ended as `bad_value`, exit 64, or for the entry's `effort`
+  as `config_bad_value`, exit 78, its work never tried: 6 of 157 unattended runs on a hosted service `[r: a hosted
+  benchmark batch]`. Such a start now asks again by the rule a run's requests have (429, 502, 503, 504, 529 or a lost
+  connection; after 1, 2, 4, 8 and 16 s and for a `429` once more after 30 s, or after the server's `Retry-After`), the
+  last time within 75 s, and each is given 10 s. `tongs run` shows each wait on standard error, not with `--json` or
+  `--quiet`, and `tongs chat` before it opens. That this is long enough for such a service is not measured `[u]`. A
+  start that goes on without an answer, a `/model` move and `tongs doctor` ask once and wait at most 10 s, as before.
+- **An effort the server could not settle is `effort_unsettled`, not a usage error.** When the server is still busy
+  after that, or answers 408 or 500, stays silent or cuts its answer, the start ends with exit 75 and says what it
+  answered; exit 69 when it is gone or the quota is spent. The effort is never dropped. A 400 or 422 is kept as a
+  refusal and ends as before, and so does a 401, 403 or 404: exit 64, or 78 (`config_bad_value`) for the entry's
+  `effort`.
+- **With such an effort, `--timeout` counts the question.** A wait that the time left cannot hold is not begun
+  (`effort_unsettled`), and a server still silent when the time is up ends the start with exit 81. Without one the limit
+  begins after the question, as before.
+- **A signal ends the question.** Ctrl-C or SIGTERM while a start waits for the answer ends a run or a chat at once, where
+  it was heard only after the answer.
+- **`tongs-core`: `probe::ask_budget_while_busy` is new,** with its `BusyQuestion` and `AskAgain`, and `probe::NoAnswer` has
+  `QuotaSpent`. `probe::ask_budget` is as it was.
+
 ## 0.1.6 — 2026-12-17
 
 This release comes from reading where tongs failed. It was run on Terminal-Bench 2.1, the 87 tasks of the public Harness

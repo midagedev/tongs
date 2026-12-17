@@ -417,6 +417,12 @@ fn session_failures() -> Vec<(Failure, Exit)> {
         ),
         (Failure::SessionTooLarge(too_large()), Exit::CantCreate),
         (
+            Failure::AskingTimedOut {
+                seconds: NonZeroU64::MIN,
+            },
+            Exit::TimedOut,
+        ),
+        (
             Failure::TimedOut {
                 seconds: NonZeroU64::MIN,
             },
