@@ -52,8 +52,8 @@ there is.
   size), by the same walk and the same `.gitignore` rules, at most 40 lines and 1024 bytes of them, then how many more
   there are; a name over 80 bytes or with a control character is counted, not shown. It is built once, with the note,
   and never refreshed; an empty folder adds nothing, and `"overview": "off"` in the config file leaves it out. The `unattended` note at the
-  start of a `tongs run` whose session's last attention note is not `unattended`: nobody can answer, decide and say what
-  you assumed. The `attended` note at the start of a chat run when the last one was `unattended`: a person is back. The
+  start of a `tongs run` whose session's last attention note is not `unattended`: nobody can answer, so decide and go on, test
+  an assumption a command can test, and say in the last message only the rest. The `attended` note at the start of a chat run when the last one was `unattended`: a person is back. The
   `memory` note, after the place note and before the unattended one, when a notes file holds a line (see "Memory"). The
   `limit` note at the last turn. The `length` note after an answer the server's length limit cut: go on from where it
   stopped, in smaller steps (at most two in a row). The `deadline` note, only for a `tongs run PROMPT --timeout S` (or the

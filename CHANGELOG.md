@@ -78,6 +78,25 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   same batches measured the install rule's second sentence, which is not shown to work as worded (the list's
   `S-install-deliver`). No wire version moves, and
   `tests/golden/tools/01.request.json` is re-recorded; its diff is the system message alone.
+- **Break: the `unattended` note of a `tongs run` and one line of a new session's system text change; a session made
+  earlier keeps its header, and a note already written stays as written.** Both come from one reading: the 39 failed
+  runs of two builds that ended themselves under half their time limit, each read whole with the verifier's output
+  `[m: journals, 25 tasks x 3, hosted Qwen4-35B-A3B FP8, effort high, tongs ab93ceca and 2f4f2ba3, 2026-12-17]`.
+  - **The note.** `Do not ask: decide, go on, and state what you assumed in your last message.` is now `Do not ask:
+    decide and go on. Test an assumption a command can test; state the rest in your last message.` (the note is 288
+    bytes, from 259). Why: in 19 of the 39 the last message named the very point the verifier failed on, as an
+    assumption or as unchecked, and ended; in 14 of those one command would have settled it. Stating an assumption
+    was taken as discharging it.
+  - **The check line.** `A check of your own proves only what it covers.` is now `Check each constraint it states too:
+    what must not change, exact names, formats, order.` Why: in 7 of the 39 the goal was checked with the real command
+    and a constraint the task states was never compared with the result (a column order, a literal `:wq`, an "only
+    the listed words may change"). The cut sentence moved no count between the builds with and without it; it keeps
+    an entry in `docs/system-rules.md`, not in the text. The built-in text is 2,489 bytes as sent, from 2,449, under
+    the same ceiling of 2,500.
+  Neither asks for more time: passed runs that ended themselves used 9 % of their limit at the median and failed ones
+  10 %, and in 16 of the 39 nothing a run could read or run would have shown the fault. The effect of either change
+  is not measured yet `[u]`; the list's entries (`S-unattended`, `S-check-constraints`) name the counts to compare. No
+  wire version moves, and `tests/golden/tools/01.request.json` is re-recorded; its diff is the note and that line.
 
 ### Run
 
