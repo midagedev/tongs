@@ -90,6 +90,13 @@ measured, or that the journals show the model citing and acting on; C, style and
   sentence), e63a4aa5 (both sentences), ab93ceca (the rewritten text, a draft of 2,400 bytes; the text here differs
   from it by two restored clauses and one cut phrase), 2f4f2ba3 (fb595149's text with the time stamp and its two
   notes). Three runs a task: a difference of one or two runs is not a finding.
+- `[m: failed runs read, 2026-12-17]`: the 39 failed runs of ab93ceca (18) and 2f4f2ba3 (21) that the model ended
+  itself under half its time limit, each read whole (thinking, calls, results) with the verifier's output, the task's
+  tests and its reference solution. One reader, one pass: "names the point" and "a command could settle it" are that
+  reader's judgment of the last message. Over all 150 runs of the two builds a short run is the normal shape: passed
+  runs that ended themselves used 9 % of their limit at the median, failed ones 10 %. So ending early is not the fault,
+  and no rule here asks for more time. In 16 of the 39 the verifier held a detail that no statement and no command
+  could show: no rule is written for those.
 - `[r: prompt study, 2026-12-11]`: a reading of the default prompts of 19 other agent harnesses, done before the
   first text was written. `[r: run-bounds study, 2026-12-11]`: the reading of how those harnesses end a run, and the
   measured run that prompted it.
@@ -157,6 +164,15 @@ measured, or that the journals show the model citing and acting on; C, style and
 - rule: An install serves doing and checking the work. The files the model hands over must run where the installed thing is absent: a tool used only to check is fine, a delivered script that imports a package the model added is not, unless the task names that package or asks for the install.
 - prevents: A deliverable that works only on the machine the model changed.
 - evidence: With S-install alone one task went from 2 of 3 passed to 0 of 3: each run installed a Python package and delivered a script importing it, which the checker's interpreter lacks; over three batches the runs that installed it passed 0 of 4 and the others 5 of 5 [m: CHANGELOG, "Model context"]. Measured since, and not shown to work as worded: on the one task that shows the fault, runs that delivered on a package they installed were 1, 3 and 2 of 3 over fb595149, c12a370b and e63a4aa5 (the last has the sentence), and passes 2, 0 and 1 of 3 [m: builds]. The fault is real: across six builds such runs failed 8 of 8 and the runs that did not passed 10 of 10 [m: builds]. So the class is what the fault deserves and the sentence is unproven [u]: it is the first line to reword or cut at the next measurement.
+- enforced: Nothing.
+
+### S-install-result-line — The install's own result says what the delivered work must do without
+- class: B
+- status: not in the text
+- where: recorded, not built: a line of a tool result, not system text. After a shell call that installs a package succeeds, its result would carry one line: the delivered work must run without this package unless the task asks for it. It would replace S-install-deliver's sentence, which is unproven
+- rule: The reminder of S-install-deliver is given at the moment of the install, by the harness, and not once in the header.
+- prevents: The same as S-install-deliver, where the sentence in the text lost to habit.
+- evidence: 2 runs of ab93ceca installed a Python package and delivered a script that imports it, with S-install-deliver's sentence in their text; both failed in the verifier's interpreter, and both name the install in the last message [m: failed runs read, 2026-12-17]. The signal: runs that deliver a file importing a package they installed (2 in ab93ceca). That a result line does better than the sentence is not shown [u].
 - enforced: Nothing.
 
 ### S-install-narrowest — Install in the narrowest place that works
@@ -277,6 +293,15 @@ measured, or that the journals show the model citing and acting on; C, style and
 - prevents: Stopping after a check that could not see the fault: the model tests what it built, not what was asked.
 - evidence: Of 23 short failed trials 14 ended after one check of the model's own that could not fail on the fault: one task tested with a single job where the task names the queued case (3 of 3), a filter run on a sample page the model wrote, an accuracy measured on preprocessed input where the checker feeds the raw one, a push tested as root over a local path where the task names ssh [m: readers' notes, 87 tasks x 3, tongs fb595149, 2026-12-16]. In 59 of 90 failed runs the final message says the work passes [m: journals]. That reading is why the rule was rewritten; the measurement did not confirm an effect. With the old words (e63a4aa5) and the new (ab93ceca): failed runs that ended themselves under 30 % of the limit 17 of 24 and 16 of 23, failed runs that skipped a check the task states 0 of 24 and 0 of 24, passes 51 of 75 and 51 of 75 [m: builds]. The sentence is not shown to reduce early stopping [u]; it stays as the rule the 14 of 23 call for, at no measured cost.
 - enforced: A configured stop check runs the person's own command (design §7.10); a run has none by default.
+
+### S-check-constraints — What the task forbids or fixes is checked as its goal is
+- class: B
+- status: not in the text
+- where: entered with its evidence first, as "How to change the text" asks; the text follows
+- rule: Beside the goal, a task states constraints: what must not change (a file, every word but the listed ones), and what is fixed literally (an exact name, a string that must be present, a format, an order). Each of them is put against the result, by a command where one can do it (a diff against a kept copy, a grep for the literal string), not by reading the work over. "Order" is the order the task states: of columns, of arguments, of lines. The rule covers what the task states and nothing more: it does not send the model looking for requirements the task does not give.
+- prevents: Work whose goal was checked with the real command and whose stated constraint was never compared with the result.
+- evidence: 7 of 39 failed runs: the goal passed the real check (a compile, a `cmp`, a ranking) and a stated constraint was not met and never checked: rows written `from,to` under the header `to,from` the task gives, `wq` where the task says `:wq`, an article changed where only listed synonyms may change, an "as of" date met by a proxy [m: failed runs read, 2026-12-17]. The signals to count on the next build: `overfull-hbox` runs that fail "must only modify words" (2 of 6) and runs of it, passed or failed, that ran a diff against the original (2 of 6); `large-scale-text-editing` runs that fail "Missing :wq" (1 of 6) [m: failed runs read, 2026-12-17]. That a sentence moves them is not shown [u].
+- enforced: Nothing.
 
 ### S-check-once — Check once, in the cheapest way that can fail
 - class: D
@@ -447,7 +472,7 @@ measured, or that the journals show the model citing and acting on; C, style and
 - where: the `unattended` note, written at the start of a `tongs run` (design §7.6)
 - rule: When nobody is there to answer, the model does not ask and does not wait for approval: it decides, goes on, and states in its last message what it assumed; a call that would need approval is refused, and it goes on without it and says so.
 - prevents: A run that ends on a question nobody reads.
-- evidence: The note is cited in 78 of 451 runs; 0 final messages end in a question and 232 of 261 state assumptions [m: journals].
+- evidence: The note is cited in 78 of 451 runs; 0 final messages end in a question and 232 of 261 state assumptions [m: journals]. The clause "state what you assumed in your last message" is also the exit of failed runs: in 19 of 39 the last message names the very point the verifier failed on, as an assumption or as unchecked, and ends (6 of 18 in ab93ceca, 13 of 21 in 2f4f2ba3); in 14 of the 19 one command within the time left would have settled it (install and run, a clone over the named transport, a clean interpreter, a `grep -o`), in 5 nothing could [m: failed runs read, 2026-12-17]. Stating an assumption is taken as discharging it. The signal to count on the next build: failed runs that ended themselves whose last message names the failed point as an assumption or as unchecked, and of those the ones a command could settle.
 - enforced: It is true only now, so it is a note and not system text (design §7.6).
 
 ### S-time-left — How much time is left, and not guessing it
