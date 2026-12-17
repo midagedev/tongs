@@ -12,7 +12,22 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## Unreleased
+## 0.1.6 — 2026-12-17
+
+This release comes from reading where tongs failed. It was run on Terminal-Bench 2.1, the 87 tasks of the public Harness
+Leaderboard three times each with Qwen4-35B-A3B, and what its failed runs showed was fixed where the harness could help:
+installing what a check needs, the time left, a container's limits, a process killed for memory, a thought cut short, a
+server that says to wait, and a shorter system text.
+
+A build from the middle of that work (`4174c548`) passed 182 of 260 scored attempts: 70.0 %, 95 % interval 61.7-78.1 %
+`[m: 87 tasks x 3, hosted Qwen4, effort high, 2026-12-17]`. The leaderboard's 21 harnesses read 44.0 % to 69.0 % that day
+with the same model; most of them are inside that interval, so the run does not say that tongs is better than those near
+the top. It also does not show which change did what: the first full batch read 65.5 % under other conditions. Five
+changes came after that build, and what they do to the pass rate is not measured yet `[u]`: a container's limits in the
+place note, the line on a process killed for memory, the way to leave a long job running, a `429` asked again under a
+time limit, and a cut thought sent back. Conditions, and two passes counted as failures because the model had found the
+answers online:
+[`docs/benchmarks.md`](https://github.com/midagedev/tongs/blob/main/docs/benchmarks.md).
 
 ### Model context
 
@@ -30,7 +45,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   having installed a Python package and delivered a script that imports it, which the checker's interpreter lacks;
   over three batches the runs that installed it passed 0 of 4 and the runs that did not 5 of 5
   `[m: journals, 25 tasks x 3, hosted Qwen4, effort high, tongs fb595149 and c12a370b, 2026-12-17]`. The text with
-  both sentences is not yet measured `[u]`. What keeps an unwanted install from running is the approval layer, as
+  both sentences was measured with the next entry's. What keeps an unwanted install from running is the approval layer, as
   before: the default mode asks for the command, and `all` is the person's own choice. The built-in text grows from
   2,986 to 3,189 bytes as sent; its ceiling goes from 3,000 to 3,200 bytes, and the ceiling of the text with the
   outbox paragraph from 3,400 to 3,600 (that text is 3,515 bytes). No wire version moves (the text is the header's,

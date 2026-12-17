@@ -115,13 +115,15 @@ a server address to a first useful session.
 - **Memory in a long session.** One chat held open for 97 minutes and 1,728 turns against a fake server on x86_64 Linux:
   a development build of 0.1.2, before hooks landed, held 9.0 MiB of anonymous memory, where 0.1.0 held 71.1 MiB.
   Memory still rises slowly with history (2.9 MiB per hour in that run).
-- **Tasks.** Terminal-Bench 2.1, 16 tasks once each, beside two other harnesses on one local model (2026-12-13, build
-  `b32c9e1`): tongs passed 11 of 16, and at 16 tasks it is not separable from either
+- **Tasks.** Terminal-Bench 2.1, the 87 tasks of the public Harness Leaderboard three times each, with Qwen4-35B-A3B
+  (2026-12-17, build `4174c548`, before the last changes of 0.1.6): 182 of 260 scored attempts passed, 70.0 %, 95 %
+  interval 61.7-78.1 %. The board's 21 harnesses read 44.0 % to 69.0 % with the same model, and 15 of them are inside
+  that interval: tongs does the work about as well as they do, and the run cannot rank it among them
   ([`docs/benchmarks.md`](docs/benchmarks.md)).
 
 ## Status
 
-The current release is 0.1.2. Before 1.0 a minor version may change the journal format, the bytes a request sends and
+The current release is 0.1.6. Before 1.0 a minor version may change the journal format, the bytes a request sends and
 the API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)); a session that used hooks does not open in 0.1.1 or earlier.
 
 tongs was run against `llama-server` at llama.cpp commit `59b7165` and `bloomery-serve` 0.4.6 on 2026-12-12, against
