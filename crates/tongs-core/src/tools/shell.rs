@@ -86,7 +86,9 @@ impl From<ExitReport> for Ended {
 const OUTPUT_HELD_OPEN: &str =
     "[output may be incomplete: a process the command left behind still holds its output]";
 
-const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
+const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then:";
+
+const IN_ITS_OWN_SESSION: &str = "perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
 
 pub const STOPPED_BACKGROUND_NOTICE: &str =
     "a background process was still running when the command ended and was stopped";
@@ -125,7 +127,7 @@ impl Limit {
                 ceiling.words()
             ),
             Self::Ceiling => format!(
-                "note: {} is the longest a command may run. Split the job into steps that each finish in time.",
+                "note: {} is the longest a command may run. Split the job into steps that each finish in time, or start it in a session of its own and look at its log in later calls: {IN_ITS_OWN_SESSION}",
                 timeout.words()
             ),
         }
@@ -254,8 +256,7 @@ impl ShellReport {
             if !out.ends_with('\n') {
                 out.push('\n');
             }
-            out.push_str(LEFT_RUNNING);
-            out.push('\n');
+            push_fmt(out, format_args!("{LEFT_RUNNING} {IN_ITS_OWN_SESSION}\n"));
         }
     }
 
@@ -1313,7 +1314,7 @@ mod tests {
             };
             assert_eq!(
                 leaving.render(),
-                format!("{status}\nstarted\n{LEFT_RUNNING}\n"),
+                format!("{status}\nstarted\n{LEFT_RUNNING} {IN_ITS_OWN_SESSION}\n"),
                 "{ended:?}: one line more at the end, in bytes that do not change, and nothing else moved"
             );
             assert_eq!(
@@ -1337,6 +1338,39 @@ mod tests {
                 plain(ended).render(),
                 "{ended:?}: the first line already says the processes it started were ended"
             );
+        }
+    }
+
+    #[test]
+    fn the_way_to_start_a_job_in_its_own_session_is_said_once_at_the_longest_limit_or_after_a_stopped_job()
+     {
+        let ceiling = Millis::new(600_000);
+        for ended in [
+            Ended::Exited { code: 0 },
+            Ended::Signaled { signal: 9 },
+            Ended::TimedOut,
+            Ended::Cancelled,
+        ] {
+            for left in [LeftBehind::Nothing, LeftBehind::Running] {
+                for limit in [
+                    Limit::Default { ceiling },
+                    Limit::Asked { ceiling },
+                    Limit::Ceiling,
+                ] {
+                    let report = ShellReport {
+                        ended,
+                        limit,
+                        left,
+                        ..report(captured("made\n", 0), OutputEnd::Closed)
+                    };
+                    let at_the_longest = ended == Ended::TimedOut && limit == Limit::Ceiling;
+                    assert_eq!(
+                        report.render().matches(IN_ITS_OWN_SESSION).count(),
+                        usize::from(at_the_longest || report.stopped_background()),
+                        "{ended:?}, {left:?}, {limit:?}: where a larger timeout_s is possible that stays the advice"
+                    );
+                }
+            }
         }
     }
 

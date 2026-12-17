@@ -151,6 +151,16 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   a kill. A model saw `Killed` or a bare exit code, read `free -m` (the host's 257 GB), in one run `memory.max` too, and
   ruled memory out in writing `[m: trial journals and the container's oom_kill count, tongs 4174c548, Qwen4-35B-A3B,
   Terminal-Bench 2.1, 87 tasks x 3, 2026-12-17]`. What the line does to a run is not measured yet `[u]`.
+- **A command ended at the longest limit is told how to leave a job running. This changes what a request sends, only in
+  that result.** Its last line said `600 s is the longest a command may run. Split the job into steps that each finish
+  in time.`; it now goes on: `…, or start it in a session of its own and look at its log in later calls: perl -e '…' JOB
+  > job.log 2>&1`, the command line that a result gives after a background job was stopped. It is the same text from one
+  constant, and no result has both lines. A command ended by the default or by a smaller `timeout_s` of its own is told to ask
+  for more, as before, and the tool's description is unchanged, so no prefix moves. Why: it saves a model
+  one round trip at most. Of 261 runs 10 had a command ended at that limit, and 8 of them had not been shown the command
+  line before; a model mostly finds the way by itself after the kill, and the ten minutes before it are lost either way
+  `[m: trial journals, tongs 4174c548, Qwen4-35B-A3B, Terminal-Bench 2.1, 87 tasks x 3, 2026-12-17]`. That it changes how
+  a run ends is not shown `[u]`.
 
 ### Sessions
 
