@@ -103,4 +103,8 @@ a cold start. opencode did not start on this machine and has no version in the f
 | pi | 1.9.0 | 147 ms | 286 ms | 168.4 MB | 1 | 30 ms | 0 bytes |
 | aider | aider 0.85.1 | 294 ms | 296 ms | 69.6 MB | 1 | 0 ms | 273 bytes |
 
+The released 0.1.6 (`c39a0aca`, from Homebrew) was measured alone on the same machine on 2026-12-17 with
+`tools/bench/tui.py`, five runs of 10 s idle: 12.8 MB idle, one process, 0 ms of idle CPU, 3,664 bytes drawn while idle. The
+machine was busy with other work (load average 23), so its start-up times are not given.
+
 These tables measure start-up, size and idle cost. They say nothing about how well any of the programs does a task.

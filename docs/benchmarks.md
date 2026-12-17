@@ -8,8 +8,7 @@ The two older ones set tongs beside two other agent harnesses, Pi and OpenCode, 
 same server. Both were made on 2026-12-13, with Qwen4-35B-A3B on `bloomery-serve` 0.4.7 on a workstation with one RTX
 5090.
 
-- **One page-building task, 5 runs per harness, one run at a time** (tongs build `bf3b23b`). The README's figure is
-  drawn from it.
+- **One page-building task, 5 runs per harness, one run at a time** (tongs build `bf3b23b`).
 - **Terminal-Bench 2.1, 16 tasks, once each, three harnesses at the same time** (tongs build `b32c9e1`, before the
   thinking budget was tongs's default).
 
@@ -232,6 +231,11 @@ and another person's work shared the host. The batch took 3 h 45 min and cost $4
 | tasks passed every time / sometimes / never, as counted | 46 / 24 / 17 |
 
 ### Beside the board
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/bench-board-dark.svg">
+  <img src="assets/bench-board.svg" width="820" alt="Terminal-Bench 2.1 with Qwen4-35B-A3B: attempts passed. tongs, our own run and not a row on the board: 70.0 %, 95 % interval 61.7-78.1 %. The board&#x27;s 21 harnesses: codex 69.0 %, copilot-cli 68.0 %, fx 68.0 %, kimi-code 67.8 %, openhands-sdk 66.4 %, cline 66.0 %, mini-swe-agent 64.3 %, oppi 64.1 %, reasonix 63.7 %, antigravity 63.3 %, claude-code 63.2 %, pi 62.4 %, qwen-code 62.4 %, hermes 62.0 %, zcode 61.8 %, grok-build 61.0 %, opencode 60.9 %, deepseek-harness 59.5 %, openclaw-reasoning 59.5 %, oh-my-pi 58.1 %, mistral-vibe 44.0 %. 15 of them are inside that interval.">
+</picture>
 
 The board's 21 harnesses, the same model and effort, 258 or 259 scored attempts each, read 2026-12-17
 `[r: harness-leaderboard, /api/sql, pass over pass plus fail, after the maintainers' relabels]`: 44.0 % to 69.0 %, and 20
@@ -467,9 +471,11 @@ average, and one stream decoded at about 100 tokens a second against about 238 a
 longer than a lone run's, and each harness's seconds depend on what the other two were doing at the time; its requests
 and tokens do not. Compare seconds only within one table.
 
-**The figure.** `python3 tools/bench/figure.py` draws `docs/assets/bench-page.svg`, its dark twin and the README's alt
-text from [`docs/assets/bench-page.json`](assets/bench-page.json), computing every median from the rows; `--check`
-exits 1 when any of the three is not what the rows draw. A run of a newer build is a new arm and five new rows.
+**The figures.** `python3 tools/bench/board.py` draws the figure beside the board, its dark twin and its alt text
+from [`docs/assets/bench-board.json`](assets/bench-board.json), computing every percentage from the counts; a new
+batch is new numbers there. `python3 tools/bench/figure.py` draws `docs/assets/bench-page.svg` and its dark twin from
+[`docs/assets/bench-page.json`](assets/bench-page.json), computing every median from the rows; a run of a newer build is
+a new arm and five new rows. With `--check` each exits 1 when a file is not what its data draws.
 
 ## Limits
 
