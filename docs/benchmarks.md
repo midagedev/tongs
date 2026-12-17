@@ -265,6 +265,18 @@ Paired by task the newer batch is 4.5 points higher, interval -2.1 to +11.3, exa
 lower, 53 tied). **The difference is not separable from noise, and the changed conditions are part of it. It is not a
 measure of what the changes to tongs did.**
 
+**The tasks were not new to tongs.** 25 of the 87 were run again and again while the changes were made (the smaller runs
+below), and the failed runs of all 87 in the first batch had been read. 7 of the 11 more passes are on those 25:
+
+| tasks | first batch | this batch | the board's highest row on the same tasks |
+|---|---|---|---|
+| the 25 used between builds | 42 of 75, 56.0 % | 49 of 75, 65.3 % | openhands-sdk, 54 of 74, 73.0 % |
+| the other 62 | 129 of 186, 69.4 % | 133 of 185, 71.9 % | codex, 130 of 184, 70.7 % |
+
+So the level does not rest on the 25, while much of the gain does, and a gain on tasks that were tuned on says less than
+one on new tasks. A second batch of the same build could well read a few points lower or higher
+`[m: both batches and the board's /api/sql, 2026-12-17]`.
+
 Where the 11 more passes come from, read from the runs of the 11 tasks that moved by two or three and of 4 that moved by
 one `[m: one reader]`:
 
