@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use tongs_core::engine::CancellationToken;
 use tongs_core::engine::openai::Endpoint;
 use tongs_core::ids::{RandomIds, SessionId};
+use tongs_core::probe::EFFORT_ASK_LIMIT;
 use tongs_core::run::{HarnessConfig, SessionSpec, UserInput};
 use tongs_core::sight::Sight;
 use tongs_core::store::Store;
@@ -1236,7 +1237,7 @@ async fn a_reopen_effort_learn_never_probes_the_server_even_when_ask_budget_is_o
     .expect("harness");
 
     let (reopened, not_kept) = basis
-        .effort_learned(&asker, &harness, &id, false)
+        .effort_learned(&asker, &harness, &id, false, EFFORT_ASK_LIMIT, &mut |_| {})
         .await
         .expect("reopen learn");
     assert_eq!(not_kept, None, "reopen writes no fact");

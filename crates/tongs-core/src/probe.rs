@@ -12,10 +12,13 @@ use std::time::Duration;
 
 use crate::clock::Clock;
 use crate::engine::CancellationToken;
-use crate::engine::openai::{Completion as Sampled, OpenAi, OpenAiError, Reused, convert};
+use crate::engine::openai::{self, Completion as Sampled, OpenAi, OpenAiError, Reused, convert};
 use crate::engine::{Counted, Engine};
+use crate::events::RetryCause;
 use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
-use crate::run::{Timer, count_within};
+use crate::run::{
+    Earlier, Jitter, Next, RequestRate, Retries, Timer, Tries, count_within, next, spent,
+};
 use crate::units::{Millis, Tokens, UnixMillis};
 use crate::wire::{
     BudgetField, ChatRequest, ExtraFields, ReasoningBudget, ReasoningRule, WireError,
@@ -51,6 +54,16 @@ pub const MOST_REQUESTS: u32 = 4;
 // server that is up answers in well under a second. Ten seconds is a server that is loading or stuck, and a start does not
 // wait longer than that for a default it can go without; the answer that did not come is asked again at the next start.
 pub const BUDGET_ASK_LIMIT: Millis = Millis::new(10_000);
+
+// PIN(2026-12-18): design value [d]: how long a start that was given an effort goes on asking a busy server, as it cannot
+// start without an answer. The five scheduled waits and one request-rate step are 73.2 s at their longest spread, so a
+// provider's one-minute window is covered (`Retries`' pins). Why: 6 of 157 unattended starts met a 429 here and ended,
+// with their work never tried [r: a hosted benchmark batch].
+pub const EFFORT_ASK_LIMIT: Millis = Millis::new(75_000);
+
+// PIN(2026-12-18): design value [d]: a wait is begun only with a second left after it for the answer, which takes a server
+// that is up well under that.
+const ANSWER_ROOM: Millis = Millis::new(1_000);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PromptCounts {
@@ -371,6 +384,7 @@ impl Measured {
 pub enum NoAnswer {
     TimedOut,
     Status(u16),
+    QuotaSpent,
     Connect,
     Stream,
 }
@@ -380,6 +394,9 @@ impl fmt::Display for NoAnswer {
         match self {
             Self::TimedOut => write!(f, "no answer in {}", BUDGET_ASK_LIMIT.words()),
             Self::Status(status) => write!(f, "the server answered {status}"),
+            Self::QuotaSpent => {
+                f.write_str("the server answered 429 and says the quota or balance is spent")
+            }
             Self::Connect => f.write_str("the server could not be reached"),
             Self::Stream => f.write_str("the answer was cut or was not the protocol"),
         }
@@ -421,6 +438,21 @@ impl BudgetAsked {
     }
 }
 
+async fn ask_once(
+    engine: &OpenAi,
+    timer: &dyn Timer,
+    request: &ChatRequest,
+) -> Result<(), OpenAiError> {
+    let engine = engine.with_first_byte(Duration::from_millis(BUDGET_ASK_LIMIT.get()));
+    tokio::select! {
+        biased;
+        done = engine.sample(request) => done.map(drop),
+        () = timer.sleep(BUDGET_ASK_LIMIT) => {
+            Err(OpenAiError::FirstTokenTimeout { waited: openai::Millis::new(BUDGET_ASK_LIMIT.get()) })
+        }
+    }
+}
+
 pub async fn ask_budget(
     engine: &OpenAi,
     timer: &dyn Timer,
@@ -429,15 +461,82 @@ pub async fn ask_budget(
     extra: &ExtraFields,
 ) -> Result<BudgetAsked, WireError> {
     let request = cases::budget_question(engine.id().served_model.clone(), budget, field, extra)?;
-    let engine = engine.with_first_byte(Duration::from_millis(BUDGET_ASK_LIMIT.get()));
-    Ok(tokio::select! {
-        biased;
-        done = engine.sample(&request) => match done {
-            Ok(_) => BudgetAsked::Taken,
-            Err(error) => BudgetAsked::of_failure(&error),
-        },
-        () = timer.sleep(BUDGET_ASK_LIMIT) => BudgetAsked::NoAnswer(NoAnswer::TimedOut),
+    Ok(match ask_once(engine, timer, &request).await {
+        Ok(()) => BudgetAsked::Taken,
+        Err(error) => BudgetAsked::of_failure(&error),
     })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BusyQuestion<'a> {
+    pub budget: ReasoningBudget,
+    pub field: Option<&'a BudgetField>,
+    pub extra: &'a ExtraFields,
+    pub limit: Millis,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AskAgain {
+    pub attempt: u32,
+    pub of: u32,
+    pub after: Millis,
+    pub cause: RetryCause,
+}
+
+pub async fn ask_budget_while_busy(
+    engine: &OpenAi,
+    seats: &Seats<'_>,
+    jitter: &dyn Jitter,
+    question: &BusyQuestion<'_>,
+    told: &mut impl FnMut(AskAgain),
+) -> Result<BudgetAsked, WireError> {
+    let request = cases::budget_question(
+        engine.id().served_model.clone(),
+        question.budget,
+        question.field,
+        question.extra,
+    )?;
+    let run = Retries::default();
+    let step = run.request_rate.step;
+    let rule = Retries {
+        request_rate: RequestRate { step, total: step },
+        ..run
+    };
+    let started = seats.clock.now();
+    let mut tries = Tries::NONE;
+    loop {
+        let Err(error) = ask_once(engine, seats.timer, &request).await else {
+            return Ok(BudgetAsked::Taken);
+        };
+        let asked = BudgetAsked::of_failure(&error);
+        let error = convert::error(error);
+        if spent(&error) {
+            return Ok(BudgetAsked::NoAnswer(NoAnswer::QuotaSpent));
+        }
+        let now = seats.clock.now();
+        let gone = now.get().saturating_sub(started.get());
+        let room = question.limit.get().saturating_sub(gone);
+        // WHY: the connect was answered before this question, so a connection lost now is one that broke.
+        match next(&error, tries, Earlier::Answered, now, None, jitter, &rule) {
+            Next::Retry { after, cause, of }
+                if after.get().saturating_add(ANSWER_ROOM.get()) <= room =>
+            {
+                told(AskAgain {
+                    attempt: tries.retried.saturating_add(1),
+                    of,
+                    after,
+                    cause,
+                });
+                seats.timer.sleep(after).await;
+                tries = tries.then(after);
+            }
+            Next::Retry { .. }
+            | Next::GiveUp(_)
+            | Next::ContextFull(_)
+            | Next::Unreadable(_)
+            | Next::Fail => return Ok(asked),
+        }
+    }
 }
 
 pub async fn ask_count(engine: &OpenAi, timer: &dyn Timer, extra: &ExtraFields) -> Counted {

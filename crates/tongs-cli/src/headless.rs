@@ -20,6 +20,7 @@ use tongs_core::entry::EngineEntry;
 use tongs_core::events::{Event, EventStream, HookOutcome, Wait, counted_text};
 use tongs_core::hooks::{Hooks, SessionEndReason};
 use tongs_core::memory::Notebook;
+use tongs_core::probe::{AskAgain, EFFORT_ASK_LIMIT};
 use tongs_core::run::{
     Deadline, Harness, Limits, RunEnd, RunError, STREAM_IDLE, Session, Stop, TokioTimer, UserInput,
 };
@@ -405,29 +406,7 @@ async fn sail(
 ) -> Result<Exit, Failure> {
     let mut signals =
         Signals::new().map_err(|error| Failure::Chat(chat::ChatError::Signals(error)))?;
-    let (output, bounds, sandbox) = (afloat.agent.output, afloat.bounds, afloat.sandbox.clone());
-    let show = afloat.basis.settings.show;
-    let nothing = |exit: Exit, out: &mut dyn Write| -> Result<Exit, Failure> {
-        let tally = Tally::default();
-        let report = Report {
-            session: None,
-            ended: Ended::NotStarted,
-            cause: Some(Cause::Signal(exit)),
-            exit,
-            bounds,
-            compaction: Compaction::NotDue,
-            error: None,
-            sandbox: &sandbox,
-            tally: &tally,
-            show,
-            validated_json: None,
-        };
-        match output {
-            Output::Json => writeln!(out, "{}", report.result_json()).map_err(Failure::Output)?,
-            Output::Human | Output::Quiet => {}
-        }
-        Ok(exit)
-    };
+    let output = afloat.agent.output;
     let limit = loading::Limit::of(&config, afloat.bounds.timeout);
     let server = config.endpoint().to_string();
     let wait = LoadingWait {
@@ -450,11 +429,11 @@ async fn sail(
                 Failure::connect(error, &afloat.basis.settings)
             })
         })?,
-        Err(exit) => return nothing(exit, out),
+        Err(exit) => return afloat.not_started(exit, out),
     };
     let servers = match mcp.start_quietly(&mut signals).await? {
         Started::Ready(servers) => servers,
-        Started::Ended(exit) => return nothing(exit, out),
+        Started::Ended(exit) => return afloat.not_started(exit, out),
     };
     let ran = Box::pin(afloat.go(tools, engine, &servers, &mut signals, out, err)).await;
     let quiet = output == Output::Quiet;
@@ -879,6 +858,68 @@ impl Driver<'_> {
 }
 
 impl Afloat<'_> {
+    fn not_started(&self, exit: Exit, out: &mut dyn Write) -> Result<Exit, Failure> {
+        let tally = Tally::default();
+        let report = Report {
+            session: None,
+            ended: Ended::NotStarted,
+            cause: Some(Cause::Signal(exit)),
+            exit,
+            bounds: self.bounds,
+            compaction: Compaction::NotDue,
+            error: None,
+            sandbox: &self.sandbox,
+            tally: &tally,
+            show: self.basis.settings.show,
+            validated_json: None,
+        };
+        match self.agent.output {
+            Output::Json => writeln!(out, "{}", report.result_json()).map_err(Failure::Output)?,
+            Output::Human | Output::Quiet => {}
+        }
+        Ok(exit)
+    }
+
+    // WHY: only a start that an unsettled answer would end waits for a busy server, so only there the limit counts it.
+    fn timed_from_the_question(&self) -> Option<Timed> {
+        let settings = &self.basis.settings;
+        if !effort::Ask::of(settings).ends_if_unsettled() {
+            return None;
+        }
+        deadline_of(settings)
+    }
+
+    async fn effort_by(
+        &self,
+        timed: Option<Timed>,
+        asker: &OpenAi,
+        harness: &Harness,
+        engine: &EngineId,
+        err: &mut dyn Write,
+    ) -> Result<(Settled, Option<String>), Failure> {
+        let human = self.agent.output == Output::Human;
+        let mut told = |again: AskAgain| {
+            if human {
+                best_effort_line(err, effort::asked_again_words(&again));
+            }
+        };
+        let limit = timed.as_ref().map_or(EFFORT_ASK_LIMIT, |timed| {
+            EFFORT_ASK_LIMIT.min(timed.deadline.left(SystemClock.now()))
+        });
+        let fresh = self.start.is_new();
+        let learning = self
+            .basis
+            .effort_learned(asker, harness, engine, fresh, limit, &mut told);
+        let Some(timed) = timed else {
+            return learning.await;
+        };
+        select! {
+            biased;
+            () = sleep_until(timed.stop_at) => Err(Failure::AskingTimedOut { seconds: timed.seconds }),
+            learned = learning => learned,
+        }
+    }
+
     fn harness(
         &self,
         tools: Tools,
@@ -978,10 +1019,12 @@ impl Afloat<'_> {
         let mut notes = self.opening_notes(warning, unlisted, servers, &names);
         notes.extend(self.language_row());
         let placed = Placed::started(self.basis, engine_id.clone());
-        let (effort, not_kept) = self
-            .basis
-            .effort_learned(&asker, &harness, &engine_id, self.start.is_new())
-            .await?;
+        let timed = self.timed_from_the_question();
+        let learning = self.effort_by(timed, &asker, &harness, &engine_id, err);
+        let (effort, not_kept) = match signals.or_exit(learning).await {
+            Ok(learned) => learned?,
+            Err(exit) => return self.not_started(exit, out),
+        };
         notes.extend(not_kept);
         let asks = Asks {
             reasoning: self.basis.settings.reasoning,
@@ -1006,7 +1049,7 @@ impl Afloat<'_> {
             ),
             signals,
             cancel: CancellationToken::new(),
-            deadline: deadline_of(&self.basis.settings),
+            deadline: timed.or_else(|| deadline_of(&self.basis.settings)),
             cause: None,
         };
         let play = |error: PlayError| Failure::Play(Box::new(error));

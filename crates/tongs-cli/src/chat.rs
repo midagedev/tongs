@@ -40,6 +40,7 @@ use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::memory::Notebook;
 use tongs_core::outbox::Outbox;
+use tongs_core::probe::EFFORT_ASK_LIMIT;
 use tongs_core::run::{
     Harness, HarnessConfig, Limits, STREAM_IDLE, Session, SessionError, SessionSpec, TokioTimer,
     Toolset,
@@ -787,7 +788,8 @@ impl Afloat<'_> {
         engine: OpenAi,
         servers: &Arc<Servers>,
         signals: &mut Signals,
-    ) -> Result<Sitting, Failure> {
+        out: &mut dyn Write,
+    ) -> Result<Result<Sitting, Exit>, Failure> {
         let engine_id = engine.id().clone();
         let window = Window::settle(self.engaged.basis.settings.context, engine.loaded_window());
         let mut info = self.opening_info(&engine, window);
@@ -806,11 +808,13 @@ impl Afloat<'_> {
             self.hooks,
             servers,
         )?;
-        let (effort, not_kept) = self
-            .engaged
-            .basis
-            .effort_learned(&asker, &harness, &engine_id, self.start.is_new())
-            .await?;
+        let shown = loading::Line::new(out, String::new(), self.look.cols);
+        let basis = &self.engaged.basis;
+        let asking = basis.effort_shown(&asker, &harness, &engine_id, &self.start, signals, shown);
+        let (effort, not_kept) = match asking.await? {
+            Ok(learned) => learned,
+            Err(exit) => return Ok(Err(exit)),
+        };
         info.extend(not_kept);
         let (session, replay, began) = self
             .start
@@ -897,13 +901,38 @@ impl Afloat<'_> {
             exit,
             history,
         } = runtime::run(live).await;
-        Ok(Sitting {
+        Ok(Ok(Sitting {
             first,
             id,
             moved,
             exit,
             history,
-        })
+        }))
+    }
+}
+
+impl Basis {
+    async fn effort_shown(
+        &self,
+        asker: &OpenAi,
+        harness: &Harness,
+        engine: &EngineId,
+        start: &Start,
+        signals: &mut Signals,
+        mut shown: loading::Line<'_>,
+    ) -> Result<Result<(Settled, Option<String>), Exit>, Failure> {
+        let mut told = |again| shown.asked_again(&crate::effort::asked_again_words(&again));
+        let learning = self.effort_learned(
+            asker,
+            harness,
+            engine,
+            start.is_new(),
+            EFFORT_ASK_LIMIT,
+            &mut told,
+        );
+        let learned = signals.or_exit(learning).await;
+        shown.finish().map_err(Failure::Output)?;
+        learned.map_or_else(|exit| Ok(Err(exit)), |learned| learned.map(Ok))
     }
 }
 
@@ -945,15 +974,18 @@ async fn sail(mcp: &Mcp, afloat: Afloat<'_>, out: &mut dyn Write) -> Result<Ran,
     };
     let sat = Box::pin(async {
         erased.map_err(Failure::Output)?;
-        Box::pin(afloat.sit(engine, &servers, &mut signals)).await
+        Box::pin(afloat.sit(engine, &servers, &mut signals, out)).await
     })
     .await;
     let Ending { shutdown, said } = ended(&servers, cols, &mut signals, out).await;
-    Ok(Ran::Chatted(Chatted {
-        sitting: sat?,
-        shutdown,
-        said,
-    }))
+    Ok(match sat? {
+        Ok(sitting) => Ran::Chatted(Chatted {
+            sitting,
+            shutdown,
+            said,
+        }),
+        Err(exit) => Ran::Signalled(exit),
+    })
 }
 
 fn editing_of(env: Env<'_>, state: &Path, holder: Holder, person: &HeldEnv) -> editor::Editing {

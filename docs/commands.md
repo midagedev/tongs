@@ -830,10 +830,13 @@ and each is a flag, a config key and a line that says what happened.
   (naming the configured `budget_field` when set, and noting `/props` or saved facts where the start learned from them, never claiming the server confirmed it). When the entry declares no field and none of those says it (no `/props` document, no
   `reasoning_budget` in it, or a word tongs does not read, and no kept fact), a start of the chat or of `tongs run PROMPT`
   probes the server once, before its first turn, by one request of one answer token that carries `reasoning_budget` (10 seconds
-  at most). A 2xx is kept as an unconfirmed probed fact, so no later start probes again, and requests ask for the budget with one row,
+  at most; with an effort asked for a busy server is asked again for at most 75, `docs/servers.md`). A 2xx is kept as an unconfirmed probed fact, so no later start probes again, and requests ask for the budget with one row,
   `thinking_budget_asked: …`, stating plainly that 2xx gives no sign the server read the field; a 400 or 422 is kept
   as the fact `refused`, nothing is sent, and one row says so, `thinking_budget_refused: …`; any other answer or none keeps
-  nothing, sends nothing and says `thinking_budget_unknown: …`, and the next start probes again. It never fails a start. A
+  nothing, sends nothing and says `thinking_budget_unknown: …`, and the next start probes again. It never fails a start
+  that asked for no effort; one that did ends as `effort_unsettled` where the cause may pass (exit 75, or 69 when the server is gone or
+  the quota is spent), and after a 400, 401, 403, 404 or 422 as `bad_value` (exit 64), or `config_bad_value` (exit 78) for
+  the engine entry's `effort`. A
   start with a kept fact probes nothing and carries no `thinking_budget_asked` row, and a reopened session (`-c`,
   `--session`) does not probe either, so no probe completion request is sent before its resumed request. `TONGS_ASK_BUDGET=off` or `"ask_budget": "off"`
   turns the probe off: no budget is sent, one row says so as `thinking_budget_unknown: no thinking budget is sent — …`,

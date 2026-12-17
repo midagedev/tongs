@@ -113,6 +113,15 @@ fn lined(server: &str, waited: Millis, progress: &str, cols: u16, way_out: &str)
         .collect()
 }
 
+fn again(words: &str, cols: u16) -> String {
+    let width = usize::from(cols).saturating_sub(1);
+    let way_out = way_out(false);
+    if cells(HEAD) + cells(words) + cells(way_out) <= width {
+        return format!("{HEAD}{words}{way_out}");
+    }
+    format!("{HEAD}{words}").chars().take(width).collect()
+}
+
 pub(crate) fn once(server: &str, limit: Millis) -> String {
     format!(
         "{HEAD}{server} is loading the model — waiting for it, at most {} (Ctrl-C stops)",
@@ -185,6 +194,14 @@ impl<'a> Line<'a> {
             .progress
             .map_or_else(String::new, |progress| progress_words(&progress));
         let text = live(&self.server, elapsed, &progress, self.cols);
+        self.draw(&text);
+    }
+
+    pub(crate) fn asked_again(&mut self, words: &str) {
+        self.draw(&again(words, self.cols));
+    }
+
+    fn draw(&mut self, text: &str) {
         let written = write!(self.out, "{ERASED}{text}").and_then(|()| self.out.flush());
         self.shown = true;
         if let Err(error) = written {

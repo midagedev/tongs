@@ -1,24 +1,28 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use tongs_core::BoxFuture;
 use tongs_core::clock::{Clock, FixedClock, SystemClock};
 use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
 use tongs_core::entry::FactSource;
+use tongs_core::events::RetryCause;
 use tongs_core::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
 use tongs_core::probe::{
-    BOUND, BUDGET_ASK_LIMIT, BudgetAsked, CachedSeen, Check, CountSource, Failure, Findings,
-    GranularOptions, GranularResult, Measured, NoAnswer, Parallel, RATE_FLOOR, Seats, Skipped,
-    ask_budget, probe_granular, run,
+    AskAgain, BOUND, BUDGET_ASK_LIMIT, BudgetAsked, BusyQuestion, CachedSeen, Check, CountSource,
+    EFFORT_ASK_LIMIT, Failure, Findings, GranularOptions, GranularResult, Measured, NoAnswer,
+    Parallel, RATE_FLOOR, Seats, Skipped, ask_budget, ask_budget_while_busy, probe_granular, run,
 };
-use tongs_core::run::{FixedTimer, TokioTimer};
-use tongs_core::units::{Tokens, UnixMillis};
+use tongs_core::run::{FixedJitter, FixedTimer, Timer, TokioTimer};
+use tongs_core::units::{Millis, Tokens, UnixMillis};
 use tongs_core::wire::{
     BudgetField, ExtraFault, ExtraField, ExtraFields, ReasoningBudget, ReasoningRule, WireError,
 };
 use tongs_fake::{
-    Answer, Caps, CountsMode, Declares, Echo, FakeServer, Finish, Profile, PropsRoute, Reply,
-    ReuseModel as FakeReuse, StatusCode, ToolCallReply,
+    Answer, Caps, CountsMode, Declares, Echo, ErrorObject, FakeServer, Finish, Profile, PropsRoute,
+    Reply, ReuseModel as FakeReuse, StatusCode, ToolCallReply,
 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -527,6 +531,236 @@ async fn ask(server: &FakeServer) -> Res<BudgetAsked> {
         &ExtraFields::new(),
     )
     .await?)
+}
+
+struct AnnouncedWaits {
+    clock: Arc<FixedClock>,
+    announced: AtomicBool,
+}
+
+impl AnnouncedWaits {
+    fn new() -> Self {
+        Self {
+            clock: Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000))),
+            announced: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Timer for AnnouncedWaits {
+    fn sleep(&self, duration: Millis) -> BoxFuture<'_, ()> {
+        if self.announced.swap(false, Ordering::SeqCst) {
+            self.clock.advance(duration);
+            return Box::pin(std::future::ready(()));
+        }
+        Box::pin(std::future::pending())
+    }
+}
+
+struct Waited {
+    asked: BudgetAsked,
+    waits: Vec<AskAgain>,
+    bodies: Vec<String>,
+}
+
+impl Waited {
+    fn after_ms(&self) -> Vec<u64> {
+        self.waits.iter().map(|wait| wait.after.get()).collect()
+    }
+}
+
+async fn ask_again(
+    replies: impl IntoIterator<Item = Reply>,
+    limit: Millis,
+    jitter: FixedJitter,
+) -> Res<Waited> {
+    let server = llama(replies, false).await?;
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    let timer = AnnouncedWaits::new();
+    let seats = Seats {
+        clock: timer.clock.as_ref(),
+        timer: &timer,
+    };
+    let mut waits = Vec::new();
+    let asked = ask_budget_while_busy(
+        &engine,
+        &seats,
+        &jitter,
+        &question(&ExtraFields::new(), limit),
+        &mut |again| {
+            timer.announced.store(true, Ordering::SeqCst);
+            waits.push(again);
+        },
+    )
+    .await?;
+    let bodies = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .map(|request| request.body)
+        .collect();
+    server.shutdown().await?;
+    Ok(Waited {
+        asked,
+        waits,
+        bodies,
+    })
+}
+
+fn busy(status: StatusCode, after: Option<u64>) -> Reply {
+    Reply::Error {
+        status,
+        error: ErrorObject::new("rate_limit_error", "slow down"),
+        retry_after: after.map(|seconds| Duration::from_secs(seconds).into()),
+    }
+}
+
+const fn question(extra: &ExtraFields, limit: Millis) -> BusyQuestion<'_> {
+    BusyQuestion {
+        budget: ReasoningBudget::Tokens(4096),
+        field: None,
+        extra,
+        limit,
+    }
+}
+
+#[tokio::test]
+async fn a_429_to_the_budget_question_is_asked_again_by_the_runs_schedule_with_the_same_bytes()
+-> Res<()> {
+    let limited = || busy(StatusCode::TOO_MANY_REQUESTS, None);
+    let got = ask_again(
+        [limited(), limited(), Reply::text("ok")],
+        EFFORT_ASK_LIMIT,
+        FixedJitter::middle(),
+    )
+    .await?;
+    assert_eq!(got.asked, BudgetAsked::Taken);
+    assert_eq!(
+        got.waits,
+        [(1, 1_000), (2, 2_000)].map(|(attempt, after)| AskAgain {
+            attempt,
+            of: 6,
+            after: Millis::new(after),
+            cause: RetryCause::Status(429),
+        }),
+        "each wait is told before it begins"
+    );
+    assert_eq!(got.bodies.len(), 3);
+    assert!(
+        got.bodies.iter().all(|body| *body == got.bodies[0]),
+        "{:?}",
+        got.bodies
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_is_always_busy_is_given_up_on_inside_the_limit_at_every_spread() -> Res<()> {
+    assert_eq!(EFFORT_ASK_LIMIT.get(), 75_000);
+    for (status, asks) in [
+        (StatusCode::TOO_MANY_REQUESTS, 7),
+        (StatusCode::SERVICE_UNAVAILABLE, 6),
+    ] {
+        for jitter in [
+            FixedJitter::lowest(),
+            FixedJitter::middle(),
+            FixedJitter::highest(),
+        ] {
+            let replies = (0..20).map(|_| busy(status, None));
+            let got = ask_again(replies, EFFORT_ASK_LIMIT, jitter).await?;
+            assert_eq!(
+                got.asked,
+                BudgetAsked::NoAnswer(NoAnswer::Status(status.as_u16())),
+                "{status} {jitter:?}"
+            );
+            assert_eq!(got.bodies.len(), asks, "{status} {jitter:?}");
+            assert!(
+                got.after_ms().iter().sum::<u64>() < EFFORT_ASK_LIMIT.get(),
+                "{status} {jitter:?}: {:?}",
+                got.waits
+            );
+            assert!(
+                got.waits.iter().all(|wait| wait.attempt <= wait.of),
+                "{:?}",
+                got.waits
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retry_after_is_waited_as_written_and_only_where_it_leaves_a_second_for_the_answer()
+-> Res<()> {
+    let after = |seconds| busy(StatusCode::TOO_MANY_REQUESTS, Some(seconds));
+    for (limit, replies, waited) in [
+        (75_000, vec![after(40), after(34)], vec![40_000, 34_000]),
+        (75_000, vec![after(40), after(35)], vec![40_000]),
+        (75_000, vec![after(61)], vec![]),
+        (5_000, vec![after(4)], vec![4_000]),
+        (5_000, vec![after(5)], vec![]),
+        (0, vec![after(0)], vec![]),
+    ] {
+        let asks = waited.len() + 1;
+        let told = format!("{limit} ms: {waited:?}");
+        let settles = waited.len() == replies.len();
+        let replies = replies.into_iter().chain([Reply::text("ok")]);
+        let got = ask_again(replies, Millis::new(limit), FixedJitter::middle()).await?;
+        assert_eq!(got.after_ms(), waited, "{told}");
+        assert_eq!(got.bodies.len(), asks, "{told}");
+        let asked = if settles {
+            BudgetAsked::Taken
+        } else {
+            BudgetAsked::NoAnswer(NoAnswer::Status(429))
+        };
+        assert_eq!(got.asked, asked, "{told}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_spent_quota_is_named_and_not_asked_again() -> Res<()> {
+    let spent = Reply::Error {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        error: ErrorObject::new("insufficient_quota", "You exceeded your current quota."),
+        retry_after: None,
+    };
+    let got = ask_again(
+        [spent, Reply::text("never sent")],
+        EFFORT_ASK_LIMIT,
+        FixedJitter::middle(),
+    )
+    .await?;
+    assert_eq!(got.asked, BudgetAsked::NoAnswer(NoAnswer::QuotaSpent));
+    assert!(got.waits.is_empty() && got.bodies.len() == 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_connection_lost_after_the_connect_is_asked_again_as_a_run_asks_it() -> Res<()> {
+    let server = llama([Reply::text("ok")], false).await?;
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    server.shutdown().await?;
+    let timer = AnnouncedWaits::new();
+    let seats = Seats {
+        clock: timer.clock.as_ref(),
+        timer: &timer,
+    };
+    let mut causes = Vec::new();
+    let asked = ask_budget_while_busy(
+        &engine,
+        &seats,
+        &FixedJitter::middle(),
+        &question(&ExtraFields::new(), EFFORT_ASK_LIMIT),
+        &mut |again| {
+            timer.announced.store(true, Ordering::SeqCst);
+            causes.push(again.cause);
+        },
+    )
+    .await?;
+    assert_eq!(causes, [RetryCause::Connect; 5]);
+    assert_eq!(asked, BudgetAsked::NoAnswer(NoAnswer::Connect));
+    Ok(())
 }
 
 #[tokio::test]

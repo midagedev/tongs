@@ -1,9 +1,12 @@
 use std::time::Duration;
 
+use tongs_core::clock::SystemClock;
 use tongs_core::engine::EngineId;
 use tongs_core::engine::openai::OpenAi;
-use tongs_core::probe::{self, BudgetAsked};
-use tongs_core::run::{Harness, SessionError, TokioTimer};
+use tongs_core::probe::{self, AskAgain, BudgetAsked, BusyQuestion, Seats};
+use tongs_core::run::{Harness, RandomJitter, SessionError, TokioTimer};
+use tongs_core::units::Millis;
+use tongs_core::wire::WireError;
 
 use super::{Ask, Declaring, Learned};
 
@@ -26,23 +29,56 @@ pub(crate) async fn learn(
     ask: &Ask,
     may_ask: bool,
 ) -> Result<Learning, SessionError> {
-    let facts = harness.facts(id).await?;
-    let learned = Learned::of(facts.budget.as_ref(), Declaring::of(asker.declared()));
-    if !(may_ask && ask.wants_a_budget() && learned.may_be_asked()) {
-        return Ok(Learning {
-            learned,
-            not_kept: None,
-        });
-    }
-    let answer = probe::ask_budget(
+    let asking = probe::ask_budget(
         asker,
         &TokioTimer,
         ask.default_budget(),
         ask.budget_field(),
         ask.extra_body(),
-    )
-    .await
-    .map_err(SessionError::Wire)?;
+    );
+    learn_by(asker, harness, id, may_ask && ask.wants_a_budget(), asking).await
+}
+
+pub(crate) async fn learn_while_busy(
+    asker: &OpenAi,
+    harness: &Harness,
+    id: &EngineId,
+    ask: &Ask,
+    may_ask: bool,
+    limit: Millis,
+    told: &mut impl FnMut(AskAgain),
+) -> Result<Learning, SessionError> {
+    let seats = Seats {
+        clock: &SystemClock,
+        timer: &TokioTimer,
+    };
+    let question = BusyQuestion {
+        budget: ask.default_budget(),
+        field: ask.budget_field(),
+        extra: ask.extra_body(),
+        limit,
+    };
+    let jitter = RandomJitter::new();
+    let asking = probe::ask_budget_while_busy(asker, &seats, &jitter, &question, told);
+    learn_by(asker, harness, id, may_ask && ask.wants_a_budget(), asking).await
+}
+
+async fn learn_by(
+    asker: &OpenAi,
+    harness: &Harness,
+    id: &EngineId,
+    may_ask: bool,
+    asking: impl Future<Output = Result<BudgetAsked, WireError>>,
+) -> Result<Learning, SessionError> {
+    let facts = harness.facts(id).await?;
+    let learned = Learned::of(facts.budget.as_ref(), Declaring::of(asker.declared()));
+    if !(may_ask && learned.may_be_asked()) {
+        return Ok(Learning {
+            learned,
+            not_kept: None,
+        });
+    }
+    let answer = asking.await.map_err(SessionError::Wire)?;
     let build = asker
         .declared()
         .and_then(|declared| declared.build.as_deref())
