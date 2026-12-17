@@ -133,6 +133,25 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `result` reports the bound it ran with, so `bounds.max_turns` reads 500 where it read 100, and `tongs config` prints
   `max_turns 500` when nothing sets it.
 
+### Tools
+
+- **A `shell` result says when the kernel killed a process for memory. This changes what a request sends, only for a
+  command on Linux during which the cgroup's count of such kills rose.** The result gets one line after the output:
+  `note: the kernel killed a process for memory while this command ran: one of this command's, or another in the same
+  cgroup. That cgroup's memory limit is 8 GB, whatever `free` says.` The count is read before and after the command, at
+  the top of `/sys/fs/cgroup`: the `oom_kill` line of cgroup v2's `memory.events`, or of cgroup v1's
+  `memory/memory.oom_control`. It is the whole container's, so the line does not say whose process was killed: another
+  command running at the same time may have the same line, and the command itself may have exited 0. The limit
+  (`memory.max`, or `memory.limit_in_bytes`) is said only when it is under the `MemTotal` of `/proc/meminfo`; otherwise
+  the line ends at `cgroup.`. With no such file, as on macOS and at the root of a Linux host's own cgroup v2 tree, or
+  with one that does not parse, nothing is said and the result is what it was, byte for byte. A
+  person's `!` line and a stop check are not told. `ShellReport` has a new field, `memory_kill` (a `MemoryKill`, new).
+  The wire function writes nothing new, so there is no `PREFIX_MOVES` entry. Why: in 6 of 261 runs the kernel killed a
+  command's process for memory under the container's limit, and all 6 failed, while none of the 184 that passed had such
+  a kill. A model saw `Killed` or a bare exit code, read `free -m` (the host's 257 GB), in one run `memory.max` too, and
+  ruled memory out in writing `[m: trial journals and the container's oom_kill count, tongs 4174c548, Qwen4-35B-A3B,
+  Terminal-Bench 2.1, 87 tasks x 3, 2026-12-17]`. What the line does to a run is not measured yet `[u]`.
+
 ### Sessions
 
 - **`tongs sessions export ID --format atif` writes the session as an ATIF trajectory.** The path of a head is written

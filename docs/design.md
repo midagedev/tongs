@@ -1093,6 +1093,17 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   longest and a longer job is split), `Asked` (the call's own, below the longest) or `Ceiling` (the longest, asked, cut
   to or the default: "600 s is the longest a command may run. Split the job into steps that each finish in time"). The
   line is the model's result only: a person's `!` line is journaled as `timed_out` with its output, as before.
+- **A kill for memory is said** (2026-12-17). In a container the kernel's kill reaches the model as `Killed`, a 137 or
+  nothing at all, and `free` shows the host's memory, so a model rules memory out. When the cgroup's count of such kills
+  rose while the command ran, the result has one line after the output: `note: the kernel killed a process for memory
+  while this command ran: one of this command's, or another in the same cgroup. That cgroup's memory limit is 8 GB,
+  whatever `free` says.` The count is the `oom_kill` line at the top of `/sys/fs/cgroup`: v2's `memory.events`, or v1's
+  `memory/memory.oom_control` where that file is absent. It belongs to the cgroup and not to the command, so the line
+  claims neither whose process it was nor that the named limit is what it met (a limit further up counts here too). The
+  limit is named only when it is under the `MemTotal` of `/proc/meminfo`. A file that is missing or does not parse is a
+  count not known, which says nothing and never fails the command; no other system reads a file. The two reads run off
+  the async threads (R19). `ShellReport::memory_kill` holds the fact; a person's `!` line and a stop check do not say it.
+  Tests: `tools::shell::oom` and `tools::shell::tests::kills`.
 - **The output enters the prefix, so it is bounded and deterministic**: stdout and stderr in arrival order under a byte
   cap (the host's; a default pinned in code); past it the result keeps the head and the tail and names the bytes
   dropped; invalid UTF-8 is replaced, and the result says so; the exit code is always in it. The line of the time left

@@ -812,6 +812,13 @@ fn the_last_line_of_a_commands_output_skips_the_status_and_the_lines_the_tool_ad
     );
     assert_eq!(
         last_output_line(
+            "exit_code: 137\nKilled\nnote: the kernel killed a process for memory while this command ran: one of this command's, or another in the same cgroup. That cgroup's memory limit is 8 GB, whatever `free` says.\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n"
+        ),
+        Some("Killed"),
+        "nor is the line that says the kernel killed for memory, so the row reads as it did live"
+    );
+    assert_eq!(
+        last_output_line(
             "exit_code: 1\nhead\n[... 7 of 12 output bytes not shown ...]\ntail\n[output may be incomplete: a process the command left behind still holds its output]"
         ),
         Some("tail"),
