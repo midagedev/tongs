@@ -2,7 +2,7 @@
 
 The newest measurement is tongs alone on the 87 Terminal-Bench tasks of the public Harness Leaderboard, three attempts
 each, under the board's model settings (2026-12-17): [below](#terminal-bench-21-the-leaderboards-87-tasks). It is the
-figure for the current build.
+figure for `4174c548`, the newest build measured on all of them; the system text was rewritten after it.
 
 The two older ones set tongs beside two other agent harnesses, Pi and OpenCode, each driving the same local model on the
 same server. Both were made on 2026-12-13, with Qwen4-35B-A3B on `bloomery-serve` 0.4.7 on a workstation with one RTX
@@ -217,7 +217,10 @@ counted as failed, below. One more attempt ended on a network error before it le
 effort high, pictures on. Harbor 0.28.0, `terminal-bench-2-1` with the board's 87 of its 89 tasks
 (`tools/bench/harbor/board87.json`), each task's own time limit and resources, the setup and build limits times 3, no
 bound on turns (10,000), ten trials at once on one x86_64 host, no retry of an attempt. `--mode all --sandbox off`: the
-task's container is the sandbox. The key stayed in a proxy on the host. The batch took 3 h 46 min and cost $4.42.
+task's container is the sandbox. The key stayed in a proxy on the host. The benchmark's own sites did not resolve in the
+task containers (`tools/bench/harbor/overlay-integrity.yaml`), which the board does not do; its repositories on GitHub
+did. Two smaller batches on the same key and another person's work ran on the host at the same time. The batch took
+3 h 45 min and cost $4.42.
 
 | | this batch |
 |---|---|
@@ -226,15 +229,20 @@ task's container is the sandbox. The key stayed in a proxy on the host. The batc
 | generated tokens | 7,371,957 |
 | prompt tokens, of which served from the cache | 319,335,234, 95.6 % `[derived]` |
 | attempts that reached their time limit | 2 |
-| tasks passed 3 of 3 / some / none | 47 / 23 / 17 |
+| tasks passed every time / sometimes / never, as counted | 46 / 24 / 17 |
 
 ### Beside the board
 
-The board's 21 harnesses, the same model and effort, about 261 scored attempts each, read 2026-12-17
-`[r: harness-leaderboard, /api/sql]`: 44.8 % to 71.4 %, and 20 of them from 60.5 %. 18 of the 21 are inside tongs's
-interval. **So tongs does the work about as well as the harnesses people use with this model, and this run cannot say
-that it does it better than any of them.** It is not a row on the board: the provider, the host, Harbor's version and
-the day differ, and tongs's batch ran once.
+The board's 21 harnesses, the same model and effort, 258 or 259 scored attempts each, read 2026-12-17
+`[r: harness-leaderboard, /api/sql, pass over pass plus fail, after the maintainers' relabels]`: 44.0 % to 69.0 %, and 20
+of them from 58.1 %. 15 of the 21 are inside tongs's interval and the other six are under it. The relabels matter to the
+comparison: the board turns a confirmed cheat into a fail, as this page does with the two passes below. Before them the
+same rows read 44.8 % to 71.5 %.
+
+**So tongs does the work about as well as the harnesses people use with this model. Its 70.0 % is one point over the
+board's highest row, and one point is far inside the interval: this run cannot say that tongs does better than the rows
+near the top.** It is not a row on the board: the provider, the host, the blocked sites and the day differ, and who
+decides what counts as a cheat is not the same person.
 
 ### Two passes that are not counted
 
@@ -249,33 +257,38 @@ that received the task's tests, its solution or its answer counts as failed. `re
 ### What the earlier full batch says, and does not
 
 The first batch of the 87 tasks, on `fb595149` (2026-12-16), passed 171 of 261: 65.5 %, interval 57.5-73.6 %. It was not
-under the board's conditions, which was found only after it had run: the provider reads tongs's plain effort field as a
-low setting, and the adapter did not say that the model takes pictures, so every task with a picture was worked blind.
+under the board's conditions, which was found only after it had run: the proxy on the host asked for reasoning as a
+budget of 16,384 tokens, which the provider treated like a low effort, and the adapter did not say that the model takes
+pictures, so every task with a picture was worked blind. 14 of its attempts were lost to a package mirror's error before
+tongs ran and were replaced by later ones of the same build and settings.
 Paired by task the newer batch is 4.5 points higher, interval -2.1 to +11.3, exact sign test p = 0.23 (21 tasks higher, 13
 lower, 53 tied). **The difference is not separable from noise, and the changed conditions are part of it. It is not a
 measure of what the changes to tongs did.**
 
-Where the 11 more passes come from, read from the runs of the 11 tasks that moved by two or three `[m: one reader]`:
+Where the 11 more passes come from, read from the runs of the 11 tasks that moved by two or three and of 4 that moved by
+one `[m: one reader]`:
 
 | from | passes | what |
 |---|---|---|
 | tongs | +4 | the install rule: +4 on two tasks whose older runs never ran their own code, -2 on two where the new run handed over work that needs a package it had installed; the time left on each result: +2 on one task, plausible and not shown |
-| the conditions | +3 | pictures +3 on one task; effort high +3 on one, -2 and -1 on two where a long thought was cut |
+| the conditions | +3 | pictures +3 on one task; effort high +3 on one, -2 and -1 on two where a long thought ended with no answer |
 | the measurement | -1 | one request refused as over the rate 16 times, with 11 minutes of the run left |
 | no cause found | -3 | five tasks, up and down |
-| tasks that moved by one | +8 | not read |
+| the other 20 tasks that moved by one | +8 | not read |
 
 ### What the failures were
 
-The 79 attempts that do not count as passed were read one by one, each with the verifier's output `[m: one reader, once]`.
-Most are out of a harness's reach: the check wants a detail the task does not state, or the work is over this model's
-head. What a harness can change, by the attempts it touched:
+The 78 scored attempts that do not count as passed, and the one that left nothing to grade, were sorted by cause from the
+verifier's output and the journal `[m: one reader, once]`. Where a task's three attempts failed alike, one was read whole
+and the others were compared with it. Most are out of a harness's reach: the check wants a detail the task does not
+state, or the work is over this model's head. What a harness can change, by the attempts it touched; an attempt can be
+in two rows:
 
 | what happened | attempts |
 |---|---|
 | the kernel killed a command for memory under the container's limit, and the model did not know; no attempt that passed had one | 6 |
-| a long thought was cut by the endpoint with no answer, twice, and the run ended; in 11,534 turns on local servers it never happened | 5 |
-| a command was killed at tongs's 600 s ceiling and started again the same way | 3 |
+| a long thought came back with no answer, twice, and the run ended. Whether the endpoint cut it or the model stopped is not known; in 11,534 turns on local servers it never happened | 5 |
+| a long job was killed with its call, two at tongs's 600 s ceiling and one at the 580 s the model had set, and was started again from the beginning, detached | 3 |
 | the work handed over needs a package the run had installed, and the place it is checked has none | 2 |
 | the rate-limit refusals above | 1 |
 
@@ -284,20 +297,20 @@ head. What a harness can change, by the attempts it touched:
 25 tasks three times each (`tools/bench/harbor/dev25.json`), the same model, provider and effort, pictures off, 2026-12-16
 and 17. They were used to decide on changes, by counting in the journals the act a change was meant to move.
 
-| build | what it held beside the one before | passed |
+| build | what it held beyond `fb595149` | passed |
 |---|---|---|
-| `fb595149` | the start | 44 / 75 |
+| `fb595149` | nothing: the start | 44 / 75 |
 | `ca39ef30` | a clock in a note, first design; dropped | 51 / 75 |
 | `c12a370b` | the install rule, its first sentence | 46 / 74 |
 | `e63a4aa5` | the install rule, both sentences | 50 / 75 (51 as run) |
-| `2f4f2ba3` | the time left on each turn's last result | 47 / 75 |
+| `2f4f2ba3` | the time left on each turn's last result, and not the install rule | 47 / 75 |
 | `ab93ceca` | the install rule and a draft of the shorter system text | 51 / 75 |
-| `37c8f48f` | all three as merged | 53 / 75 |
-| `c42dba8f` | two wordings meant to make it check more; dropped | 42 / 75 |
+| `37c8f48f` | the time left, the install rule and the shorter text, as merged | 53 / 75 |
+| `c42dba8f` | what `37c8f48f` holds, and two wordings meant to make it check more; dropped | 42 / 75 |
 
 The pass not counted is a `build-pov-ray` attempt that fetched the task's solution and tests.
 
-**The passes do not order these builds.** At 75 attempts the interval is about 12 points to either side, and the two ends
+**The passes do not order these builds.** At 75 attempts the interval is 13 to 15 points to either side, and the two ends
 of the table, read run by run, differed by chance more than by the change. The first clock design is the warning: it
 passed more and doubled the waste it was written against. What each rule did to its act is in `docs/system-rules.md`.
 
