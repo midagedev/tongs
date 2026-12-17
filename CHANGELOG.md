@@ -161,6 +161,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   the line ends at `cgroup.`. With no such file, as on macOS and at the root of a Linux host's own cgroup v2 tree, or
   with one that does not parse, nothing is said and the result is what it was, byte for byte. A
   person's `!` line and a stop check are not told. `ShellReport` has a new field, `memory_kill` (a `MemoryKill`, new).
+  Also new in `tongs-core`: `tools::MEMORY_KILL_NOTICE`, the words the line starts with; `units::Bytes::memory_words` and
+  `units::one_decimal`, how an amount of memory is said; and the module `cgroup` (`ROOT`, `MEMINFO`, `memory_limit`,
+  `machine_memory`, `under_the_machine`), the one reader of a memory limit, which the place note uses too.
   The wire function writes nothing new, so there is no `PREFIX_MOVES` entry. Why: in 6 of 261 runs the kernel killed a
   command's process for memory under the container's limit, and all 6 failed, while none of the 184 that passed had such
   a kill. A model saw `Killed` or a bare exit code, read `free -m` (the host's 257 GB), in one run `memory.max` too, and
