@@ -1,4 +1,7 @@
 #![cfg(test)]
+// RE-PIN(2026-12-17): under a time limit a request-rate 429 is sent again past the 15th retry, every 30 s while the wait
+// and 30 s more fit in the time left; every wait before it, every other error and a run with no limit are as they were.
+// FAIL-first against the old policy: the run ends after 15 retries with most of its limit left.
 // RE-PIN(2026-12-16): a request-rate 429 (not a spent quota or balance) is sent again up to 15 times: the five waits of
 // the schedule, then a fixed 30 s ten times (331 s in all), a 16th refusal ends the run; past the fifth retry a
 // `Retry-After` shorter than the step waits the step and a longer one up to the cap wins, so a server that says 1 s ten
@@ -20,12 +23,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use tongs_core::BoxFuture;
+use tongs_core::clock::Clock;
 use tongs_core::compaction::Relief;
 use tongs_core::engine::{CancellationToken, EngineError, RetryAfter, ServerError};
 use tongs_core::entry::EntryBody;
 use tongs_core::events::{Event, RetryCause, Wait};
 use tongs_core::run::{
-    FixedJitter, GaveUp, Limits, RunError, SessionSpec, Stop, Timer, UnreadableMark, UserInput,
+    Deadline, FixedJitter, GaveUp, Limits, RunError, SessionSpec, Stop, Timer, UnreadableMark,
+    UserInput,
 };
 use tongs_core::tools::AllowAll;
 use tongs_core::units::{Millis, UnixMillis};
@@ -50,6 +55,30 @@ async fn run(
 ) {
     let rig = rig().build(steps);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
+    let result = session
+        .prompt(UserInput::typed("Hi."), CancellationToken::new())
+        .await;
+    let events = drain(&mut events);
+    (rig, result, events)
+}
+
+async fn run_by(
+    limit: u64,
+    steps: Vec<Step>,
+) -> (
+    super::support::Rig,
+    Result<tongs_core::run::RunEnd, RunError>,
+    Vec<Event>,
+) {
+    let rig = rig().build(steps);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    session
+        .set_deadline(Some(Deadline::counted_from(
+            rig.clock.now(),
+            Millis::new(limit),
+        )))
+        .unwrap();
     let mut events = session.events();
     let result = session
         .prompt(UserInput::typed("Hi."), CancellationToken::new())
@@ -1077,4 +1106,50 @@ async fn before_its_first_delta_a_stream_is_not_under_the_idle_limit() {
         rig.timer.slept()
     );
     assert_eq!(rig.engine.seen().len(), 1, "and nothing was sent again");
+}
+
+#[tokio::test]
+async fn under_a_time_limit_a_429_is_asked_again_past_the_fifteenth_retry_and_the_answer_is_taken()
+{
+    let mut steps = refusals(20, || http(429, "rate_limit_error", None));
+    steps.push(Step::reply(&["Hi."]));
+    let (rig, result, events) = run_by(1_180_000, steps).await;
+    let end = result.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
+    let told: Vec<_> = retries(&events).iter().map(|row| (row.0, row.1)).collect();
+    let want: Vec<_> = (1..=20)
+        .map(|attempt| (attempt, if attempt <= 15 { 15 } else { 42 }))
+        .collect();
+    assert_eq!(
+        told, want,
+        "every try past the first is an event with its own number, of 15 and then of what fits: 849 s left take 27 steps"
+    );
+    let seen = rig.engine.seen();
+    assert_eq!(seen.len(), 21);
+    assert!(
+        seen.iter().all(|request| request.digest == seen[0].digest),
+        "the request is the same each time"
+    );
+    let entries = rig.entries(rig.store.list().await.unwrap()[0]).await;
+    assert_eq!(
+        kinds(&entries),
+        ["header", "note", "user", "assistant"],
+        "no attempt is journaled"
+    );
+}
+
+#[tokio::test]
+async fn a_429_that_lasts_to_the_time_limit_ends_the_run_before_it_with_the_tries_it_made() {
+    let (rig, result, events) = run_by(
+        1_180_000,
+        refusals(60, || http(429, "rate_limit_error", None)),
+    )
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "rate_limited: the server answered 429 (type `rate_limit_error`): \"refused\" (after 42 retries over 1141 s) — wait a \
+         while and run again, or lower the number of requests the server takes at once"
+    );
+    assert_eq!(rig.engine.seen().len(), 43);
+    assert_eq!(retries(&events).len(), 42);
 }

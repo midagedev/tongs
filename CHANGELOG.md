@@ -208,6 +208,18 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   OpenAI `insufficient_quota`) is not retried, in a turn or in a compaction: the run ends `quota_spent` (exit 69) and
   says to renew or top up. The chat row and the `waiting` event count the retries as before (`retry 1 of 15` for a
   request-rate 429, `of 5` for the rest).
+- **Under a time limit a request-rate 429 is asked again until the limit is near.** In a run with a `--timeout` (or the
+  file's `timeout`) the 30 s step goes on past the 15th retry while the wait and 30 s more fit in the time left; then the
+  run ends `rate_limited`, exit 75, as it did after the 15th. Why: one request met 16 refusals over 324 s and its
+  unattended run ended with 697 s of its limit left and nothing delivered `[m: run events of one attempt, tongs 4174c548,
+  hosted Qwen4-35B-A3B, Terminal-Bench, 2026-12-17]`; that more waiting would have got through is not shown `[u]`. The
+  30 s kept back is for the answer: from the request to its first tool call or the next request took 30 s or less in
+  96.5 % of 6,738 `[m: run events of that batch, 87 tasks x 3]`. The fit is judged by the wall clock, so a laptop's sleep
+  can end these retries early. A 429 that names a spent quota in words tongs does not know counts as a request-rate one:
+  under a limit it now costs one request every 30 s until the limit is near, where it cost 16 in all. Past the 15th, `of`
+  in the `waiting` event and the stderr row is the retries made and the steps that still fit. Every earlier wait, the
+  60 s cap on `Retry-After`, the other errors, a compaction's summary, a chat and a run with no limit are as before, and
+  no byte of a request changes.
 
 ### Chat
 
