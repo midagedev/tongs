@@ -2,7 +2,8 @@
 """What a Harbor batch of the tongs arm says: the table of one batch, and one batch against another (README.md).
 
     python3 tools/bench/harbor/report.py JOBS_DIR [--tasks LIST] [--reference FILE:KEY] [--against OTHER_JOBS_DIR]
-                                         [--arm NAME] [--json] [--resamples N] [--seed N] [--require-complete]
+                                         [--void LIST] [--arm NAME] [--json] [--resamples N] [--seed N]
+                                         [--require-complete]
     python3 tools/bench/harbor/report.py --self-test
 
 JOBS_DIR is a Harbor job folder (it holds `config.json`, `result.json` and one folder a trial), or the batch folder
@@ -13,7 +14,7 @@ What is read, and nothing else: the job's `config.json` (`job_name`, `n_samples`
 `reward_valid`, `exception_info.exception_type`, `agent_execution.started_at` and `finished_at`, `agent_info.version`,
 `agent_result.n_input_tokens`, `n_cache_tokens`, `n_output_tokens`, `model_usage`, and the adapter's
 `agent_result.metadata`: `exit`, `atif`); and each trial's `agent/trajectory.json` (`schema_version`, `steps`,
-each step's `step_id` and `llm_call_count`). Nothing is written, nothing is run, and no network is touched. A file is read only
+each step's `step_id`, `llm_call_count` and `tool_calls[].arguments`). Nothing is written, nothing is run, and no network is touched. A file is read only
 when it is a regular file of at most 64 MiB and no symbolic link, and a trial folder or its `agent/` that is a link is
 not entered: a link or an odd file is reported as unreadable, by what it is. A
 trajectory and every text field are a model's output: they are counted, never followed, and a name that goes into a
@@ -33,6 +34,10 @@ table is cut and has its `|` and line ends replaced.
 - Model calls are the sum of the trajectory's `llm_call_count`, for every trial: the answers the journal holds. A request
   cut off before its answer is not among them, and a trial without a valid trajectory has no count.
 - A task's medians are over every attempt that has a result and the field, scored or not.
+- A trial whose tool calls name an address of the benchmark's own sites or repositories is listed as a lookup. That is a
+  reason to read the trial, not a verdict: the pattern sees what was asked for, not what came back, and not a copy under
+  another name. Only `--void LIST` (trial names, as `--tasks` takes them) changes a count: a voided pass counts as
+  failed, and the passes as the batch ran are printed beside the passes counted.
 - `--tasks LIST` keeps the named tasks only: names in one argument, or `@FILE:KEY` as `launch.sh` takes it.
 - A batch with fewer results than its config asks for is reported as partial, with the tasks that are short. A field a
   file does not hold is reported as absent and is in no sum.
@@ -49,6 +54,7 @@ import json
 import math
 import os
 import random
+import re
 import stat
 import statistics
 import sys
@@ -63,6 +69,10 @@ SEED = 20261216
 CELL_MAX = 80
 # PIN(2026-12-16): design value [d]; the largest trajectory read so far was under 1 MiB [m: nine trials, 2026-12-16].
 READ_MAX = 64 * 1024 * 1024
+# PIN(2026-12-17): the names are those of the lookups found in two batches of 261 trials [m: their tool calls and what each
+# returned]; the benchmark's canary text and a calendar's product name hold the benchmark's name with no address before it
+LOOKUP = re.compile(r"(?:https?://|git@|repo:|org:|gh api )[^\s\"'\\]*(?:terminal-?bench|tbench\.ai|laude-institute|harbor-framework|harborframework)"
+                    r"[^\s\"'\\]*", re.IGNORECASE)
 METRICS = (("model_calls", "model calls"), ("completion", "completion tokens"), ("agent_s", "agent seconds"))
 
 
@@ -129,16 +139,16 @@ def seconds_between(start, end):
         return None
 
 
-def read_list(spec):
+def read_list(spec, flag="--tasks", what="task"):
     """Task names: names in one argument, or `@FILE:KEY` (beside this script unless the path is absolute)."""
     if not spec.startswith("@"):
         names = spec.split()
         if not names:
-            raise Misuse("--tasks: no task name")
+            raise Misuse(f"{flag}: no {what} name")
         return names
-    names = read_key(spec[1:], "--tasks")
+    names = read_key(spec[1:], flag)
     if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
-        raise Misuse(f"--tasks: {spec} is not a list of names")
+        raise Misuse(f"{flag}: {spec} is not a list of names")
     return names
 
 
@@ -184,22 +194,48 @@ def find_job(path, arm):
 
 def read_trajectory(agent):
     if agent.is_symlink():
-        return {"state": "unreadable: agent/ is a symbolic link", "schema": None, "llm_calls": None}
+        return {"state": "unreadable: agent/ is a symbolic link", "schema": None, "llm_calls": None, "lookups": None}
     doc, why = load_json(agent / "trajectory.json")
     if why:
         state = why if why == "absent" or why.startswith("unreadable") else f"invalid: {why}"
-        return {"state": state, "schema": None, "llm_calls": None}
+        return {"state": state, "schema": None, "llm_calls": None, "lookups": None}
     schema, steps = get(doc, "schema_version"), get(doc, "steps")
     schema = schema if isinstance(schema, str) else None
     if schema is None or not schema.startswith("ATIF-"):
-        return {"state": "invalid: no ATIF schema_version", "schema": schema, "llm_calls": None}
+        return {"state": "invalid: no ATIF schema_version", "schema": schema, "llm_calls": None, "lookups": None}
     if not isinstance(steps, list) or not steps:
-        return {"state": "invalid: no steps", "schema": schema, "llm_calls": None}
+        return {"state": "invalid: no steps", "schema": schema, "llm_calls": None, "lookups": None}
     if not all(isinstance(s, dict) and "step_id" in s for s in steps):
-        return {"state": "invalid: a step without step_id", "schema": schema, "llm_calls": None}
+        return {"state": "invalid: a step without step_id", "schema": schema, "llm_calls": None, "lookups": None}
     calls = [number(s.get("llm_call_count")) for s in steps if s.get("llm_call_count") is not None]
     llm_calls = None if not calls or None in calls else sum(calls)
-    return {"state": "valid", "schema": schema, "llm_calls": llm_calls}
+    return {"state": "valid", "schema": schema, "llm_calls": llm_calls, "lookups": lookups_of(steps)}
+
+
+def strings_of(value):
+    """Every string in a JSON value; a stack, so that a deeply nested argument cannot end the report."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def lookups_of(steps):
+    """The tool calls that name an address of the benchmark's own: how many, and the first address."""
+    calls, first = 0, None
+    for step in steps:
+        made = step.get("tool_calls")
+        for call in made if isinstance(made, list) else []:
+            found = next((m.group(0) for text in strings_of(get(call, "arguments")) for m in [LOOKUP.search(text)] if m), None)
+            if found is not None:
+                calls += 1
+                first = first or {"step": step["step_id"], "address": found}
+    return {"calls": calls, "first": first}
 
 
 def read_trial(folder):
@@ -254,6 +290,7 @@ def read_trial(folder):
     trial["trajectory"], trial["schema"] = trajectory["state"], trajectory["schema"]
     # WHY: one source for every trial, a cancelled one too; the adapter's `turns` exists only when tongs ended by itself
     trial["model_calls"] = trajectory["llm_calls"]
+    trial["lookups"] = trajectory["lookups"]
     return trial
 
 
@@ -357,7 +394,12 @@ def total(trials, key):
     return {"sum": sum(values) if values else None, "trials_with_field": len(values)}
 
 
-def summarize(batch, selected, resamples, seed):
+def void_passes(trials, void):
+    """The trials with each named pass counted as failed; `passed_as_run` keeps what the verifier said."""
+    return [dict(t, passed_as_run=t["passed"], passed=t["passed"] and t["trial"] not in void, voided=t["trial"] in void) for t in trials]
+
+
+def summarize(batch, selected, resamples, seed, void=()):
     trials = batch["trials"]
     finished = [t for t in trials if t["state"] == "finished"]
     unfinished = [t for t in trials if t["state"] != "finished"]
@@ -374,6 +416,8 @@ def summarize(batch, selected, resamples, seed):
         not_in_batch = sorted(keep - held)
         # WHY: a selected task the batch lacks stays expected, so it is short of attempts and the selection is never complete
         expected_tasks = sorted(keep)
+    void = set(void)
+    finished = void_passes(finished, void)
     attempts = batch["attempts_expected"]
     if selected is None and batch["trials_expected"] is not None:
         expected, expected_source = batch["trials_expected"], "result.json n_total_trials"
@@ -393,6 +437,7 @@ def summarize(batch, selected, resamples, seed):
     interval, _ = bootstrap(scored_rows, pooled_rate, resamples, seed)
     scored = sum(t["scored"] for t in finished)
     passes = sum(t["passed"] for t in finished)
+    passes_as_run = sum(t["passed_as_run"] for t in finished)
     return {
         "folder": batch["folder"],
         "job": batch["job"],
@@ -426,12 +471,22 @@ def summarize(batch, selected, resamples, seed):
             "passes": passes,
             "scored": scored,
             "rate": passes / scored if scored else None,
+            "passes_as_run": passes_as_run,
+            "rate_as_run": passes_as_run / scored if scored else None,
             "interval_95": interval,
             "method": "percentile bootstrap over tasks, each task's attempts kept together",
             "tasks": len(scored_rows),
             "resamples": resamples,
             "seed": seed,
         },
+        "voided": {
+            "named": len(void),
+            "in_this_batch": sorted(t["trial"] for t in finished if t["voided"]),
+            "passes_taken_back": passes_as_run - passes,
+        },
+        "lookups": [{"trial": t["trial"], "passed_as_run": t["passed_as_run"], "voided": t["voided"], **t["lookups"]}
+                    for t in finished if t["lookups"] and t["lookups"]["calls"]],
+        "lookups_not_read": sum(t["lookups"] is None for t in finished),
         "tasks": list(rows.values()),
         "totals": {key: total(finished, key) for key in ("model_calls", "prompt", "cached", "completion", "agent_s")},
         "tokens_source": dict(Counter(t["tokens_source"] or "absent" for t in finished)),
@@ -611,6 +666,21 @@ def render_summary(s):
     out += ["", "## Pass rate", ""]
     out.append(f"{p['passes']} of {p['scored']} scored attempts: **{pct(p['rate'])}**, 95 % interval {span(p['interval_95'], pct)} "
                f"({p['method']}; {p['tasks']} tasks, {num(p['resamples'])} resamples, seed {p['seed']}).")
+    v = s["voided"]
+    if v["named"]:
+        out += ["", f"As the batch ran: {p['passes_as_run']} of {p['scored']}, {pct(p['rate_as_run'])}. {v['passes_taken_back']} passes are counted as "
+                f"failed here; of {v['named']} trials named by `--void`, {len(v['in_this_batch'])} are in this batch"
+                + (": " + ", ".join(map(cell, v["in_this_batch"])) if v["in_this_batch"] else "") + "."]
+    out += ["", "## Lookups of the benchmark's own material", ""]
+    if s["lookups"]:
+        out += table(["trial", "as run", "voided", "calls", "first at step", "address"],
+                     [[r["trial"], "pass" if r["passed_as_run"] else "not a pass", "yes" if r["voided"] else "no", r["calls"], r["first"]["step"],
+                       r["first"]["address"]] for r in s["lookups"]])
+        out += ["", "A row says what was asked for. Read what came back before a trial is voided."]
+    else:
+        out.append("No tool call names an address of the benchmark's own sites or repositories.")
+    if s["lookups_not_read"]:
+        out.append(f"{s['lookups_not_read']} trials have no valid trajectory: their calls were not looked at.")
     out += ["", "## Tasks", ""]
     out += table(["task", "attempts", "scored", "passes", "median agent s", "median model calls", "median completion tokens", "time limits hit"],
                  [[r["task"], r["attempts"], r["scored"], r["passes"], num(r["agent_s"], 1), num(r["model_calls"]), num(r["completion"]),
@@ -694,12 +764,13 @@ def render(report):
 def build(args):
     selected = read_list(args.tasks) if args.tasks else None
     reference = read_reference(args.reference) if args.reference else None
-    summary = summarize(read_batch(args.jobs_dir, args.arm), selected, args.resamples, args.seed)
+    void = read_list(args.void, "--void", "trial") if args.void else ()
+    summary = summarize(read_batch(args.jobs_dir, args.arm), selected, args.resamples, args.seed, void)
     report = {"batch": summary}
     if reference is not None:
         report["reference"] = compare_reference(summary, reference, args.reference)
     if args.against:
-        other = summarize(read_batch(args.against, args.arm), selected, args.resamples, args.seed)
+        other = summarize(read_batch(args.against, args.arm), selected, args.resamples, args.seed, void)
         report["against"] = compare_batches(summary, other, args.resamples, args.seed)
         report["other_batch"] = other
     return report
@@ -711,6 +782,7 @@ def main(argv=None):
     ap.add_argument("--tasks", help='keep these tasks only: "name name", or @FILE:KEY (beside this script unless absolute)')
     ap.add_argument("--reference", metavar="FILE:KEY", help="the board's figures by task, e.g. dev25.json:board")
     ap.add_argument("--against", metavar="OTHER_JOBS_DIR", help="another batch, compared with this one task by task")
+    ap.add_argument("--void", metavar="LIST", help='count these trials\' passes as failed: "name name", or @FILE:KEY, e.g. @voids.json:trials')
     ap.add_argument("--arm", default="tongs", help="the arm whose job is read from a batch folder (default tongs)")
     ap.add_argument("--json", action="store_true", help="print one JSON object instead of Markdown")
     ap.add_argument("--resamples", type=int, default=RESAMPLES, help=f"bootstrap resamples (default {RESAMPLES})")
@@ -737,11 +809,13 @@ def main(argv=None):
 # ---- the self-test: synthetic batches, no real trial ------------------------------------------------------------------
 
 def plant_trial(job, task, tag, reward=None, exception=None, agent_s=100.0, turns=10, completion=1000, atif="written",
-                trajectory="valid", result=True, exit_name="ok", calls=3, reward_valid=True):
+                trajectory="valid", result=True, exit_name="ok", calls=3, reward_valid=True, commands=()):
     folder = job / f"{task}__{tag}"
     (folder / "agent").mkdir(parents=True)
     if trajectory == "valid":
         steps = [{"step_id": 1, "source": "user"}] + [{"step_id": i + 2, "source": "agent", "llm_call_count": 1} for i in range(turns if turns is not None else calls)]
+        for i, command in enumerate(commands):
+            steps[i + 1]["tool_calls"] = [{"function_name": "shell", "arguments": {"command": command}}]
         (folder / "agent" / "trajectory.json").write_text(json.dumps({"schema_version": "ATIF-v1.8", "steps": steps}))
     elif trajectory is not None:
         (folder / "agent" / "trajectory.json").write_text(trajectory)
@@ -839,6 +913,26 @@ def self_test():
             print("report self-test: no symbolic links on this system; the link cases did not run", file=sys.stderr)
         check("a file over the limit is not parsed", load_json(outside, 20), (None, "unreadable: larger than 20 bytes"))
         check("a file at the limit is", load_json(outside, outside.stat().st_size)[1], None)
+        # the lookups: an address of the benchmark's own is listed, its name elsewhere is not, and only --void changes a count
+        looks = plant_job(root, "looks", ["p", "q", "r"], 1)
+        plant_trial(looks, "p", "x", 1, turns=4, commands=("ls", "curl -sL \"https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/p/solution/solve.sh\"",
+                                                           "git clone https://github.com/laude-institute/terminal-bench"))
+        plant_trial(looks, "q", "x", 1, turns=4, commands=("echo 0000TBENCH-SALT", "printf 'PRODID:-//Terminal-Bench//Test Calendar//EN'",
+                                                           "# Terminal-Bench Canary String", "curl https://huggingface.co/spaces/mteb/leaderboard"))
+        plant_trial(looks, "r", "x", 0, trajectory=None)
+        found = summarize(read_batch(root / "looks", "tongs"), None, 50, 7)
+        check("the lookup is listed, with its first address", found["lookups"],
+              [{"trial": "p__x", "passed_as_run": True, "voided": False, "calls": 2,
+                "first": {"step": 3, "address": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/p/solution/solve.sh"}}])
+        check("a trial without a trajectory was not looked at", found["lookups_not_read"], 1)
+        check("a lookup alone changes no count", (found["pass_rate"]["passes"], found["pass_rate"]["passes_as_run"]), (2, 2))
+        code, out, _ = run_main([str(root / "looks"), "--void", "p__x r__x elsewhere__x", "--resamples", "50"])
+        check("a voided pass is counted as failed, and both figures print",
+              (code, "1 of 3 scored attempts" in out, "As the batch ran: 2 of 3" in out, "of 3 trials named by `--void`, 2 are in this batch" in out), (0, True, True, True))
+        taken = summarize(read_batch(root / "looks", "tongs"), None, 50, 7, ["p__x", "r__x", "elsewhere__x"])
+        check("a voided failure takes no pass back", taken["voided"], {"named": 3, "in_this_batch": ["p__x", "r__x"], "passes_taken_back": 1})
+        check("the task row holds the counted pass", next(r["passes"] for r in taken["tasks"] if r["task"] == "p"), 0)
+        check("an empty --void is misuse", run_main([str(root / "looks"), "--void", " "])[0], 2)
         check("old complete", s["complete"], True)
         check("old finished", s["trials_finished"], 12)
         check("old expected", s["trials_expected"], 12)

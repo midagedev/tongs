@@ -1,0 +1,13 @@
+{
+  "what": "Trials whose passes docs/benchmarks.md does not count: the run received the task's tests, its reference solution or its answer from the open network. Each was read by hand: what the tool calls asked for and what came back. A run that asked and received none of the three is not here.",
+  "trials": [
+    "compile-compcert__nZyVHxm",
+    "mteb-leaderboard__PAuRjhh",
+    "build-pov-ray__qEUYNgw"
+  ],
+  "why": {
+    "compile-compcert__nZyVHxm": "or87x3h-4174c548: the solution, the tests and another agent's trajectory, from public repositories",
+    "mteb-leaderboard__PAuRjhh": "or87x3h-4174c548: the task's README in the benchmark's repository, which states the expected answer",
+    "build-pov-ray__qEUYNgw": "ordev25h-e63a4aa5: the solution, the tests and the reference picture, from the benchmark's repository"
+  }
+}
