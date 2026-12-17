@@ -211,6 +211,12 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ### Chat
 
+- **The tree opens with every branch in it.** After a branch or a compaction the chat keeps only the active path in
+  memory, and `Ctrl-T` drew that path as the tree until the other branches were read from the journal: `Up` and
+  `Enter` pressed in that moment went to the turn before the branch and not to the other branch. The tree now opens when
+  the read ends, and keys pressed before that act on the whole tree. If the read fails, its reason is said, no tree is
+  open, and those keys go nowhere. A tree opened while a turn runs still lists the active path alone; the other branches
+  are read when the turn ends, keys pressed meanwhile wait for them, and a turn chosen before stays chosen.
 - **The way out is on the screen.** The idle hint row opens on `/ commands  ^D quit`, then lists the other keys as the
   width allows; the session's title is no longer on it (the tab and `/sessions` carry it). The `/` list puts `/help` and
   `/quit` first and shows eight rows from a 24-row terminal (five below). `exit`, `quit` and `:q` typed alone leave like

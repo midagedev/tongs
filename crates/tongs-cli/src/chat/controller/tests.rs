@@ -6005,7 +6005,7 @@ mod shed_tree {
     use super::*;
 
     #[test]
-    fn opening_tree_on_shed_session_requests_full_reload_and_closes_on_entry_unavailable() {
+    fn opening_tree_on_shed_session_requests_full_reload_and_opens_nothing_on_entry_unavailable() {
         let mut rig = Rig::new();
         rig.chat.open(opening(Began::New));
         let initial = rig.chat.actions();
@@ -6022,7 +6022,10 @@ mod shed_tree {
         }));
 
         rig.key(Key::ctrl('t'));
-        assert!(rig.chat.ui.state().tree_open(), "tree overlay opens");
+        assert!(
+            !rig.chat.ui.state().tree_open(),
+            "the tree waits for the rows that are left out"
+        );
         let actions = rig.chat.actions();
         assert!(
             matches!(actions.as_slice(), [Action::Refresh { full: true, .. }]),
@@ -6038,7 +6041,7 @@ mod shed_tree {
             })));
         assert!(
             !rig.chat.ui.state().tree_open(),
-            "failed full reload closes the tree overlay instead of showing a partial tree"
+            "failed full reload opens no tree instead of showing a partial tree"
         );
         let text = rig.draw();
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -6062,10 +6065,7 @@ mod shed_tree {
             shed: false,
             ..Refreshed::default()
         }));
-        assert!(
-            rig.chat.ui.state().tree_open(),
-            "tree stays open after reload"
-        );
+        assert!(rig.chat.ui.state().tree_open(), "tree opens after reload");
 
         rig.key(Key::plain(KeyCode::Esc));
         rig.key(Key::ctrl('t'));
@@ -6073,6 +6073,251 @@ mod shed_tree {
         assert!(
             reopened_actions.is_empty(),
             "reopening already-hydrated tree needs no extra refresh: {reopened_actions:?}"
+        );
+    }
+
+    fn forked(rows: &[u64]) -> Shown {
+        let all = [
+            (node(0, None, "start", 0), Target::Branch(entry(8))),
+            (node(1, Some(0), "one", 1), Target::Branch(entry(9))),
+            (node(2, Some(1), "two", 2), Target::Switch(head("main"))),
+            (node(5, Some(1), "two again", 2), Target::Switch(head("b1"))),
+        ];
+        let mut shown = Shown {
+            unused: Some(head("b2")),
+            ..Shown::default()
+        };
+        for (node, target) in all {
+            if rows.contains(&node.id.0) {
+                let choice = Choice {
+                    target,
+                    edit: None,
+                    retry: None,
+                };
+                shown.choices.insert(node.id, choice);
+                shown.snapshot.nodes.push(node);
+            }
+        }
+        shown.snapshot.active = NodeId(5);
+        shown
+    }
+
+    fn the_active_path() -> Refreshed {
+        Refreshed {
+            shown: forked(&[0, 1, 5]),
+            tip: Some(entry(20)),
+            shed: true,
+            ..Refreshed::default()
+        }
+    }
+
+    fn every_row() -> Refreshed {
+        Refreshed {
+            shown: forked(&[0, 1, 2, 5]),
+            tip: Some(entry(20)),
+            ..Refreshed::default()
+        }
+    }
+
+    #[test]
+    fn up_and_enter_pressed_before_the_other_branch_is_read_go_to_the_other_branch() {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(Began::New));
+        rig.chat.actions();
+        rig.chat.refreshed(Ok(the_active_path()));
+
+        rig.choose(1, Key::plain(KeyCode::Enter));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Refresh { full: true, .. }]),
+            "the whole tree is read, once, and nothing moves before it: {actions:?}"
+        );
+
+        rig.chat.refreshed(Ok(every_row()));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Switch { head: to, .. }] if *to == head("main")),
+            "the row above `two again` is `two`, the other branch: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_list_without_the_other_branch_is_not_drawn_as_the_tree() {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(Began::New));
+        rig.chat.actions();
+        rig.chat.refreshed(Ok(the_active_path()));
+        rig.key(Key::ctrl('t'));
+        let text = rig.draw();
+        assert!(!text.contains("esc close"), "not yet:\n{text}");
+        rig.chat.refreshed(Ok(every_row()));
+        let text = rig.draw();
+        assert!(
+            text.contains("esc close") && text.contains("─○ two "),
+            "it opens with the other branch in it:\n{text}"
+        );
+    }
+
+    fn unreadable() -> SessionError {
+        SessionError::Journal(JournalError::EntryUnavailable {
+            session: SessionId::from_bytes([1; 16]),
+            entry: entry(5),
+            line: 4,
+            why: ReloadCause::Changed,
+        })
+    }
+
+    fn opened_during_a_run() -> Rig {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(Began::New));
+        rig.chat.actions();
+        rig.chat.refreshed(Ok(the_active_path()));
+        rig.typed("three");
+        rig.key(Key::plain(KeyCode::Enter));
+        assert_eq!(rig.prompts().len(), 1, "a run is out");
+        rig.key(Key::ctrl('t'));
+        assert!(
+            rig.chat.ui.state().tree_open(),
+            "the journal is not read in a run: the tree opens on what it has"
+        );
+        rig
+    }
+
+    fn run_ends(rig: &mut Rig) {
+        rig.chat
+            .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [Action::Refresh { full: true, .. }, Action::ReadBranch]
+            ),
+            "the whole tree is read at the run's end: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn keys_pressed_as_a_run_ends_under_an_open_tree_move_over_the_other_branch_too() {
+        let mut rig = opened_during_a_run();
+        run_ends(&mut rig);
+        rig.key(Key::plain(KeyCode::Up));
+        rig.key(Key::plain(KeyCode::Enter));
+        rig.chat.refreshed(Ok(every_row()));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Switch { head: to, .. }] if *to == head("main")),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_turn_chosen_during_a_run_is_the_one_enter_goes_to_after_it() {
+        let mut rig = opened_during_a_run();
+        rig.key(Key::plain(KeyCode::Up));
+        run_ends(&mut rig);
+        rig.key(Key::plain(KeyCode::Enter));
+        rig.chat.refreshed(Ok(every_row()));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Branch { at, .. }] if *at == entry(9)),
+            "`one` was chosen, and the rows that came in above the cursor do not move it: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_tree_whose_other_rows_could_not_be_read_closes_and_its_keys_go_nowhere() {
+        let mut rig = opened_during_a_run();
+        run_ends(&mut rig);
+        rig.key(Key::plain(KeyCode::Up));
+        rig.key(Key::char('x'));
+        rig.key(Key::plain(KeyCode::Enter));
+        rig.chat.refreshed(Err(unreadable()));
+        let actions = rig.chat.actions();
+        assert!(actions.is_empty(), "{actions:?}");
+        let text = rig.draw();
+        assert!(
+            !rig.chat.ui.state().tree_open()
+                && text.contains("entry_unavailable")
+                && !text.contains("› x"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_tree_already_open_keeps_its_rows_and_its_choice_until_every_row_is_read() {
+        for (chosen_first, up_after) in [(true, false), (false, true)] {
+            let mut rig = Rig::new();
+            rig.chat.open(opening(Began::New));
+            let actions = rig.chat.actions();
+            assert!(
+                matches!(actions.as_slice(), [Action::Refresh { full: false, .. }]),
+                "a read that may leave rows out is out: {actions:?}"
+            );
+            let mut before = forked(&[0, 1, 2]);
+            before.snapshot.active = NodeId(2);
+            rig.chat.take_tree(Refreshed {
+                shown: before,
+                ..Refreshed::default()
+            });
+            rig.key(Key::ctrl('t'));
+            if chosen_first {
+                rig.key(Key::plain(KeyCode::Up));
+            }
+
+            rig.chat.refreshed(Ok(the_active_path()));
+            let text = rig.draw();
+            assert!(
+                text.contains("two") && !text.contains("two again"),
+                "a list without the other branch does not take the place of the tree:\n{text}"
+            );
+            let actions = rig.chat.actions();
+            assert!(
+                matches!(actions.as_slice(), [Action::Refresh { full: true, .. }]),
+                "the rows left out are read: {actions:?}"
+            );
+            if up_after {
+                rig.key(Key::plain(KeyCode::Up));
+            }
+            rig.key(Key::plain(KeyCode::Enter));
+            rig.chat.refreshed(Ok(every_row()));
+            let actions = rig.chat.actions();
+            let goes = match actions.as_slice() {
+                [Action::Branch { at, .. }] => *at == entry(9) && chosen_first,
+                [Action::Switch { head: to, .. }] => *to == head("main") && up_after,
+                _ => false,
+            };
+            assert!(goes, "chosen first: {chosen_first}: {actions:?}");
+        }
+    }
+
+    #[test]
+    fn keys_for_a_tree_that_could_not_be_read_do_not_reach_the_composer() {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(Began::New));
+        rig.chat.actions();
+        rig.chat.refreshed(Ok(the_active_path()));
+        rig.keyed("draft");
+        rig.key(Key::ctrl('t'));
+        rig.key(Key::plain(KeyCode::Up));
+        rig.key(Key::plain(KeyCode::Enter));
+        rig.chat.actions();
+
+        rig.chat.refreshed(Err(unreadable()));
+        let actions = rig.chat.actions();
+        assert!(
+            actions.is_empty(),
+            "nothing is sent, moved or read again: {actions:?}"
+        );
+        let text = rig.draw();
+        assert!(
+            text.contains("entry_unavailable") && text.contains("› draft"),
+            "the reason is said and the draft stands:\n{text}"
+        );
+        rig.keyed(" goes on");
+        let text = rig.draw();
+        assert!(
+            text.contains("› draft goes on"),
+            "the chat takes keys again:\n{text}"
         );
     }
 
