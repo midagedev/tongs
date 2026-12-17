@@ -8,9 +8,6 @@ use crate::tools::support::blocking;
 // WHY: cgroup v1 writes "no limit" as 2^63 rounded down to a page, and no machine holds 2^60 bytes.
 const NO_LIMIT_FROM: u64 = 1 << 60;
 
-const MIB: u128 = 1 << 20;
-const GIB: u128 = 1 << 30;
-
 pub const MEMORY_KILL_NOTICE: &str =
     "the kernel killed a process for memory while this command ran";
 
@@ -29,7 +26,7 @@ impl MemoryKill {
         match self.limit {
             Some(limit) => format!(
                 "{killed} That cgroup's memory limit is {}, whatever `free` says.",
-                said(limit)
+                limit.memory_words()
             ),
             None => killed,
         }
@@ -122,19 +119,6 @@ fn memory_total(meminfo: &str) -> Option<u64> {
         .find_map(|line| line.strip_prefix("MemTotal:"))?;
     let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
     kib.checked_mul(1024)
-}
-
-fn said(limit: Bytes) -> String {
-    let bytes = u128::from(limit.get());
-    let mib = bytes / MIB;
-    if mib < 1024 {
-        return format!("{} MB", mib.max(1));
-    }
-    let tenths = bytes * 10 / GIB;
-    match (tenths / 10, tenths % 10) {
-        (whole, 0) => format!("{whole} GB"),
-        (whole, tenth) => format!("{whole}.{tenth} GB"),
-    }
 }
 
 #[cfg(test)]

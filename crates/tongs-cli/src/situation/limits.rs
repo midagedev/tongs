@@ -1,12 +1,11 @@
 use std::path::Path;
 
+use tongs_core::units::{Bytes, one_decimal};
+
 const CGROUP: &str = "/sys/fs/cgroup";
 
 // WHY: cgroup v1 writes "no limit" as 2^63 rounded down to a page, and no machine holds 2^60 bytes.
 const NO_MEMORY_LIMIT_FROM: u64 = 1 << 60;
-
-const MIB: u128 = 1 << 20;
-const GIB: u128 = 1 << 30;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Limits {
@@ -78,7 +77,9 @@ impl Limits {
 
     pub(crate) fn clause(self) -> Option<String> {
         let cpus = self.cpu_tenths.map(cpus_said);
-        let memory = self.memory_bytes.map(memory_said);
+        let memory = self
+            .memory_bytes
+            .map(|bytes| Bytes::new(bytes).memory_words());
         // PIN(2026-12-17): the words of the limit clause. In a container allowed 1 to 4 CPUs and 2 to 8 GB on a host of
         // 64 cores and 222 GB, `nproc` and `free -m` showed the host's figures and the model sized its work for them:
         // one run started 64 threads and met the shell's time limit after 590 s, another was killed for memory three
@@ -126,27 +127,10 @@ fn memory_total(meminfo: &str) -> Option<u64> {
     kib.checked_mul(1024)
 }
 
-fn one_decimal(tenths: u128) -> String {
-    match (tenths / 10, tenths % 10) {
-        (whole, 0) => whole.to_string(),
-        (whole, tenth) => format!("{whole}.{tenth}"),
-    }
-}
-
 fn cpus_said(tenths: u64) -> String {
     if tenths == 10 {
         "1 CPU".to_owned()
     } else {
         format!("{} CPUs", one_decimal(u128::from(tenths)))
-    }
-}
-
-fn memory_said(bytes: u64) -> String {
-    let bytes = u128::from(bytes);
-    let mib = bytes / MIB;
-    if mib < 1024 {
-        format!("{} MB", mib.max(1))
-    } else {
-        format!("{} GB", one_decimal(bytes * 10 / GIB))
     }
 }
