@@ -163,10 +163,11 @@ says; tongs does not start or stop one.
   4, 8 and 16 seconds, then a fixed 30 seconds for each of ten more (331 seconds in all), and the rest up to five times
   after 1, 2, 4, 8 and 16 seconds (each moved up to 20 % either way), or after the `Retry-After` the server gave, in
   seconds or as a date, when that is 60 seconds or less; past the fifth retry of a request-rate `429` a `Retry-After`
-  under 30 seconds waits the 30, so the ten retries always cover 300 seconds. A compaction's summary request keeps
-  the five retries for every status. A `429` whose body says the quota or balance is spent (z.ai code `1309`, OpenAI
-  `insufficient_quota`) is not retried, in a turn or in a compaction: it ends `quota_spent`, exit 69, and says to renew
-  or top up. A lost connection is retried the same way once the run has been answered; a server that was never
+  under 30 seconds waits the 30, so the ten retries always cover 300 seconds. Under a `--timeout` a request-rate `429`
+  is asked again past the 15th retry too, every 30 seconds while the wait and 30 seconds more fit in the time left. A
+  compaction's summary request keeps the five retries for every status. A `429` whose body says the quota or
+  balance is spent (z.ai code `1309`, OpenAI `insufficient_quota`) is not retried, in a turn or in a compaction: it ends
+  `quota_spent`, exit 69, and says to renew or top up. A lost connection is retried the same way once the run has been answered; a server that was never
   reached fails at once (`connect`, exit 69). A stream that began is sent again in two cases: it ends in an `error` event
   that names a load (code `429`, `502`, `503`, `504`, `529` or `1305`, or type `rate_limit_error` or `overloaded_error`), or it
   says nothing for `idle_timeout` seconds (300; `--idle-timeout` on `tongs run PROMPT`) after its first piece; a keep-alive comment, an empty chunk or a usage chunk is the server speaking and counts as something. The text
@@ -175,7 +176,8 @@ says; tongs does not start or stop one.
   there. One silence stays open in this release: a server that sends its response head, or a first piece with no text,
   and then nothing is waited for until `--timeout` or a signal, because tongs cannot tell it from a cold prompt still
   being read (the first-token limit exists only for an engine whose prompt rate is recorded). Each wait is shown:
-  `rate limited · retry 2 of 15 in 4s` (for a request-rate `429`; `of 5` for the rest) in the chat's status row, one
+  `rate limited · retry 2 of 15 in 4s` (for a request-rate `429`; `of 5` for the rest; past the 15th the count is the
+  retries made and those that still fit) in the chat's status row, one
   line on stderr in `tongs run` (`--quiet` hides it), a `waiting` event of `kind` `retry` in `--json`, and `retries`
   and `retry_wait_ms` in the `result`. The retried request is byte for byte the first, so the cache prefix and the
   journal are what they would have been without the wait; `--timeout` counts the waits, and Esc, Ctrl-C or a signal ends

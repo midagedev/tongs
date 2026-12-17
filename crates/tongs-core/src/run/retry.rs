@@ -2,6 +2,7 @@ use crate::engine::{EngineError, RetryAfter, ServerError, TooLong};
 use crate::events::RetryCause;
 use crate::units::{Millis, UnixMillis};
 
+use super::deadline::Deadline;
 use super::jitter::Jitter;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +55,11 @@ const AFTER_MS: [u64; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
 // (a server that says `Retry-After: 1` is not asked again every second and given up on after 15 s), and a longer one
 // wins up to the cap. In the first five retries the hint wins as written, as before. The compaction summary keeps the
 // five (`Retries::summary`).
+// PIN(2026-12-17): under a time limit the step goes on past those ten while the wait and one step more fit in the time
+// left. One request met 16 refusals over 324 s and its unattended run ended with 697 s of its limit left and nothing
+// delivered [m: run events of one attempt, tongs 4174c548, hosted Qwen4-35B-A3B, Terminal-Bench, 2026-12-17]. The step
+// kept back is for the answer: from the request to its first tool call or the next request took 30 s or less in 96.5 %
+// of 6,738 [m: run events of that batch, 87 tasks x 3].
 const REQUEST_RATE_STEP_MS: u64 = 30_000;
 const REQUEST_RATE_TOTAL_MS: u64 = 300_000;
 // PIN(2026-12-12): `Retry-After` waited up to 60 s, and a longer one ends the request;
@@ -232,6 +238,7 @@ pub(crate) fn next(
     tries: Tries,
     earlier: Earlier,
     now: UnixMillis,
+    deadline: Option<Deadline>,
     jitter: &dyn Jitter,
     rule: &Retries,
 ) -> Next {
@@ -281,7 +288,10 @@ pub(crate) fn next(
         RetryCause::Status(429) if !rule.after.is_empty() => rule.request_rate.more(),
         RetryCause::Status(_) | RetryCause::Connect | RetryCause::Stream => 0,
     };
-    let of = base.saturating_add(more);
+    let bound = base.saturating_add(more);
+    let left = deadline
+        .filter(|_| more > 0)
+        .map(|deadline| deadline.left(now));
     let asked = hint.map(|hint| waited_for(hint, now));
     if let Some(asked) = asked.filter(|asked| *asked > rule.retry_after_cap) {
         return Next::GiveUp(GaveUp::Asked {
@@ -299,19 +309,30 @@ pub(crate) fn next(
         Some(wait) => Some((*wait, Pace::Schedule)),
         None => made
             .checked_sub(base)
-            .filter(|extra| *extra < more)
+            .filter(|extra| *extra < more || left.is_some())
             .map(|_| (rule.request_rate.step, Pace::RequestRate)),
     };
+    let exhausted = Next::GiveUp(GaveUp::Exhausted {
+        retries: tries.retried,
+        waited: tries.waited,
+    });
     let Some((scheduled, pace)) = scheduled else {
-        return Next::GiveUp(GaveUp::Exhausted {
-            retries: tries.retried,
-            waited: tries.waited,
-        });
+        return exhausted;
     };
     let after = match (asked, pace) {
         (Some(asked), Pace::Schedule) => asked,
         (Some(asked), Pace::RequestRate) if asked >= scheduled => asked,
         (Some(_) | None, _) => spread(scheduled, rule.spread_permille, jitter),
+    };
+    let of = match left.filter(|_| made >= bound) {
+        None => bound,
+        Some(left) => {
+            let then = left.get().saturating_sub(after.get()).saturating_sub(1);
+            match then.checked_div(rule.request_rate.step.get()) {
+                None | Some(0) => return exhausted,
+                Some(fit) => made.saturating_add(u32::try_from(fit).unwrap_or(u32::MAX)),
+            }
+        }
     };
     Next::Retry { after, cause, of }
 }

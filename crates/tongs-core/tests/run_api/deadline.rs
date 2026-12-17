@@ -16,7 +16,7 @@ use tongs_core::run::{Deadline, Session, SessionSpec, Stop, UserInput};
 use tongs_core::tools::{AllowAll, Decision, Scripted as Answers};
 use tongs_core::units::Millis;
 
-use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec};
+use super::support::{Rig, Step, TempDir, drain, http, kinds, rig, tool_spec};
 
 const START: &str = "Context from tongs, not from the user: this run has 10 minutes, and ends at 05:56:40 UTC. After each turn's tool calls, the last result ends with the time left; go by that, not by a guess. Have a usable result in place before the end.";
 
@@ -821,4 +821,39 @@ async fn a_turn_whose_every_call_is_rejected_has_the_time_left_once() {
         (times_in(&rig, 1, STAMP_LEAD), times_in(&rig, 2, STAMP_LEAD)),
         (1, 2)
     );
+}
+
+#[tokio::test]
+async fn time_lost_to_a_rate_limit_is_on_the_next_result_and_in_the_short_note() {
+    let dir = TempDir::new("deadline-rate");
+    dir.file("r1.txt", "hello\n");
+    dir.file("r2.txt", "hello\n");
+    let mut steps = vec![reading_for("r1", 1_000)];
+    steps.extend((0..19).map(|_| Step::refuse(http(429, "rate_limit_error", None))));
+    steps.extend([reading_for("r2", 1_000), Step::reply(&["Done."])]);
+    let rig = rig().tools(Arc::new(AllowAll)).build(steps);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session.set_deadline(Some(ten_minutes(&rig))).unwrap();
+    let end = session
+        .prompt(UserInput::typed("Read them."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 3));
+    let results = results(&rig, &session).await;
+    assert!(
+        results[0].ends_with("[tongs: 9 minutes left of this run's 10 minutes]"),
+        "{}",
+        results[0]
+    );
+    assert!(
+        results[1].ends_with("[tongs: 2 minutes left of this run's 10 minutes]"),
+        "the first result after 451 s of waits has the time as it is: {}",
+        results[1]
+    );
+    let seen = rig.engine.seen();
+    assert!(
+        seen[1..=20].iter().all(|sent| sent.body == seen[1].body),
+        "a request sent again is the same bytes, so its last line is the time before the waits"
+    );
+    assert!(seen[21].last.contains(SHORT_LEAD), "{}", seen[21].last);
 }
