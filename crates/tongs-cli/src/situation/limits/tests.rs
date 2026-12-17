@@ -1,3 +1,4 @@
+use super::limits::Shown;
 use super::*;
 
 fn files(given: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
@@ -127,7 +128,7 @@ fn cpus_have_at_most_one_decimal_and_no_trailing_zero() {
         ("100000 100000", "1 CPU"),
         ("150000 100000", "1.5 CPUs"),
         ("400000 100000", "4 CPUs"),
-        ("125000 100000", "1.3 CPUs"),
+        ("125000 100000", "1.2 CPUs"),
         ("1 100000", "0.1 CPUs"),
         ("6400000 100000", "64 CPUs"),
         ("18446744073709551615 18446744073709551615", "1 CPU"),
@@ -153,13 +154,14 @@ fn memory_is_gigabytes_with_at_most_one_decimal_and_megabytes_under_one() {
     for (bytes, want) in [
         ("1", "1 MB"),
         ("104857600", "100 MB"),
-        ("1073741823", "1 GB"),
+        ("1073741823", "1023 MB"),
         ("1073741824", "1 GB"),
         ("1610612736", "1.5 GB"),
         ("2147483648", "2 GB"),
         ("8589934592", "8 GB"),
         ("238370684928", "222 GB"),
-        ("1152921504606846975", "1073741824 GB"),
+        ("1717986917", "1.5 GB"),
+        ("1152921504606846975", "1073741823.9 GB"),
     ] {
         let limits = Limits::read_with(|file| (file == "memory.max").then(|| bytes.to_owned()));
         assert_eq!(
@@ -175,4 +177,106 @@ fn memory_is_gigabytes_with_at_most_one_decimal_and_megabytes_under_one() {
         None,
         "2^60 bytes and more is how cgroup v1 writes no limit"
     );
+}
+
+const MACHINE: &[(&str, &str)] = &[
+    (
+        "/proc/self/status",
+        "Name:\tcat\nCpus_allowed:\tffff\nCpus_allowed_list:\t0-3,8,10-12\n",
+    ),
+    (
+        "/proc/meminfo",
+        "MemTotal:       16777216 kB\nMemFree:        1048576 kB\n",
+    ),
+];
+
+#[test]
+fn the_machine_s_own_figures_are_the_allowed_cpus_and_the_total_memory() {
+    assert_eq!(
+        Shown::read_with(files(MACHINE)),
+        Shown {
+            cpus: Some(8),
+            memory_bytes: Some(16 << 30),
+        }
+    );
+    for status in [
+        "",
+        "Cpus_allowed_list:\t\n",
+        "Cpus_allowed_list:\t3-0\n",
+        "Cpus_allowed_list:\t0-18446744073709551615\n",
+        "Cpus_allowed_list:\t0-3,\n",
+    ] {
+        assert_eq!(
+            Shown::read_with(|file| (file == "/proc/self/status").then(|| status.to_owned())),
+            Shown::default(),
+            "status {status:?}"
+        );
+    }
+    for meminfo in [
+        "",
+        "MemTotal: 16 MB\n",
+        "MemTotal: kB\n",
+        "MemTotal: 18446744073709551615 kB\n",
+    ] {
+        assert_eq!(
+            Shown::read_with(|file| (file == "/proc/meminfo").then(|| meminfo.to_owned())),
+            Shown::default(),
+            "meminfo {meminfo:?}"
+        );
+    }
+}
+
+#[test]
+fn a_limit_is_said_only_when_it_is_under_what_the_machine_shows() {
+    let said = |cpu: &'static str, memory: &'static str, shown: Shown| {
+        Limits::read_with(|file| match file {
+            "cpu.max" => Some(cpu.to_owned()),
+            "memory.max" => Some(memory.to_owned()),
+            _ => None,
+        })
+        .below(shown)
+        .clause()
+    };
+    let machine = Shown::read_with(files(MACHINE));
+    assert_eq!(
+        said("200000 100000", "4294967296", machine).as_deref(),
+        Some(BOTH)
+    );
+    assert_eq!(
+        said("790000 100000", "max", machine).as_deref(),
+        Some("a cgroup limits tongs and its commands to 7.9 CPUs, whatever `nproc` says")
+    );
+    assert_eq!(
+        said("800000 100000", "17179869184", machine),
+        None,
+        "as much as the machine has is no limit"
+    );
+    assert_eq!(said("6400000 100000", "68719476736", machine), None);
+    assert_eq!(
+        said("6400000 100000", "4294967296", machine).as_deref(),
+        Some("a cgroup limits tongs and its commands to 4 GB of memory, whatever `free` says")
+    );
+    assert_eq!(
+        said("200000 100000", "4294967296", Shown::default()),
+        None,
+        "a machine whose figures are not known gets no word"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_the_machine_s_figures_are_the_ones_nproc_and_free_print() {
+    let shown = Shown::read_with(|file| std::fs::read_to_string(file).ok());
+    let nproc = std::process::Command::new("nproc")
+        .env_remove("OMP_NUM_THREADS")
+        .env_remove("OMP_THREAD_LIMIT")
+        .output()
+        .unwrap();
+    let nproc: u64 = String::from_utf8(nproc.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(shown.cpus, Some(nproc));
+    assert!(shown.memory_bytes.is_some_and(|bytes| bytes > 1 << 26));
 }

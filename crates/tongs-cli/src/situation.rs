@@ -142,8 +142,12 @@ pub(crate) struct System {
 }
 
 impl System {
-    pub(crate) fn here() -> Self {
-        Self::of(std::env::consts::OS, std::env::consts::ARCH).limited(Limits::here())
+    pub(crate) async fn here() -> Self {
+        // WHY: a worker that panicked read nothing, which is what no known limit is.
+        let limits = tokio::task::spawn_blocking(Limits::here)
+            .await
+            .unwrap_or_default();
+        Self::of(std::env::consts::OS, std::env::consts::ARCH).limited(limits)
     }
 
     pub(crate) fn of(os: &'static str, arch: &'static str) -> Self {
@@ -184,9 +188,9 @@ pub(crate) fn place_text(
         )
     };
     let System { os, arch, limits } = system;
-    let limited = match limits.clause() {
-        Some(clause) => format!(", and {clause}"),
-        None => String::new(),
+    let limited = match (listing, limits.clause()) {
+        (Listing::Tools | Listing::Telling, Some(clause)) => format!(", and {clause}"),
+        (Listing::NoTools, _) | (_, None) => String::new(),
     };
     format!(
         "{NOTE_LEAD}the work folder is {folder}; {folders}the system is {os} {arch}{limited}; {shell}today is {date} (UTC); {}.",
@@ -247,7 +251,7 @@ pub(crate) async fn notes(
             NoteKind::Place => {
                 let place = place_text(
                     &here.folder,
-                    System::here(),
+                    System::here().await,
                     here.today.date(),
                     Git::look(Path::new(&here.folder)).await,
                     here.listing,

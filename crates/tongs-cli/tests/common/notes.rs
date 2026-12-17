@@ -98,8 +98,8 @@ fn place_saying(work: &Path, date: &str, git: Git, shell: &str) -> String {
     // the expectation resolves the name the test made the same way.
     let resolved = std::fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf());
     let limited = match limits::Limits::here().clause() {
-        Some(clause) => format!(", and {clause}"),
-        None => String::new(),
+        Some(clause) if !shell.is_empty() => format!(", and {clause}"),
+        _ => String::new(),
     };
     format!(
         "{LEAD}the work folder is {}; the system is {} {}{limited}; {shell}today is {date} (UTC); {repository}.",

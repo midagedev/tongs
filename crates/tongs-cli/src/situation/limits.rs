@@ -14,12 +14,44 @@ pub(crate) struct Limits {
     memory_bytes: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub(crate) cpus: Option<u64>,
+    pub(crate) memory_bytes: Option<u64>,
+}
+
+impl Shown {
+    pub(crate) fn read_with(read: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            cpus: read("/proc/self/status").and_then(|status| cpus_allowed(&status)),
+            memory_bytes: read("/proc/meminfo").and_then(|meminfo| memory_total(&meminfo)),
+        }
+    }
+}
+
 impl Limits {
     pub(crate) fn here() -> Self {
         if cfg!(target_os = "linux") {
-            Self::read_with(|file| std::fs::read_to_string(Path::new(CGROUP).join(file)).ok())
+            let cgroup = |file: &str| std::fs::read_to_string(Path::new(CGROUP).join(file)).ok();
+            let kernel = |file: &str| std::fs::read_to_string(file).ok();
+            Self::read_with(cgroup).below(Shown::read_with(kernel))
         } else {
             Self::default()
+        }
+    }
+
+    // WHY: the note says "whatever `nproc` or `free` say", which misleads when what they say is the smaller figure, as on
+    // a machine of 8 CPUs with a limit of 64. A machine whose own figures cannot be read gets no word either.
+    pub(crate) fn below(self, shown: Shown) -> Self {
+        Self {
+            cpu_tenths: self.cpu_tenths.filter(|&tenths| {
+                shown
+                    .cpus
+                    .is_some_and(|cpus| tenths < cpus.saturating_mul(10))
+            }),
+            memory_bytes: self
+                .memory_bytes
+                .filter(|&bytes| shown.memory_bytes.is_some_and(|total| bytes < total)),
         }
     }
 
@@ -69,8 +101,29 @@ impl Limits {
 fn tenths_of_a_cpu(quota: Option<&str>, period: Option<&str>) -> Option<u64> {
     let quota = quota?.trim().parse::<u64>().ok().filter(|&us| us > 0)?;
     let period = period?.trim().parse::<u64>().ok().filter(|&us| us > 0)?;
-    let tenths = (u128::from(quota) * 10 + u128::from(period) / 2) / u128::from(period);
+    let tenths = u128::from(quota) * 10 / u128::from(period);
     u64::try_from(tenths.max(1)).ok()
+}
+
+// WHY: this list is the set `nproc` counts; `std::thread::available_parallelism` already takes the quota off.
+fn cpus_allowed(status: &str) -> Option<u64> {
+    let list = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?;
+    list.trim().split(',').try_fold(0_u64, |count, range| {
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        let (first, last) = (first.parse::<u64>().ok()?, last.parse::<u64>().ok()?);
+        count.checked_add(last.checked_sub(first)?.checked_add(1)?)
+    })
+}
+
+// WHY: the kernel writes `kB` here and means 1024 bytes.
+fn memory_total(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kib = line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+    kib.checked_mul(1024)
 }
 
 fn one_decimal(tenths: u128) -> String {
@@ -90,10 +143,10 @@ fn cpus_said(tenths: u64) -> String {
 
 fn memory_said(bytes: u64) -> String {
     let bytes = u128::from(bytes);
-    let mib = (bytes + MIB / 2) / MIB;
+    let mib = bytes / MIB;
     if mib < 1024 {
         format!("{} MB", mib.max(1))
     } else {
-        format!("{} GB", one_decimal((bytes * 10 + GIB / 2) / GIB))
+        format!("{} GB", one_decimal(bytes * 10 / GIB))
     }
 }

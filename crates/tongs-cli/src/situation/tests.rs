@@ -199,6 +199,21 @@ fn the_place_note_says_a_cgroup_s_limits_with_the_system_and_nothing_when_there_
         note(limits_of("max 100000", "max")),
         note(Limits::default())
     );
+    let without_tools = |limits| {
+        place_text(
+            "/w",
+            System::of("linux", "x86_64").limited(limits),
+            date,
+            Git::Outside,
+            Listing::NoTools,
+            &Also::default(),
+        )
+    };
+    assert_eq!(
+        without_tools(limits_of("200000 100000", "4294967296")),
+        without_tools(Limits::default()),
+        "a session with no tool runs no command, so no limit of one is said"
+    );
 }
 
 #[test]

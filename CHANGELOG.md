@@ -121,12 +121,15 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   byte differently, so no wire version moves, and a session's earlier notes stay in its journal as they were written.
   The notes and the line are appended, never edited into an earlier message.
 - **Under a cgroup limit, the place note says the CPUs and the memory the run may use. This changes what a request
-  sends, only for a session started on Linux in a cgroup with a limit.** The note's system clause goes on: `the system
+  sends, only for a session with tools started on Linux in a container with a limit.** The note's system clause goes on: `the system
   is linux x86_64, and a cgroup limits tongs and its commands to 2 CPUs and 4 GB of memory, whatever \`nproc\` or
-  \`free\` say`; with one limit it says only that one. tongs reads the limits of its own cgroup once, with the note:
-  cgroup v2's `/sys/fs/cgroup/cpu.max` and `memory.max`, and where one is absent cgroup v1's quota, period and
-  `memory.limit_in_bytes`. A file that is missing, says there is no limit or does not parse adds no word, so on macOS,
-  on Windows and on a Linux system with no limit the note is byte for byte what it was, and no golden moves. A session
+  \`free\` say`; with one limit it says only that one. A limit is said only when it is under what the machine itself
+  shows (the CPUs of `/proc/self/status`, the memory of `/proc/meminfo`). tongs reads the limits once, with the note,
+  at the top of `/sys/fs/cgroup`: cgroup v2's `cpu.max` and `memory.max`, and where one is absent cgroup v1's quota,
+  period and `memory.limit_in_bytes`. In a container that is the container's own limit. A limit set further down the
+  tree, as a systemd slice on a host or a container in the host's cgroup namespace has, is not seen, and the note then
+  says nothing of it. A file that is missing, says there is no limit or does not parse adds no word, so on macOS, on
+  Windows and on a Linux system with no limit the note is byte for byte what it was, and no golden moves. A session
   made before keeps the note it has; the wire function writes nothing new, so there is no `PREFIX_MOVES` entry. Why: in
   a container allowed 1 to 4 CPUs and 2 to 8 GB on a host of 64 cores and 222 GB, `nproc` and `free -m` show the
   host's figures, and the model sized its work for the host: one run started 64 threads and its first command met the
