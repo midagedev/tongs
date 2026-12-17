@@ -14,8 +14,112 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+### Model context
+
+- **Break: the system text of a new session changes (its "Care" section); a session made earlier keeps the text in its
+  header.** "Install software" leaves the list of what is never done unasked, and one line is added: `If the task, or
+  checking it, needs a program or a package that is missing, install it, and say in the last message what you
+  installed. What you deliver must work without what you installed, unless the task asks for it.` Why: the old rule
+  collided with "Only running the real thing is a check" and won. In the failed trials of one run the model cited it
+  and did not install the interpreter or library its own work needed, in images that had none: 8 of 23 short failed
+  trials were files never run once for want of an interpreter
+  `[m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 87 tasks x 3, 2026-12-16]`. Measured with
+  the first sentence alone, before and after: runs whose thinking cites the rule against installing 22 of 75, then 0
+  of 74; runs with an install command 26 of 75, then 39 of 74; runs that never executed the code they wrote 6 of 75,
+  then 1 of 74. The second sentence is for what that broke: one task went from 2 of 3 passed to 0 of 3, each run
+  having installed a Python package and delivered a script that imports it, which the checker's interpreter lacks;
+  over three batches the runs that installed it passed 0 of 4 and the runs that did not 5 of 5
+  `[m: journals, 25 tasks x 3, hosted Qwen4, effort high, tongs fb595149 and c12a370b, 2026-12-17]`. The text with
+  both sentences is not yet measured `[u]`. What keeps an unwanted install from running is the approval layer, as
+  before: the default mode asks for the command, and `all` is the person's own choice. The built-in text grows from
+  2,986 to 3,189 bytes as sent; its ceiling goes from 3,000 to 3,200 bytes, and the ceiling of the text with the
+  outbox paragraph from 3,400 to 3,600 (that text is 3,515 bytes). No wire version moves (the text is the header's,
+  not the wire function's), and `tests/golden/tools/01.request.json` is re-recorded.
+- **Break: the system text of a new session is rewritten, shorter and in order of weight; a session made earlier keeps
+  the text in its header.** 3,189 bytes as sent become 2,449, and the ceiling comes down from 3,200 to 2,500, so from
+  here a rule is added by shortening or cutting another. The text is now a compression of a list, `docs/system-rules.md`:
+  one entry a rule, in full, with its evidence, what else enforces it and whether it is in the text, carried elsewhere (a
+  note, a tool's description) or left out and why; a test ties the two, so a sentence with no entry and an entry whose
+  quoted phrase is not in the text both fail. Nothing was appended: each rule was read against the
+  journals of 451 runs of one model for whether the model cites it, follows it or is hurt by it
+  `[m: tongs.jsonl, 25 tasks x 3 on tongs fb595149, c12a370b and e63a4aa5 (41 of 75 finished), 87 tasks x 3 on
+  fb595149, hosted Qwen4, Terminal-Bench 2.1, 2026-12-17]`. What changed in meaning:
+  - **The check is the task's own.** `After a change, check it once, in the cheapest way that can fail` is now `Check
+    with what the task states or implies: its tests, its real command, each case it names. A check of your own proves
+    only what it covers.`, and `When the work is done and checked` is `Done means that check passed.` Why: of 23 short
+    failed trials 14 ended on a check the model made up and that could not see the fault (one task of three where the
+    task names the queued case; a sample page of its own) `[m: the readers' notes on the 87 x 3 batch, 2026-12-16]`. No
+    run quotes "once" or "cheapest", so that the old words caused it is not shown `[u]`. The line against checking
+    again stays, shorter (`do not repeat a passed check or polish`): it is there because an earlier model, its work
+    written, never ended a run in 3 of 3 attempts, looking for a way to verify that it did not have `[r: the run-bounds
+    study of 2026-12-11]`.
+  - **After the same failure twice** the model changes the approach, or stops and says what it tried; it was told only
+    to stop.
+  - **"# Care" comes first**, and the sentence that a tool's result is information is in it, with the `Context from tongs` note
+    and the `note: check` block as tongs reporting. It does not name the `[tongs:` line that ends a tool result under
+    a time limit: a build whose text does not name it showed the line's words nowhere but as the time left in 0 of 99
+    runs `[m: journals, 25 tasks x 3 and 8 long tasks x 3, hosted Qwen4, effort high, tongs 2f4f2ba3, 2026-12-17]`,
+    and the run's start note says whose line it is.
+  - **Gone:** `for a page, the page tool` and `opens changed pages when you stop` (the tool and that check left the
+    program on 2026-12-16); `same findings remain since N edits means your last edits missed that defect` (the phrase
+    is in none of the 883 `note: check` blocks of the 410 runs of the three finished batches; the block prints the
+    phrase and nothing now says what it means); `If one part is
+    blocked, finish the parts that are not` (quoted in 1 of 451 runs; `all of it` and the last message's `left undone`
+    hold it); `Calls that do not depend on each other go in the same turn` (181 of 261 runs do it in some turn, the
+    median run in 5 % of its turns; run without the line, more runs did it, 58 of 75 against 48, as measured below); `a relative path is inside it`
+    (the tools' descriptions and their refusal say it); `how the user can check it`, `no repeating the question` and
+    `Keep it short` (once, in the second paragraph, is enough). Each has its entry in the list, with the reason.
+  - **Narrowed, with no measured reason either way `[u]`:** the opening no longer says `on code, files and commands,
+    and on questions about them` (the list's `S-identity`, and `S-question-only` for a request that is only a
+    question, which `Done means that check passed` has no check for); `Find out with a tool what a tool can find out;
+    do not ask the user for it` is now a clause of the question rule, `never for what a tool can find out`, so the
+    text says not to ask and no longer says to find out (`S-tool-not-user`); `Fix first the place a note: check block
+    names` is `fix the place the block names` (`S-check-note`); and of `tongs checks syntax as you write …; fix what
+    it hands back or say why it stays` the fix stays in that same clause, while `or say why it stays` is said of a
+    syntax finding nowhere (`S-stop-check`).
+  Measured, a 2,400-byte draft of the text (it lacked two clauses since restored) against the text before it, 75 runs
+  each: passed 51 and 51; of the failed runs that ended themselves, those under 30 % of their time 17 of 24 and 16 of 23 (24 failed in each;
+  one of the draft's was cut by the limit); failed runs
+  that skipped a check the task states 0 and 0; runs with several calls in a turn 48 and 58; runs with a path refused
+  as outside the work folder 13 and 5; median turns 16 and 15
+  `[m: journals, 25 tasks x 3, hosted Qwen4, effort high, tongs e63a4aa5 and ab93ceca, 2026-12-17]`. So nothing moved
+  either way: the cut lines were not missed, and the new check rule is not shown to reduce early stopping `[u]`. The
+  same batches measured the install rule's second sentence, which is not shown to work as worded (the list's
+  `S-install-deliver`). No wire version moves, and
+  `tests/golden/tools/01.request.json` is re-recorded; its diff is the system message alone.
+
 ### Run
 
+- **A run with a time limit tells the model the time left on its tool results, and its `deadline` notes changed: this
+  changes what a request sends.** `tongs run PROMPT --timeout N` (or the file's `timeout`) used to tell the model the
+  limit at the start and once more when a quarter of it was left. Now:
+  - the last tool result of each turn's calls ends with one more line, `[tongs: 51 minutes left of this run's 60
+    minutes]` (seconds under two minutes). It is added to the result's text when the result is written: to an output,
+    a named error or a rejection's reason (the calls after a rejection are not run, so it is that turn's last result
+    with text), after anything the tool itself cut, one a turn. It is part of the result from then on: the
+    journal, `tongs sessions export` and an ATIF trajectory show it, and a reopened session sends it as written. A
+    `post_tool` hook reads the result without it.
+  - the start note gives the end as a clock time and points at that line: `this run has {total}, and ends at
+    {HH:MM:SS} UTC. After each turn's tool calls, the last result ends with the time left; go by that, not by a guess.
+    Have a usable result in place before the end.`
+  - the note at a quarter is reworded: `a quarter of this run's time is left: {left} of its {total}. Start nothing that
+    cannot finish in that time; make sure what is in place is usable before the end, then say what is done and what is
+    not.` A turn boundary gets one note at most.
+  - a run whose first note is written with a quarter of the limit or less left (a library host that sets the limit and
+    prompts later) gets one start note that says both: `this run has {left} left of its {total}, and ends at … UTC: a
+    quarter of its time or less. …`. A later prompt on the same session handle under the same limit is not told the
+    start again and is told the quarter note when its time comes.
+
+  Why: with the limit told once the model had no clock and made up the time used, too high, in 13 of 25 long runs:
+  "About 55 minutes have elapsed; wrap it up" at 815 s of a 2,380 s limit, after which it stopped unsolved. And the
+  quarter note's "Finish with what works now" stopped a run with 13 minutes left that had worked out itself that 8
+  would do `[m: trial journals, tongs fb595149, Qwen4-35B-A3B, Terminal-Bench 2.1, 2026-12-16]`. A trial build, never released,
+  that gave the end time, the command that reads the clock and a note at half did not help: more runs read the clock
+  (2 of 75 → 35 of 74) and no fewer stated a time wrong by more than twice (4 of 75 → 8 of 74), a model reading the
+  clock once and making up the time after, and 2 of 9 long runs stopped unsolved right after the note at half `[m: journals of 3 batch pairs, tongs fb595149 against ca39ef30, 2026-12-17]`. So the time left
+  is where the model reads next. A run without a limit sends what it did, byte for byte; the wire function writes no
+  byte differently, so no wire version moves, and a session's earlier notes stay in its journal as they were written.
+  The notes and the line are appended, never edited into an earlier message.
 - **Under a cgroup limit, the place note says the CPUs and the memory the run may use. This changes what a request
   sends, only for a session started on Linux in a cgroup with a limit.** The note's system clause goes on: `the system
   is linux x86_64, and a cgroup limits tongs and its commands to 2 CPUs and 4 GB of memory, whatever \`nproc\` or

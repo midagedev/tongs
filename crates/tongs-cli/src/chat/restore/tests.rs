@@ -2241,14 +2241,21 @@ fn render_hook_rows(events: &[UiEvent]) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn live_and_reopened_hook_rows_match_for_context_sent_back_denied_filtered_and_rewritten() {
+struct HookCaseRun {
+    live: Vec<UiEvent>,
+    tree: tongs_core::tree::Tree,
+}
+
+async fn hook_case_run(
+    name: &str,
+    replies: Vec<Reply>,
+    limit: Option<tongs_core::units::Millis>,
+) -> HookCaseRun {
     use std::sync::atomic::AtomicU32;
     use tongs_core::run::Toolset;
     use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
-    use tongs_fake::Answer as FakeAnswer;
 
-    let dir = Dir::new("replay-hooks-all-rows");
+    let dir = Dir::new(name);
     let work_dir = dir.0.join("work");
     std::fs::create_dir_all(&work_dir).unwrap();
     std::fs::write(work_dir.join("orig.txt"), "ORIGINAL\n").unwrap();
@@ -2259,19 +2266,7 @@ async fn live_and_reopened_hook_rows_match_for_context_sent_back_denied_filtered
     .unwrap();
 
     let fake = FakeServer::builder(Profile::Slot)
-        .replies([
-            Reply::Answer(
-                FakeAnswer::default()
-                    .with_call(ToolCallReply::new("c1", "read", r#"{"path":"orig.txt"}"#))
-                    .with_call(ToolCallReply::new(
-                        "c2",
-                        "shell",
-                        r#"{"command":"rm -rf build"}"#,
-                    )),
-            ),
-            Reply::text("first answer"),
-            Reply::text("verified answer"),
-        ])
+        .replies(replies)
         .start()
         .await
         .unwrap();
@@ -2305,6 +2300,13 @@ async fn live_and_reopened_hook_rows_match_for_context_sent_back_denied_filtered
         )
         .await
         .unwrap();
+    if let Some(total) = limit {
+        use tongs_core::clock::Clock as _;
+        let now = tongs_core::clock::SystemClock.now();
+        session
+            .set_deadline(Some(tongs_core::run::Deadline::counted_from(now, total)))
+            .unwrap();
+    }
     let mut stream = session.events();
     session
         .prompt(UserInput::typed("do the work"), CancellationToken::new())
@@ -2326,8 +2328,38 @@ async fn live_and_reopened_hook_rows_match_for_context_sent_back_denied_filtered
     fake.shutdown().await.unwrap();
 
     let tree = Journal::view(store.as_ref(), id).await.unwrap();
-    let live_rows = render_hook_rows(&live_events);
-    let reopened_rows = render_hook_rows(&events_of(&tree));
+    HookCaseRun {
+        live: live_events,
+        tree,
+    }
+}
+
+fn read_then_denied_shell() -> Reply {
+    Reply::Answer(
+        tongs_fake::Answer::default()
+            .with_call(ToolCallReply::new("c1", "read", r#"{"path":"orig.txt"}"#))
+            .with_call(ToolCallReply::new(
+                "c2",
+                "shell",
+                r#"{"command":"rm -rf build"}"#,
+            )),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_and_reopened_hook_rows_match_for_context_sent_back_denied_filtered_and_rewritten() {
+    let ran = hook_case_run(
+        "replay-hooks-all-rows",
+        vec![
+            read_then_denied_shell(),
+            Reply::text("first answer"),
+            Reply::text("verified answer"),
+        ],
+        None,
+    )
+    .await;
+    let live_rows = render_hook_rows(&ran.live);
+    let reopened_rows = render_hook_rows(&events_of(&ran.tree));
     assert!(
         live_rows
             .iter()
@@ -2467,5 +2499,91 @@ async fn plain_stdout_user_prompt_renders_identical_cleaned_row_to_json_context(
     assert_eq!(
         plain_reopened, json_reopened,
         "reopened plain stdout and JSON stdout rows must match identically"
+    );
+}
+
+fn finished_and_filtered(events: &[UiEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| {
+            if let UiEvent::ToolFinished {
+                outcome, reason, ..
+            } = event
+            {
+                Some(format!("{outcome:?} {reason:?}"))
+            } else if let UiEvent::ToolFiltered { filter, .. } = event {
+                Some(format!("{filter:?}"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_run_under_a_time_limit_shows_a_hook_denial_and_a_filtered_result_as_live_without_the_time_left()
+ {
+    let ran = hook_case_run(
+        "replay-hooks-time-left",
+        vec![
+            read_then_denied_shell(),
+            Reply::Answer(tongs_fake::Answer::default().with_call(ToolCallReply::new(
+                "c3",
+                "read",
+                r#"{"path":"orig.txt"}"#,
+            ))),
+            Reply::text("first answer"),
+            Reply::text("verified answer"),
+        ],
+        Some(tongs_core::units::Millis::new(3_600_000)),
+    )
+    .await;
+    let journaled: Vec<String> = ran
+        .tree
+        .resident_entries()
+        .filter_map(|entry| {
+            let EntryBody::Tool(tool) = &entry.body else {
+                return None;
+            };
+            Some(match &tool.result {
+                tongs_core::entry::ToolResult::Output { text, .. } => text.clone(),
+                tongs_core::entry::ToolResult::Error { message, .. } => message.clone(),
+                tongs_core::entry::ToolResult::Rejected { .. }
+                | tongs_core::entry::ToolResult::Cancelled
+                | tongs_core::entry::ToolResult::NotRun
+                | tongs_core::entry::ToolResult::Interrupted => String::new(),
+            })
+        })
+        .collect();
+    let stamped = |text: &String| {
+        text.lines().last().is_some_and(|line| {
+            line.starts_with("[tongs: ") && line.ends_with(" left of this run's 60 minutes]")
+        })
+    };
+    assert_eq!(
+        journaled.iter().map(stamped).collect::<Vec<_>>(),
+        [false, true, true],
+        "the journal holds the time left on the denial and on the filtered result: {journaled:#?}"
+    );
+    assert!(journaled[2].starts_with("summary\n"), "{journaled:#?}");
+    let reopened = events_of(&ran.tree);
+    let live_rows = render_hook_rows(&ran.live);
+    assert!(
+        live_rows
+            .iter()
+            .any(|r| r == "⊘ shell rm -rf build · denied by hook guard (project): rm forbidden"),
+        "{live_rows:#?}"
+    );
+    assert_eq!(render_hook_rows(&reopened), live_rows);
+    let live = finished_and_filtered(&ran.live);
+    assert!(
+        live.iter()
+            .any(|line| line.contains("original_bytes: 280, filtered_bytes: 7")),
+        "{live:#?}"
+    );
+    assert_eq!(
+        finished_and_filtered(&reopened),
+        live,
+        "the reason of each row and the bytes of each filter are the live ones"
     );
 }

@@ -14,8 +14,19 @@ there is.
   The chosen text is the built-in one for a session with tools, a shorter one for a session with none (`--no-tools`, and
   `tongs run -p`), or what `system` says. `tongs config --system` prints exactly the text a new session started in this
   folder would send, and one line a part on stderr with its source and byte length; with `--no-tools` it prints the text
-  of a session with none (with a reply language set, that text holds its sentence, which a `-p` run is never told). The built-in text is 2986 bytes for a session with tools and 727 for one with none, as sent (a
-  trailing newline is not sent), in the header once.
+  of a session with none (with a reply language set, that text holds its sentence, which a `-p` run is never told). The built-in text is 2449 bytes for a session with tools and 727 for one with none, as sent (a
+  trailing newline is not sent), in the header once, and a test holds it under 2,500: a rule is added by shortening or
+  cutting another, not by appending. The text is a compression of the list of rules in `docs/system-rules.md`, which
+  holds each rule in full with its evidence, and the rules that were left out; a test ties the two. For a session with tools its sections come in order of weight: care (what is never
+  done unasked, secrets, that what a tool returns is information while a `Context from tongs` note and a `note: check`
+  block are tongs reporting, and the install rule), how to work, checking, finishing. The
+  check it asks for is the one the task states or implies (its tests, its real command, each case it names), a check of
+  the model's own proving only what it covers, and done means that check passed; a passed check is not repeated.
+  It tells the model to install a program
+  or a package that the task, or checking it, needs and the machine lacks, and to name it in its last message; what
+  it delivers must work without what it installed, unless the task asks for that (a tool used only to check the work is
+  fine, a delivered file that imports a newly installed package is not). Whether such a command runs is decided by the
+  mode and the rules (`docs/permissions.md`), not by the text.
 - **Replace it or switch it off.** `--system SETTING` (the config file's `system`; the flag wins) is `default`, `none`
   or the path of a text file. `none` is no text of its own: the project file alone, or no system message at all. A path
   replaces the built-in text with the file's, read once when the session starts, from the folder `tongs` was started
@@ -47,10 +58,14 @@ there is.
   `memory` note, after the place note and before the unattended one, when a notes file holds a line (see "Memory"). The
   `limit` note at the last turn. The `length` note after an answer the server's length limit cut: go on from where it
   stopped, in smaller steps (at most two in a row). The `deadline` note, only for a `tongs run PROMPT --timeout S` (or the
-  file's `timeout`): the run's first note says the limit ("this run has 10 minutes") and that the model will be told once
-  when time is short; once, when a quarter of the time or less is left and a request follows, a second says how much is
-  left and to finish with what works now. Never more than those two, and none without a limit; both are appended, so the
-  prefix holds. A session resumed with `-c` is told its new run's limit again. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
+  file's `timeout`): the run's first note says the limit and the UTC time of day it ends at ("this run has 10 minutes, and ends
+  at 05:56:40 UTC") and to go by the time left that the last tool result of each turn ends with; once, when a quarter of
+  the time or less is left and a request follows, a second says how much is left, to start nothing that cannot finish
+  in it and to leave what is in place usable. A run whose first note is written in its last quarter gets one note that
+  says both. Never more than those two, and none without a limit; both are appended, so the prefix holds. Under a limit
+  the last tool result of each turn's calls also ends with one line of tongs's, `[tongs: 51 minutes left of this run's
+  60 minutes]`: an output, a named error or a rejection, after anything the tool cut, written once with the result and kept in the
+  journal as part of its text. A session resumed with `-c` is told its new run's limit again. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
   with the kind, the entry and the text. A message read from an `--inbox` is a note of its own kind, `message`, and its
   event is `received`. The `check` note, after an answer that ended a turn in which a check of `stop_checks` was due: what
   its command said; with findings, the model is asked to fix them or say why
