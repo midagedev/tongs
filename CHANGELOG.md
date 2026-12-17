@@ -292,7 +292,7 @@ answers online:
   memory, and `Ctrl-T` drew that path as the tree until the other branches were read from the journal: `Up` and
   `Enter` pressed in that moment went to the turn before the branch and not to the other branch. The tree now opens when
   the read ends, and keys pressed before that act on the whole tree. If the read fails, its reason is said, no tree is
-  open, and those keys go nowhere. A tree opened while a turn runs still lists the active path alone; the other branches
+  open, and those keys move and send nothing. A tree opened while a turn runs still lists the active path alone; the other branches
   are read when the turn ends, keys pressed meanwhile wait for them, and a turn chosen before stays chosen.
 - **The way out is on the screen.** The idle hint row opens on `/ commands  ^D quit`, then lists the other keys as the
   width allows; the session's title is no longer on it (the tab and `/sessions` carry it). The `/` list puts `/help` and

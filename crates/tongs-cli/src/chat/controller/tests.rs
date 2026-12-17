@@ -6292,6 +6292,37 @@ mod shed_tree {
     }
 
     #[test]
+    fn a_tree_whose_left_out_rows_could_not_be_read_is_read_again_when_it_is_opened_again() {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(Began::New));
+        rig.chat.actions();
+        let mut before = forked(&[0, 1, 2]);
+        before.snapshot.active = NodeId(2);
+        rig.chat.take_tree(Refreshed {
+            shown: before,
+            ..Refreshed::default()
+        });
+        rig.key(Key::ctrl('t'));
+        rig.chat.refreshed(Ok(the_active_path()));
+        rig.chat.actions();
+        rig.chat.refreshed(Err(unreadable()));
+        assert!(!rig.chat.ui.state().tree_open(), "the read failed");
+        rig.chat.actions();
+
+        rig.key(Key::ctrl('t'));
+        let text = rig.draw();
+        assert!(
+            !rig.chat.ui.state().tree_open(),
+            "the rows from before the fork are not opened as the whole tree:\n{text}"
+        );
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Refresh { full: true, .. }]),
+            "every row is asked for again: {actions:?}"
+        );
+    }
+
+    #[test]
     fn keys_for_a_tree_that_could_not_be_read_do_not_reach_the_composer() {
         let mut rig = Rig::new();
         rig.chat.open(opening(Began::New));
