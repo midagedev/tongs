@@ -2,18 +2,18 @@
 
 <img src="docs/assets/gleed.svg" alt="Gleed, tongs' mascot: a teardrop flame with two eyes and its tip bent to one side" width="128" align="right">
 
-tongs is an agent harness for the terminal, written in Rust: a chat and a headless runner that let a model read and edit
-files, run commands and call MCP tools in a folder you choose. It is built for people who run their own model server
-(`llama-server`, `bloomery-serve`, Strata), and it works with any OpenAI-compatible endpoint, local or hosted.
+tongs is a small agent harness for the terminal, written in Rust: a chat and a headless runner that let a model read and
+edit files, run commands and call MCP tools in a folder you choose. It is built for people who run their own model
+server (`llama-server`, `bloomery-serve`, Strata), and it works with any OpenAI-compatible endpoint, local or hosted.
 
+- **It is small.** One binary of 7.8 to 9.8 MB, no runtime to install, about 13 MB of memory while it waits for you, and
+  a system text of 2,450 bytes. Your machine's memory is for the model ([below](#small)).
 - **It shows what the server's cache kept.** Each turn ends with the prompt tokens the server reused and the ones it
   read again, and `tongs doctor` checks a server's usage counts, cache reuse and tool calls before your first session.
 - **It asks first.** By default every write shows its line-numbered diff and every command shows itself before it
   runs, and an OS sandbox keeps a command's writes inside the work folder.
 - **Hooks and skills.** Your own commands can run at eight points of a session, and a hook can never widen what a call
   may do. Agent Skills (`SKILL.md` folders) load when the model or you call them.
-- **One binary, no runtime.** A release gate holds every target under 10,000,000 bytes; the x86_64 Linux binary of 0.1.2
-  is 9,821,496 bytes.
 - **Sessions are plain files.** Each is an append-only journal that every request is made from. A reopened session
   keeps its exact system text and tool list, so a server that still holds that prefix can reuse it.
 
@@ -107,19 +107,38 @@ a server address to a first useful session.
   limit is near), the rest up to five times; a spent quota or balance is not retried
   ([`docs/servers.md`](docs/servers.md)).
 
-## Measured
+## Small
 
-- **Size and start-up.** The 0.1.2 binary for x86_64 Linux is 9,821,496 bytes ([`CHANGELOG.md`](CHANGELOG.md)).
-  [`docs/size.md`](docs/size.md) has 0.1.0 by target, and [`docs/compared.md`](docs/compared.md) start-up and idle
-  cost beside other agent programs, each table with its date and every version.
-- **Memory in a long session.** One chat held open for 97 minutes and 1,728 turns against a fake server on x86_64 Linux:
-  a development build of 0.1.2, before hooks landed, held 9.0 MiB of anonymous memory, where 0.1.0 held 71.1 MiB.
-  Memory still rises slowly with history (2.9 MiB per hour in that run).
-- **Tasks.** Terminal-Bench 2.1, the 87 tasks of the public Harness Leaderboard three times each, with Qwen4-35B-A3B
-  (2026-12-17, build `4174c548`, before the last changes of 0.1.6): 182 of 260 scored attempts passed, 70.0 %, 95 %
-  interval 61.7-78.1 %. The board's 21 harnesses read 44.0 % to 69.0 % with the same model, and 15 of them are inside
-  that interval: tongs does the work about as well as they do, and the run cannot rank it among them
-  ([`docs/benchmarks.md`](docs/benchmarks.md)).
+The model needs the memory; the harness should not.
+
+- **On disk.** The 0.1.6 binary is 7,839,200 bytes on Apple silicon, 8,525,784 on aarch64 Linux, 9,083,872 on an Intel
+  Mac and 9,818,984 on x86_64 Linux. A release gate stops any of them at 10,000,000.
+- **Idle.** On an M4 Pro a waiting 0.1.6 chat holds 12.8 MB (2026-12-17). Eight other agent programs on the same machine
+  held 69.6 to 559.6 MB on their first screens (2026-12-10; [`docs/compared.md`](docs/compared.md) has each with its
+  version and conditions).
+- **After a long day.** One chat held open for 97 minutes and 1,728 turns against a fake server on x86_64 Linux: a
+  development build of 0.1.2, before hooks landed, held 9.0 MiB of anonymous memory, where 0.1.0 held 71.1 MiB. Memory
+  still rises slowly with history (2.9 MiB per hour in that run).
+- **In the prompt.** The system text is 2,450 bytes, and a test keeps it under 2,500. To add a rule, another one gets
+  shorter or leaves; [`docs/system-rules.md`](docs/system-rules.md) lists each with its evidence.
+
+## Benchmaxxed
+
+Everyone has a benchmark number, so we got one too: **70.0 %** on Terminal-Bench 2.1 with Qwen4-35B-A3B, on the 87 tasks
+of the public [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/traj-analyser), three times each.
+Benchmaxxing successful. The small print, in normal-sized print:
+
+- The 95 % interval is 61.7-78.1 %, and 15 of the board's 21 harnesses are standing in it with us. It is a crowd, not a
+  podium.
+- We tuned on 25 of the 87 tasks. That is the "maxx" part.
+- Twice the model found the answers online and passed. We counted both as failed. Nice try.
+- It is our own run, not a row on the board, of a build from just before the last changes of 0.1.6 (`4174c548`,
+  2026-12-17), on a hosted 8-bit copy of the model. A 4-bit copy on your card may do worse.
+
+The useful part was reading the failures. An old rule of ours against installing software had kept the model from
+running its own code; with the rule changed, runs that never ran what they wrote went from 6 of 75 to 1 of 74. The
+conditions, the failures by cause and the ideas that did not work are in
+[`docs/benchmarks.md`](docs/benchmarks.md#terminal-bench-21-the-leaderboards-87-tasks).
 
 ## Status
 

@@ -1,0 +1,39 @@
+{
+  "about": "The public Harness Leaderboard's rows for Terminal-Bench 2.1 with Qwen4-35B-A3B, read 2026-12-17 from its /api/sql (outcome pass over pass plus fail, after the maintainers' relabels), and tongs's own batch of the same 87 tasks. tools/bench/board.py draws docs/assets/bench-board.svg and bench-board-dark.svg from this file and computes every percentage and count itself. Conditions: docs/benchmarks.md.",
+  "title": "Terminal-Bench 2.1 with Qwen4-35B-A3B: attempts passed",
+  "read": "2026-12-17",
+  "tasks": 87,
+  "attempts": 3,
+  "tongs": {
+    "build": "4174c548",
+    "date": "2026-12-17",
+    "passed": 182,
+    "scored": 260,
+    "low": 61.7,
+    "high": 78.1,
+    "tuned": 25
+  },
+  "board": [
+    {"harness": "codex", "passed": 178, "scored": 258},
+    {"harness": "fx", "passed": 176, "scored": 259},
+    {"harness": "copilot-cli", "passed": 176, "scored": 259},
+    {"harness": "kimi-code", "passed": 175, "scored": 258},
+    {"harness": "openhands-sdk", "passed": 172, "scored": 259},
+    {"harness": "cline", "passed": 171, "scored": 259},
+    {"harness": "mini-swe-agent", "passed": 166, "scored": 258},
+    {"harness": "oppi", "passed": 166, "scored": 259},
+    {"harness": "reasonix", "passed": 165, "scored": 259},
+    {"harness": "antigravity", "passed": 164, "scored": 259},
+    {"harness": "claude-code", "passed": 163, "scored": 258},
+    {"harness": "pi", "passed": 161, "scored": 258},
+    {"harness": "qwen-code", "passed": 161, "scored": 258},
+    {"harness": "hermes", "passed": 160, "scored": 258},
+    {"harness": "zcode", "passed": 160, "scored": 259},
+    {"harness": "grok-build", "passed": 158, "scored": 259},
+    {"harness": "opencode", "passed": 157, "scored": 258},
+    {"harness": "openclaw-reasoning", "passed": 154, "scored": 259},
+    {"harness": "deepseek-harness", "passed": 154, "scored": 259},
+    {"harness": "oh-my-pi", "passed": 150, "scored": 258},
+    {"harness": "mistral-vibe", "passed": 114, "scored": 259}
+  ]
+}
