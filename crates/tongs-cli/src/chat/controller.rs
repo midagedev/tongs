@@ -5,7 +5,6 @@ use std::fmt::Display;
 use std::mem;
 use std::sync::Arc;
 
-use tongs_core::compaction::Upkeep;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::HeadName;
 use tongs_core::events::{CallOutcome, Event, HookOutcome, Refusal, RunStart, TurnEnd};
@@ -582,8 +581,8 @@ impl Controller {
         };
     }
 
-    pub(crate) fn upkeep(&self) -> Upkeep {
-        self.context.upkeep()
+    pub(crate) const fn planned(&self) -> Context {
+        self.context
     }
 
     pub(crate) fn context(&mut self, context: Context) {
@@ -1257,7 +1256,7 @@ impl Controller {
         };
         self.note_run_and_hooks(event);
         if let Event::TurnEnded {
-            end: TurnEnd::Answered { .. },
+            end: TurnEnd::Answered { .. } | TurnEnd::Empty { kept: true, .. },
             usage,
             speed: Some(speed),
             ..

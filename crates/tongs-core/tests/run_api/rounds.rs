@@ -15,6 +15,7 @@ use tongs_core::run::{Session, Stop, UserInput};
 use tongs_core::tools::AllowAll;
 use tongs_core::units::Tokens;
 
+use super::empty::long_thought;
 use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec, wait_for, within};
 
 fn armed() -> Upkeep {
@@ -182,6 +183,45 @@ async fn a_run_compacts_its_tool_loop_and_sends_the_opening_the_summary_and_the_
 }
 
 #[tokio::test]
+async fn a_kept_thought_over_the_line_is_summarized_after_the_round_the_re_ask_began() {
+    let thought = long_thought();
+    let dir = TempDir::new("rounds-thought");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 3_000),
+        Step::reply(&[])
+            .reasoning(&[thought])
+            .usage(20_000, 0)
+            .completion(5_000),
+        round("r2", 26_000),
+        summary(),
+        Step::reply(&["Both say hello."]).usage(3_000, 0),
+    ]);
+    let session = session(&rig, &dir).await;
+    session
+        .set_upkeep(Upkeep::Armed(Line::new(Tokens::new(40_000), 60).unwrap()))
+        .unwrap();
+    let end = session
+        .prompt(
+            UserInput::typed("<task> read r1, then r2"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 4));
+    assert_eq!(rig.engine.left(), 0, "four turns and one summary");
+    let carries = |at: usize| {
+        messages(&rig, at)
+            .iter()
+            .any(|message| message["reasoning_content"] == thought)
+    };
+    assert_eq!(
+        [1, 2, 3, 4].map(carries),
+        [false, true, true, false],
+        "the re-ask and the summary request read the thought, and the summary stands for it after"
+    );
+}
+
+#[tokio::test]
 async fn a_reopened_session_sends_what_the_compacted_run_sent_and_a_later_compaction_summarizes_the_turn()
  {
     let dir = TempDir::new("rounds-reopen");
@@ -276,6 +316,36 @@ async fn a_summary_that_fails_stops_the_runs_compactions_and_the_run_goes_on() {
         .collect();
     assert_eq!(stopped.len(), 1, "said once: {stopped:?}");
     assert!(stopped[0].starts_with("summary_cut"), "{stopped:?}");
+}
+
+#[tokio::test]
+async fn a_thought_that_does_not_fit_is_not_kept_after_a_compaction_failed_and_stopped() {
+    let dir = TempDir::new("rounds-failed-thought");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 1_000),
+        round("r2", 8_000),
+        Step::reply(&["Read r1 and"]).finish("length"),
+        Step::reply(&["Read r1 and"]).finish("length"),
+        Step::reply(&[])
+            .reasoning(&[long_thought()])
+            .usage(8_100, 0)
+            .completion(5_000),
+        Step::reply(&["Both say hello."]),
+    ]);
+    let session = session(&rig, &dir).await;
+    session
+        .prompt(
+            UserInput::typed("<task> read r1, then r2"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rig.engine.left(), 0, "the summary failed twice");
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await)[6..],
+        ["tool", "empty", "note", "assistant"],
+        "the window is known though nothing compacts any more"
+    );
 }
 
 #[tokio::test]

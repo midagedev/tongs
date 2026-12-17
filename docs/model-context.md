@@ -57,20 +57,23 @@ there is.
   you assumed. The `attended` note at the start of a chat run when the last one was `unattended`: a person is back. The
   `memory` note, after the place note and before the unattended one, when a notes file holds a line (see "Memory"). The
   `limit` note at the last turn. The `length` note after an answer the server's length limit cut: go on from where it
-  stopped, in smaller steps (at most two in a row). The `deadline` note, only for a `tongs run PROMPT --timeout S` (or the
-  file's `timeout`): the run's first note says the limit and the UTC time of day it ends at ("this run has 10 minutes, and ends
-  at 05:56:40 UTC") and to go by the time left that the last tool result of each turn ends with; once, when a quarter of
-  the time or less is left and a request follows, a second says how much is left, to start nothing that cannot finish
-  in it and to leave what is in place usable. A run whose first note is written in its last quarter gets one note that
-  says both. Never more than those two, and none without a limit; both are appended, so the prefix holds. Under a limit
-  the last tool result of each turn's calls also ends with one line of tongs's, `[tongs: 51 minutes left of this run's
-  60 minutes]`: an output, a named error or a rejection, after anything the tool cut, written once with the result and kept in the
-  journal as part of its text. A session resumed with `-c` is told its new run's limit again. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
-  with the kind, the entry and the text. A message read from an `--inbox` is a note of its own kind, `message`, and its
-  event is `received`. The `check` note, after an answer that ended a turn in which a check of `stop_checks` was due: what
-  its command said; with findings, the model is asked to fix them or say why
-  they stay (`docs/design.md`, §7.10), and its event is `checked`. A session opened again keeps its header and gets no
-  place note it did not have.
+  stopped, in smaller steps (at most two in a row). The `empty` note after an answer that held neither text nor a tool
+  call; when that answer was a long thought (16 KiB or more), the thought goes back to the model before the note and
+  stays in the session, unless it would not fit the known window or the session sends no reasoning (`docs/design.md`,
+  §6.2). The `deadline` note, only for a `tongs run PROMPT --timeout S` (or the file's `timeout`): the run's first note
+  says the limit and the UTC time of day it ends at ("this run has 10 minutes, and ends at 05:56:40 UTC") and to go by
+  the time left that the last tool result of each turn ends with; once, when a quarter of the time or less is left and a
+  request follows, a second says how much is left, to start nothing that cannot finish in it and to leave what is in
+  place usable. A run whose first note is written in its last quarter gets one note that says both. Never more than
+  those two, and none without a limit; both are appended, so the prefix holds. Under a limit the last tool result of
+  each turn's calls also ends with one line of tongs's, `[tongs: 51 minutes left of this run's 60 minutes]`: an output,
+  a named error or a rejection, after anything the tool cut, written once with the result and kept in the journal as
+  part of its text. A session resumed with `-c` is told its new run's limit again. The chat shows each as one dim row,
+  and `--json` and `--events` carry a `noted` event with the kind, the entry and the text. A message read from an
+  `--inbox` is a note of its own kind, `message`, and its event is `received`. The `check` note, after an answer that
+  ended a turn in which a check of `stop_checks` was due: what its command said; with findings, the model is asked to
+  fix them or say why they stay (`docs/design.md`, §7.10), and its event is `checked`. A session opened again keeps its
+  header and gets no place note it did not have.
   A `tongs` older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name,
   asking for an upgrade.
 

@@ -14,7 +14,6 @@ use tokio::select;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 use tongs_core::clock::{Clock, SystemClock};
-use tongs_core::compaction::Upkeep;
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig, Wait as LoadingWait};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
@@ -104,7 +103,7 @@ fn window_of(settings: &Resolved, engine: &OpenAi) -> Window {
     Window::settle(settings.context, engine.loaded_window())
 }
 
-fn context_of(settings: &Resolved, engine: &OpenAi) -> Context {
+pub(crate) fn context_of(settings: &Resolved, engine: &OpenAi) -> Context {
     Context::of(window_of(settings, engine).tokens(), settings.compact_at)
 }
 
@@ -794,11 +793,11 @@ struct Driver<'a> {
 
 fn bound(
     session: &Session,
-    upkeep: Upkeep,
+    context: Context,
     timed: Option<Timed>,
     nudge: Nudge,
 ) -> Result<(), RunError> {
-    session.set_upkeep(upkeep)?;
+    context.bound(session)?;
     session.set_todo_nudge(nudge)?;
     session.set_deadline(timed.map(|timed| timed.deadline))
 }
@@ -1027,7 +1026,7 @@ impl Afloat<'_> {
             let nudge = self.basis.settings.todo_nudge.nudge();
             async move {
                 placed.keep(&session).await?;
-                bound(&session, context.upkeep(), timed, nudge)?;
+                bound(&session, context, timed, nudge)?;
                 let notes = situation::notes(&session, &place, Attention::Unattended).await?;
                 session
                     .prompt(UserInput::typed(prompt).noted(notes), cancel)

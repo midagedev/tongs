@@ -2,6 +2,7 @@ use tongs_core::compaction::{Line, Upkeep};
 use tongs_core::engine::ModelName;
 use tongs_core::engine::openai::{Loaded, NoList, WindowRoute};
 use tongs_core::image::IMAGES_PER_REQUEST;
+use tongs_core::run::{RunError, Session};
 use tongs_core::sight::Sight;
 use tongs_core::units::Tokens;
 
@@ -259,6 +260,11 @@ impl Context {
 
     pub(crate) fn upkeep(self) -> Upkeep {
         self.line().map_or(Upkeep::Off, Upkeep::Armed)
+    }
+
+    pub(crate) fn bound(self, session: &Session) -> Result<(), RunError> {
+        session.set_window(self.window())?;
+        session.set_upkeep(self.upkeep())
     }
 
     pub(crate) const fn due_by_images(self, images: usize) -> bool {
