@@ -1,29 +1,25 @@
 use std::path::Path;
 
+use tongs_core::cgroup;
 use tongs_core::units::{Bytes, one_decimal};
-
-const CGROUP: &str = "/sys/fs/cgroup";
-
-// WHY: cgroup v1 writes "no limit" as 2^63 rounded down to a page, and no machine holds 2^60 bytes.
-const NO_MEMORY_LIMIT_FROM: u64 = 1 << 60;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Limits {
     cpu_tenths: Option<u64>,
-    memory_bytes: Option<u64>,
+    memory: Option<Bytes>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub(crate) cpus: Option<u64>,
-    pub(crate) memory_bytes: Option<u64>,
+    pub(crate) memory: Option<Bytes>,
 }
 
 impl Shown {
     pub(crate) fn read_with(read: impl Fn(&str) -> Option<String>) -> Self {
         Self {
             cpus: read("/proc/self/status").and_then(|status| cpus_allowed(&status)),
-            memory_bytes: read("/proc/meminfo").and_then(|meminfo| memory_total(&meminfo)),
+            memory: cgroup::machine_memory(read),
         }
     }
 }
@@ -31,9 +27,10 @@ impl Shown {
 impl Limits {
     pub(crate) fn here() -> Self {
         if cfg!(target_os = "linux") {
-            let cgroup = |file: &str| std::fs::read_to_string(Path::new(CGROUP).join(file)).ok();
+            let in_cgroup =
+                |file: &str| std::fs::read_to_string(Path::new(cgroup::ROOT).join(file)).ok();
             let kernel = |file: &str| std::fs::read_to_string(file).ok();
-            Self::read_with(cgroup).below(Shown::read_with(kernel))
+            Self::read_with(in_cgroup).below(Shown::read_with(kernel))
         } else {
             Self::default()
         }
@@ -48,9 +45,7 @@ impl Limits {
                     .cpus
                     .is_some_and(|cpus| tenths < cpus.saturating_mul(10))
             }),
-            memory_bytes: self
-                .memory_bytes
-                .filter(|&bytes| shown.memory_bytes.is_some_and(|total| bytes < total)),
+            memory: cgroup::under_the_machine(self.memory, shown.memory),
         }
     }
 
@@ -65,21 +60,15 @@ impl Limits {
                 read("cpu/cpu.cfs_period_us").as_deref(),
             ),
         };
-        let memory_bytes = read("memory.max")
-            .or_else(|| read("memory/memory.limit_in_bytes"))
-            .and_then(|bytes| bytes.trim().parse::<u64>().ok())
-            .filter(|bytes| (1..NO_MEMORY_LIMIT_FROM).contains(bytes));
         Self {
             cpu_tenths,
-            memory_bytes,
+            memory: cgroup::memory_limit(read),
         }
     }
 
     pub(crate) fn clause(self) -> Option<String> {
         let cpus = self.cpu_tenths.map(cpus_said);
-        let memory = self
-            .memory_bytes
-            .map(|bytes| Bytes::new(bytes).memory_words());
+        let memory = self.memory.map(Bytes::memory_words);
         // PIN(2026-12-17): the words of the limit clause. In a container allowed 1 to 4 CPUs and 2 to 8 GB on a host of
         // 64 cores and 222 GB, `nproc` and `free -m` showed the host's figures and the model sized its work for them:
         // one run started 64 threads and met the shell's time limit after 590 s, another was killed for memory three
@@ -116,15 +105,6 @@ fn cpus_allowed(status: &str) -> Option<u64> {
         let (first, last) = (first.parse::<u64>().ok()?, last.parse::<u64>().ok()?);
         count.checked_add(last.checked_sub(first)?.checked_add(1)?)
     })
-}
-
-// WHY: the kernel writes `kB` here and means 1024 bytes.
-fn memory_total(meminfo: &str) -> Option<u64> {
-    let line = meminfo
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))?;
-    let kib = line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
-    kib.checked_mul(1024)
 }
 
 fn cpus_said(tenths: u64) -> String {

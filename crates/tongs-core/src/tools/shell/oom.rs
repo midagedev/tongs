@@ -2,11 +2,9 @@ use std::path::PathBuf;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::cgroup;
 use crate::tools::seam::Bytes;
 use crate::tools::support::blocking;
-
-// WHY: cgroup v1 writes "no limit" as 2^63 rounded down to a page, and no machine holds 2^60 bytes.
-const NO_LIMIT_FROM: u64 = 1 << 60;
 
 pub const MEMORY_KILL_NOTICE: &str =
     "the kernel killed a process for memory while this command ran";
@@ -45,7 +43,7 @@ pub(super) struct KillCount(Option<Files>);
 impl KillCount {
     pub(super) fn of_this_machine() -> Self {
         if cfg!(target_os = "linux") {
-            Self::read_from("/sys/fs/cgroup".into(), "/proc/meminfo".into())
+            Self::read_from(cgroup::ROOT.into(), cgroup::MEMINFO.into())
         } else {
             Self(None)
         }
@@ -68,9 +66,9 @@ impl KillCount {
         let (files, before) = (self.0.clone()?, before?);
         read(cancel, move || {
             (kills(files.in_cgroup())? > before).then(|| MemoryKill {
-                limit: limit(
-                    files.in_cgroup(),
-                    std::fs::read_to_string(&files.meminfo).ok().as_deref(),
+                limit: cgroup::under_the_machine(
+                    cgroup::memory_limit(files.in_cgroup()),
+                    cgroup::machine_memory(|_| std::fs::read_to_string(&files.meminfo).ok()),
                 ),
             })
         })
@@ -100,27 +98,6 @@ fn kills(read: impl Fn(&str) -> Option<String>) -> Option<u64> {
         .and_then(|count| count.trim().parse().ok())
 }
 
-// WHY: a limit at or over the machine's memory is none a command can meet, and then `free` is right.
-fn limit(read: impl Fn(&str) -> Option<String>, meminfo: Option<&str>) -> Option<Bytes> {
-    let machine = memory_total(meminfo?)?;
-    read("memory.max")
-        .or_else(|| read("memory/memory.limit_in_bytes"))?
-        .trim()
-        .parse()
-        .ok()
-        .filter(|bytes| (1..NO_LIMIT_FROM.min(machine)).contains(bytes))
-        .map(Bytes::new)
-}
-
-// WHY: the kernel writes `kB` here and means 1024 bytes.
-fn memory_total(meminfo: &str) -> Option<u64> {
-    let line = meminfo
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))?;
-    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
-    kib.checked_mul(1024)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,7 +113,6 @@ mod tests {
 
     const V2: &str = "low 0\nhigh 0\nmax 4121\noom 9\noom_kill 7\noom_group_kill 3\n";
     const V1: &str = "oom_kill_disable 0\nunder_oom 1\noom_kill 5\n";
-    const MACHINE: Option<&str> = Some("MemTotal:       263000000 kB\nMemFree:  1 kB\n");
 
     #[test]
     fn the_count_is_the_oom_kill_line_alone_in_either_version_of_cgroups() {
@@ -163,40 +139,6 @@ mod tests {
             "oom_kill -1\n",
         ] {
             assert_eq!(kills(|_| Some(text.to_owned())), None, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn the_limit_is_known_only_under_the_machines_own_memory() {
-        for (file, text, want) in [
-            ("memory.max", "8589934592\n", Some(8_589_934_592)),
-            (
-                "memory/memory.limit_in_bytes",
-                "268435456\n",
-                Some(268_435_456),
-            ),
-            ("memory.max", "max\n", None),
-            ("memory.max", "0\n", None),
-            ("memory.max", "8G\n", None),
-            ("memory.max", "269312000000\n", None),
-            (
-                "memory/memory.limit_in_bytes",
-                "9223372036854771712\n",
-                None,
-            ),
-        ] {
-            assert_eq!(
-                limit(|asked| (asked == file).then(|| text.to_owned()), MACHINE),
-                want.map(Bytes::new),
-                "{file} {text:?}"
-            );
-        }
-        for machine in [None, Some(""), Some("MemTotal: lots kB\n")] {
-            assert_eq!(
-                limit(files(&[("memory.max", "8589934592\n")]), machine),
-                None,
-                "a machine whose memory cannot be read: {machine:?}"
-            );
         }
     }
 
