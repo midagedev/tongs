@@ -1001,11 +1001,12 @@ const PLANT_CLEAN: &str = "### S-a — one\n- class: A\n- status: in the text\n-
 #[test]
 fn the_tie_passes_a_clean_plant_and_names_each_planted_fault() {
     assert_eq!(plant(PLANT_CLEAN), Vec::<String>::new());
-    let letters = ('!'..='~')
-        .map(|letter| format!("- text: {letter}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
+    let mut letters = String::new();
+    for letter in '!'..='~' {
+        letters.push_str("- text: ");
+        letters.push(letter);
+        letters.push('\n');
+    }
     let faults = [
         (
             PLANT_CLEAN.replace("- text: And that one as well, to its end.\n", ""),
