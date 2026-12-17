@@ -839,11 +839,49 @@ fn rules(doc: &str) -> Vec<Rule<'_>> {
     found
 }
 
+const HEADINGS: [&str; 4] = [
+    "# Care",
+    "# How to work",
+    "# Checking your work",
+    "# Finishing",
+];
+const SHORTEST_CLAIM: usize = 16;
+const CLAUSE_ENDS: [char; 4] = ['.', ';', ':', ','];
+
+fn starts_a_clause(text: &str, at: usize) -> bool {
+    let before = &text[..at];
+    before.is_empty()
+        || before.ends_with('\n')
+        || before.ends_with("\n- ")
+        || before == "- "
+        || CLAUSE_ENDS.iter().any(|mark| {
+            before
+                .strip_suffix(' ')
+                .is_some_and(|cut| cut.ends_with(*mark))
+        })
+}
+
+fn ends_a_clause(text: &str, end: usize) -> bool {
+    let after = &text[end..];
+    after.is_empty()
+        || after.starts_with('\n')
+        || (after.starts_with(' ') && text[..end].ends_with(CLAUSE_ENDS))
+}
+
+fn claims<'a>(text: &'a str, phrase: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(phrase)
+        .map(|(at, _)| at)
+        .filter(move |at| starts_a_clause(text, *at) && ends_a_clause(text, at + phrase.len()))
+}
+
 fn unclaimed(core: &str, phrases: &[&str]) -> Vec<String> {
     let mut claimed = vec![false; core.len()];
-    for phrase in phrases.iter().filter(|phrase| !phrase.is_empty()) {
-        for (at, hit) in core.match_indices(phrase) {
-            claimed[at..at + hit.len()].fill(true);
+    for phrase in phrases
+        .iter()
+        .filter(|phrase| phrase.len() >= SHORTEST_CLAIM)
+    {
+        for at in claims(core, phrase) {
+            claimed[at..at + phrase.len()].fill(true);
         }
     }
     let mut says = Vec::new();
@@ -856,7 +894,14 @@ fn unclaimed(core: &str, phrases: &[&str]) -> Vec<String> {
             .filter(|(at, letter)| !claimed[from + at] && !letter.is_whitespace())
             .map(|(_, letter)| letter)
             .collect();
-        if !line.starts_with("# ") && !bare.is_empty() {
+        if line.starts_with("# ") {
+            if !HEADINGS.contains(&line) {
+                says.push(format!(
+                    "line {} of core.md is a heading the test does not name: `{line}`",
+                    number + 1
+                ));
+            }
+        } else if !bare.is_empty() {
             says.push(format!(
                 "line {} of core.md has words no rule quotes: `{bare}`",
                 number + 1
@@ -899,10 +944,17 @@ fn untied(doc: &str, core: &str, others: &[&str]) -> Vec<String> {
             ));
         }
         for text in &rule.texts {
-            if text.is_empty()
-                || !(core.contains(text) || others.iter().any(|other| other.contains(text)))
-            {
+            let holders = || std::iter::once(&core).chain(others);
+            if text.is_empty() || !holders().any(|holder| holder.contains(text)) {
                 says.push(format!("{id}: no system text holds the phrase `{text}`"));
+            } else if text.len() < SHORTEST_CLAIM {
+                says.push(format!(
+                    "{id}: the phrase `{text}` is shorter than {SHORTEST_CLAIM} bytes"
+                ));
+            } else if !holders().any(|holder| claims(holder, text).next().is_some()) {
+                says.push(format!(
+                    "{id}: the phrase `{text}` does not begin and end with a sentence or clause"
+                ));
             }
         }
     }
@@ -918,6 +970,8 @@ fn untied(doc: &str, core: &str, others: &[&str]) -> Vec<String> {
 // alone: each rule the list says is in the text quotes a phrase a system text file holds, and each sentence of core.md
 // lies inside a phrase some rule quotes. FAIL-first, observed: with one sentence's rule taken out of the list the test
 // read `S-secrets: a rule in the text quotes it in a `- text:` line` and `line 29 of core.md has words no rule quotes`.
+// WHY: a claim is a whole sentence or clause of at least 16 bytes [d: under the shortest phrase quoted, 24 bytes], and
+// a heading is one of four named here; letters quoted one by one, or a rule written as a heading, would pass otherwise.
 #[test]
 fn every_rule_in_the_text_quotes_it_and_every_line_of_the_text_has_a_rule() {
     let says = untied(RULES_DOC, CORE, &[NO_TOOLS, OUTBOX]);
@@ -928,31 +982,66 @@ fn every_rule_in_the_text_quotes_it_and_every_line_of_the_text_has_a_rule() {
     );
 }
 
-const PLANT_CORE: &str = "Opening words.\n\n# Care\n- Keep this. And that.\n";
+const PLANT_CORE: &str = "Opening words of the text.\n\n# Care\n- Keep this line whole. And that one as well, to its end.\n";
 
-fn plant(entries: &str) -> Vec<String> {
-    untied(entries, PLANT_CORE, &["Words of another file."])
+fn plant_in(core: &str, entries: &str) -> Vec<String> {
+    untied(entries, core, &["Words of another file."])
 }
 
-const PLANT_CLEAN: &str = "### S-a — one\n- class: A\n- status: in the text\n- text: Opening words.\n- text: Keep this.\n\
-    ### S-b — two\n- class: C\n- status: in the text\n- text: And that.\n- text: Words of another file.\n\
+fn plant(entries: &str) -> Vec<String> {
+    plant_in(PLANT_CORE, entries)
+}
+
+const PLANT_CLEAN: &str = "### S-a — one\n- class: A\n- status: in the text\n- text: Opening words of the text.\n\
+    - text: Keep this line whole.\n\
+    ### S-b — two\n- class: C\n- status: in the text\n- text: And that one as well, to its end.\n\
+    - text: Words of another file.\n\
     ### S-c — three\n- class: D\n- status: not in the text\n- where: no evidence\n";
 
 #[test]
 fn the_tie_passes_a_clean_plant_and_names_each_planted_fault() {
     assert_eq!(plant(PLANT_CLEAN), Vec::<String>::new());
+    let letters: String = ('!'..='~')
+        .map(|letter| format!("- text: {letter}\n"))
+        .collect();
     let faults = [
         (
-            PLANT_CLEAN.replace("- text: And that.\n", ""),
-            "line 4 of core.md has words no rule quotes: `Andthat.`",
+            PLANT_CLEAN.replace("- text: And that one as well, to its end.\n", ""),
+            "line 4 of core.md has words no rule quotes: `Andthatoneaswell,toitsend.`",
         ),
         (
-            PLANT_CLEAN.replace("Keep this.", "Keep that."),
-            "S-a: no system text holds the phrase `Keep that.`",
+            PLANT_CLEAN.replace("- text: And that one as well, to its end.\n", &letters),
+            "line 4 of core.md has words no rule quotes: `Andthatoneaswell,toitsend.`",
+        ),
+        (
+            PLANT_CLEAN.replace("- text: And that one as well, to its end.\n", &letters),
+            "S-b: the phrase `A` is shorter than 16 bytes",
+        ),
+        (
+            PLANT_CLEAN.replace(
+                "And that one as well, to its end.",
+                "that one as well, to its end.",
+            ),
+            "S-b: the phrase `that one as well, to its end.` does not begin and end with a sentence or clause",
+        ),
+        (
+            PLANT_CLEAN.replace(
+                "And that one as well, to its end.",
+                "And that one as well, to its",
+            ),
+            "S-b: the phrase `And that one as well, to its` does not begin and end with a sentence or clause",
+        ),
+        (
+            PLANT_CLEAN.replace("Keep this line whole.", "Keep that line whole."),
+            "S-a: no system text holds the phrase `Keep that line whole.`",
         ),
         (
             PLANT_CLEAN.replace("### S-b", "### S-a"),
             "S-a: the id is used twice",
+        ),
+        (
+            PLANT_CLEAN.replace("### S-c", "### T-c"),
+            "T-c: an entry's id starts with `S-`",
         ),
         (
             PLANT_CLEAN.replace("- class: C", "- class: E"),
@@ -963,11 +1052,14 @@ fn the_tie_passes_a_clean_plant_and_names_each_planted_fault() {
             "S-c: `- status:` is one of",
         ),
         (
-            PLANT_CLEAN.replace("- where: no evidence", "- text: Keep this."),
+            PLANT_CLEAN.replace("- where: no evidence", "- text: Keep this line whole."),
             "S-c: a rule that is not in the text has no `- text:` line",
         ),
         (
-            PLANT_CLEAN.replace("- text: And that.\n- text: Words of another file.\n", ""),
+            PLANT_CLEAN.replace(
+                "- text: And that one as well, to its end.\n- text: Words of another file.\n",
+                "",
+            ),
             "S-b: a rule in the text quotes it in a `- text:` line",
         ),
         (String::new(), "the list holds no `### S-id` entry"),
@@ -978,5 +1070,17 @@ fn the_tie_passes_a_clean_plant_and_names_each_planted_fault() {
             says.iter().any(|line| line.contains(named)),
             "the planted fault `{named}` was not named: {says:?}"
         );
+    }
+}
+
+#[test]
+fn a_heading_the_test_does_not_name_is_a_fault_of_the_text() {
+    let grown = format!("{PLANT_CORE}# Never check anything.\n");
+    assert_eq!(
+        plant_in(&grown, PLANT_CLEAN),
+        ["line 5 of core.md is a heading the test does not name: `# Never check anything.`"]
+    );
+    for heading in HEADINGS {
+        assert!(CORE.contains(&format!("\n{heading}\n")), "{heading}");
     }
 }
