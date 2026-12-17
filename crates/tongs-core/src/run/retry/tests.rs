@@ -785,6 +785,16 @@ fn under_a_time_limit_a_429s_retry_after_is_bounded_by_the_time_left_and_not_by_
         );
     }
     assert_eq!(
+        by_the_end(&hinted(569_999), 0, 600_000),
+        retry_of(569_999, 5),
+        "the count is what fits after this wait: four more of the schedule in 30 s"
+    );
+    assert_eq!(
+        by_the_end(&hinted(570_000), 0, 600_000),
+        out_of_time(Some(570_000), 600_000, 0),
+        "a wait over the cap leaves more than the step for the answer, whichever retry it is"
+    );
+    assert_eq!(
         by_the_end(&http(503, Some(delay(61_000))), 0, 600_000),
         asked(61_000, 0),
         "any other status keeps the cap"

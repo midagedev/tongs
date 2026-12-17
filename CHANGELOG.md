@@ -195,7 +195,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   request-rate 429, `of 5` for the rest).
 - **Under a time limit a request-rate 429 is asked again until the limit is near.** In a run with a `--timeout` (or the
   file's `timeout`) the 30 s step goes on past the 15th retry for as long as a wait and 30 s more fit in the time left,
-  and a 429's `Retry-After` is waited when it fits, over 60 s too. Why: one request met 16 refusals over 324 s and its
+  and a 429's `Retry-After` over 60 s is waited when it and 30 s more fit. Why: one request met 16 refusals over 324 s and its
   unattended run ended `try_again` with 697 s of its limit left and nothing delivered; that more waiting would have got
   through is not shown `[u]`. The 30 s kept back is for the answer, which took 30 s or less in 96.5 % of 6,738 requests
   `[m: run events, tongs 4174c548, hosted Qwen4-35B-A3B, Terminal-Bench, 87 tasks x 3, 2026-12-17]`. A wait that would

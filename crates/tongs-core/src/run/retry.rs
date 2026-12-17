@@ -86,8 +86,8 @@ const AFTER_MS: [u64; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
 // the time left. One request met 16 refusals over 324 s and its run ended with 697 s of its limit left and nothing
 // delivered. The step kept back is for the answer: from the request to its first tool call or the next request took 2.3 s
 // at the median, 23 s at p95, and 30 s or less in 96.5 % of 6,738 [m: run events, tongs 4174c548, hosted
-// Qwen4-35B-A3B, Terminal-Bench, 87 tasks x 3, 2026-12-17]. The retries of the old bound keep nothing back, so a run
-// with a short limit is asked for as often as before.
+// Qwen4-35B-A3B, Terminal-Bench, 87 tasks x 3, 2026-12-17]. The waits a run with no limit has too keep nothing back,
+// so a run with a short limit loses no retry that fits in it.
 const REQUEST_RATE_STEP_MS: u64 = 30_000;
 const REQUEST_RATE_TOTAL_MS: u64 = 300_000;
 // PIN(2026-12-12): `Retry-After` waited up to 60 s, and a longer one ends the request;
@@ -329,10 +329,6 @@ pub(crate) fn next(
     let bound = base.saturating_add(more);
     let left = deadline.map(|deadline| deadline.left(now));
     let until_the_end = left.filter(|_| more > 0);
-    let of = until_the_end.map_or(bound, |left| {
-        rule.fitting(tries.retried, left)
-            .max(tries.retried.saturating_add(1))
-    });
     let asked = hint.map(|hint| waited_for(hint, now));
     if let Some(asked) =
         asked.filter(|asked| until_the_end.is_none() && *asked > rule.retry_after_cap)
@@ -366,7 +362,9 @@ pub(crate) fn next(
         Pace::RequestRate => *asked >= scheduled,
     });
     let after = asked.unwrap_or_else(|| spread(scheduled, rule.spread_permille, jitter));
-    let kept_back = if made < bound {
+    let as_without_a_limit =
+        made < bound && asked.is_none_or(|asked| asked <= rule.retry_after_cap);
+    let kept_back = if as_without_a_limit {
         0
     } else {
         rule.request_rate.step.get()
@@ -379,6 +377,10 @@ pub(crate) fn next(
             waited: tries.waited,
         });
     }
+    let of = until_the_end.map_or(bound, |left| {
+        let then = Millis::new(left.get().saturating_sub(after.get()));
+        rule.fitting(made.saturating_add(1), then)
+    });
     Next::Retry { after, cause, of }
 }
 

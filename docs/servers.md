@@ -165,7 +165,7 @@ says; tongs does not start or stop one.
   seconds or as a date, when that is 60 seconds or less; past the fifth retry of a request-rate `429` a `Retry-After`
   under 30 seconds waits the 30, so the ten retries always cover 300 seconds. In a run with a `--timeout` a request-rate
   `429` is asked again past the 15th retry too, every 30 seconds for as long as a wait and 30 seconds more fit in the
-  time left, and its `Retry-After` is waited when it fits in that time, over 60 seconds too: nobody is there to run it
+  time left, and its `Retry-After` may be over 60 seconds when it and 30 seconds more fit: nobody is there to run it
   again, so giving up early gains nothing. The rest keep their five, since a server that is down may not come back. No
   wait of any of them is begun that would not end before the limit: the run ends then, exit 75, and says how much time
   was left and how long the server asked. A compaction's summary request keeps
