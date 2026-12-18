@@ -5732,6 +5732,89 @@ fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
 }
 
 #[test]
+fn ctrl_b_moves_the_models_running_shell_call_to_the_background_and_the_call_returns_at_once()
+-> Res<()> {
+    let dir = Tmp::new("ctrl-b")?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "shell",
+            r#"{"command":"echo begun; sleep 30"}"#,
+        )),
+        Reply::text("Moved."),
+    ])?;
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &WITH_PATH)?;
+    chat.expect("send")?;
+    chat.keys(b"go\r")?;
+    chat.until("the approval armed", armed)?;
+    chat.keys(b"y")?;
+    chat.expect("ctrl-b background")?;
+    chat.keys(b"\x02")?;
+    chat.expect("[1] running · pid ")?;
+    chat.expect("Moved.")?;
+    let requests = chat_requests(&server);
+    let second = requests.get(1).ok_or("the call's result was sent")?;
+    assert!(
+        second
+            .body
+            .contains("[1] still running in the background: pid "),
+        "the model reads the job's line as its call's result: {}",
+        second.body
+    );
+    chat.expect("1 job")?;
+    chat.keys(b"\x04")?;
+    chat.expect("there are running jobs: [1]")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_chat_that_panics_while_a_job_runs_leaves_no_process_of_the_job_behind() -> Res<()> {
+    if common::external_binary().is_some() {
+        return Ok(());
+    }
+    let dir = Tmp::new("panic-job")?;
+    let (_runtime, server) = fake(vec![])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            env: &[
+                ("PATH", "/usr/bin:/bin"),
+                ("TONGS_DEBUG_PANIC_AFTER", "zqzq"),
+            ],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"!sleep 300 & echo $! > sleeper.pid\r")?;
+    chat.expect("running · pid ")?;
+    let pid: u32 = fs::read_to_string(dir.0.join("work").join("sleeper.pid"))?
+        .trim()
+        .parse()?;
+    chat.keys(b"zqzq")?;
+    chat.expect("zqzq")?;
+    chat.keys(b"x")?;
+    assert_eq!(
+        chat.exit()?,
+        Some(101),
+        "the write after the one that drew the typed word panics:\n{}",
+        chat.text()
+    );
+    let until = Instant::now() + STEP;
+    while test_kill_process(Pid::from_raw(i32::try_from(pid)?).ok_or("a pid")?).is_ok() {
+        assert!(
+            Instant::now() < until,
+            "the job's process {pid} outlived the chat that panicked"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
 fn escape_stops_a_running_shell_line_and_leaves_no_process_behind() -> Res<()> {
     let dir = Tmp::new("bang-stop")?;
     let (_runtime, server) = fake(vec![])?;

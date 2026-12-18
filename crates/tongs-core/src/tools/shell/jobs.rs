@@ -85,6 +85,73 @@ pub struct JobView {
 pub struct Jobs {
     table: Mutex<Vec<Job>>,
     changed: Notify,
+    moving: Mutex<Moving>,
+    moved: Notify,
+}
+
+#[derive(Debug, Default)]
+struct Moving {
+    next: u64,
+    calls: Vec<Movable>,
+}
+
+#[derive(Debug)]
+struct Movable {
+    id: u64,
+    session: SessionId,
+    moved: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct MoveTicket {
+    jobs: Arc<Jobs>,
+    id: u64,
+}
+
+impl MoveTicket {
+    pub(crate) fn moved(&self) -> BoxFuture<'static, ()> {
+        let (jobs, id) = (Arc::clone(&self.jobs), self.id);
+        Box::pin(async move {
+            loop {
+                let pressed = jobs.moved.notified();
+                if jobs
+                    .moving()
+                    .calls
+                    .iter()
+                    .any(|call| call.id == id && call.moved)
+                {
+                    return;
+                }
+                pressed.await;
+            }
+        })
+    }
+}
+
+impl Drop for MoveTicket {
+    fn drop(&mut self) {
+        self.jobs.moving().calls.retain(|call| call.id != self.id);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveRefused {
+    NoCall,
+    Full { most: usize },
+}
+
+impl MoveRefused {
+    #[must_use]
+    pub fn said(self) -> String {
+        match self {
+            Self::NoCall => String::from(
+                "no call to move: a job needs this session's logs folder for its log (no_job_log)",
+            ),
+            Self::Full { most } => {
+                format!("no room for another job: at most {most} run at once (too_many_jobs)")
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -116,7 +183,8 @@ pub(crate) struct Watched {
     pub(crate) shown: String,
     pub(crate) kept: bool,
     pub(crate) person: bool,
-    pub(crate) adopted: bool,
+    pub(crate) leader_gone: bool,
+    pub(crate) ticket: Option<MoveTicket>,
     pub(crate) running: Box<dyn RunningCommand>,
     pub(crate) spool: Spool,
 }
@@ -132,6 +200,51 @@ impl Jobs {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn moving(&self) -> MutexGuard<'_, Moving> {
+        self.moving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn movable(self: &Arc<Self>, session: SessionId) -> MoveTicket {
+        let mut moving = self.moving();
+        moving.next = moving.next.wrapping_add(1);
+        let id = moving.next;
+        moving.calls.push(Movable {
+            id,
+            session,
+            moved: false,
+        });
+        MoveTicket {
+            jobs: Arc::clone(self),
+            id,
+        }
+    }
+
+    pub fn move_running(&self, session: SessionId) -> Result<usize, MoveRefused> {
+        // WHY: the table's lock is held from the count to the mark, so two moves cannot both take the last slot.
+        let table = self.lock();
+        let mut moving = self.moving();
+        let running = table.iter().filter(|job| job.view.end.is_none()).count();
+        let held = moving.calls.iter().filter(|call| call.moved).count();
+        let wanted = moving
+            .calls
+            .iter()
+            .filter(|call| call.session == session && !call.moved)
+            .count();
+        if wanted == 0 {
+            return Err(MoveRefused::NoCall);
+        }
+        if running + held + wanted > MOST_JOBS {
+            return Err(MoveRefused::Full { most: MOST_JOBS });
+        }
+        for call in &mut moving.calls {
+            call.moved |= call.session == session;
+        }
+        drop(moving);
+        drop(table);
+        self.moved.notify_waiters();
+        Ok(wanted)
+    }
+
     pub(crate) fn has_room(&self) -> bool {
         self.lock()
             .iter()
@@ -145,11 +258,12 @@ impl Jobs {
         let seen = Arc::new(Mutex::new(Seen::default()));
         job.spool.watched(Arc::clone(&seen));
         let number = job.number;
+        let ticket = job.ticket.take();
         let mut table = self.lock();
         let work: BoxFuture<'static, ()> = Box::pin(watch(
             Arc::downgrade(self),
             number,
-            job.adopted,
+            job.leader_gone,
             job.running,
             job.spool,
             stop.clone(),
@@ -175,6 +289,8 @@ impl Jobs {
             told: job.person,
             wakes: !job.person,
         });
+        // WHY: the moved call's slot passes from its mark to its row under the one lock, so no count sees it twice or not at all.
+        drop(ticket);
         drop(table);
         self.changed.notify_one();
     }
@@ -352,14 +468,14 @@ impl Jobs {
 async fn watch(
     jobs: Weak<Jobs>,
     number: u64,
-    adopted: bool,
+    leader_gone: bool,
     mut running: Box<dyn RunningCommand>,
     mut spool: Spool,
     stop: CancellationToken,
 ) {
     let mut capture = Capture::new(TAIL_BYTES);
-    // WHY: an adopted group's leader, the shell that left it, was reaped by the call: its exit is not the job's.
-    let mut left = adopted;
+    // WHY: a left group's leader, the shell that left it, was reaped by the call: its exit is not the job's.
+    let mut left = leader_gone;
     let end = loop {
         let done = drive(
             &mut *running,
@@ -367,9 +483,10 @@ async fn watch(
             &mut spool,
             &stop,
             tokio::time::sleep(Duration::MAX),
+            super::never_moved(),
         )
         .await;
-        let Ok(done) = done else {
+        let Ok(Some(done)) = done else {
             break JobEnd::Failed;
         };
         if done.left == LeftBehind::Running && done.ended != Ended::Cancelled {
@@ -420,6 +537,58 @@ fn said_end(text: &mut String, end: JobEnd, ran: Duration) {
         push_fmt(
             text,
             format_args!(" after {}m {}s", seconds / 60, seconds % 60),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(n: u8) -> SessionId {
+        SessionId::from_bytes([n; 16])
+    }
+
+    #[test]
+    fn a_move_takes_its_slots_under_the_tables_lock_so_two_cannot_pass_the_most() {
+        let jobs = Arc::new(Jobs::default());
+        let (one, two) = (session(1), session(2));
+        let first: Vec<MoveTicket> = (0..MOST_JOBS - 1).map(|_| jobs.movable(one)).collect();
+        let second = [jobs.movable(two), jobs.movable(two)];
+        assert_eq!(jobs.move_running(one), Ok(MOST_JOBS - 1));
+        assert_eq!(
+            jobs.move_running(two),
+            Err(MoveRefused::Full { most: MOST_JOBS }),
+            "the first move holds its slots, so the two calls of the second find one left"
+        );
+        drop(second);
+        let last = jobs.movable(two);
+        assert_eq!(jobs.move_running(two), Ok(1), "one call fits the last slot");
+        assert_eq!(
+            jobs.move_running(two),
+            Err(MoveRefused::NoCall),
+            "a call already moved is not moved twice"
+        );
+        drop(first);
+        drop(last);
+        assert!(
+            jobs.moving().calls.is_empty(),
+            "a ticket dropped gives its slot back"
+        );
+    }
+
+    #[test]
+    fn the_refusals_say_why_and_the_most_is_the_tables_own() {
+        assert_eq!(
+            MoveRefused::Full { most: MOST_JOBS }.said(),
+            format!("no room for another job: at most {MOST_JOBS} run at once (too_many_jobs)")
+        );
+        assert!(MoveRefused::NoCall.said().ends_with("(no_job_log)"));
+        let jobs = Arc::new(Jobs::default());
+        assert_eq!(
+            jobs.move_running(session(1)),
+            Err(MoveRefused::NoCall),
+            "with no call to move it says so"
         );
     }
 }

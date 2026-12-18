@@ -150,16 +150,18 @@ fn job_actions(rig: &mut Rig) -> Vec<String> {
 fn slash_jobs_lists_the_jobs_stops_one_or_all_and_reads_a_log() {
     let mut rig = Rig::new();
     rig.chat.jobs_now(vec![
-        view(3, "npm run dev", None, 72),
         view(2, "cargo test", Some(JobEnd::Exited(1)), 4),
+        view(3, "npm run dev", None, 72),
     ]);
     command(&mut rig, "/jobs");
     let text = rig.draw();
     assert!(
-        text.contains("[3] running 1m12s · npm run dev · logs/shell-3.log")
-            && text.contains("[2] exit 1 after 4s · cargo test · logs/shell-2.log"),
-        "each job is a row with its number, state, time, command and log:\n{text}"
+        text.contains("[3] running")
+            && text.contains("npm run dev · logs/shell-3.log")
+            && text.contains("[2] failed · exit 1 after 4s · cargo test · logs/shell-2.log"),
+        "/jobs lists each job with its number, state, time, command and log:\n{text}"
     );
+    rig.key(Key::plain(KeyCode::Esc));
     for line in ["/jobs kill 3", "/jobs kill %3", "/jobs kill all", "/jobs 2"] {
         command(&mut rig, line);
     }
@@ -182,6 +184,50 @@ fn slash_jobs_lists_the_jobs_stops_one_or_all_and_reads_a_log() {
     assert!(
         text.contains("`/jobs 9` names no job here — use /jobs, /jobs N, /jobs kill N or /jobs kill all (unknown_jobs_action)"),
         "and says what the command takes:\n{text}"
+    );
+    let mut rig = Rig::new();
+    command(&mut rig, "/jobs");
+    assert!(
+        rig.draw().contains("no jobs in this session (no_jobs)"),
+        "with none, a row says so"
+    );
+}
+
+#[test]
+fn in_the_job_list_x_twice_stops_the_job_and_enter_follows_its_log_through_the_runtime() {
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![view(3, "npm run dev", None, 72)]);
+    command(&mut rig, "/jobs");
+    rig.key(Key::char('x'));
+    assert!(job_actions(&mut rig).is_empty(), "one x asks nothing");
+    rig.key(Key::char('x'));
+    assert_eq!(
+        job_actions(&mut rig),
+        ["stop One(3)"],
+        "the second stops it"
+    );
+    rig.key(Key::plain(KeyCode::Enter));
+    let tails: Vec<(u64, String)> = rig
+        .asked_of_runtime()
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::Jobs(JobsAsk::Tail { number, log }) => Some((number, log)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tails, [(3, "logs/shell-3.log".to_owned())]);
+    let now = rig.at();
+    rig.chat.wake(
+        Wake::Tail {
+            number: 3,
+            lines: vec!["VITE ready in 312 ms".to_owned()],
+        },
+        now,
+    );
+    let text = rig.draw();
+    assert!(
+        text.contains("VITE ready in 312 ms"),
+        "what the runtime read is on the screen:\n{text}"
     );
 }
 
@@ -210,5 +256,84 @@ fn a_quit_after_a_turn_names_the_running_jobs_again() {
         rig.chat.ending(),
         None,
         "the warning before the turn does not count for a quit after it"
+    );
+}
+
+fn status_rule(rig: &mut Rig) -> String {
+    rig.draw()
+        .lines()
+        .rfind(|row| row.contains("───"))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn the_status_rule_counts_this_sessions_running_jobs_and_drops_the_count_with_them() {
+    let mut rig = Rig::new();
+    assert!(!status_rule(&mut rig).contains("job"));
+    rig.chat.jobs_now(vec![
+        view(3, "npm run dev", None, 72),
+        view(4, "vite", None, 2),
+        view(2, "cargo test", Some(JobEnd::Exited(1)), 4),
+    ]);
+    let rule = status_rule(&mut rig);
+    assert!(rule.contains("2 jobs"), "the running two: {rule}");
+    rig.chat.jobs_now(vec![
+        view(3, "npm run dev", None, 73),
+        view(4, "vite", Some(JobEnd::Stopped), 3),
+    ]);
+    let rule = status_rule(&mut rig);
+    assert!(rule.contains("1 job"), "one left: {rule}");
+    rig.chat.jobs_now(Vec::new());
+    let rule = status_rule(&mut rig);
+    assert!(
+        !rule.contains("job"),
+        "a session moved to has none of the last one's: {rule}"
+    );
+}
+
+#[test]
+fn a_persons_job_gets_a_start_row_once_and_a_models_job_leaves_it_to_its_card() {
+    let mut rig = Rig::new();
+    let mut theirs = view(3, "npm run dev", None, 0);
+    theirs.person = true;
+    rig.chat
+        .jobs_now(vec![theirs.clone(), view(4, "cargo watch", None, 0)]);
+    let text = rig.draw();
+    assert!(
+        text.contains("[3] running · pid 41022 · logs/shell-3.log"),
+        "a `!` line's job says its number, group and log:\n{text}"
+    );
+    assert!(
+        !text.contains("[4] running"),
+        "a model's job is said under the call's card:\n{text}"
+    );
+    rig.chat.jobs_now(vec![theirs.clone()]);
+    assert_eq!(rig.draw().matches("[3] running · pid").count(), 1, "once");
+
+    let mut rig = Rig::new();
+    let mut ended = theirs;
+    ended.end = Some(JobEnd::Exited(0));
+    rig.chat.jobs_now(vec![ended]);
+    assert!(
+        !rig.draw().contains("[3] running"),
+        "a job first seen already ended gets its end row only"
+    );
+}
+
+#[test]
+fn a_screen_row_names_a_jobs_log_by_its_folder_and_file() {
+    assert_eq!(
+        crate::chat::controller::near("/state/sessions/01ab/logs/shell-3.log"),
+        "logs/shell-3.log"
+    );
+    assert_eq!(
+        crate::chat::controller::near(r"C:\state\logs\shell-3.log"),
+        r"logs\shell-3.log"
+    );
+    assert_eq!(
+        crate::chat::controller::near("shell-3.log"),
+        "shell-3.log",
+        "a bare name is kept"
     );
 }

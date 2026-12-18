@@ -45,6 +45,9 @@ fn total(shares: &Shares) -> u16 {
         + shares.hint
         + shares.menu.rows()
         + shares.popup
+        + shares.todo
+        + shares.jobs
+        + shares.todo_blank
         + shares.tail
 }
 
@@ -174,6 +177,7 @@ fn nothing_but_a_menu_changes_what_the_other_parts_get() {
             menu: MenuShare::default(),
             popup: 0,
             todo: 0,
+            jobs: 0,
             todo_blank: 0,
             tail: 0,
         }
@@ -240,6 +244,7 @@ fn no_height_hands_out_more_rows_than_the_terminal_has() {
             answers: next(2) == 1,
             above: next(3),
             todo: next(6),
+            jobs: next(4),
             answer: next(2),
         };
         let shares = share(&wants);
@@ -270,8 +275,18 @@ fn no_height_hands_out_more_rows_than_the_terminal_has() {
             );
         }
         assert!(
-            shares.todo_blank <= u16::from(shares.todo > 0),
-            "{wants:?}: a blank row only above a checklist"
+            shares.jobs <= wants.jobs,
+            "{wants:?}: no more job rows than wanted"
+        );
+        if shares.jobs > 0 && wants.answer > 0 {
+            assert!(
+                shares.tail >= 1,
+                "{wants:?}: the job rows never take the answer's last row: {shares:?}"
+            );
+        }
+        assert!(
+            shares.todo_blank <= u16::from(shares.todo + shares.jobs > 0),
+            "{wants:?}: a blank row only above a checklist or job rows"
         );
     }
 }

@@ -24,10 +24,10 @@ use tongs_core::tools::{
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::title;
 use tongs_tui::{
-    Config, Decision as UiDecision, Effect, Engine, Held, HookListing, Key, KeyCode, Mono,
-    MoveKind, Msg, NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme, SessionId as CardId,
-    Show, ShowKey, SkillCommand, SkillListing, State, Stop, TodoChange, TodoSwitch, Tokens, Ui,
-    UiEvent, copy_to_clipboard, opens_editor,
+    Config, Decision as UiDecision, Effect, Engine, Held, HookListing, JobLine, JobLineEnd, Key,
+    KeyCode, Mono, MoveKind, Msg, NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme,
+    SessionId as CardId, Show, ShowKey, SkillCommand, SkillListing, State, Stop, TodoChange,
+    TodoSwitch, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -87,6 +87,8 @@ const DROPPED: &str =
 pub(crate) enum JobsAsk {
     Stop(Which),
     Log(String),
+    Tail { number: u64, log: String },
+    Move,
 }
 
 #[derive(Debug)]
@@ -331,6 +333,10 @@ pub(crate) enum Wake {
     Memory(Result<String, MemoryError>),
     Server(String),
     Said(String),
+    Tail {
+        number: u64,
+        lines: Vec<String>,
+    },
     Todo(Result<(TodoEdit, TodoList), SessionError>),
     History(Result<Recalled, StoreError>),
     Remembered(Result<usize, StoreError>),
@@ -361,6 +367,7 @@ impl Wake {
             | Wake::Memory(_)
             | Wake::Server(_)
             | Wake::Said(_)
+            | Wake::Tail { .. }
             | Wake::Todo(_)
             | Wake::History(_)
             | Wake::Remembered(_)
@@ -404,6 +411,7 @@ pub(crate) struct Controller {
     workspace: Workspace,
     titled: Titled,
     jobs: Vec<JobView>,
+    jobs_shown: Vec<JobLine>,
     jobs_told: bool,
     woken_for: u64,
 }
@@ -448,6 +456,7 @@ impl Controller {
             workspace: Workspace::unread(),
             titled: Titled::default(),
             jobs: Vec::new(),
+            jobs_shown: Vec::new(),
             jobs_told: false,
             woken_for: 0,
         }
@@ -809,6 +818,7 @@ impl Controller {
             Wake::Memory(result) => self.told([memory_event(result)]),
             Wake::Server(text) => self.show(UiEvent::ConfigListed { text }),
             Wake::Said(text) => self.show(UiEvent::SetDone { text }),
+            Wake::Tail { number, lines } => self.show(UiEvent::JobTail { number, lines }),
             Wake::Todo(edited) => self.told([todo::edited_event(edited)]),
             Wake::History(result) => self.told(history_events(result)),
             Wake::Remembered(result) => self.told(kept_event(result)),
@@ -1960,16 +1970,26 @@ impl Controller {
 
     pub(crate) fn jobs_now(&mut self, jobs: Vec<JobView>) {
         for job in &jobs {
-            let was = self.jobs.iter().find(|old| old.number == job.number);
-            if let (None | Some(None), Some(end)) = (was.map(|old| old.end), job.end) {
-                let (words, failed) = match end {
-                    JobEnd::Exited(0) => ("done · exit 0".to_owned(), false),
-                    JobEnd::Exited(code) => (format!("failed · exit {code}"), true),
-                    JobEnd::Signaled(signal) => (format!("killed by signal {signal}"), true),
-                    JobEnd::Stopped => ("stopped".to_owned(), false),
-                    JobEnd::Left => ("ended".to_owned(), false),
-                    JobEnd::Failed => ("lost".to_owned(), true),
+            let was = self
+                .jobs
+                .iter()
+                .find(|old| old.number == job.number)
+                .map(|old| old.end);
+            // WHY: a model's call says its job under its own card; a `!` line has no card, so its job gets the row.
+            if was.is_none() && job.end.is_none() && job.person {
+                let kept = if job.kept {
+                    " · stays after tongs"
+                } else {
+                    ""
                 };
+                let text = format!(
+                    "[{}] running · pid {} · {}{kept}",
+                    job.number, job.pgid, job.log
+                );
+                self.show(UiEvent::Info { text });
+            }
+            if let (None | Some(None), Some(end)) = (was, job.end) {
+                let (words, failed) = end_words(end);
                 let ran = job.ran.as_secs();
                 let reason = format!("[{}] {words} after {}m {}s", job.number, ran / 60, ran % 60);
                 self.show(if failed {
@@ -1986,6 +2006,22 @@ impl Controller {
                 self.pacer.mark_dirty();
             }
         }
+        let lines: Vec<JobLine> = jobs.iter().map(job_line).collect();
+        // WHY: a running job's time grows on every look; the screen counts it from the start it was told, so only
+        // another change is news.
+        let still = |line: &JobLine| JobLine {
+            ran_ms: if line.end.is_none() { 0 } else { line.ran_ms },
+            ..line.clone()
+        };
+        if !lines
+            .iter()
+            .map(still)
+            .eq(self.jobs_shown.iter().map(still))
+        {
+            self.jobs_shown.clone_from(&lines);
+            self.show(UiEvent::Jobs { jobs: lines });
+            self.pacer.mark_dirty();
+        }
         self.jobs = jobs;
     }
 
@@ -1998,23 +2034,10 @@ impl Controller {
         };
         let log = number(0).and_then(|number| self.jobs.iter().find(|job| job.number == number));
         match (parts.as_slice(), number(1), log) {
-            ([], _, _) => {
-                let mut text = String::new();
-                for job in &self.jobs {
-                    let ran = job.ran.as_secs();
-                    let state = match job.end {
-                        None => format!("running {}m{:02}s", ran / 60, ran % 60),
-                        Some(JobEnd::Exited(code)) => format!("exit {code} after {ran}s"),
-                        Some(_) => format!("ended after {ran}s"),
-                    };
-                    let command = job.command.lines().next().unwrap_or_default();
-                    writeln!(text, "[{}] {state} · {command} · {}", job.number, job.log).ok();
-                }
-                if text.is_empty() {
-                    text.push_str("no jobs in this session (no_jobs)");
-                }
-                self.show(UiEvent::SetDone { text });
-            }
+            // WHY: with jobs to list the screen opens its list and asks nothing; this is the session with none.
+            ([], _, _) => self.show(UiEvent::SetDone {
+                text: "no jobs in this session (no_jobs)".to_owned(),
+            }),
             (["kill", "all"], _, _) => self.actions.push(Action::Jobs(JobsAsk::Stop(Which::All))),
             (["kill", _], Some(number), _) => {
                 self.actions
@@ -2545,6 +2568,14 @@ impl Controller {
                     card: speed::card(&self.here.speeds),
                 }),
                 Effect::Jobs { words } => self.jobs_command(&words),
+                Effect::Background => self.actions.push(Action::Jobs(JobsAsk::Move)),
+                Effect::JobTail { number } => {
+                    if let Some(job) = self.jobs.iter().find(|job| job.number == number) {
+                        let log = job.log.clone();
+                        self.actions
+                            .push(Action::Jobs(JobsAsk::Tail { number, log }));
+                    }
+                }
                 Effect::ListServer => self.actions.push(Action::Server {
                     after_miss: self.here.last_missed,
                 }),
@@ -2986,6 +3017,40 @@ impl Controller {
             reason: named_last("the chat ended before the request was sent", "not_sent"),
             next_step: "open the session again and send it".to_owned(),
         });
+    }
+}
+
+fn end_words(end: JobEnd) -> (String, bool) {
+    match end {
+        JobEnd::Exited(0) => ("done · exit 0".to_owned(), false),
+        JobEnd::Exited(code) => (format!("failed · exit {code}"), true),
+        JobEnd::Signaled(signal) => (format!("killed by signal {signal}"), true),
+        JobEnd::Stopped => ("stopped".to_owned(), false),
+        JobEnd::Left => ("ended".to_owned(), false),
+        JobEnd::Failed => ("lost".to_owned(), true),
+    }
+}
+
+// WHY: a screen row names the log by its folder and file (`logs/shell-3.log`); `/jobs N` keeps the whole path.
+fn near(path: &str) -> &str {
+    path.rmatch_indices(['/', '\\'])
+        .nth(1)
+        .map_or(path, |(at, _)| &path[at + 1..])
+}
+
+fn job_line(job: &JobView) -> JobLine {
+    JobLine {
+        number: job.number,
+        command: job.command.clone(),
+        pid: job.pgid,
+        log: near(&job.log).to_owned(),
+        kept: job.kept,
+        ran_ms: u64::try_from(job.ran.as_millis()).unwrap_or(u64::MAX),
+        last: job.last.clone(),
+        end: job.end.map(|end| {
+            let (words, failed) = end_words(end);
+            JobLineEnd { words, failed }
+        }),
     }
 }
 

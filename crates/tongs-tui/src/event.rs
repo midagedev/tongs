@@ -328,6 +328,9 @@ pub enum Reason {
         #[serde(default)]
         shorter: String,
     },
+    Job {
+        line: String,
+    },
 }
 
 impl Reason {
@@ -340,7 +343,7 @@ impl Reason {
     pub fn line(&self) -> Option<&str> {
         let line = match self {
             Self::Unsaid => return None,
-            Self::Said { line } => line,
+            Self::Said { line } | Self::Job { line } => line,
             Self::Sandbox { short, .. } => short,
         };
         Some(line.as_str()).filter(|line| !line.trim().is_empty())
@@ -350,7 +353,7 @@ impl Reason {
     pub fn forms(&self) -> [&str; 2] {
         match self {
             Self::Unsaid => [""; 2],
-            Self::Said { line } => [line.as_str(), ""],
+            Self::Said { line } | Self::Job { line } => [line.as_str(), ""],
             Self::Sandbox { short, shorter } => [short.as_str(), shorter.as_str()],
         }
     }
@@ -533,6 +536,28 @@ pub struct FileListing {
     pub files: Vec<String>,
     pub cut: Cut,
     pub left_out: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobLine {
+    pub number: u64,
+    pub command: String,
+    pub pid: u32,
+    pub log: String,
+    #[serde(default)]
+    pub kept: bool,
+    pub ran_ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<JobLineEnd>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobLineEnd {
+    pub words: String,
+    #[serde(default)]
+    pub failed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -750,6 +775,13 @@ pub enum UiEvent {
         line: String,
         #[serde(default)]
         kind: HookRowKind,
+    },
+    Jobs {
+        jobs: Vec<JobLine>,
+    },
+    JobTail {
+        number: u64,
+        lines: Vec<String>,
     },
     SchemeIs {
         scheme: Scheme,

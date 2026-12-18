@@ -31,6 +31,7 @@ use crate::event::{
     TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::inspect::{InspectLog, InspectView};
+use crate::jobs::{self, JobsSeen, JobsStep};
 use crate::mention::{Arrival, Files, Mention};
 use crate::menu::OpenMenu;
 use crate::meter::meter_rows;
@@ -129,6 +130,8 @@ impl SlashPick {
 const COUNTER_MS: u64 = 1_000;
 // PIN(2026-12-16): design value, not a timing, from the screen audit of 0.1.5 [r: audit]: a second Ctrl-C within one second quits.
 pub(crate) const QUIT_WINDOW_MS: u64 = 1_000;
+// WHY: Ctrl-B moves only the model's shell call, the one tool whose running command the core can hand to its job table.
+const SHELL_TOOL: &str = "shell";
 
 pub(crate) const CRUMB_GLOW_TICKS: u64 = 12;
 
@@ -381,6 +384,7 @@ pub struct State {
     pub(crate) keys: Keys,
     pub(crate) show: Show,
     pub(crate) todo: Todo,
+    pub(crate) jobs: JobsSeen,
     pub(crate) thought_all: bool,
     pub(crate) now: Mono,
     window: Window,
@@ -437,6 +441,7 @@ impl State {
             keys: config.keys,
             show: Show::default(),
             todo: Todo::default(),
+            jobs: JobsSeen::default(),
             now: Mono(0),
             window: Window::Seen,
             lent: Lent::Held,
@@ -526,6 +531,13 @@ impl State {
         self.quit_armed.is_some()
     }
 
+    pub(crate) fn live_jobs(&self) -> usize {
+        if self.show.row(ShowKey::Jobs) == Row::Hidden {
+            return 0;
+        }
+        jobs::wanted_rows(self.jobs.running().count(), self.rows)
+    }
+
     #[must_use = "the fact says whether a frame is owed: `Msg::Tick` returns it as `Effect::Redraw`"]
     pub(crate) fn tick(&mut self, at: Mono) -> Ticked {
         let moving = self.tick_interval().is_some();
@@ -559,13 +571,23 @@ impl State {
 
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
+        if let Some(Overlay::Jobs(view)) = self.mode.overlay() {
+            return view.wait(&self.jobs, self.now);
+        }
         let (moving, run) = match &self.mode {
+            Mode::Idle {
+                overlay: Overlay::Closed,
+                ..
+            } if !self.animating() && self.live_jobs() > 0 => {
+                return self.jobs.to_next_second(self.now);
+            }
             Mode::Idle {
                 overlay: Overlay::Closed,
                 ..
             } => (self.animating(), None),
             Mode::Idle {
-                overlay: Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_),
+                overlay:
+                    Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
                 ..
             } => (false, None),
             Mode::Running(run) => match &run.activity {
@@ -581,7 +603,8 @@ impl State {
                     ..
                 } => (true, Some(run)),
                 Activity::Free {
-                    overlay: Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_),
+                    overlay:
+                        Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
                     ..
                 } => (false, None),
             },
@@ -812,7 +835,8 @@ impl State {
     pub fn holds_keys(&self) -> bool {
         match self.mode.overlay() {
             Some(Overlay::Closed) => false,
-            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => true,
+            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_))
+            | None => true,
         }
     }
 
@@ -891,6 +915,27 @@ impl State {
     }
 
     #[must_use]
+    pub(crate) fn shell_running(&self) -> bool {
+        // WHY: only where the hint row names it: with text in the composer Ctrl-B may be a reflex for cursor-left.
+        let quiet = self.composer.is_empty() && !self.composer.is_searching();
+        match &self.mode {
+            Mode::Running(run) => {
+                quiet
+                    && run.queued.is_empty()
+                    && matches!(
+                        run.activity,
+                        Activity::Free {
+                            stage: Stage::Working | Stage::Waiting { .. },
+                            overlay: Overlay::Closed,
+                        }
+                    )
+                    && run.tools.iter().any(|tool| tool.name == SHELL_TOOL)
+            }
+            Mode::Idle { .. } => false,
+        }
+    }
+
+    #[must_use]
     pub fn interrupts(&self, key: Key) -> bool {
         is_interrupt_key(key)
             && !self.composer.is_searching()
@@ -904,7 +949,10 @@ impl State {
     pub fn tree_selection(&self) -> Option<NodeId> {
         match self.mode.overlay() {
             Some(Overlay::Tree) => self.tree.selected_id(),
-            Some(Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => None,
+            Some(
+                Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
+            )
+            | None => None,
         }
     }
 
@@ -912,7 +960,10 @@ impl State {
     pub fn tree_open(&self) -> bool {
         match self.mode.overlay() {
             Some(Overlay::Tree) => true,
-            Some(Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => false,
+            Some(
+                Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
+            )
+            | None => false,
         }
     }
 
@@ -920,7 +971,10 @@ impl State {
     pub fn tree_chosen(&self) -> Option<NodeId> {
         match self.mode.overlay() {
             Some(Overlay::Tree) => self.tree.chosen_id(),
-            Some(Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => None,
+            Some(
+                Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
+            )
+            | None => None,
         }
     }
 
@@ -990,7 +1044,9 @@ impl State {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
         let ran = outcome.ran();
-        let said = outcome.says_why().then(|| reason.line()).flatten();
+        let said = (outcome.says_why() || matches!(reason, Reason::Job { .. }))
+            .then(|| reason.line())
+            .flatten();
         let rows = if let Some(mut tool) = started {
             let ok = matches!(
                 outcome,
@@ -1550,7 +1606,7 @@ impl State {
         self.put(rows);
     }
 
-    fn open_overlay(&mut self, overlay: Overlay) -> Vec<Effect> {
+    pub(super) fn open_overlay(&mut self, overlay: Overlay) -> Vec<Effect> {
         match self.try_open(overlay) {
             Opened::Open => Vec::new(),
             Opened::Refused => vec![Effect::Bell],
@@ -1724,6 +1780,12 @@ impl State {
             UiEvent::Noted { text } => self.noted(&text),
             UiEvent::Checked { line } => self.checked(&line),
             UiEvent::Hooked { line, kind } => self.hooked(&line, kind),
+            UiEvent::Jobs { jobs } => self.jobs.told(jobs, self.now),
+            UiEvent::JobTail { number, lines } => {
+                if let Some(Overlay::Jobs(view)) = self.mode.overlay_mut() {
+                    view.tail(number, lines);
+                }
+            }
         }
         Vec::new()
     }
@@ -1874,6 +1936,15 @@ impl State {
         if cycles_mode(key) && !self.overlay_is_up() {
             return self.cycle_mode();
         }
+        if let Some(Overlay::Jobs(view)) = self.mode.overlay_mut() {
+            match view.key(key, &self.jobs, self.now) {
+                JobsStep::Stay(effects) => return effects,
+                JobsStep::Close => {
+                    self.mode.close_overlay();
+                    return Vec::new();
+                }
+            }
+        }
         let screen = (self.cols, self.rows);
         let (mode, keyed) = mem::take(&mut self.mode).key(
             (key, at),
@@ -1897,7 +1968,7 @@ impl State {
     fn overlay_is_up(&self) -> bool {
         matches!(
             self.mode.overlay(),
-            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_))
+            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_))
         )
     }
 
@@ -1974,6 +2045,9 @@ impl State {
             }
             KeyCode::Char('e') if ctrl && !key.mods.alt && self.composer.is_empty() => {
                 return self.thought_all();
+            }
+            KeyCode::Char('b') if ctrl && !key.mods.alt && self.shell_running() => {
+                return vec![Effect::Background];
             }
             KeyCode::Char('t') if ctrl => {
                 return match self.open_tree() {
@@ -2066,6 +2140,10 @@ impl State {
             ),
             Some(Overlay::Inspect(_)) => (
                 "the inspector is open",
+                "close it with Esc, then press Ctrl-G in the composer",
+            ),
+            Some(Overlay::Jobs(_)) => (
+                "the job list is open",
                 "close it with Esc, then press Ctrl-G in the composer",
             ),
             Some(Overlay::Closed) | None => (
@@ -2178,10 +2256,21 @@ impl State {
                 self.rows = rows;
                 Vec::new()
             }
-            Msg::Tick { at } => match self.tick(at) {
-                Ticked::Changed => vec![Effect::Redraw],
-                Ticked::Same => Vec::new(),
-            },
+            Msg::Tick { at } => {
+                let mut effects = match self.tick(at) {
+                    Ticked::Changed => vec![Effect::Redraw],
+                    Ticked::Same => Vec::new(),
+                };
+                let now = self.now;
+                if let Some(Overlay::Jobs(view)) = self.mode.overlay_mut() {
+                    for due in view.due(now) {
+                        if !effects.contains(&due) {
+                            effects.push(due);
+                        }
+                    }
+                }
+                effects
+            }
             Msg::Focus { focused } => {
                 self.window = self.window.focus(focused);
                 Vec::new()
@@ -2327,7 +2416,9 @@ mod tests {
     fn inline(s: &State) -> bool {
         match s.mode.overlay() {
             Some(Overlay::Closed) => true,
-            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_)) => false,
+            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_)) => {
+                false
+            }
             None => card(s).is_some_and(|(_, view)| view == CardView::Inline),
         }
     }
@@ -3226,6 +3317,64 @@ mod tests {
                 "{outcome:?} has its one row and no reason row: {rows:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_call_that_started_a_job_says_its_number_group_and_log_on_a_dim_row_under_its_card() {
+        let mut s = state(72, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        let job = Reason::Job {
+            line: "[3] running · pid 41022 · logs/shell-3.log".to_owned(),
+        };
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                1,
+                "shell",
+                "npm run dev",
+                ToolOutcome::Done { exit: Some(0) },
+                job.clone()
+            ),
+            [
+                "✓ shell npm run dev  1s",
+                "  [3] running · pid 41022 · logs/shell-3.log"
+            ],
+            "a call that succeeded still says the job it left"
+        );
+        let rows = finished_rows(
+            &mut s,
+            2,
+            "shell",
+            "make & false",
+            ToolOutcome::Done { exit: Some(1) },
+            job,
+        );
+        assert_eq!(
+            rows.get(1).map(String::as_str),
+            Some("  [3] running · pid 41022 · logs/shell-3.log"),
+            "and so does one that failed: {rows:?}"
+        );
+        let mut narrow = state(24, 12);
+        type_text(&mut narrow, "q");
+        enter(&mut narrow);
+        committed(&mut narrow);
+        let rows = finished_rows(
+            &mut narrow,
+            1,
+            "shell",
+            "npm run dev",
+            ToolOutcome::Done { exit: Some(0) },
+            Reason::Job {
+                line: "[3] running · pid 41022 · logs/shell-3.log".to_owned(),
+            },
+        );
+        assert_eq!(
+            rows.get(1).map(String::as_str),
+            Some("  [3] running · pid 410…"),
+            "a narrow card cuts the row: {rows:?}"
+        );
     }
 
     #[test]

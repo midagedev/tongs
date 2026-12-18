@@ -13,12 +13,13 @@ use nix::unistd::Pid;
 use serde_json::json;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
+use tongs_core::events::{CallOutcome, Event};
 use tongs_core::hooks::SessionEndReason;
 use tongs_core::run::{Session, UserInput};
 use tongs_core::store::{DirStore, Holder, Store};
-use tongs_core::tools::{AllowAll, JobEnd, JobView, KeptJob, Which};
+use tongs_core::tools::{AllowAll, JobEnd, JobView, KeptJob, MoveRefused, Said, Which};
 
-use super::support::{Rig, Step, TempDir, result_of, rig, tool_spec, within};
+use super::support::{Rig, Step, TempDir, drain, result_of, rig, tool_spec, within};
 
 fn dir_rig(dir: &TempDir) -> Rig {
     rig()
@@ -916,6 +917,263 @@ async fn a_model_stops_only_its_own_jobs_and_a_persons_stop_does_not_wake_it() {
             .iter()
             .any(|note| note.contains("[2] was stopped after ")),
         "but is told at its next request"
+    );
+    within(session.end_session(SessionEndReason::Done, CancellationToken::new()))
+        .await
+        .1
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_calls_finish_event_says_its_jobs_number_group_and_log_for_the_card_and_the_journal_keeps_the_models_line()
+ {
+    let (dir, work) = two("jobs-said");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let mut events = session.events();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call("c1", "shell", &job("sleep 30")),
+            Step::reply(&[]).call("c2", "shell", &json!({ "command": "sleep 30 &" })),
+            Step::reply(&["Started."]),
+        ],
+    )
+    .await;
+    let said: Vec<Said> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::CallFinished {
+                outcome: CallOutcome::Output { said, .. },
+                ..
+            } => Some(said),
+            _ => None,
+        })
+        .collect();
+    let first = group_of(&output_of(&rig, &session, "c1").await);
+    let second = group_of(&output_of(&rig, &session, "c2").await);
+    assert_eq!(
+        said,
+        [
+            Said::job(&format!("[1] running · pid {first} · logs/shell-1.log")),
+            Said::job(&format!("[2] running · pid {second} · logs/shell-2.log")),
+        ],
+        "a job started and a job kept from what a call left both say the row the card draws, its log by folder and file"
+    );
+    assert!(
+        output_of(&rig, &session, "c1")
+            .await
+            .starts_with("[1] running in the background: pid "),
+        "the model's line is as it was"
+    );
+    let (left, hooked) =
+        within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
+    hooked.unwrap();
+    assert_eq!(left.stopped.len(), 2, "both jobs end with the session");
+}
+
+async fn press_when(
+    started: PathBuf,
+    jobs: Arc<tongs_core::tools::Jobs>,
+    session: tongs_core::ids::SessionId,
+) -> Result<usize, MoveRefused> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "the call began within 10 s");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    jobs.move_running(session)
+}
+
+#[tokio::test]
+async fn a_model_call_moved_to_the_background_returns_at_once_and_its_job_ends_with_the_commands_own_exit()
+ {
+    let (dir, work) = two("jobs-moved");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let press = tokio::spawn(press_when(
+        work.join("started"),
+        session.jobs().unwrap(),
+        session.id(),
+    ));
+    within(prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call(
+                "c1",
+                "shell",
+                &json!({ "command": "echo before; touch started; until [ -e go ]; do sleep 0.01; done; echo after; exit 3" }),
+            ),
+            Step::reply(&["Moved."]),
+        ],
+    ))
+    .await;
+    assert_eq!(press.await.unwrap(), Ok(1), "a job had room");
+    let log = log_of(&dir, &session, 1);
+    let moved = output_of(&rig, &session, "c1").await;
+    let pgid = group_of(&moved);
+    assert_eq!(
+        moved,
+        format!(
+            "[1] still running in the background: pid {pgid}, log {}.",
+            log.display()
+        ),
+        "the call returns at once with the job's line alone; what it printed is in the log"
+    );
+    assert!(alive(pgid), "the command runs on");
+    work.file("go", "");
+    let jobs = session.jobs().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let end = loop {
+        if let Some(end) = jobs.list(session.id()).first().and_then(|job| job.end) {
+            break end;
+        }
+        assert!(Instant::now() < deadline, "the job ended within 10 s");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(
+        end,
+        JobEnd::Exited(3),
+        "the moved shell is the job's leader, so its exit is the job's"
+    );
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        text, "before\nafter\n",
+        "the log holds what it printed before and after the move"
+    );
+    within(session.end_session(SessionEndReason::Done, CancellationToken::new()))
+        .await
+        .1
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_move_reaches_only_a_model_call_of_its_session_that_runs_when_it_is_asked() {
+    let (dir, work) = two("jobs-not-moved");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let other = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let jobs = session.jobs().unwrap();
+    assert_eq!(
+        jobs.move_running(session.id()),
+        Err(MoveRefused::NoCall),
+        "a press with nothing running says so"
+    );
+    let press = tokio::spawn(press_when(
+        work.join("started"),
+        Arc::clone(&jobs),
+        other.id(),
+    ));
+    let go = work.join("go");
+    let opener = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::write(go, "").unwrap();
+    });
+    within(prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call(
+                "c1",
+                "shell",
+                &json!({ "command": "touch started; until [ -e go ]; do sleep 0.01; done; echo whole" }),
+            ),
+            Step::reply(&["Done."]),
+        ],
+    ))
+    .await;
+    assert_eq!(
+        press.await.unwrap(),
+        Err(MoveRefused::NoCall),
+        "another session has no call to move"
+    );
+    opener.await.unwrap();
+    assert!(
+        output_of(&rig, &session, "c1").await == "exit_code: 0\nwhole\n",
+        "neither an earlier press nor another session's moves the call: {:?}",
+        output_of(&rig, &session, "c1").await
+    );
+    std::fs::remove_file(work.join("started")).unwrap();
+    std::fs::remove_file(work.join("go")).unwrap();
+    let press = tokio::spawn(press_when(
+        work.join("started"),
+        Arc::clone(&jobs),
+        session.id(),
+    ));
+    let go = work.join("go");
+    let opener = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::write(go, "").unwrap();
+    });
+    let outcome = within(session.run_command_outcome(
+        "touch started; until [ -e go ]; do sleep 0.01; done; echo whole",
+        CancellationToken::new(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        press.await.unwrap(),
+        Err(MoveRefused::NoCall),
+        "a person's line is no call to move"
+    );
+    opener.await.unwrap();
+    assert_eq!(
+        (outcome.entry.output.as_str(), jobs.list(session.id()).len()),
+        ("whole\n", 0),
+        "a person's line runs to its end"
+    );
+    for open in [session, other] {
+        within(open.end_session(SessionEndReason::Done, CancellationToken::new()))
+            .await
+            .1
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_move_with_the_table_full_is_refused_by_name_and_the_call_runs_to_its_end() {
+    let (dir, work) = two("jobs-move-full");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let mut steps: Vec<Step> = Vec::new();
+    let mut first = Step::reply(&[]);
+    for id in ["j0", "j1", "j2", "j3", "j4", "j5", "j6", "j7"] {
+        first = first.call(id, "shell", &job("exec sleep 300"));
+    }
+    steps.push(first);
+    steps.push(Step::reply(&[]).call(
+        "c1",
+        "shell",
+        &json!({ "command": "touch started; until [ -e go ]; do sleep 0.01; done; echo whole" }),
+    ));
+    steps.push(Step::reply(&["Done."]));
+    let (jobs, id, started, go) = (
+        session.jobs().unwrap(),
+        session.id(),
+        work.join("started"),
+        work.join("go"),
+    );
+    let press = tokio::spawn(async move {
+        let refused = press_when(started, jobs, id).await;
+        std::fs::write(go, "").unwrap();
+        refused
+    });
+    within(prompt(&rig, &session, steps)).await;
+    let refused = press.await.unwrap();
+    assert!(
+        matches!(refused, Err(MoveRefused::Full { most: 8 })),
+        "eight jobs run, so the move is refused: {refused:?}"
+    );
+    assert_eq!(
+        refused.unwrap_err().said(),
+        "no room for another job: at most 8 run at once (too_many_jobs)"
+    );
+    assert_eq!(
+        output_of(&rig, &session, "c1").await,
+        "exit_code: 0\nwhole\n",
+        "the call runs on in the foreground to its end"
     );
     within(session.end_session(SessionEndReason::Done, CancellationToken::new()))
         .await

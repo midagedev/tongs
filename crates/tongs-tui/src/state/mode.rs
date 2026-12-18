@@ -6,6 +6,7 @@ use crate::cards::MoveRead;
 use crate::event::{Mono, NodeId, Price, Stop, Tokens, ToolFilter, WaitKind};
 use crate::gleed::Eyes;
 use crate::inspect::{InspectLog, InspectStep, InspectView};
+use crate::jobs::JobsView;
 use crate::meter::estimated_tokens;
 use crate::msg::{Effect, Key, KeyCode};
 use crate::sessions::SessionsModel;
@@ -160,6 +161,7 @@ pub(crate) enum Overlay {
     Tree,
     Sessions(SessionsModel),
     Inspect(InspectView),
+    Jobs(JobsView),
 }
 
 enum Browsed {
@@ -180,6 +182,7 @@ impl Overlay {
             },
             Overlay::Tree => tree_overlay_key(tree, key, plain, ctrl),
             Overlay::Sessions(list) => sessions_overlay_key(list, key, plain, ctrl),
+            Overlay::Jobs(view) => (Overlay::Jobs(view), Browsed::Effects(Vec::new())),
         }
     }
 }
@@ -686,7 +689,11 @@ impl Activity {
             Activity::Free {
                 stage: Stage::Working | Stage::Waiting { .. },
                 overlay:
-                    Overlay::Closed | Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_),
+                    Overlay::Closed
+                    | Overlay::Tree
+                    | Overlay::Sessions(_)
+                    | Overlay::Inspect(_)
+                    | Overlay::Jobs(_),
             }
             | Activity::Deciding { .. } => (
                 Activity::Deciding {
@@ -1338,6 +1345,22 @@ impl Mode {
         match self {
             Mode::Idle { overlay, .. } => Some(overlay),
             Mode::Running(run) => match &run.activity {
+                Activity::Free { overlay, .. } => Some(overlay),
+                Activity::Deciding { .. } => None,
+            },
+        }
+    }
+
+    pub(crate) fn close_overlay(&mut self) {
+        if let Some(overlay) = self.overlay_mut() {
+            *overlay = Overlay::Closed;
+        }
+    }
+
+    pub(crate) fn overlay_mut(&mut self) -> Option<&mut Overlay> {
+        match self {
+            Mode::Idle { overlay, .. } => Some(overlay),
+            Mode::Running(run) => match &mut run.activity {
                 Activity::Free { overlay, .. } => Some(overlay),
                 Activity::Deciding { .. } => None,
             },

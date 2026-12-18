@@ -8,6 +8,7 @@ use crate::composer::{PROMPT_WIDTH, Position, SearchView, VisualRow};
 use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
 use crate::inspect::InspectView;
+use crate::jobs::{self, JobsView};
 use crate::layout::{
     HINT_MIN_ROWS, MenuShare, MenuWant, POPUP_MIN_ROWS, Wants, above_line, popup_max, share, window,
 };
@@ -50,6 +51,7 @@ pub(crate) struct Plan {
     pub(crate) note: u16,
     pub(crate) popup: u16,
     pub(crate) todo: u16,
+    pub(crate) jobs: u16,
     pub(crate) todo_blank: u16,
 }
 
@@ -104,6 +106,7 @@ fn wants(state: &State) -> Wants {
         todo: state
             .live_todo()
             .map_or(0, |list| count(todo::wanted_rows(list, state.rows))),
+        jobs: count(state.live_jobs()),
         answer: u16::from(tail_len(state) > 0),
         answers: state.rows < HINT_MIN_ROWS && hint_answers(state),
     }
@@ -189,6 +192,7 @@ pub(crate) fn plan(state: &State) -> Plan {
         note: shares.note,
         popup: shares.popup,
         todo: shares.todo,
+        jobs: shares.jobs,
         todo_blank: shares.todo_blank,
     }
 }
@@ -482,10 +486,26 @@ fn draw_status(state: &State, plan: Plan, buf: &mut Buffer, y: u16) {
         (Some(only), None) | (None, Some(only)) => Some(only),
         (None, None) => None,
     };
+    let right = with_jobs(state, left.as_ref(), right, width);
     let right = attach_cockpit_badges(state, plan, left.as_ref(), right, width);
     let glow = status_rule_glow(state);
     let line = status_rule(left.as_ref(), right.as_ref(), glow, width, state.palette);
     buf.put_line(0, y, &line, width);
+}
+
+fn with_jobs(state: &State, left: Option<&Line>, right: Option<Line>, width: u16) -> Option<Line> {
+    let Some(mut badge) = jobs::count_badge(state.jobs.running().count(), state.palette) else {
+        return right;
+    };
+    let wide = right.as_ref().map_or(0, |right| right.width() + SEPARATOR);
+    if badge.width() + wide > right_room(left, width) {
+        return right;
+    }
+    if let Some(right) = right {
+        badge.push_text(" · ", state.palette.style(Role::Faint));
+        badge.append(&right);
+    }
+    Some(badge)
 }
 
 fn status_rule_glow(state: &State) -> RuleGlow {
@@ -630,6 +650,8 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
                     Cow::Borrowed(&[("⏎", "queue"), ("esc", "stop")])
                 } else if !run.queued.is_empty() {
                     Cow::Borrowed(&[("↑", "edit queued"), ("esc", "stop")])
+                } else if state.shell_running() {
+                    Cow::Borrowed(&[("esc", "stop"), ("ctrl-b", "background")])
                 } else if let Some(offer) = state.thought_hint() {
                     Cow::Owned(vec![("esc", "stop"), ("^T", "tree"), ("^E", offer)])
                 } else {
@@ -1160,6 +1182,7 @@ pub(crate) fn needed(state: &State) -> u16 {
                 + plan.menu.rows()
                 + plan.popup
                 + plan.todo
+                + plan.jobs
                 + plan.todo_blank
                 + bottom_rows(plan),
         )
@@ -1462,6 +1485,7 @@ enum Cover<'a> {
     Tree,
     Sessions(&'a SessionsModel),
     Inspect(InspectView),
+    Jobs(&'a JobsView),
     Whole { card: &'a Approval, top: usize },
 }
 
@@ -1485,6 +1509,7 @@ fn cover(mode: &Mode) -> Option<Cover<'_>> {
         Overlay::Tree => Some(Cover::Tree),
         Overlay::Sessions(list) => Some(Cover::Sessions(list)),
         Overlay::Inspect(view) => Some(Cover::Inspect(*view)),
+        Overlay::Jobs(view) => Some(Cover::Jobs(view)),
     }
 }
 
@@ -1507,6 +1532,26 @@ fn draw_todo(state: &State, buf: &mut Buffer, y: u16, budget: u16) {
     }
 }
 
+// WHY: a job runs for minutes to hours: its mark moves only while a turn's ember already does, so an idle chat with a
+// server running wakes once a second for the clocks and not at the ember's pace.
+fn draw_jobs(state: &State, buf: &mut Buffer, y: u16, budget: u16) {
+    let mark = match state.mode.run() {
+        Some(_) => ember(state.now, state.motion, state.palette),
+        None => ("●", state.palette.style(Role::Accent)),
+    };
+    let rows = jobs::live_rows(
+        &state.jobs,
+        usize::from(budget),
+        state.now,
+        mark,
+        state.cols,
+        state.palette,
+    );
+    for (slot, line) in (y..).zip(rows.iter()) {
+        buf.put_line(0, slot, line, state.cols);
+    }
+}
+
 pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     buf.resize(state.cols, state.rows);
     if let Some(cover) = cover(&state.mode) {
@@ -1514,6 +1559,7 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
             Cover::Tree => state.tree.draw(buf, state.palette),
             Cover::Sessions(list) => list.draw(buf, state.palette),
             Cover::Inspect(view) => view.draw(&state.inspect, buf, state.palette),
+            Cover::Jobs(view) => view.draw(&state.jobs, state.now, buf, state.palette),
             Cover::Whole { card, top } => draw_whole(card, top, buf, state.palette),
         }
         return Frame {
@@ -1577,7 +1623,7 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     if plan.menu.rows() > 0 {
         y += draw_menu(state, buf, y, plan.menu);
     }
-    let docked = plan.popup + plan.todo + plan.todo_blank;
+    let docked = plan.popup + plan.todo + plan.jobs + plan.todo_blank;
     let status_y = (y + docked).max(state.held.min(state.rows).saturating_sub(bottom_rows(plan)));
     if plan.popup > 0 {
         let popup_y = status_y.saturating_sub(plan.popup);
@@ -1586,6 +1632,10 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     if plan.todo > 0 {
         let todo_y = status_y.saturating_sub(plan.popup + plan.todo);
         draw_todo(state, buf, todo_y, plan.todo);
+    }
+    if plan.jobs > 0 {
+        let jobs_y = status_y.saturating_sub(plan.popup + plan.todo + plan.jobs);
+        draw_jobs(state, buf, jobs_y, plan.jobs);
     }
     y = status_y;
     if plan.note > 0 {

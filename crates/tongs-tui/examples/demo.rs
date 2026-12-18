@@ -235,6 +235,8 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             | Effect::ListStats
             | Effect::ListServer
             | Effect::Jobs { .. }
+            | Effect::JobTail { .. }
+            | Effect::Background
             | Effect::Compact
             | Effect::NewSession
             | Effect::CycleMode

@@ -21,6 +21,7 @@ pub enum Said {
     Nothing,
     Line(Arc<str>),
     Sandbox([&'static str; 2]),
+    Job(Arc<str>),
 }
 
 impl Said {
@@ -32,6 +33,14 @@ impl Said {
         }
         let end = text.floor_char_boundary(SAID_MAX);
         Self::Line(Arc::from(text.get(..end).unwrap_or_default()))
+    }
+
+    #[must_use]
+    pub fn job(row: &str) -> Self {
+        match Self::line(row) {
+            Self::Line(row) => Self::Job(row),
+            Self::Nothing | Self::Sandbox(_) | Self::Job(_) => Self::Nothing,
+        }
     }
 }
 

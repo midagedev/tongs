@@ -96,6 +96,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `show.todo` | `true` or `false`: the todo checklist above the status rule, and the `todo from before` row | shown |
 | `show.surfaces` | `true` or `false`: subtle background tints on truecolour terminals | shown |
 | `show.title` | `true` or `false`: the terminal's window or tab title, `tongs · <session name>`, and the terminal's own title put back at exit | shown |
+| `show.jobs` | `true` or `false`: a row above the status rule for each running background job; the rule's `N jobs` count stays | shown |
 | `engines` | the named engines | structured |
 | `mcpServers` | the named MCP servers | structured |
 | `permissions` | the `allow` and `deny` rules and `frozen` globs | structured |
@@ -500,6 +501,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `endpoint` | `true` (the default) or `false`: the line, once at the start and after a move to another engine, that says the engine is not on this machine and gets the whole conversation and every file the model reads; never said for an engine on this machine |
 | `surfaces` | `true` (the default) or `false`: subtle background tints for code blocks, diffs, selected rows and badges on truecolour terminals; `false` leaves every background transparent |
 | `title` | `true` (the default) or `false`: the terminal's window or tab title, which names the chat and the session, marks a run that works or waits for you, and is put back at exit; `false` writes nothing to it |
+| `jobs` | `true` (the default) or `false`: a row above the status rule for each running background job, with its number, command, time and last line of output; the rule's `N jobs` count stays whatever this says |
 | `todo` | `true` (the default) or `false`: the todo checklist above the status rule while a run works on the list, and the `todo from before` row when a run starts with a list left; the todo rows the transcript keeps are drawn whatever it says |
 
 No `show` key hides a refusal, an error, an approval, the warning that the sandbox is off, or the wait before a retry.

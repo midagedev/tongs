@@ -12,7 +12,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 1s ─────────────────────────────────────
 ›
-  esc stop  ^T tree
+  esc stop  ctrl-b background
 --
 cursor (2, 10)
 
@@ -24,7 +24,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [0..1) accent [2..3) Rgb(255, 196, 107)+bold [3..4) Rgb(255, 235, 200)+bold [4..5) Rgb(255, 196, 107)+bold [5..7) accent+bold [8..30) code [30..34) ash
  9: [0..2) ash [3..5) accent [5..7) Rgb(232, 98, 44) [7..9) Rgb(194, 65, 42) [9..11) Rgb(160, 64, 42) [11..35) faint [35..38) Rgb(160, 64, 42) [38..40) Rgb(194, 65, 42)
 10: [0..2) faint
-11: [6..10) ash [15..19) ash
+11: [6..10) ash [19..29) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -34,4 +34,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [0..1) accent [2..3) Rgb(156, 58, 0)+bold [3..4) hot+bold [4..5) Rgb(156, 58, 0)+bold [5..7) accent+bold [8..30) code [30..34) ash
  9: [0..2) ash [3..5) accent [5..7) Rgb(186, 82, 26) [7..9) Rgb(194, 94, 53) [9..11) Rgb(196, 122, 94) [11..35) faint [35..38) Rgb(196, 122, 94) [38..40) Rgb(194, 94, 53)
 10: [0..2) faint
-11: [6..10) ash [15..19) ash
+11: [6..10) ash [19..29) ash

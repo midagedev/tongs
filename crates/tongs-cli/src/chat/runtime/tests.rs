@@ -777,11 +777,7 @@ fn a_logs_end_is_its_last_twenty_lines_read_from_its_last_bytes_only() {
     let log = log.display().to_string();
     let tail = log_tail(&log).expect("read");
     let expected: Vec<String> = (4981..=5000).map(|n| format!("line {n}")).collect();
-    assert_eq!(
-        tail,
-        format!("the end of {log}:\n{}", expected.join("\n")),
-        "the last twenty lines, after the log's path"
-    );
+    assert_eq!(tail, expected, "the last twenty lines");
     std::fs::remove_dir_all(&dir).ok();
     assert!(log_tail(&log).is_err(), "a log that is gone is an error");
 }

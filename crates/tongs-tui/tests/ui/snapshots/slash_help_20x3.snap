@@ -71,13 +71,12 @@ the commands you…
     between runs
   /jobs [action]
     the background
-    jobs with
-    number, state,
-    time, command
-    and log; N shows
-    the end of a
-    log, kill N or
-    kill all stops
+    jobs in a list:
+    Enter follows a
+    log, x twice
+    stops; N shows a
+    log's end, kill
+    N or all stops
   /skills
     the Agent Skills
     loaded for this
@@ -142,7 +141,7 @@ the commands you…
     message, not as
     a command
 
-  ↑ 139 lines above
+  ↑ 138 lines above
 ────────────────────
 ›
 --
