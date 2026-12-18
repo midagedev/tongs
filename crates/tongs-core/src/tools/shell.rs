@@ -19,7 +19,7 @@ pub use executor::{
     EndOutcome, Event, ExecEnv, ExecError, ExecRequest, Executor, ExitReport, LeftBehind,
     NoExecutor, OutputEnd, RunningCommand,
 };
-pub use jobs::{Jobs, JobsLeft, KeptJob};
+pub use jobs::{Jobs, JobsLeft, KeptJob, MoveRefused};
 pub use local::LocalExecutor;
 pub use log::KeptLog;
 pub use oom::{MEMORY_KILL_NOTICE, MemoryKill};
@@ -30,7 +30,7 @@ pub use sandbox::{
 
 pub(crate) use self::capture::Capture;
 pub use self::jobs::{JobEnd, JobView, Which};
-use self::jobs::{MOST_JOBS, Watched};
+use self::jobs::{MOST_JOBS, MoveTicket, Watched};
 use self::log::Spool;
 use self::oom::KillCount;
 use super::cx::{DEFAULT_SHELL_TIMEOUT, MAX_SHELL_TIMEOUT, PersonEnv, ShellConfig, ToolCx};
@@ -486,7 +486,7 @@ pub(crate) async fn launch(
         timeout,
         output_cap,
         &mut Spool::off(),
-        None,
+        (false, never_moved()),
     )
     .await?;
     Ok((done.ok_or(ToolError::JobOutsideRun)?, output))
@@ -499,13 +499,12 @@ async fn launch_into(
     timeout: Millis,
     output_cap: usize,
     spool: &mut Spool,
-    kept: Option<BoxFuture<'static, ()>>,
+    (keep, moved): (bool, BoxFuture<'static, ()>),
 ) -> Result<(Option<Done>, Captured, Box<dyn RunningCommand>), ToolError> {
     let mut running = cx.executor().spawn(request).await?;
-    if kept.is_some() {
+    if keep {
         running.keep_left();
     }
-    let moved = kept.unwrap_or_else(never_moved);
     let mut capture = Capture::new(output_cap);
     let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
     let done = drive(&mut *running, &mut capture, spool, cancel, deadline, moved).await?;
@@ -618,43 +617,34 @@ impl ShellTool {
         }
         let cap = usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX);
         let kills = self.kill_count.so_far(cancel).await;
-        let kept = match (&home, self.whose) {
-            (Ok(session), Whose::Model) => {
-                Some(Box::pin(std::sync::Arc::clone(cx.jobs()).moves(*session))
-                    as BoxFuture<'static, ()>)
-            }
-            (Ok(_), Whose::Person) => Some(never_moved()),
-            (Err(_), Whose::Model | Whose::Person) => None,
+        let ticket = match (cx.site(), cx.work().logs(), self.whose) {
+            (Some(site), Some(_), Whose::Model) => Some(cx.jobs().movable(site.session)),
+            (None, _, _) | (_, None, _) | (_, _, Whose::Person) => None,
         };
+        let moved = ticket.as_ref().map_or_else(never_moved, MoveTicket::moved);
+        let held = (home.is_ok(), moved);
         let (done, output, running) =
-            launch_into(cx, &request, cancel, timeout, cap, &mut spool, kept).await?;
+            launch_into(cx, &request, cancel, timeout, cap, &mut spool, held).await?;
         let Some(done) = done else {
-            let earlier = if output.dropped_bytes == 0 {
-                output.head.into_bytes()
-            } else {
-                Vec::new()
+            let (Some(site), Some(ticket)) = (cx.site(), ticket) else {
+                return Err(ToolError::JobOutsideRun);
             };
             let job = Job {
-                session: home?,
+                session: site.session,
                 command,
                 kept: false,
                 person,
             };
-            return job
-                .start(cx, &request, spool, Handed::Moved(running), earlier, cancel)
-                .await
-                .map(Ran::Job);
+            let handed = Handed::Moved(running, ticket);
+            let started = job.start(cx, &request, spool, handed, printed(&output), cancel);
+            return started.await.map(Ran::Job);
         };
         let (job, log) = match home {
             Ok(session)
                 if done.left == LeftBehind::Running
                     && matches!(done.ended, Ended::Exited { .. } | Ended::Signaled { .. }) =>
             {
-                let earlier = if output.dropped_bytes == 0 {
-                    output.head.clone().into_bytes()
-                } else {
-                    Vec::new()
-                };
+                let earlier = printed(&output);
                 let job = Job {
                     session,
                     command,
@@ -715,10 +705,18 @@ fn job_home(cx: &ToolCx) -> Result<SessionId, ToolError> {
     Ok(session)
 }
 
+fn printed(output: &Captured) -> Vec<u8> {
+    if output.dropped_bytes == 0 {
+        output.head.clone().into_bytes()
+    } else {
+        Vec::new()
+    }
+}
+
 enum Handed {
     Fresh,
     Left(Box<dyn RunningCommand>),
-    Moved(Box<dyn RunningCommand>),
+    Moved(Box<dyn RunningCommand>, MoveTicket),
 }
 
 struct Job<'a> {
@@ -745,15 +743,15 @@ impl Job<'_> {
             // WHY: the first push makes the log now, through the spool's own create, with what the call printed so far.
             spool.push(Some(earlier), Vec::new(), cancel).await;
             let (log, shown, file) = spool.for_job(self.kept).ok_or(ToolError::NoJobLog)?;
-            let (mut running, still, leader_gone) = match handed {
-                Handed::Left(running) => (running, "still ", true),
-                Handed::Moved(running) => (running, "still ", false),
+            let (mut running, still, leader_gone, ticket) = match handed {
+                Handed::Left(running) => (running, "still ", true, None),
+                Handed::Moved(running, ticket) => (running, "still ", false, Some(ticket)),
                 Handed::Fresh => {
                     let spawning = match file {
                         Some(file) => cx.executor().spawn_kept(request, file),
                         None => cx.executor().spawn(request),
                     };
-                    (spawning.await?, "", false)
+                    (spawning.await?, "", false, None)
                 }
             };
             running.keep_left();
@@ -781,6 +779,7 @@ impl Job<'_> {
                 kept: self.kept,
                 person: self.person,
                 leader_gone,
+                ticket,
                 running,
                 spool,
             });

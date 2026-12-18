@@ -86,7 +86,10 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   background` while one runs; the call returns at once with only `[N] still running in the background: pid PGID, log
   PATH.` (a command that left a process also returns its output), and the command runs on as job [N] with what it
   printed so far at the head of its log and its own exit as the job's end. The timeout no longer applies to it. A `!` line is not
-  moved. Under tmux, whose prefix is Ctrl-B, press it twice. `tongs-core`: `Jobs::move_running` is new.
+  moved. A move that cannot be made says why on a dim row: `no room for another job: at most 8 run at once
+  (too_many_jobs)`, its slots taken under the table's lock so two moves never pass the most, or `no call to move: a
+  job needs this session's logs folder for its log (no_job_log)`. Under tmux, whose prefix is Ctrl-B, press it twice.
+  `tongs-core`: `Jobs::move_running`, returning `Result<usize, MoveRefused>`, is new.
 - **The tool definitions of a new session change: the `shell` description's sentence on longer jobs is rewritten and
   its schema gains `run_in_background`, `keep` and `stop`, with `command` no longer required** (391 bytes;
   `tests/golden/tools/01.request.json` re-recorded, the one difference). A session made earlier keeps the definitions

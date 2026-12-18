@@ -17,7 +17,7 @@ use tongs_core::events::{CallOutcome, Event};
 use tongs_core::hooks::SessionEndReason;
 use tongs_core::run::{Session, UserInput};
 use tongs_core::store::{DirStore, Holder, Store};
-use tongs_core::tools::{AllowAll, JobEnd, JobView, KeptJob, Said, Which};
+use tongs_core::tools::{AllowAll, JobEnd, JobView, KeptJob, MoveRefused, Said, Which};
 
 use super::support::{Rig, Step, TempDir, drain, result_of, rig, tool_spec, within};
 
@@ -977,7 +977,7 @@ async fn press_when(
     started: PathBuf,
     jobs: Arc<tongs_core::tools::Jobs>,
     session: tongs_core::ids::SessionId,
-) -> bool {
+) -> Result<usize, MoveRefused> {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !started.exists() {
         assert!(Instant::now() < deadline, "the call began within 10 s");
@@ -1010,7 +1010,7 @@ async fn a_model_call_moved_to_the_background_returns_at_once_and_its_job_ends_w
         ],
     ))
     .await;
-    assert!(press.await.unwrap(), "a job had room");
+    assert_eq!(press.await.unwrap(), Ok(1), "a job had room");
     let log = log_of(&dir, &session, 1);
     let moved = output_of(&rig, &session, "c1").await;
     let pgid = group_of(&moved);
@@ -1056,9 +1056,10 @@ async fn a_move_reaches_only_a_model_call_of_its_session_that_runs_when_it_is_as
     let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
     let other = rig.harness.new_session(tool_spec(&work)).await.unwrap();
     let jobs = session.jobs().unwrap();
-    assert!(
+    assert_eq!(
         jobs.move_running(session.id()),
-        "a press with nothing running"
+        Err(MoveRefused::NoCall),
+        "a press with nothing running says so"
     );
     let press = tokio::spawn(press_when(
         work.join("started"),
@@ -1083,7 +1084,11 @@ async fn a_move_reaches_only_a_model_call_of_its_session_that_runs_when_it_is_as
         ],
     ))
     .await;
-    press.await.unwrap();
+    assert_eq!(
+        press.await.unwrap(),
+        Err(MoveRefused::NoCall),
+        "another session has no call to move"
+    );
     opener.await.unwrap();
     assert!(
         output_of(&rig, &session, "c1").await == "exit_code: 0\nwhole\n",
@@ -1108,7 +1113,11 @@ async fn a_move_reaches_only_a_model_call_of_its_session_that_runs_when_it_is_as
     ))
     .await
     .unwrap();
-    press.await.unwrap();
+    assert_eq!(
+        press.await.unwrap(),
+        Err(MoveRefused::NoCall),
+        "a person's line is no call to move"
+    );
     opener.await.unwrap();
     assert_eq!(
         (outcome.entry.output.as_str(), jobs.list(session.id()).len()),
@@ -1121,4 +1130,53 @@ async fn a_move_reaches_only_a_model_call_of_its_session_that_runs_when_it_is_as
             .1
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_move_with_the_table_full_is_refused_by_name_and_the_call_runs_to_its_end() {
+    let (dir, work) = two("jobs-move-full");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let mut steps: Vec<Step> = Vec::new();
+    let mut first = Step::reply(&[]);
+    for id in ["j0", "j1", "j2", "j3", "j4", "j5", "j6", "j7"] {
+        first = first.call(id, "shell", &job("exec sleep 300"));
+    }
+    steps.push(first);
+    steps.push(Step::reply(&[]).call(
+        "c1",
+        "shell",
+        &json!({ "command": "touch started; until [ -e go ]; do sleep 0.01; done; echo whole" }),
+    ));
+    steps.push(Step::reply(&["Done."]));
+    let (jobs, id, started, go) = (
+        session.jobs().unwrap(),
+        session.id(),
+        work.join("started"),
+        work.join("go"),
+    );
+    let press = tokio::spawn(async move {
+        let refused = press_when(started, jobs, id).await;
+        std::fs::write(go, "").unwrap();
+        refused
+    });
+    within(prompt(&rig, &session, steps)).await;
+    let refused = press.await.unwrap();
+    assert!(
+        matches!(refused, Err(MoveRefused::Full { most: 8 })),
+        "eight jobs run, so the move is refused: {refused:?}"
+    );
+    assert_eq!(
+        refused.unwrap_err().said(),
+        "no room for another job: at most 8 run at once (too_many_jobs)"
+    );
+    assert_eq!(
+        output_of(&rig, &session, "c1").await,
+        "exit_code: 0\nwhole\n",
+        "the call runs on in the foreground to its end"
+    );
+    within(session.end_session(SessionEndReason::Done, CancellationToken::new()))
+        .await
+        .1
+        .unwrap();
 }

@@ -23,7 +23,9 @@ use tongs_core::store::{
     Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError, StoreOp,
 };
 use tongs_core::todo::{Nudge, TodoEdit, TodoList};
-use tongs_core::tools::{Jobs, ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
+use tongs_core::tools::{
+    Jobs, ModeSeat, MoveRefused, ToolError, WalkBounds, WorkFiles, list_work_files,
+};
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{
@@ -847,15 +849,11 @@ fn jobs_asked(tasks: &mut Tasks, session: &Session, ask: JobsAsk) {
             return;
         }
         JobsAsk::Move => {
-            let moved = session
-                .jobs()
-                .is_some_and(|jobs| jobs.move_running(session.id()));
-            if !moved {
-                tasks.spawn(async {
-                    Done::Said(String::from(
-                        "no room for another job: at most 8 run at once (too_many_jobs)",
-                    ))
-                });
+            let moved = session.jobs().map_or(Err(MoveRefused::NoCall), |jobs| {
+                jobs.move_running(session.id())
+            });
+            if let Err(refused) = moved {
+                tasks.spawn(async move { Done::Said(refused.said()) });
             }
             return;
         }
