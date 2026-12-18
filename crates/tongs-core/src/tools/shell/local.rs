@@ -198,6 +198,10 @@ mod unix {
 
     const POLL: Duration = Duration::from_millis(10);
 
+    // PIN(2026-12-18): design value. SIGKILL ends every member but one in uninterruptible sleep within milliseconds; a
+    // stop that waits on such a member past this is left to the group's drop, so a stop or a session's end finishes.
+    const KILL_WAIT: Duration = Duration::from_secs(2);
+
     // PIN(2026-12-18): design value. A pipeline's member that the closed pipe ends exits within milliseconds of the
     // shell; one still there after this wait is a process the command left running on purpose, kept as a job.
     const SETTLE: Duration = Duration::from_millis(50);
@@ -363,9 +367,15 @@ mod unix {
             while Instant::now() < deadline && self.has_a_live_member()? {
                 sleep(POLL).await;
             }
-            while self.kill_once()? {
+            let deadline = Instant::now() + KILL_WAIT;
+            while self.has_a_live_member()? {
+                if Instant::now() >= deadline {
+                    return Ok(());
+                }
+                self.signal(Some(Signal::SIGKILL))?;
                 sleep(POLL).await;
             }
+            self.pgid = None;
             Ok(())
         }
     }
@@ -436,7 +446,7 @@ mod unix {
             let deadline = Instant::now() + grace;
             if let Ok(status) = timeout(grace, self.child.wait()).await {
                 let exit = exit_of(status)?;
-                while Instant::now() < deadline && self.group.signal(None)? {
+                while Instant::now() < deadline && self.group.has_a_live_member()? {
                     sleep(POLL).await;
                 }
                 Ok(exit)
@@ -1239,6 +1249,33 @@ mod unix {
             assert!(
                 !live_member("garbage", 7),
                 "a line that does not parse names no member"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_group_of_only_zombies_is_terminated_at_once() {
+            let mut child = {
+                use std::os::unix::process::CommandExt as _;
+                let _forks = forks();
+                std::process::Command::new("/bin/sh")
+                    .args(["-c", "exec sleep 300"])
+                    .stdin(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .expect("sh starts")
+            };
+            let pgid = group_id(child.id()).expect("a group id");
+            killpg(pgid, Signal::SIGKILL).expect("the kill");
+            let mut group = Group { pgid: Some(pgid) };
+            let ended = timeout(
+                Duration::from_secs(5),
+                group.terminate(Duration::from_millis(100)),
+            )
+            .await;
+            child.wait().expect("the zombie is reaped");
+            assert!(
+                matches!(ended, Ok(Ok(()))),
+                "a group whose members are all zombies is gone: {ended:?}"
             );
         }
 

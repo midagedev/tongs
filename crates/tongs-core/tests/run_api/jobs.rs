@@ -77,7 +77,31 @@ fn group_of(started: &str) -> i32 {
 }
 
 fn alive(pgid: i32) -> bool {
-    killpg(Pid::from_raw(pgid), None).is_ok()
+    killpg(Pid::from_raw(pgid), None).is_ok() && !only_zombies(pgid)
+}
+
+// WHY: under a PID 1 that never reaps (a container's `sleep infinity`) a killed member stays a zombie in its group.
+#[cfg(target_os = "linux")]
+fn only_zombies(pgid: i32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    !entries.filter_map(Result::ok).any(|entry| {
+        std::fs::read_to_string(entry.path().join("stat")).is_ok_and(|stat| {
+            let mut fields = stat
+                .rsplit_once(") ")
+                .map_or("", |(_, rest)| rest)
+                .split(' ');
+            let state = fields.next();
+            let group = fields.nth(1).and_then(|group| group.parse::<i32>().ok());
+            group == Some(pgid) && !matches!(state, Some("Z" | "X"))
+        })
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn only_zombies(_pgid: i32) -> bool {
+    false
 }
 
 async fn gone_within_5s(pgid: i32) -> bool {
