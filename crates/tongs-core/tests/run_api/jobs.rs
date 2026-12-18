@@ -16,7 +16,7 @@ use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
 use tongs_core::hooks::SessionEndReason;
 use tongs_core::run::{Session, UserInput};
 use tongs_core::store::{DirStore, Holder, Store};
-use tongs_core::tools::{AllowAll, JobView, KeptJob, Which};
+use tongs_core::tools::{AllowAll, JobEnd, JobView, KeptJob, Which};
 
 use super::support::{Rig, Step, TempDir, result_of, rig, tool_spec, within};
 
@@ -487,6 +487,36 @@ async fn a_server_left_running_with_and_is_kept_as_a_job_with_what_it_printed() 
 }
 
 #[tokio::test]
+async fn a_kept_groups_end_is_said_as_ended_not_with_the_exit_of_the_shell_that_left_it() {
+    let (dir, work) = two("jobs-left-exit");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let (text, _) = within(ended_alone(
+        &rig,
+        &session,
+        "(sleep 0.3; echo bye) & exit 7",
+    ))
+    .await;
+    assert!(
+        text.contains("[1] still running in the background"),
+        "{text}"
+    );
+    ended_by_now(&session).await;
+    let jobs = session.jobs().unwrap().list(session.id());
+    assert_eq!(
+        jobs.iter().map(|job| job.end).collect::<Vec<_>>(),
+        vec![Some(JobEnd::Left)],
+        "the shell's exit 7 is not the job's"
+    );
+    prompt(&rig, &session, vec![Step::reply(&["Seen."])]).await;
+    let notes = job_notes(&rig, &session).await;
+    assert!(
+        notes.iter().any(|note| note.contains("[1] ended after ")),
+        "{notes:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_nohup_job_whose_output_goes_elsewhere_is_kept_too() {
     let (dir, work) = two("jobs-nohup");
     let rig = dir_rig(&dir);
@@ -751,8 +781,8 @@ async fn a_persons_line_ending_in_and_starts_a_job_that_never_wakes_the_model() 
     ended_by_now(&session).await;
     assert_eq!(
         jobs.list(session.id()).first().and_then(|job| job.end),
-        Some(tongs_core::tools::JobEnd::Exited(0)),
-        "its end is listed"
+        Some(JobEnd::Left),
+        "its end is listed, as ended: the line's shell exit is not the job's"
     );
     assert!(
         session.wake(CancellationToken::new()).await.is_none(),

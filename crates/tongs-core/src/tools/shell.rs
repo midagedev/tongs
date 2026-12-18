@@ -725,6 +725,7 @@ impl Job<'_> {
                 shown,
                 kept: self.kept,
                 person: self.person,
+                adopted,
                 running,
                 spool,
             });

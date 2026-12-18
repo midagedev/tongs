@@ -96,6 +96,7 @@ pub(crate) struct Watched {
     pub(crate) shown: String,
     pub(crate) kept: bool,
     pub(crate) person: bool,
+    pub(crate) adopted: bool,
     pub(crate) running: Box<dyn RunningCommand>,
     pub(crate) spool: Spool,
 }
@@ -128,6 +129,7 @@ impl Jobs {
         let work: BoxFuture<'static, ()> = Box::pin(watch(
             Arc::downgrade(self),
             number,
+            job.adopted,
             job.running,
             job.spool,
             stop.clone(),
@@ -326,12 +328,14 @@ impl Jobs {
 async fn watch(
     jobs: Weak<Jobs>,
     number: u64,
+    adopted: bool,
     mut running: Box<dyn RunningCommand>,
     mut spool: Spool,
     stop: CancellationToken,
 ) {
     let mut capture = Capture::new(TAIL_BYTES);
-    let mut left = false;
+    // WHY: an adopted group's leader, the shell that left it, was reaped by the call: its exit is not the job's.
+    let mut left = adopted;
     let end = loop {
         let done = drive(
             &mut *running,
