@@ -12,7 +12,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## 0.1.7 — unreleased
+## 0.1.7 — 2026-12-19
 
 ### Retries
 
