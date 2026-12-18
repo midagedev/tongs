@@ -212,6 +212,11 @@ impl fmt::Display for ExtraFault {
 impl BudgetField {
     pub const DEFAULT: &'static str = "reasoning_budget";
 
+    #[must_use]
+    pub fn name_or_default(field: Option<&Self>) -> &str {
+        field.map_or(Self::DEFAULT, Self::as_str)
+    }
+
     const MAX_LEN: usize = 64;
 
     pub fn new(name: &str) -> Result<Self, WireError> {
@@ -354,9 +359,7 @@ pub struct Reasoning {
 impl Reasoning {
     #[must_use]
     pub fn budget_field_name(&self) -> &str {
-        self.budget_field
-            .as_ref()
-            .map_or(BudgetField::DEFAULT, BudgetField::as_str)
+        BudgetField::name_or_default(self.budget_field.as_ref())
     }
 
     #[must_use]
@@ -993,9 +996,7 @@ impl RequestFields {
 
     #[must_use]
     pub fn budget_field_name(&self) -> &str {
-        self.budget_field
-            .as_ref()
-            .map_or(BudgetField::DEFAULT, BudgetField::as_str)
+        BudgetField::name_or_default(self.budget_field.as_ref())
     }
 
     fn budget_top(&self) -> &str {
