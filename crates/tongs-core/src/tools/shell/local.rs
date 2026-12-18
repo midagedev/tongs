@@ -301,132 +301,28 @@ mod unix {
     // WHY: a script in the argv of tongs's own `sh` is matched by a `pkill -f` the script runs, which then ends the call.
     const FROM_ENV: &str = "eval \"unset TONGS_COMMAND;$TONGS_COMMAND\"";
 
-    // WHY: bash-as-sh runs a lone outside command in its own place, so a signal that ends it is the call's; through eval
-    // it would be sh's exit 128+N and a line of its own. Only a word exec reaches the same program as sh would is exec'd.
-    const FROM_ENV_EXEC: &str = "eval \"unset TONGS_COMMAND;exec $TONGS_COMMAND\"";
-
     fn out_of_argv(argv: &[String]) -> (std::borrow::Cow<'_, [String]>, Option<&str>) {
         match argv {
-            [sh, flag, script] if sh == "/bin/sh" && flag == "-c" => {
-                let run = if lone_command(script) {
-                    FROM_ENV_EXEC
-                } else {
-                    FROM_ENV
-                };
-                (
-                    std::borrow::Cow::Owned(vec![sh.clone(), flag.clone(), run.to_owned()]),
-                    Some(script.as_str()),
-                )
-            }
+            [sh, flag, script] if sh == "/bin/sh" && flag == "-c" && !lone_command(script) => (
+                std::borrow::Cow::Owned(vec![sh.clone(), flag.clone(), FROM_ENV.to_owned()]),
+                Some(script.as_str()),
+            ),
             _ => (std::borrow::Cow::Borrowed(argv), None),
         }
     }
 
-    const NOT_PROGRAMS: &[&str] = &[
-        "!",
-        ".",
-        ":",
-        "[",
-        "[[",
-        "]]",
-        "alias",
-        "bg",
-        "bind",
-        "break",
-        "builtin",
-        "caller",
-        "case",
-        "cd",
-        "command",
-        "compgen",
-        "complete",
-        "continue",
-        "coproc",
-        "declare",
-        "dirs",
-        "disown",
-        "do",
-        "done",
-        "echo",
-        "elif",
-        "else",
-        "enable",
-        "esac",
-        "eval",
-        "exec",
-        "exit",
-        "export",
-        "false",
-        "fc",
-        "fg",
-        "fi",
-        "for",
-        "function",
-        "getopts",
-        "hash",
-        "help",
-        "history",
-        "if",
-        "in",
-        "jobs",
-        "kill",
-        "let",
-        "local",
-        "logout",
-        "mapfile",
-        "popd",
-        "printf",
-        "pushd",
-        "pwd",
-        "read",
-        "readarray",
-        "readonly",
-        "return",
-        "select",
-        "set",
-        "shift",
-        "shopt",
-        "source",
-        "suspend",
-        "test",
-        "then",
-        "time",
-        "times",
-        "trap",
-        "true",
-        "type",
-        "typeset",
-        "ulimit",
-        "umask",
-        "unalias",
-        "unset",
-        "until",
-        "wait",
-        "while",
-        "{",
-        "}",
-    ];
-
+    // WHY: a lone command is handed to sh as it always was: bash-as-sh runs it in its own place, so a signal that ends it
+    // is the call's and a `pkill -f` of its words is pkill itself; through eval it would be sh's exit and sh's lines.
     fn lone_command(script: &str) -> bool {
         let bytes = script.as_bytes();
-        let operator = bytes.iter().enumerate().any(|(at, byte)| match byte {
+        !bytes.iter().enumerate().any(|(at, byte)| match byte {
             b';' | b'|' | b'\n' | b'(' | b')' | b'{' | b'}' | b'`' => true,
             b'&' => !matches!(
                 at.checked_sub(1).and_then(|before| bytes.get(before)),
                 Some(b'>' | b'<')
             ),
             _ => false,
-        });
-        let first = script.split_whitespace().next().unwrap_or_default();
-        let plain = !first.is_empty()
-            && first.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric()
-                    || matches!(
-                        byte,
-                        b'_' | b'.' | b'/' | b'+' | b'-' | b':' | b'@' | b'%' | b','
-                    )
-            });
-        !operator && plain && !NOT_PROGRAMS.contains(&first)
+        })
     }
 
     // WHY: a group is signalled by number, so a number freed by an empty group may name a stranger's: accepted, see
@@ -1386,15 +1282,16 @@ mod unix {
         }
 
         #[test]
-        fn only_a_lone_outside_command_is_execd_in_the_place_of_sh() {
+        fn only_a_command_with_no_list_pipeline_or_substitution_is_handed_to_sh_whole() {
             for script in [
                 "python3 train.py --epochs 3",
                 "npm run dev > out.log 2>&1",
-                "./server --port=8080",
                 "pkill -f server.py",
                 "cargo test 'a b' \"c\" $HOME",
+                "FOO=1 make",
+                "echo hi",
             ] {
-                assert!(lone_command(script), "{script:?} is one outside command");
+                assert!(lone_command(script), "{script:?} is one command");
             }
             for script in [
                 "make; make test",
@@ -1407,19 +1304,21 @@ mod unix {
                 "echo `date`",
                 "{ make; }",
                 "(make)",
-                "echo hi",
-                "cd sub",
-                "exit 3",
-                "FOO=1 make",
-                "$CMD run",
-                "'make' x",
-                "time make",
-                "! make",
-                "",
-                "   ",
             ] {
-                assert!(!lone_command(script), "{script:?} is not exec'd");
+                assert!(!lone_command(script), "{script:?} goes through eval");
             }
+            let argv = |script: &str| ["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()];
+            let lone = argv("pkill -f server.py");
+            assert_eq!(
+                out_of_argv(&lone),
+                (std::borrow::Cow::Borrowed(&lone[..]), None)
+            );
+            let list = argv("pkill -f server.py; echo done");
+            assert_eq!(
+                out_of_argv(&list).1,
+                Some("pkill -f server.py; echo done"),
+                "a list's text leaves the argv"
+            );
         }
 
         #[tokio::test]

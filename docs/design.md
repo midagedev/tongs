@@ -1058,10 +1058,10 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   is recorded in the session's first `policy` entry. (The chat's `--allow-all` is not that approver: it only permits the
   mode `all` via `/mode all` or `--mode all`, §7.3.)
 - **`sh -c <command>`** (Unix only: elsewhere the executor refuses by name, `Unsupported`; since 2026-12-18 the text
-  is not in sh's argv, where a `pkill -f` of its own words found it: sh runs `eval "unset TONGS_COMMAND;…"` with the
-  text in that variable, and `eval "…exec …"` for a lone outside command, one with no list, pipeline, `&`, subshell or
-  substitution whose first word is a plain name and no builtin, so such a command is in sh's place as bash-as-sh ran it
-  and a signal that ends it is the call's; dash never exec'd and does now), `cwd` under a granted root
+  of a command with a list, a pipeline, a `&`, a subshell or a substitution is not in sh's argv, where a `pkill -f` of
+  its own words found it: sh runs `eval "unset TONGS_COMMAND;…"` with the text in that variable. A lone command is
+  handed to `sh -c` as before, which bash-as-sh runs in its own place, so its results are unchanged; a lone `pkill -f`
+  under dash, which does not, still matches its own sh), `cwd` under a granted root
   (default: the first), stdin closed, and an environment of exactly the variables the session's config lists, the
   child's own cleared first. The CLI lists `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where set, and
   nothing else but the names the person gave (2026-12-12: repeatable `--shell-env NAME`, the config file's
