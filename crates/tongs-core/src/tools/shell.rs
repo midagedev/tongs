@@ -1,5 +1,6 @@
 mod capture;
 mod executor;
+mod jobs;
 mod local;
 mod log;
 mod oom;
@@ -18,6 +19,8 @@ pub use executor::{
     EndOutcome, Event, ExecEnv, ExecError, ExecRequest, Executor, ExitReport, LeftBehind,
     NoExecutor, OutputEnd, RunningCommand,
 };
+pub(crate) use jobs::Jobs;
+pub use jobs::{JobsLeft, KeptJob};
 pub use local::LocalExecutor;
 pub use log::KeptLog;
 pub use oom::{MEMORY_KILL_NOTICE, MemoryKill};
@@ -27,7 +30,8 @@ pub use sandbox::{
 };
 
 pub(crate) use self::capture::Capture;
-use self::log::Spool;
+use self::jobs::{MOST_JOBS, Watched};
+use self::log::{JobLog, Spool};
 use self::oom::KillCount;
 use super::cx::{DEFAULT_SHELL_TIMEOUT, MAX_SHELL_TIMEOUT, PersonEnv, ShellConfig, ToolCx};
 use super::error::ToolError;
@@ -43,13 +47,13 @@ use crate::workfolder::WorkPath;
 
 fn description() -> String {
     format!(
-        "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. A command with no timeout_s is ended after {} and none runs longer than {}, and a process it leaves running is ended with it, so split a longer job into steps that each finish in time. Output is cut in the middle if it is long, and the result says how much. Prefer the file tools for reading and changing files.",
+        "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. A command with no timeout_s is ended after {} and none runs longer than {}, and a process it leaves running is ended with it, so split a longer job into steps that each finish in time, or start it with background: true. Such a job returns at once with its process group and a log to read or grep, you are told when it ends, kill -- -PGID stops it, and it is stopped when the session ends unless keep is true. Output is cut in the middle if it is long, and the result says how much. Prefer the file tools for reading and changing files.",
         DEFAULT_SHELL_TIMEOUT.words(),
         MAX_SHELL_TIMEOUT.words()
     )
 }
 
-const SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line, run with sh -c."},"cwd":{"type":"string","description":"The folder to run in. Default: the work folder."},"timeout_s":{"type":"integer","description":"Seconds before the command is ended. There is a default and a limit."}},"required":["command"],"additionalProperties":false}"#;
+const SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line, run with sh -c."},"cwd":{"type":"string","description":"The folder to run in. Default: the work folder."},"timeout_s":{"type":"integer","description":"Seconds before the command is ended. There is a default and a limit."},"background":{"type":"boolean","description":"Run the command as a job past the call: give the program itself, not with & or nohup."},"keep":{"type":"boolean","description":"With background, leave the job running after tongs ends."}},"required":["command"],"additionalProperties":false}"#;
 
 const NAME: &str = "shell";
 
@@ -61,6 +65,10 @@ struct Args {
     command: String,
     cwd: Option<String>,
     timeout_s: Option<u64>,
+    #[serde(default)]
+    background: bool,
+    #[serde(default)]
+    keep: bool,
 }
 
 pub(crate) fn does_nothing(tool: &str, arguments: &str) -> bool {
@@ -89,9 +97,7 @@ impl From<ExitReport> for Ended {
 const OUTPUT_HELD_OPEN: &str =
     "[output may be incomplete: a process the command left behind still holds its output]";
 
-const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then:";
-
-const IN_ITS_OWN_SESSION: &str = "perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
+const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or start it with background: true to leave it running past the call.";
 
 pub const STOPPED_BACKGROUND_NOTICE: &str =
     "a background process was still running when the command ended and was stopped";
@@ -130,7 +136,7 @@ impl Limit {
                 ceiling.words()
             ),
             Self::Ceiling => format!(
-                "note: {} is the longest a command may run. Split the job into steps that each finish in time, or start it in a session of its own and look at its log in later calls: {IN_ITS_OWN_SESSION}",
+                "note: {} is the longest a command may run. Split the job into steps that each finish in time, or start it with background: true and look at its log in later calls.",
                 timeout.words()
             ),
         }
@@ -260,7 +266,8 @@ impl ShellReport {
             if !out.ends_with('\n') {
                 out.push('\n');
             }
-            push_fmt(out, format_args!("{LEFT_RUNNING} {IN_ITS_OWN_SESSION}\n"));
+            out.push_str(LEFT_RUNNING);
+            out.push('\n');
         }
     }
 
@@ -548,6 +555,76 @@ impl ShellTool {
     }
 }
 
+impl ShellTool {
+    async fn start_job(
+        &self,
+        plan: &Plan,
+        kept: bool,
+        cx: &ToolCx,
+        cancel: &CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        let [Effect::Process { command, cwd }] = plan.effects() else {
+            return Err(plan.foreign());
+        };
+        let session = cx.site().ok_or(ToolError::JobOutsideRun)?.session;
+        let dir = cx.work().logs().ok_or(ToolError::NoJobLog)?.to_path_buf();
+        if !cx.jobs().has_room() {
+            return Err(ToolError::TooManyJobs { most: MOST_JOBS });
+        }
+        let confine = self.confinement(cx)?;
+        let request = ExecRequest {
+            argv: shell_argv(command),
+            cwd: recheck_directory(cx, cwd, cancel).await?,
+            env: self.whose.env(cx.shell()),
+            confine,
+        };
+        let work = cx.work().clone();
+        let log = blocking(cancel, move |_| {
+            JobLog::create(&dir, &work).map_err(|error| ToolError::Io {
+                op: "create a log in",
+                path: dir.display().to_string(),
+                kind: error.kind(),
+            })
+        })
+        .await?;
+        let path = log.path().to_path_buf();
+        let shown = log.shown().to_owned();
+        let name = path
+            .file_stem()
+            .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+        let (running, spool) = if kept {
+            let file = log.into_file();
+            (
+                cx.executor().spawn_kept(&request, file).await?,
+                Spool::off(),
+            )
+        } else {
+            (cx.executor().spawn(&request).await?, log.into_spool())
+        };
+        let pgid = running.group().ok_or(ExecError::Io {
+            op: "read the job's process group",
+            kind: std::io::ErrorKind::InvalidData,
+        })?;
+        let mut text = format!(
+            "{name} runs in the background as process group {pgid}, writing to {shown}. You will be told when it ends; kill -- -{pgid} stops it."
+        );
+        if kept {
+            text.push_str(" It is kept running after tongs ends.");
+        }
+        cx.jobs().adopt(Watched {
+            session,
+            name,
+            pgid,
+            log: path,
+            shown,
+            kept,
+            running,
+            spool,
+        });
+        Ok(ToolOutput::new(text))
+    }
+}
+
 fn denial_hint(command: &str, level: Sandbox, ended: Ended, output: &Captured) -> Option<Sandbox> {
     let failed = matches!(ended, Ended::Exited { code } if code != 0);
     if !failed || level.hint().is_none() || Sandbox::is_remote_command(command) {
@@ -613,6 +690,11 @@ impl Tool for ShellTool {
         if args.timeout_s == Some(0) {
             return Err(bad("timeout_s must be at least 1"));
         }
+        if args.keep && !args.background {
+            return Err(bad(
+                "keep applies only to a job started with background: true",
+            ));
+        }
         let cwd = cx.work().resolve(args.cwd.as_deref().unwrap_or("."))?;
         self.confinement(cx)?;
         Ok(Plan::new(
@@ -632,6 +714,10 @@ impl Tool for ShellTool {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
+            let args: Args = parse_args(plan.tool(), plan.arguments())?;
+            if args.background {
+                return self.start_job(&plan, args.keep, cx, cancel).await;
+            }
             let report = self.execute(&plan, cx, cancel).await?;
             let text = ToolOutput::new(report.render()).with_said(report.said());
             match report.ended {
@@ -1356,7 +1442,7 @@ mod tests {
             };
             assert_eq!(
                 leaving.render(),
-                format!("{status}\nstarted\n{LEFT_RUNNING} {IN_ITS_OWN_SESSION}\n"),
+                format!("{status}\nstarted\n{LEFT_RUNNING}\n"),
                 "{ended:?}: one line more at the end, in bytes that do not change, and nothing else moved"
             );
             assert_eq!(
@@ -1384,8 +1470,8 @@ mod tests {
     }
 
     #[test]
-    fn the_way_to_start_a_job_in_its_own_session_is_said_once_at_the_longest_limit_or_after_a_stopped_job()
-     {
+    fn the_way_to_start_a_background_job_is_said_once_at_the_longest_limit_or_after_a_stopped_job()
+    {
         let ceiling = Millis::new(600_000);
         for ended in [
             Ended::Exited { code: 0 },
@@ -1407,7 +1493,10 @@ mod tests {
                     };
                     let at_the_longest = ended == Ended::TimedOut && limit == Limit::Ceiling;
                     assert_eq!(
-                        report.render().matches(IN_ITS_OWN_SESSION).count(),
+                        report
+                            .render()
+                            .matches("start it with background: true")
+                            .count(),
                         usize::from(at_the_longest || report.stopped_background()),
                         "{ended:?}, {left:?}, {limit:?}: where a larger timeout_s is possible that stays the advice"
                     );

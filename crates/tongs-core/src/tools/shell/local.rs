@@ -1,3 +1,5 @@
+use std::fs::File;
+
 use super::executor::{ExecError, ExecRequest, Executor, RunningCommand};
 #[cfg(target_os = "linux")]
 use super::sandbox::Confine;
@@ -25,18 +27,41 @@ impl Default for LocalExecutor {
     }
 }
 
+pub(super) enum Out {
+    Pipe,
+    Kept(File),
+}
+
 impl Executor for LocalExecutor {
     fn spawn<'a>(
         &'a self,
         request: &'a ExecRequest,
     ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>> {
+        self.launched(request, Out::Pipe)
+    }
+
+    fn spawn_kept<'a>(
+        &'a self,
+        request: &'a ExecRequest,
+        log: File,
+    ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>> {
+        self.launched(request, Out::Kept(log))
+    }
+}
+
+impl LocalExecutor {
+    fn launched<'a>(
+        &'a self,
+        request: &'a ExecRequest,
+        out: Out,
+    ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>> {
         #[cfg(target_os = "linux")]
         {
-            Box::pin(async move { launch(request, self.grace).await })
+            Box::pin(async move { launch(request, self.grace, out).await })
         }
         #[cfg(not(target_os = "linux"))]
         {
-            Box::pin(async move { start(request, self.grace) })
+            Box::pin(async move { start(request, self.grace, out) })
         }
     }
 }
@@ -45,15 +70,16 @@ impl Executor for LocalExecutor {
 async fn launch(
     request: &ExecRequest,
     grace: Millis,
+    out: Out,
 ) -> Result<Box<dyn RunningCommand>, ExecError> {
     if let Confine::Work(work) = &request.confine {
         let work = std::sync::Arc::clone(work);
-        return confined::start_on_thread(request, grace, move || {
+        return confined::start_on_thread(request, grace, out, move || {
             crate::tools::shell::sandbox::restrict_this_thread(&work)
         })
         .await;
     }
-    start(request, grace)
+    start(request, grace, out)
 }
 
 #[cfg(target_os = "linux")]
@@ -63,12 +89,13 @@ mod confined {
     use tokio::runtime::Handle;
     use tokio::sync::oneshot;
 
-    use super::{ExecError, ExecRequest, Millis, RunningCommand, start};
+    use super::{ExecError, ExecRequest, Millis, Out, RunningCommand, start};
     use crate::tools::shell::sandbox::SandboxError;
 
     pub(super) async fn start_on_thread(
         request: &ExecRequest,
         grace: Millis,
+        out: Out,
         restrict: impl FnOnce() -> Result<(), SandboxError> + Send + 'static,
     ) -> Result<Box<dyn RunningCommand>, ExecError> {
         let io = |op| {
@@ -93,7 +120,7 @@ mod confined {
                 let _inside = runtime.enter();
                 let started = restrict()
                     .map_err(ExecError::Sandbox)
-                    .and_then(|()| start(&request, grace));
+                    .and_then(|()| start(&request, grace, out));
                 // WHY: a caller that was dropped is gone; the command comes back in the error and is dropped here,
                 // which ends its group.
                 sender.send(started).ok();
@@ -114,7 +141,11 @@ mod confined {
 }
 
 #[cfg(not(unix))]
-fn start(_request: &ExecRequest, _grace: Millis) -> Result<Box<dyn RunningCommand>, ExecError> {
+fn start(
+    _request: &ExecRequest,
+    _grace: Millis,
+    _out: Out,
+) -> Result<Box<dyn RunningCommand>, ExecError> {
     Err(ExecError::Unsupported {
         platform: "this platform",
         what: "ending a process tree needs a job object",
@@ -144,7 +175,7 @@ mod unix {
     use tokio::process::{Child, Command};
     use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-    use super::{BoxFuture, Millis};
+    use super::{BoxFuture, Millis, Out};
     use crate::tools::shell::executor::{
         EndOutcome, Event, ExecEnv, ExecError, ExecRequest, ExitReport, LeftBehind, OutputEnd,
         RunningCommand,
@@ -170,6 +201,7 @@ mod unix {
     pub(super) fn start(
         request: &ExecRequest,
         grace: Millis,
+        out: Out,
     ) -> Result<Box<dyn RunningCommand>, ExecError> {
         if request.argv.is_empty() {
             return Err(ExecError::EmptyCommand);
@@ -186,10 +218,16 @@ mod unix {
                 kind: error.kind(),
             }
         };
-        let (sender, receiver) = pipe().map_err(io("create the output pipe"))?;
-        let for_stdout: OwnedFd = sender
-            .into_blocking_fd()
-            .map_err(io("open the output pipe"))?;
+        let (for_stdout, pipe, kept): (OwnedFd, _, _) = match out {
+            Out::Pipe => {
+                let (sender, receiver) = pipe().map_err(io("create the output pipe"))?;
+                let sender = sender
+                    .into_blocking_fd()
+                    .map_err(io("open the output pipe"))?;
+                (sender, Pipe::Open(receiver), false)
+            }
+            Out::Kept(log) => (log.into(), Pipe::Closed, true),
+        };
         let for_stderr = for_stdout
             .try_clone()
             .map_err(io("share the output pipe"))?;
@@ -218,17 +256,23 @@ mod unix {
                 .stdout(Stdio::from(for_stdout))
                 .stderr(Stdio::from(for_stderr))
                 .process_group(0)
-                .kill_on_drop(true);
+                .kill_on_drop(!kept);
             command.spawn().map_err(|error| ExecError::Spawn {
                 program: program.clone(),
                 kind: error.kind(),
             })?
         };
+        // WHY: a kept job outlives tongs, so tongs never signals its group, not at its exit nor when it is dropped.
+        let process = if kept {
+            Process {
+                child,
+                group: Group { pgid: None },
+            }
+        } else {
+            Process::of(child)?
+        };
         Ok(Box::new(Running {
-            phase: Phase::Alive(Alive {
-                process: Process::of(child)?,
-                pipe: Pipe::Open(receiver),
-            }),
+            phase: Phase::Alive(Alive { process, pipe }),
             grace: Duration::from_millis(grace.get()),
             drain: DRAIN_WAIT,
             room: DRAIN_ROOM,
@@ -782,6 +826,16 @@ mod unix {
 
         fn end(&mut self) -> BoxFuture<'_, Result<EndOutcome, ExecError>> {
             Box::pin(self.end_group())
+        }
+
+        fn group(&self) -> Option<u32> {
+            match &self.phase {
+                Phase::Alive(alive) => alive.process.child.id(),
+                Phase::Draining(_)
+                | Phase::Clearing { .. }
+                | Phase::Exited { .. }
+                | Phase::Delivered => None,
+            }
         }
     }
 

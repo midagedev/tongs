@@ -60,7 +60,8 @@ pub(crate) fn said(kind: NoteKind, text: &str) -> &str {
         | NoteKind::Check
         | NoteKind::TodoCarried
         | NoteKind::TodoEdited
-        | NoteKind::TodoNudge => note_said(text),
+        | NoteKind::TodoNudge
+        | NoteKind::Job => note_said(text),
     }
 }
 
@@ -286,7 +287,8 @@ pub(crate) async fn notes(
             | NoteKind::Check
             | NoteKind::TodoCarried
             | NoteKind::TodoEdited
-            | NoteKind::TodoNudge => continue,
+            | NoteKind::TodoNudge
+            | NoteKind::Job => continue,
         };
         notes.push(NoteEntry::of(kind, text));
     }

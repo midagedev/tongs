@@ -1002,7 +1002,8 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
         | NoteKind::Limit
         | NoteKind::Message
         | NoteKind::Length
-        | NoteKind::Deadline => vec![UiEvent::Noted {
+        | NoteKind::Deadline
+        | NoteKind::Job => vec![UiEvent::Noted {
             text: crate::situation::said(note, text).to_owned(),
         }],
     }

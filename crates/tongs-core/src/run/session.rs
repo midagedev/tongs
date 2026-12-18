@@ -36,7 +36,7 @@ use crate::projection::{PathImages, Projection, ProjectionError};
 use crate::sight::Sight;
 use crate::store::{BlobStore, Durability, FactStore, Store};
 use crate::todo::{Nudge, TodoEdit, TodoList, TodoTracker};
-use crate::tools::{ApprovalMode, Recorded, recorded_mode};
+use crate::tools::{ApprovalMode, JobsLeft, Recorded, recorded_mode};
 use crate::tree::{
     ActiveWindow, FLAG_CHECK_RELEVANT, FLAG_POLICY_ALWAYS, FLAG_TODO_RELEVANT, SessionCard, Tree,
     TreeError, TreeView,
@@ -544,6 +544,19 @@ impl Session {
     }
 
     pub async fn end_session(
+        &self,
+        reason: SessionEndReason,
+        cancel: CancellationToken,
+    ) -> Result<JobsLeft, SessionError> {
+        let hooked = self.end_hooks(reason, cancel).await;
+        let left = match &self.inner.seats.tools {
+            Some(seat) => seat.set.jobs().end(self.inner.id).await,
+            None => JobsLeft::default(),
+        };
+        hooked.map(|()| left)
+    }
+
+    async fn end_hooks(
         &self,
         reason: SessionEndReason,
         cancel: CancellationToken,

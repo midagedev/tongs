@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use serde_json::{Value, json};
 use tongs_core::ids::SessionId;
 use tongs_core::run::{Stop, StopCheck};
-use tongs_core::tools::{SandboxState, Unavailable};
+use tongs_core::tools::{JobsLeft, SandboxState, Unavailable};
 use tongs_core::units::Millis;
 use tongs_tui::Show;
 
@@ -45,7 +45,7 @@ pub(crate) fn exit_of(cause: Option<Cause>, whole: &Result<(), Incomplete>, refu
     }
 }
 
-pub(crate) const RESULT: [(&str, &str); 21] = [
+pub(crate) const RESULT: [(&str, &str); 22] = [
     ("event", "always `result`"),
     (
         "stop",
@@ -105,6 +105,10 @@ pub(crate) const RESULT: [(&str, &str); 21] = [
     (
         "sandbox",
         "what held the `shell` tool's commands: null with --no-tools (no command runs); else `state` enforced (confined to the work folder and the session's temp folder), off (asked off) or no_sandbox (nothing was asked, this machine cannot enforce it, commands ran unconfined), and `reason`, null or the name of why no_sandbox",
+    ),
+    (
+        "jobs",
+        "the background jobs at the end of the run: `stopped`, the names of those tongs stopped, and `kept`, each job started with keep that still runs ({name, pgid, log})",
     ),
 ];
 
@@ -167,6 +171,7 @@ pub(crate) struct Report<'a> {
     pub(crate) tally: &'a Tally,
     pub(crate) show: Show,
     pub(crate) validated_json: Option<&'a str>,
+    pub(crate) jobs: JobsLeft,
 }
 
 impl Report<'_> {
@@ -233,6 +238,10 @@ impl Report<'_> {
             "changed": tally.changed().json(),
             "check": tally.check().map_or(Value::Null, crate::eventlog::check_json),
             "sandbox": self.sandbox.json(),
+            "jobs": {
+                "stopped": self.jobs.stopped,
+                "kept": self.jobs.kept.iter().map(|job| json!({"name": job.name, "pgid": job.pgid, "log": job.log})).collect::<Vec<_>>(),
+            },
         })
         .to_string()
     }
@@ -306,6 +315,15 @@ impl Report<'_> {
                 "retries {} (waited {})",
                 tally.retries(),
                 seconds(tally.retry_wait())
+            ));
+        }
+        if !self.jobs.stopped.is_empty() {
+            parts.push(format!("jobs stopped {}", self.jobs.stopped.join(", ")));
+        }
+        for job in &self.jobs.kept {
+            parts.push(format!(
+                "kept {} (process group {}, log {})",
+                job.name, job.pgid, job.log
             ));
         }
         if let Some(id) = self.session {

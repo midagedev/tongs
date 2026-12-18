@@ -892,6 +892,7 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Arc<Entry>, RunError> {
         if ask == Ask::Fresh {
             last = self.receive(last).await?.0;
+            last = self.tell_jobs(last).await?;
             last = self.tell_time(last).await?;
         }
         if ask == Ask::Limit {
@@ -1446,6 +1447,20 @@ impl<'s, 'c> Run<'s, 'c> {
             last = self.append_path(EntryBody::User(part)).await?;
         }
         self.todo_note(last).await
+    }
+
+    async fn tell_jobs(&mut self, last: Arc<Entry>) -> Result<Arc<Entry>, JournalError> {
+        let Some(seat) = &self.ctx.seats.tools else {
+            return Ok(last);
+        };
+        let jobs = seat.set.jobs();
+        let session = self.state.journal.session();
+        let Some((text, told)) = jobs.note(session, &CancellationToken::new()).await else {
+            return Ok(last);
+        };
+        let entry = self.append_note(NoteEntry::of(NoteKind::Job, text)).await?;
+        jobs.told(&told);
+        Ok(entry)
     }
 
     async fn todo_note(&mut self, last: Arc<Entry>) -> Result<Arc<Entry>, JournalError> {

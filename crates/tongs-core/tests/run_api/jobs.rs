@@ -1,0 +1,326 @@
+#![cfg(unix)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use serde_json::json;
+use tongs_core::engine::CancellationToken;
+use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
+use tongs_core::hooks::SessionEndReason;
+use tongs_core::run::{Session, UserInput};
+use tongs_core::store::{DirStore, Holder, Store};
+use tongs_core::tools::{AllowAll, KeptJob};
+
+use super::support::{Rig, Step, TempDir, result_of, rig, tool_spec};
+
+fn dir_rig(dir: &TempDir) -> Rig {
+    rig()
+        .store(Arc::new(DirStore::new(dir.join("sessions"), Holder::fixed(1))) as Arc<dyn Store>)
+        .tools(Arc::new(AllowAll))
+        .build(vec![])
+}
+
+fn two(test: &str) -> (TempDir, TempDir) {
+    (TempDir::new(test), TempDir::new(&format!("{test}-work")))
+}
+
+fn log_of(dir: &TempDir, session: &Session, n: u32) -> PathBuf {
+    dir.join("sessions")
+        .join(session.id().to_string())
+        .join("logs")
+        .join(format!("shell-{n}.log"))
+}
+
+fn job(command: &str) -> serde_json::Value {
+    json!({ "command": command, "background": true })
+}
+
+async fn prompt(rig: &Rig, session: &Session, steps: Vec<Step>) {
+    rig.engine.push(steps);
+    session
+        .prompt(UserInput::typed("go"), CancellationToken::new())
+        .await
+        .unwrap();
+}
+
+async fn output_of(rig: &Rig, session: &Session, call: &str) -> String {
+    match result_of(&rig.entries(session.id()).await, call) {
+        ToolResult::Output { text, .. } => text,
+        other => panic!("{call} has output, not {other:?}"),
+    }
+}
+
+async fn job_notes(rig: &Rig, session: &Session) -> Vec<String> {
+    rig.entries(session.id())
+        .await
+        .iter()
+        .filter_map(|entry| match &entry.body {
+            EntryBody::Note(note) if note.note == NoteKind::Job => Some(note.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn group_of(started: &str) -> i32 {
+    started
+        .split_once("process group ")
+        .and_then(|(_, rest)| rest.split_once(','))
+        .and_then(|(pgid, _)| pgid.parse().ok())
+        .unwrap_or_else(|| panic!("the result names the process group: {started}"))
+}
+
+fn alive(pgid: i32) -> bool {
+    killpg(Pid::from_raw(pgid), None).is_ok()
+}
+
+async fn gone_within_5s(pgid: i32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if !alive(pgid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_background_job_outlives_its_call_fills_its_log_and_its_end_is_told_once_with_its_exit() {
+    let (dir, work) = two("jobs-told");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let log = log_of(&dir, &session, 1);
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call(
+                "c1",
+                "shell",
+                &job("echo begun; until [ -e go ]; do sleep 0.01; done; echo over; exit 3"),
+            ),
+            Step::reply(&[]).call(
+                "c2",
+                "shell",
+                &json!({ "command": format!("until grep -q begun '{}'; do sleep 0.01; done; echo seen", log.display()) }),
+            ),
+            Step::reply(&["Started."]),
+        ],
+    )
+    .await;
+    let started = output_of(&rig, &session, "c1").await;
+    let pgid = group_of(&started);
+    assert_eq!(
+        started,
+        format!(
+            "shell-1 runs in the background as process group {pgid}, writing to {}. You will be told when it ends; kill -- -{pgid} stops it.",
+            log.display()
+        ),
+        "the call returns at once with the job's number, its group and its log"
+    );
+    assert!(
+        output_of(&rig, &session, "c2").await.ends_with("seen\n"),
+        "a later call reads what the job wrote while it runs"
+    );
+    assert!(
+        job_notes(&rig, &session).await.is_empty(),
+        "a job that runs is not told as ended"
+    );
+    work.file("go", "");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while job_notes(&rig, &session).await.is_empty() {
+        assert!(Instant::now() < deadline, "the end was told within 10 s");
+        prompt(&rig, &session, vec![Step::reply(&["Waiting."])]).await;
+    }
+    prompt(&rig, &session, vec![Step::reply(&["Again."])]).await;
+    let notes = job_notes(&rig, &session).await;
+    assert_eq!(notes.len(), 1, "the end is told once: {notes:?}");
+    let note = notes.first().unwrap();
+    assert!(
+        note.starts_with("Context from tongs, not from the user: shell-1 ended: exit 3 after "),
+        "the note names the job and its exit: {note}"
+    );
+    assert!(
+        note.ends_with(&format!(
+            " s. The end of its log, {}:\nbegun\nover",
+            log.display()
+        )),
+        "and the last lines of its log: {note}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "begun\nover\n",
+        "the log holds the job's output from its first byte"
+    );
+}
+
+#[tokio::test]
+async fn a_running_job_is_stopped_at_the_end_of_the_session_and_its_log_stays() {
+    let (dir, work) = two("jobs-stopped");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call("c1", "shell", &job("echo up; sleep 300")),
+            Step::reply(&["Started."]),
+        ],
+    )
+    .await;
+    let pgid = group_of(&output_of(&rig, &session, "c1").await);
+    assert!(alive(pgid), "the job runs after the run ended");
+    let left = session
+        .end_session(SessionEndReason::Done, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        (left.stopped, left.kept),
+        (vec!["shell-1".to_owned()], Vec::new()),
+        "the end of the session says which jobs it stopped"
+    );
+    assert!(gone_within_5s(pgid).await, "and the job's group is gone");
+    assert_eq!(
+        std::fs::read_to_string(log_of(&dir, &session, 1)).unwrap(),
+        "up\n",
+        "its log stays for a later look"
+    );
+}
+
+#[tokio::test]
+async fn a_job_kept_outlives_the_session_and_the_harness_and_is_listed_with_its_group_and_log() {
+    let (dir, work) = two("jobs-kept");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call(
+                "c1",
+                "shell",
+                &json!({ "command": "echo up; sleep 300", "background": true, "keep": true }),
+            ),
+            Step::reply(&["Started."]),
+        ],
+    )
+    .await;
+    let started = output_of(&rig, &session, "c1").await;
+    let pgid = group_of(&started);
+    assert!(
+        started.ends_with(" It is kept running after tongs ends."),
+        "the call says the job is kept: {started}"
+    );
+    let log = log_of(&dir, &session, 1);
+    let left = session
+        .end_session(SessionEndReason::Done, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        (left.stopped, left.kept),
+        (
+            Vec::new(),
+            vec![KeptJob {
+                name: "shell-1".to_owned(),
+                pgid: u32::try_from(pgid).unwrap(),
+                log: log.display().to_string(),
+            }]
+        ),
+        "the end of the session lists the kept job with its group and its log"
+    );
+    drop(session);
+    drop(rig);
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    let kept = alive(pgid);
+    killpg(Pid::from_raw(pgid), Signal::SIGKILL).ok();
+    assert!(kept, "the kept job still runs after the harness is gone");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "up\n",
+        "it writes its log itself"
+    );
+}
+
+#[tokio::test]
+async fn a_job_not_kept_ends_with_the_harness_that_started_it() {
+    let (dir, work) = two("jobs-dropped");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call("c1", "shell", &job("sleep 300")),
+            Step::reply(&["Started."]),
+        ],
+    )
+    .await;
+    let pgid = group_of(&output_of(&rig, &session, "c1").await);
+    drop(session);
+    drop(rig);
+    assert!(
+        gone_within_5s(pgid).await,
+        "a harness dropped without ending its session still ends its jobs"
+    );
+}
+
+#[tokio::test]
+async fn a_ninth_job_at_once_is_refused_by_name() {
+    let (dir, work) = two("jobs-limit");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let mut answer = Step::reply(&[]);
+    let calls: Vec<String> = (1..=9).map(|n| format!("c{n}")).collect();
+    for call in &calls {
+        answer = answer.call(call.clone().leak(), "shell", &job("sleep 300"));
+    }
+    prompt(&rig, &session, vec![answer, Step::reply(&["Started."])]).await;
+    let entries = rig.entries(session.id()).await;
+    for call in calls.iter().take(8) {
+        assert!(
+            matches!(result_of(&entries, call), ToolResult::Output { .. }),
+            "{call} started"
+        );
+    }
+    match result_of(&entries, "c9") {
+        ToolResult::Error { name, message } => assert_eq!(
+            (name.as_str(), message.as_str()),
+            (
+                "too_many_jobs",
+                "8 background jobs are running, the most at once; wait for one to end, or stop one with kill -- -PGID."
+            ),
+            "the ninth is refused and told why"
+        ),
+        other => panic!("the ninth is refused, not {other:?}"),
+    }
+    let left = session
+        .end_session(SessionEndReason::Done, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(left.stopped.len(), 8, "the eight are stopped at the end");
+}
+
+#[tokio::test]
+async fn keep_without_background_is_a_bad_argument() {
+    let (dir, work) = two("jobs-keep-alone");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call("c1", "shell", &json!({ "command": "true", "keep": true })),
+            Step::reply(&["No."]),
+        ],
+    )
+    .await;
+    match result_of(&rig.entries(session.id()).await, "c1") {
+        ToolResult::Error { name, .. } => assert_eq!(name.as_str(), "bad_arguments", "keep alone"),
+        other => panic!("keep alone is refused, not {other:?}"),
+    }
+}
