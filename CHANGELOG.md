@@ -37,6 +37,16 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   it was heard only after the answer.
 - **`tongs-core`: `probe::ask_budget_while_busy` is new,** with its `BusyQuestion` and `AskAgain`, and `probe::NoAnswer` has
   `QuotaSpent`. `probe::ask_budget` is as it was.
+- **More z.ai 429 codes end at once.** z.ai's error-code page (https://docs.z.ai/api-reference/api-code, read
+  2026-12-19) lists ten more codes with HTTP 429 that waiting 331 s cannot get past. `1113` (balance spent) and `1314`
+  (enterprise package expired) now end `quota_spent` (exit 69) and say to renew or top up, as `1309` does. `1308`,
+  `1310` and `1316` to `1321` (a usage limit of 5 hours, 7 days, a week or a month, reset at a time the message names)
+  also end `quota_spent` at once, and the line, which quotes the server's message with its reset time, says to run
+  again after that time. Each burned 331 s before and ended `rate_limited`, exit 75, with "wait a while". The reset time
+  is not read and no wait is planned from it: no body with one was observed, and the page does not give its format
+  `[u]`. This holds in a turn and in a compaction. The effort question at a start ends at once too, but its line says
+  only that the quota or balance is spent, with neither the reset time nor the step. `1302` (request rate) and `1305`
+  (overload) are retried as before.
 
 ### Tools
 

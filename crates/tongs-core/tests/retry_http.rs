@@ -93,6 +93,110 @@ async fn a_request_rate_429_waits_past_the_old_31_s_and_then_a_200_answers() -> 
     Ok(())
 }
 
+// PIN(2026-12-19): each message is the line https://docs.z.ai/api-reference/api-code lists for the code with HTTP 429
+// (read 2026-12-19), `{next_flush_time}` filled with a made-up time; no body of these was observed [u].
+const ZAI_429: [(&str, &str, Ends); 10] = [
+    (
+        "1113",
+        "Insufficient balance or no resource package. Please recharge.",
+        Ends::Spent,
+    ),
+    (
+        "1314",
+        "Your enterprise package has expired. Please contact your enterprise administrator.",
+        Ends::Spent,
+    ),
+    (
+        "1308",
+        "Usage limit reached for 5 hours. Your limit will reset at 2026-12-19 18:00:00",
+        Ends::Resets,
+    ),
+    (
+        "1310",
+        "Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-21 00:00:00",
+        Ends::Resets,
+    ),
+    (
+        "1316",
+        "Usage limit reached for the past 5 hours. Insufficient balance for extra usage. Resets at 2026-12-19 18:00:00.",
+        Ends::Resets,
+    ),
+    (
+        "1317",
+        "Usage limit reached for the past 7 days. Insufficient balance for extra usage. Resets at 2026-12-21 00:00:00.",
+        Ends::Resets,
+    ),
+    (
+        "1318",
+        "Usage limit reached for the past 5 hours. Extra usage is not available due to monthly spend limit. Resets at \
+         2026-12-19 18:00:00.",
+        Ends::Resets,
+    ),
+    (
+        "1319",
+        "Usage limit reached for the past 7 days. Extra usage is not available due to monthly spend limit. Resets at \
+         2026-12-21 00:00:00.",
+        Ends::Resets,
+    ),
+    (
+        "1320",
+        "Usage limit reached for the past 5 hours. Extra usage is not available due to monthly spend limit. Resets at \
+         2026-12-19 18:00:00.",
+        Ends::Resets,
+    ),
+    (
+        "1321",
+        "Usage limit reached for the past 7 days. Extra usage is not available due to monthly spend limit. Resets at \
+         2026-12-21 00:00:00.",
+        Ends::Resets,
+    ),
+];
+
+#[derive(Clone, Copy, Debug)]
+enum Ends {
+    Spent,
+    Resets,
+}
+
+#[tokio::test]
+async fn each_zai_429_that_retrying_cannot_help_ends_at_once_with_its_next_step() -> Res<()> {
+    for (code, message, ends) in ZAI_429 {
+        let rig = rig(vec![
+            refused(
+                ErrorObject::new("rate_limit_error", message)
+                    .with_code(ErrorCode::Text(code.to_owned())),
+                Some(0),
+            ),
+            Reply::text("never sent"),
+        ])
+        .await?;
+        let session = rig.harness.new_session(SessionSpec::new()).await?;
+        let error = session
+            .prompt(UserInput::typed("Hi."), CancellationToken::new())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("quota_spent: ") && error.contains(message),
+            "{code}: its own name and the server's words, which hold any reset time: {error}"
+        );
+        let step = match ends {
+            Ends::Spent => "renew or top up the plan",
+            Ends::Resets => "run again after the time the server names",
+        };
+        assert!(
+            error.contains(step) && !error.contains("wait a while"),
+            "{code} ({ends:?}): its next step: {error}"
+        );
+        assert!(
+            rig.timer.slept().is_empty(),
+            "{code}: no wait: {:?}",
+            rig.timer.slept()
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_quota_spent_429_body_ends_at_once_with_its_own_name() -> Res<()> {
     let expired = || {

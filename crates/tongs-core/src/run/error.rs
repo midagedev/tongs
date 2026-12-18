@@ -1,4 +1,4 @@
-use super::retry::GaveUp;
+use super::retry::{GaveUp, resets};
 use crate::compaction::Relief;
 use crate::engine::{EngineError, EngineId, ServerError, kind_suffix};
 use crate::entry::{CommandEntry, HeadName, Kind, NameError};
@@ -324,6 +324,11 @@ fn quota_spent_refusal(error: &EngineError) -> String {
         | EngineError::Cancelled { .. }
         | EngineError::Malformed { .. } => said(error),
     };
+    if resets(error) {
+        return format!(
+            "{what} — the quota is spent until it resets: run again after the time the server names"
+        );
+    }
     format!("{what} — the quota or balance is spent: renew or top up the plan, then run again")
 }
 

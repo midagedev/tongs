@@ -256,6 +256,8 @@ fn a_429_that_names_a_spent_quota_is_not_retried_and_any_other_429_is() {
     };
     for (name, error) in [
         ("z.ai code 1309", body(None, Some("1309"))),
+        ("z.ai code 1113", body(None, Some("1113"))),
+        ("z.ai code 1314", body(None, Some("1314"))),
         (
             "type insufficient_quota",
             body(Some("insufficient_quota"), None),
@@ -274,6 +276,8 @@ fn a_429_that_names_a_spent_quota_is_not_retried_and_any_other_429_is() {
     for (name, error) in [
         ("a type of a rate", body(Some("rate_limit_error"), None)),
         ("a code nobody read", body(None, Some("9999"))),
+        ("z.ai code 1302, a request rate", body(None, Some("1302"))),
+        ("z.ai code 1305, an overload", body(None, Some("1305"))),
         ("no type and no code", body(None, None)),
     ] {
         assert_eq!(
@@ -290,6 +294,45 @@ fn a_429_that_names_a_spent_quota_is_not_retried_and_any_other_429_is() {
         },
         retry_after: None,
     };
+    assert_eq!(
+        decide(&overloaded, Tries::NONE, Earlier::NoAnswer),
+        retry(1_000, 503),
+        "the table is read for a 429 only"
+    );
+}
+
+#[test]
+fn a_429_that_names_a_limit_resetting_later_is_not_retried_and_says_so() {
+    let refused = |status: u16, code: &str| EngineError::Http {
+        status,
+        error: ServerError {
+            code: Some(code.to_owned()),
+            ..sent(None, "Usage limit reached for the past 5 hours.")
+        },
+        retry_after: Some(delay(1_000)),
+    };
+    let body = |code: &str| refused(429, code);
+    for code in [
+        "1308", "1310", "1316", "1317", "1318", "1319", "1320", "1321",
+    ] {
+        let error = body(code);
+        assert_eq!(
+            decide(&error, Tries::NONE, Earlier::NoAnswer),
+            Next::Fail,
+            "z.ai code {code}: the limit resets hours or days later, so waiting cannot help"
+        );
+        assert!(
+            spent(&error) && resets(&error),
+            "z.ai code {code} ends as a spent quota that resets"
+        );
+    }
+    for code in ["1309", "1113", "1314", "1302", "9999"] {
+        assert!(
+            !resets(&body(code)),
+            "z.ai code {code} is not a limit that resets"
+        );
+    }
+    let overloaded = refused(503, "1308");
     assert_eq!(
         decide(&overloaded, Tries::NONE, Earlier::NoAnswer),
         retry(1_000, 503),

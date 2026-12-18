@@ -383,6 +383,65 @@ async fn a_quota_spent_429_ends_at_once_quota_spent() -> Res<()> {
     Ok(())
 }
 
+// PIN(2026-12-19): the codes https://docs.z.ai/api-reference/api-code lists with HTTP 429 for a balance or package that
+// is gone, and for a usage limit that resets at a time the message names (read 2026-12-19) [u: no body observed].
+const ZAI_SPENT: [&str; 2] = ["1113", "1314"];
+const ZAI_RESETS: [&str; 8] = [
+    "1308", "1310", "1316", "1317", "1318", "1319", "1320", "1321",
+];
+
+#[tokio::test]
+async fn each_zai_429_that_retrying_cannot_help_ends_at_once_quota_spent_with_its_next_step()
+-> Res<()> {
+    let cases = ZAI_SPENT
+        .into_iter()
+        .map(|code| (code, "renew or top up the plan"))
+        .chain(
+            ZAI_RESETS
+                .into_iter()
+                .map(|code| (code, "run again after the time the server names")),
+        );
+    for (code, step) in cases {
+        let rig = Rig::new()?;
+        let server = FakeServer::start([
+            Reply::Error {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                error: ErrorObject::new(
+                    "rate_limit_error",
+                    "Usage limit reached. Resets at 2026-12-19 18:00:00.",
+                )
+                .with_code(ErrorCode::Text(code.to_owned())),
+                retry_after: Some(RetryAfter::from(Duration::ZERO)),
+            },
+            Reply::text("never sent"),
+        ])
+        .await?;
+        let ran = rig.run(&server.url(), &["--json"]).await?;
+        assert_eq!(
+            ran.code,
+            Some(UNAVAILABLE),
+            "{code}: stderr: {}",
+            ran.stderr
+        );
+        assert_eq!(chats(&server).len(), 1, "{code} is not retried");
+        let result = result_of(&ran)?;
+        assert_eq!(
+            (&result["exit"], &result["retries"], &result["stop"]),
+            (&json!("unavailable"), &json!(0), &json!("failed")),
+            "{code}"
+        );
+        let error = result["error"].as_str().ok_or("no error line")?;
+        assert!(
+            error.starts_with("quota_spent: ")
+                && error.contains("Resets at 2026-12-19 18:00:00.")
+                && error.contains(step)
+                && !error.contains("wait a while"),
+            "{code}: its own name, the server's reset time and its next step: {error}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_503_that_does_not_end_is_engine_unavailable_with_the_same_exit() -> Res<()> {
     let rig = Rig::new()?;
@@ -737,24 +796,34 @@ async fn a_start_with_no_effort_asks_once_waits_for_nothing_and_leaves_the_quest
 #[tokio::test]
 async fn a_spent_quota_met_by_the_budget_question_is_not_asked_again_and_is_not_called_busy()
 -> Res<()> {
-    let rig = Rig::new()?;
-    let server = FakeServer::start([
-        Reply::Error {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            error: ErrorObject::new("insufficient_quota", "You exceeded your current quota."),
-            retry_after: Some(RetryAfter::from(Duration::ZERO)),
-        },
-        Reply::text("never sent"),
-    ])
-    .await?;
-    let ran = rig.asking(&server.url(), &["--effort", "high"]).await?;
-    assert_eq!(ran.code, Some(UNAVAILABLE), "stderr: {}", ran.stderr);
-    assert_eq!(chats(&server).len(), 1, "asked once");
-    assert!(
-        ran.stderr.contains("the quota or balance is spent"),
-        "{}",
-        ran.stderr
-    );
+    for error in [
+        ErrorObject::new("insufficient_quota", "You exceeded your current quota."),
+        ErrorObject::new(
+            "rate_limit_error",
+            "Usage limit reached for the past 5 hours. Insufficient balance for extra usage. Resets at \
+             2026-12-19 18:00:00.",
+        )
+        .with_code(ErrorCode::Text("1316".to_owned())),
+    ] {
+        let rig = Rig::new()?;
+        let server = FakeServer::start([
+            Reply::Error {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                error,
+                retry_after: Some(RetryAfter::from(Duration::ZERO)),
+            },
+            Reply::text("never sent"),
+        ])
+        .await?;
+        let ran = rig.asking(&server.url(), &["--effort", "high"]).await?;
+        assert_eq!(ran.code, Some(UNAVAILABLE), "stderr: {}", ran.stderr);
+        assert_eq!(chats(&server).len(), 1, "asked once");
+        assert!(
+            ran.stderr.contains("the quota or balance is spent"),
+            "{}",
+            ran.stderr
+        );
+    }
     Ok(())
 }
 
