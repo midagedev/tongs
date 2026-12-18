@@ -44,11 +44,10 @@ pub enum CallOutcome {
 pub const PREVIEW: usize = 512;
 
 pub(crate) fn preview(text: &str) -> Arc<str> {
-    let mut end = text.len().min(PREVIEW);
-    while !text.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    Arc::from(text.get(..end).unwrap_or_default())
+    Arc::from(
+        text.get(..text.floor_char_boundary(PREVIEW))
+            .unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]

@@ -803,11 +803,9 @@ pub fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {
     if text.len() <= max_bytes {
         return (text.to_owned(), false);
     }
-    let mut cut = max_bytes;
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    let prefix = text.get(..cut).unwrap_or("");
+    let prefix = text
+        .get(..text.floor_char_boundary(max_bytes))
+        .unwrap_or("");
     (prefix.to_owned(), true)
 }
 

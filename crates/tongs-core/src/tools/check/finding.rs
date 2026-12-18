@@ -239,11 +239,9 @@ impl Findings {
 }
 
 pub(crate) fn bounded(text: &str, max: usize) -> String {
-    let mut end = max.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.get(..end).unwrap_or("").to_owned()
+    text.get(..text.floor_char_boundary(max))
+        .unwrap_or("")
+        .to_owned()
 }
 
 pub(crate) fn nearest_line<'a>(lines: &[&'a str], line: usize) -> Option<(usize, &'a str)> {

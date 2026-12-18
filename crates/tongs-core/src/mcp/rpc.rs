@@ -252,10 +252,7 @@ fn our_id(id: &RawValue) -> Result<RequestId, String> {
 }
 
 fn quote(text: &str) -> String {
-    let mut end = text.len().min(QUOTED_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(QUOTED_BYTES);
     let shown = text.get(..end).unwrap_or_default();
     if end < text.len() {
         format!("{shown:?}…")

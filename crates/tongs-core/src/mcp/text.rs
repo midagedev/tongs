@@ -69,10 +69,7 @@ pub(super) fn head_and_count(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(max);
     with_count(text.get(..end).unwrap_or_default(), text.len() - end)
 }
 

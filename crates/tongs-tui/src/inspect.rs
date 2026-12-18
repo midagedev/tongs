@@ -126,11 +126,10 @@ fn cap_utf8(text: &str, cap: usize) -> String {
     if text.len() <= cap {
         return text.to_owned();
     }
-    let mut end = cap;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = text.get(..end).unwrap_or("").to_owned();
+    let mut out = text
+        .get(..text.floor_char_boundary(cap))
+        .unwrap_or("")
+        .to_owned();
     out.push_str("\n[truncated]");
     out
 }
