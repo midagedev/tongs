@@ -6955,6 +6955,11 @@ async fn a_run_stops_its_background_job_at_its_end_and_lists_a_kept_one_that_out
     assert!(outlived, "the kept job outlived the run");
     let lines = objects(&ran.stdout)?;
     let result = lines.last().ok_or("no lines")?;
+    assert_eq!(
+        result["text"],
+        json!("Left to be stopped."),
+        "an answer with a job running is told once, and the run goes on to the next: {result}"
+    );
     assert_eq!(result["jobs"]["stopped"], json!(["shell-1"]), "{result}");
     let kept_row = &result["jobs"]["kept"][0];
     assert_eq!(

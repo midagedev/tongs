@@ -613,6 +613,46 @@ async fn a_model_jobs_end_after_the_turn_wakes_the_model_once_with_its_note() {
 }
 
 #[tokio::test]
+async fn a_later_jobs_end_is_news_by_its_number_after_an_earlier_end_was_told() {
+    let (dir, work) = two("jobs-news");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[])
+                .call("c1", "shell", &job("until [ -e one ]; do sleep 0.01; done"))
+                .call("c2", "shell", &job("until [ -e two ]; do sleep 0.01; done")),
+            Step::reply(&["Started."]),
+        ],
+    )
+    .await;
+    let jobs = session.jobs().unwrap();
+    work.file("one", "");
+    within(async {
+        while !jobs
+            .list(session.id())
+            .iter()
+            .any(|job| job.number == 1 && job.end.is_some())
+        {
+            jobs.changed().notified().await;
+        }
+    })
+    .await;
+    assert_eq!(jobs.news(session.id()), 1, "the first end is news");
+    prompt(&rig, &session, vec![Step::reply(&["Seen."])]).await;
+    assert_eq!(jobs.news(session.id()), 0, "told at the next request");
+    work.file("two", "");
+    ended_by_now(&session).await;
+    assert_eq!(
+        jobs.news(session.id()),
+        2,
+        "the second end is news above the first, so a chat woken for 1 wakes again"
+    );
+}
+
+#[tokio::test]
 async fn an_unattended_run_that_answers_with_a_job_running_is_told_once_and_goes_on() {
     let (dir, work) = two("jobs-nudge");
     let rig = dir_rig(&dir);
