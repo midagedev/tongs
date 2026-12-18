@@ -685,11 +685,7 @@ mod unix {
                     self.told = true;
                     return Ok(Some(Event::Exited {
                         exit: self.exit,
-                        output: if self.reader.is_some() {
-                            OutputEnd::HeldOpen
-                        } else {
-                            OutputEnd::Closed
-                        },
+                        output: OutputEnd::Closed,
                         left: LeftBehind::Running,
                     }));
                 }

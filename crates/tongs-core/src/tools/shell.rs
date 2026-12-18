@@ -239,6 +239,9 @@ impl ShellReport {
             self.push_output(&mut out);
         }
         self.push_held_open(&mut out);
+        if self.job.is_some() {
+            self.push_left_running(&mut out);
+        }
         out
     }
 
@@ -281,7 +284,7 @@ impl ShellReport {
             None if self.stopped_background() => LEFT_RUNNING,
             None => return,
         };
-        if !out.ends_with('\n') {
+        if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
         out.push_str(line);

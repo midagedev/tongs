@@ -648,3 +648,55 @@ async fn an_unattended_run_that_answers_with_a_job_running_is_told_once_and_goes
         "and the job is stopped"
     );
 }
+
+#[tokio::test]
+async fn a_persons_line_ending_in_and_starts_a_job_that_never_wakes_the_model() {
+    let (dir, work) = two("jobs-person");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let outcome = within(session.run_command_outcome(
+        "(until [ -e go ]; do sleep 0.01; done; echo built) &",
+        CancellationToken::new(),
+    ))
+    .await
+    .unwrap();
+    let log = log_of(&dir, &session, 1);
+    assert!(
+        outcome
+            .entry
+            .output
+            .starts_with("[1] still running in the background: pid ")
+            && outcome
+                .entry
+                .output
+                .ends_with(&format!(", log {}.\n", log.display())),
+        "the line returns at once and names its job: {:?}",
+        outcome.entry.output
+    );
+    assert!(!outcome.stopped_background, "nothing was stopped");
+    let jobs = session.jobs().unwrap();
+    assert!(
+        jobs.list(session.id())
+            .first()
+            .is_some_and(|job| job.person && job.end.is_none()),
+        "it is listed as the person's"
+    );
+    let ended = jobs.changed().notified();
+    work.file("go", "");
+    within(ended).await;
+    ended_by_now(&session).await;
+    assert_eq!(
+        jobs.list(session.id()).first().and_then(|job| job.end),
+        Some(tongs_core::tools::JobEnd::Exited(0)),
+        "its end is listed"
+    );
+    assert!(
+        session.wake(CancellationToken::new()).await.is_none(),
+        "and wakes no model"
+    );
+    prompt(&rig, &session, vec![Step::reply(&["Hi."])]).await;
+    assert!(
+        job_notes(&rig, &session).await.is_empty(),
+        "nor is told to it"
+    );
+}
