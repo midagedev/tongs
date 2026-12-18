@@ -517,6 +517,7 @@ mod unix {
         group: Group,
         told: bool,
         room: usize,
+        looked: Option<Instant>,
     }
 
     struct Alive {
@@ -629,6 +630,7 @@ mod unix {
                     },
                     told: false,
                     room: KEPT_ROOM,
+                    looked: None,
                 }));
             }
             // WHY: the group stays armed after the first SIGKILL and is re-killed on POLL until ESRCH/EPERM disarms it:
@@ -678,6 +680,19 @@ mod unix {
     }
 
     impl Kept {
+        // WHY: on Linux a look at the members reads all of /proc; a group that writes in bursts would have it done after
+        // each one, so only the cheap signal is sent every time and the members are read once a KEPT_POLL.
+        fn ended(&mut self) -> Result<bool, ExecError> {
+            if !self.group.signal(None)? {
+                return Ok(true);
+            }
+            if self.looked.is_some_and(|at| at.elapsed() < KEPT_POLL) {
+                return Ok(false);
+            }
+            self.looked = Some(Instant::now());
+            Ok(!self.group.has_a_live_member()?)
+        }
+
         async fn next(&mut self, chunk: &mut [u8]) -> Result<Option<Event>, ExecError> {
             loop {
                 if let Some(reader) = self.reader.as_ref().filter(|_| self.told || self.room > 0) {
@@ -699,7 +714,7 @@ mod unix {
                         left: LeftBehind::Running,
                     }));
                 }
-                if !self.group.has_a_live_member()? {
+                if self.ended()? {
                     self.group.pgid = None;
                     return Ok(None);
                 }
