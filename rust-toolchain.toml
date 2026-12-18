@@ -1,5 +1,7 @@
 # PIN(2026-12-09): the stable release installed when the workspace was scaffolded (`rustc --version`: 1.93.1). A bump is
 # its own commit with the lints re-run (R34, R37). `rust-version` in Cargo.toml follows it.
+# PIN(2026-12-18): held at 1.93.1. 1.100.1 makes the x86_64 Linux release binary 111,976 bytes larger (docs/size.md,
+# "Rust 1.100.1, measured and held") and nothing in the tree needs it; move when a dependency, a fix or a feature does.
 [toolchain]
 channel = "1.93.1"
 profile = "minimal"

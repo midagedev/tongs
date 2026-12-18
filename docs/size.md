@@ -722,3 +722,24 @@ The symbols of `tools::page` in an unstripped build of the first tree were 169,2
 the two files' sizes]. The most memory `tongs config` held was the same for both files (5,120 kB in 3 of 3 runs against
 5,120 and 5,632): a start reads none of the removed code, so there was nothing to gain there. Why the tool left is in
 `docs/records/2026-12-16-tools-and-skills.md`.
+
+## 2026-12-18 — Rust 1.100.1, measured and held
+
+Conditions: the release workflow run by hand (`workflow_dispatch`, which builds the archives and publishes nothing) on
+main at `af46b86d`, once as it is (Rust 1.93.1) and once with only `rust-toolchain.toml` set to 1.100.1, the
+2026-11-25 stable release. The bytes are those of the `tongs` binary in each archive. One build each.
+
+| Target | 1.93.1 | 1.100.1 | Change | Under 10,000,000 B with 1.100.1 |
+|---|---:|---:|---:|---:|
+| `x86_64-unknown-linux-gnu` | 9,844,392 | 9,956,368 | +111,976 (+1.14 %) | 43,632 |
+| `x86_64-apple-darwin` | 9,011,656 | 9,085,312 | +73,656 (+0.82 %) | 914,688 |
+| `aarch64-apple-darwin` | 7,883,264 | 7,965,776 | +82,512 (+1.05 %) | 2,034,224 |
+| `aarch64-unknown-linux-gnu` | 8,525,784 | 8,525,920 | +136 | 1,474,080 |
+
+All four built, passed their smoke runs and the size check. A local build on an arm64 Mac gave 7,965,824 bytes with
+1.99.1 against 7,965,808 with 1.100.1, so the growth came before 1.99. Where it comes from was not looked into.
+
+Decision: the toolchain stays at 1.93.1 (`rust-toolchain.toml`). Nothing in the tree needs a newer compiler: the
+`setsid` that background jobs would use is still unstable in 1.100.1 (`process_setsid`, rust-lang/rust#105376), and
+`CommandExt::process_group`, stable since 1.64, does the job. The bump waits for a dependency that needs it, a fix the
+tree needs, or a feature it uses, and is measured again then.
