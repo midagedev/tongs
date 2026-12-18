@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
@@ -133,6 +133,21 @@ impl Spool {
         })
     }
 
+    pub(crate) fn for_job(&mut self, kept: bool) -> Option<(PathBuf, String, Option<File>)> {
+        let State::Writing(open) = &mut self.state else {
+            return None;
+        };
+        open.named.keep = true;
+        let named = (open.named.path.clone(), open.shown.clone());
+        if !kept {
+            return Some((named.0, named.1, None));
+        }
+        let State::Writing(open) = std::mem::replace(&mut self.state, State::Off) else {
+            return None;
+        };
+        Some((named.0, named.1, Some(open.file)))
+    }
+
     pub(crate) fn finish(self) -> Option<KeptLog> {
         let (open, whole) = match self.state {
             State::Off | State::Waiting { .. } => return None,
@@ -156,54 +171,6 @@ impl Spool {
             }
         })
     }
-}
-
-#[derive(Debug)]
-pub(crate) struct JobLog {
-    open: Open,
-}
-
-impl JobLog {
-    pub(crate) fn create(dir: &Path, work: &WorkFolder) -> io::Result<Self> {
-        let mut open = create(dir, work)?;
-        open.named.keep = true;
-        Ok(Self { open })
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.open.named.path
-    }
-
-    pub(crate) fn shown(&self) -> &str {
-        &self.open.shown
-    }
-
-    pub(crate) fn into_spool(self) -> Spool {
-        Spool {
-            state: State::Writing(self.open),
-        }
-    }
-
-    pub(crate) fn into_file(self) -> File {
-        self.open.file
-    }
-}
-
-// PIN(2026-12-18): design value. The end of a log a job's note carries: enough for the last error or the line a
-// server printed when it stopped, and small beside the 30 KB a result may hold.
-const TAIL_BYTES: u64 = 600;
-const TAIL_LINES: usize = 5;
-
-pub(crate) fn tail(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))?;
-    let mut bytes = Vec::new();
-    file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = text.trim_end().lines().collect();
-    let from = lines.len().saturating_sub(TAIL_LINES);
-    Ok(lines.get(from..).unwrap_or_default().join("\n"))
 }
 
 fn run(job: Job) -> State {

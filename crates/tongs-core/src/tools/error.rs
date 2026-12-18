@@ -188,15 +188,15 @@ pub enum ToolError {
     #[error("worker_lost: the tool's worker stopped before it finished — try again")]
     WorkerLost,
     #[error(
-        "too_many_jobs: {most} background jobs are running, the most at once — wait for one to end, or stop one"
+        "too_many_jobs: {most} background jobs are running, the most at once; wait for one to end, or stop one with kill -- -PGID."
     )]
     TooManyJobs { most: usize },
     #[error(
-        "no_job_log: this session keeps no logs folder, so a background job has nowhere to write — run it in the foreground"
+        "no_job_log: this session has no logs folder that takes a log, so a background job has nowhere to write; run it in the foreground."
     )]
     NoJobLog,
     #[error(
-        "job_outside_run: only a model's call in a run starts a background job — run the command in the foreground"
+        "job_outside_run: only a model's call in a run starts a background job; run the command in the foreground."
     )]
     JobOutsideRun,
 }
@@ -348,10 +348,7 @@ impl ToolError {
                 format!("{name}: {what} is not available on {platform}; use another tool.")
             }
             Self::WorkerLost => format!("{name}: the tool stopped before it finished; try again."),
-            Self::TooManyJobs { most } => format!(
-                "{name}: {most} background jobs are running, the most at once; wait for one to end, or stop one with kill -- -PGID."
-            ),
-            Self::NoJobLog | Self::JobOutsideRun => self.to_string(),
+            Self::TooManyJobs { .. } | Self::NoJobLog | Self::JobOutsideRun => self.to_string(),
         }
     }
 }

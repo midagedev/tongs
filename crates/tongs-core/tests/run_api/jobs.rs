@@ -145,7 +145,7 @@ async fn a_background_job_outlives_its_call_fills_its_log_and_its_end_is_told_on
     );
     assert!(
         note.ends_with(&format!(
-            " s. The end of its log, {}:\nbegun\nover",
+            " s. The end of its output, in {}:\nbegun\nover",
             log.display()
         )),
         "and the last lines of its log: {note}"

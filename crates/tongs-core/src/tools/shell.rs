@@ -31,7 +31,7 @@ pub use sandbox::{
 
 pub(crate) use self::capture::Capture;
 use self::jobs::{MOST_JOBS, Watched};
-use self::log::{JobLog, Spool};
+use self::log::Spool;
 use self::oom::KillCount;
 use super::cx::{DEFAULT_SHELL_TIMEOUT, MAX_SHELL_TIMEOUT, PersonEnv, ShellConfig, ToolCx};
 use super::error::ToolError;
@@ -504,6 +504,18 @@ impl ShellTool {
         cx: &ToolCx,
         cancel: &CancellationToken,
     ) -> Result<ShellReport, ToolError> {
+        match self.ran(plan, cx, cancel).await? {
+            Ran::Report(report) => Ok(report),
+            Ran::Job(_) => Err(ToolError::JobOutsideRun),
+        }
+    }
+
+    async fn ran(
+        &self,
+        plan: &Plan,
+        cx: &ToolCx,
+        cancel: &CancellationToken,
+    ) -> Result<Ran, ToolError> {
         let args: Args = parse_args(plan.tool(), plan.arguments())?;
         let [Effect::Process { command, cwd }] = plan.effects() else {
             return Err(plan.foreign());
@@ -522,14 +534,19 @@ impl ShellTool {
             env: self.whose.env(config),
             confine,
         };
+        let mut spool = Spool::waiting(cx.work());
+        if args.background {
+            return start_job(cx, &request, args.keep, spool, cancel)
+                .await
+                .map(Ran::Job);
+        }
         let cap = usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX);
         let kills = self.kill_count.so_far(cancel).await;
-        let mut spool = Spool::waiting(cx.work());
         let (done, output) = launch_into(cx, &request, cancel, timeout, cap, &mut spool).await?;
         let log = spool.finish();
         let memory_kill = self.kill_count.since(kills, cancel).await;
         let denial_hint = denial_hint(command, request.confine.level(), done.ended, &output);
-        Ok(ShellReport {
+        Ok(Ran::Report(ShellReport {
             ended: done.ended,
             output,
             output_end: done.output_end,
@@ -540,7 +557,7 @@ impl ShellTool {
             left: done.left,
             memory_kill,
             log,
-        })
+        }))
     }
 
     fn confinement(&self, cx: &ToolCx) -> Result<Confine, ToolError> {
@@ -555,74 +572,63 @@ impl ShellTool {
     }
 }
 
-impl ShellTool {
-    async fn start_job(
-        &self,
-        plan: &Plan,
-        kept: bool,
-        cx: &ToolCx,
-        cancel: &CancellationToken,
-    ) -> Result<ToolOutput, ToolError> {
-        let [Effect::Process { command, cwd }] = plan.effects() else {
-            return Err(plan.foreign());
-        };
-        let session = cx.site().ok_or(ToolError::JobOutsideRun)?.session;
-        let dir = cx.work().logs().ok_or(ToolError::NoJobLog)?.to_path_buf();
-        if !cx.jobs().has_room() {
-            return Err(ToolError::TooManyJobs { most: MOST_JOBS });
-        }
-        let confine = self.confinement(cx)?;
-        let request = ExecRequest {
-            argv: shell_argv(command),
-            cwd: recheck_directory(cx, cwd, cancel).await?,
-            env: self.whose.env(cx.shell()),
-            confine,
-        };
-        let work = cx.work().clone();
-        let log = blocking(cancel, move |_| {
-            JobLog::create(&dir, &work).map_err(|error| ToolError::Io {
-                op: "create a log in",
-                path: dir.display().to_string(),
-                kind: error.kind(),
-            })
-        })
-        .await?;
-        let path = log.path().to_path_buf();
-        let shown = log.shown().to_owned();
-        let name = path
-            .file_stem()
-            .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-        let (running, spool) = if kept {
-            let file = log.into_file();
-            (
-                cx.executor().spawn_kept(&request, file).await?,
-                Spool::off(),
-            )
-        } else {
-            (cx.executor().spawn(&request).await?, log.into_spool())
-        };
-        let pgid = running.group().ok_or(ExecError::Io {
-            op: "read the job's process group",
-            kind: std::io::ErrorKind::InvalidData,
-        })?;
-        let mut text = format!(
-            "{name} runs in the background as process group {pgid}, writing to {shown}. You will be told when it ends; kill -- -{pgid} stops it."
-        );
-        if kept {
-            text.push_str(" It is kept running after tongs ends.");
-        }
-        cx.jobs().adopt(Watched {
-            session,
-            name,
-            pgid,
-            log: path,
-            shown,
-            kept,
-            running,
-            spool,
-        });
-        Ok(ToolOutput::new(text))
+enum Ran {
+    Report(ShellReport),
+    Job(String),
+}
+
+fn start_job<'a>(
+    cx: &'a ToolCx,
+    request: &'a ExecRequest,
+    kept: bool,
+    spool: Spool,
+    cancel: &'a CancellationToken,
+) -> BoxFuture<'a, Result<String, ToolError>> {
+    Box::pin(started(cx, request, kept, spool, cancel))
+}
+
+async fn started(
+    cx: &ToolCx,
+    request: &ExecRequest,
+    kept: bool,
+    mut spool: Spool,
+    cancel: &CancellationToken,
+) -> Result<String, ToolError> {
+    let session = cx.site().ok_or(ToolError::JobOutsideRun)?.session;
+    if !cx.jobs().has_room() {
+        return Err(ToolError::TooManyJobs { most: MOST_JOBS });
     }
+    // WHY: an empty first push makes the log now, through the spool's own create, so the call can name it.
+    spool.push(Some(Vec::new()), Vec::new(), cancel).await;
+    let (log, shown, file) = spool.for_job(kept).ok_or(ToolError::NoJobLog)?;
+    let name = log
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    let spawning = match file {
+        Some(file) => cx.executor().spawn_kept(request, file),
+        None => cx.executor().spawn(request),
+    };
+    let running = spawning.await?;
+    let pgid = running.group().ok_or(ExecError::Io {
+        op: "read the job's process group",
+        kind: std::io::ErrorKind::InvalidData,
+    })?;
+    let mut text = format!(
+        "{name} runs in the background as process group {pgid}, writing to {shown}. You will be told when it ends; kill -- -{pgid} stops it."
+    );
+    if kept {
+        text.push_str(" It is kept running after tongs ends.");
+    }
+    cx.jobs().adopt(Watched {
+        session,
+        name,
+        pgid,
+        shown,
+        kept,
+        running,
+        spool,
+    });
+    Ok(text)
 }
 
 fn denial_hint(command: &str, level: Sandbox, ended: Ended, output: &Captured) -> Option<Sandbox> {
@@ -714,11 +720,10 @@ impl Tool for ShellTool {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
-            let args: Args = parse_args(plan.tool(), plan.arguments())?;
-            if args.background {
-                return self.start_job(&plan, args.keep, cx, cancel).await;
-            }
-            let report = self.execute(&plan, cx, cancel).await?;
+            let report = match self.ran(&plan, cx, cancel).await? {
+                Ran::Report(report) => report,
+                Ran::Job(text) => return Ok(ToolOutput::new(text)),
+            };
             let text = ToolOutput::new(report.render()).with_said(report.said());
             match report.ended {
                 Ended::Cancelled => Err(ToolError::Cancelled {

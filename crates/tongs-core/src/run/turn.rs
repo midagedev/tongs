@@ -892,8 +892,8 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Arc<Entry>, RunError> {
         if ask == Ask::Fresh {
             last = self.receive(last).await?.0;
-            last = self.tell_jobs(last).await?;
-            last = self.tell_time(last).await?;
+            let ended = self.jobs_ended();
+            last = self.tell_time(last, ended).await?;
         }
         if ask == Ask::Limit {
             let note = NoteEntry::of(NoteKind::Limit, limit_note(max_turns));
@@ -1434,7 +1434,7 @@ impl<'s, 'c> Run<'s, 'c> {
         mut last: Arc<Entry>,
     ) -> Result<Arc<Entry>, JournalError> {
         let (notes, parts) = input.into_entries();
-        last = self.tell_time(last).await?;
+        last = self.tell_time(last, None).await?;
         for note in notes {
             last = self.append_note(note).await?;
         }
@@ -1449,18 +1449,10 @@ impl<'s, 'c> Run<'s, 'c> {
         self.todo_note(last).await
     }
 
-    async fn tell_jobs(&mut self, last: Arc<Entry>) -> Result<Arc<Entry>, JournalError> {
-        let Some(seat) = &self.ctx.seats.tools else {
-            return Ok(last);
-        };
-        let jobs = seat.set.jobs();
-        let session = self.state.journal.session();
-        let Some((text, told)) = jobs.note(session, &CancellationToken::new()).await else {
-            return Ok(last);
-        };
-        let entry = self.append_note(NoteEntry::of(NoteKind::Job, text)).await?;
-        jobs.told(&told);
-        Ok(entry)
+    fn jobs_ended(&self) -> Option<NoteEntry> {
+        let seat = self.ctx.seats.tools.as_ref()?;
+        let text = seat.set.jobs().note(self.state.journal.session())?;
+        Some(NoteEntry::of(NoteKind::Job, text))
     }
 
     async fn todo_note(&mut self, last: Arc<Entry>) -> Result<Arc<Entry>, JournalError> {

@@ -1105,9 +1105,8 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   which happened (`timed_out`, `cancelled`); neither is reported as an exit code. The tool's description names the two
   limits (2026-12-13: the default, 120 s, and the longest, 600 s, written once as the constants `ShellConfig` starts
   from, so the words cannot drift; a host that sets others still gets results that name the real ones) and that a process
-  a command leaves running is ended with it, so a longer job is split into steps that each finish in time; the
-  description does not say how to leave a job running, which only a session of its own does: the two results that need
-  it say it (below). **Accepted risk, a group id that names another group**: `killpg` names a group by number, and a
+  a command leaves running is ended with it, so a longer job is split into steps that each finish in time or is started
+  with `background: true` (below, "A job runs past its call"). **Accepted risk, a group id that names another group**: `killpg` names a group by number, and a
   number is safe while one member of the group lives (POSIX forbids giving a new process an id that is still a live
   group's); once the last member is gone, a late signal reaches a stranger only if the number was handed out again,
   the stranger leads a group of its own, and the signal is sent
@@ -1116,22 +1115,63 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   is one `SIGKILL` to a group of the same user. Closing it fully needs the leader kept unreaped until the group is empty
   (`waitid` with `WNOWAIT`) or a pidfd, and std and tokio offer neither without `unsafe`. **What the command left is said**
   (2026-12-13, issue #19): a command that ended on its own with a process it started still in its group ends its result
-  with one line that says it was stopped, with no pid, and names the two ways to get the job done: the foreground, or a
-  job started in a session of its own by a command that ends only once it has left the group. Until then the result was
+  with one line that says it was stopped, with no pid, and names the two ways to get the job done: the foreground, or
+  `background: true` (until 2026-12-18 it gave a `perl … setsid` line that started the job in a session of its own,
+  which 45 calls of 157 Terminal-Bench runs of 0.1.6 copied, each with idle waits after it). Until then the result was
   the exit code and the output, and a model took `exit_code: 0` for a background job having started. The executor takes
   one look at the group at the reap, before the kill, and its exit says whether anything was there (`Event::Exited`'s
-  `left`, a `LeftBehind`); what leaves the group is not the command's and is not seen. A command the timeout or a cancel
+  `left`, a `LeftBehind`); what leaves the group is not the command's and is not seen. A member counts only if it has
+  not exited (2026-12-18): Linux keeps an exited member in its group until it is reaped, and an orphan under a PID 1
+  that never reaps (a container's `sleep infinity`) stays a zombie there for good, so `tar xzvf f | head`, whose
+  gzip the closed pipe ends after tar, was told as a process left running (3 calls of the same runs; reproduced in a
+  container: gzip stays in state `Z` in the group). When `killpg(pgid, 0)` still answers, the executor reads
+  `/proc/*/stat` and counts a member whose group is the command's and whose state is not `Z` or `X`; a `/proc` it
+  cannot read leaves the answer to `killpg`. macOS answers `EPERM` for a group of zombies, which already reads as
+  none. Test: `a_member_that_exited_and_that_nobody_reaped_is_not_said_to_be_left_running` (Linux; it failed before the
+  change in a `rust:1.93.1-slim` container). A command the timeout or a cancel
   ended says so in its first line and gets no second one. A result that ended on the timeout
   keeps its first line (`timed_out after {limit}` is the time elapsed, since the process group is ended at the limit,
   and the command and the processes it started were ended), the output so far under the cap, and ends with one line that
   names which limit it was and what to do: `Default` (the call named no `timeout_s`: "no timeout_s was given, so the
   default of 120 s ended it", then that `timeout_s` takes up to the longest and a longer job is split), `Asked` (the
   call's own, below the longest) or `Ceiling` (the longest, asked, cut to or the default: "600 s is the longest a
-  command may run. Split the job into steps that each finish in time, or start it in a session of its own and look at
-  its log in later calls:", then the command line that the result of a stopped background job gives, one constant for
-  both; a result ends in one of the two ways, so it is never there twice, and where a larger `timeout_s` is possible
-  that stays the advice). The line is the model's result only: a person's `!` line is journaled as `timed_out` with
-  its output, as before.
+  command may run. Split the job into steps that each finish in time, or start it with background: true and look at
+  its log in later calls."; a result ends in one of the two ways, so `background: true` is never named twice, and
+  where a larger `timeout_s` is possible that stays the advice). The line is the model's result only: a person's `!`
+  line is journaled as `timed_out` with its output, as before.
+- **A job runs past its call** (2026-12-18). In 21 of 157 Terminal-Bench runs of 0.1.6 (14 tasks) a server or a long
+  job the model started with `&` or `nohup` died when its call ended, and one run hung on a daemon that held the output
+  pipe. `shell { …, background: true, keep? }` starts the command through the same executor, sandbox and environment as
+  a foreground call (`Executor::spawn`; Linux confines the starting thread the same way), in its own process group with
+  no input, and returns at once: `shell-N runs in the background as process group PGID, writing to PATH. You will be
+  told when it ends; kill -- -PGID stops it.` The log is the PR #72 file (`logs/shell-N.log`, its numbering and modes),
+  made at the call and kept whatever happens; a job's output reaches it from the first byte through the same pipe,
+  `drive` loop and spool as a foreground call's, so `LOG_CAP` holds it. `timeout_s` does not apply to a job. The job is
+  watched by one task that the session's harness owns (`tools::shell::jobs`, held by the `Toolset`, so a rebuilt
+  toolbox or a `/model` move keeps it); when the leader exits, the group is cleared as a foreground command's is
+  (what it left is stopped, so a daemonizing program is run in the job's foreground: the schema says to give the
+  program itself, not `&` or `nohup`), and the next fresh request of that session carries one `job` note, once:
+  `shell-N ended: exit C after T.` (or `killed by signal S`), a sentence when it left processes that were stopped, and
+  the last lines of its log (at most 5 lines in 600 bytes, `TAIL_LINES`, `TAIL_BYTES`). The note is appended where the
+  inbox's messages and the time note are (`Run::opened`, a fresh ask), and the job leaves the table only after the
+  note is journaled. At most 8 jobs run at once (`MOST_JOBS`); a ninth call is `too_many_jobs`, and a job that ended
+  and was not yet told does not count. A session kept in memory (`MemStore`) has no logs folder, so a job there is
+  `no_job_log`; a call outside a run (a stop check, a `!` line) is `job_outside_run`. **The end of a session**
+  (`Session::end_session`, which `tongs run` calls at its end and the chat calls when it quits or moves to another
+  session) stops its jobs: `SIGTERM` to the group, `SIGKILL` after the executor's grace, all at once, and returns
+  `JobsLeft { stopped, kept }`; `tongs run`'s result has them as `jobs`, and its summary line names them. A harness
+  dropped without it (a run that failed on the way) kills them, as a dropped foreground command is. **`keep: true`** is
+  a job that outlives tongs (a service the task says to leave running): its output is the log file's own descriptor,
+  not a pipe tongs reads, so it keeps writing after tongs is gone, and tongs never signals its group, at its exit, at
+  the end or on a drop; so `LOG_CAP` does not hold it, and its leftovers are not cleared. It is still told when it ends
+  while tongs runs, and the end lists it with its group and log; the chat says nothing of it at quit beyond the
+  call's own result row. **A resumed session knows nothing of an earlier process's jobs** beyond the results in its
+  history: a process cannot wait for a job it did not start, and a group number from an earlier process may name a
+  stranger's group by now, so tongs neither watches nor signals one, and says nothing of it; the model reads the old
+  result and the log. **Open**: on macOS under the sandbox a later call cannot signal a job, since seatbelt lets a
+  confined process signal only its own sandbox (`(allow signal (target same-sandbox))`) and each call is a sandbox of
+  its own, so `kill -- -PGID` fails with `Operation not permitted` there and the job ends with the session; Linux's
+  Landlock does not scope signals. Tests: `run_api/jobs.rs`.
 - **A kill for memory is said** (2026-12-17). In a container the kernel's kill reaches the model as `Killed`, a 137 or
   nothing at all, and `free` shows the host's memory, so a model rules memory out. When the cgroup's count of such kills
   rose while the command ran, the result has one line after the output: `note: the kernel killed a process for memory
