@@ -533,5 +533,9 @@ fn a_woken_turn_that_failed_before_it_told_the_note_does_not_start_again_for_the
         "the same news does not start a second turn"
     );
     rig.chat.job_ended(2);
-    assert_eq!(woken(&mut rig), 1, "a second job's end does");
+    assert_eq!(
+        woken(&mut rig),
+        1,
+        "a later job's end does, even when the first was told between two looks"
+    );
 }

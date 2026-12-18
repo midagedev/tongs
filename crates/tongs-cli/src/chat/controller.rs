@@ -405,7 +405,7 @@ pub(crate) struct Controller {
     titled: Titled,
     jobs: Vec<JobView>,
     jobs_told: bool,
-    woken_for: usize,
+    woken_for: u64,
 }
 
 #[derive(Debug, Default)]
@@ -2057,7 +2057,7 @@ impl Controller {
     }
 
     // WHY: one woken turn for each piece of news: a turn that failed before it told the note does not start again.
-    pub(crate) fn job_ended(&mut self, news: usize) {
+    pub(crate) fn job_ended(&mut self, news: u64) {
         if news <= self.woken_for {
             self.woken_for = news;
         } else if self.free() && self.ui.state().untouched() {

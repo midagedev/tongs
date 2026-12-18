@@ -229,14 +229,17 @@ impl Jobs {
         told.then_some(text)
     }
 
+    // WHY: the highest untold job's number, so a waker can tell new news from news a failed turn did not tell.
     #[must_use]
-    pub fn news(&self, session: SessionId) -> usize {
+    pub fn news(&self, session: SessionId) -> u64 {
         self.lock()
             .iter()
             .filter(|job| {
                 job.session == session && job.view.end.is_some() && !job.told && job.wakes
             })
-            .count()
+            .map(|job| job.view.number)
+            .max()
+            .unwrap_or(0)
     }
 
     pub(crate) fn running(&self, session: SessionId) -> Option<String> {

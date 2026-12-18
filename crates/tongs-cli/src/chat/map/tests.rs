@@ -2577,4 +2577,14 @@ fn a_shell_cards_guard_says_plainly_that_the_call_runs_on_as_a_job_and_whether_i
         Some("runs on as a job that keeps running after the chat ends"),
         "and a kept one that it outlives the chat"
     );
+    let mcp = asked_mcp("docs", "search", r#"{"run_in_background":true}"#);
+    assert!(
+        map(&mut Mapper::new(None), &mcp)
+            .iter()
+            .all(|event| !matches!(
+                event,
+                UiEvent::ApprovalRequested { guard: Some(guard), .. } if guard.contains("job")
+            )),
+        "another tool's argument of the same name says nothing of a job"
+    );
 }

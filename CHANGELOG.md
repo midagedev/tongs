@@ -61,7 +61,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `run_in_background: true` starts a job at once (`keep: true` with it leaves the job running after tongs exits, out
   of its reach). When a job ends, the next request carries one note, `[3] exited C after T: COMMAND (log: PATH, L
   lines)` and its last 3 lines (20 on failure); a chat whose turn has ended starts a turn for it once the composer is
-  empty. `stop: 3`, `%3` or `all` stops jobs: `SIGTERM` to the group, `SIGKILL` after the grace, from tongs, so the
+  empty. `stop: "3"`, `"%3"` or `"all"` stops the model's own jobs, with no approval: `SIGTERM` to the group, `SIGKILL` after the grace, from tongs, so the
   macOS sandbox no longer refuses it. At most 8 at once. The end of the session stops them, and `tongs run` lists them
   in its result as `jobs`; a run that answers while its jobs still run is told so once and goes on. A call with no
   session (a stop check, a hook) still stops what it left. A reopened session knows an earlier process's jobs only by
