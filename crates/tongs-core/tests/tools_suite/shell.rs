@@ -159,6 +159,33 @@ async fn a_pkill_of_the_commands_own_text_does_not_end_the_call() {
 }
 
 #[tokio::test]
+async fn a_lone_command_a_signal_kills_is_the_signal_and_a_list_is_shs_exit_as_before() {
+    let rig = Rig::new("lone_signal");
+    let lone = rig.run(json!({"command": "sh -c 'kill -9 $$'"})).await;
+    assert_eq!(
+        (lone.ended, lone.output.head.as_str()),
+        (Ended::Signaled { signal: 9 }, ""),
+        "a lone outside command runs in the place of sh: {lone:?}"
+    );
+    let list = rig
+        .run(json!({"command": "true; sh -c 'kill -9 $$'"}))
+        .await;
+    assert_eq!(
+        list.ended,
+        Ended::Exited { code: 137 },
+        "in a list sh waits for it and exits 128+9: {list:?}"
+    );
+    let marker = format!("tongs-lone-pkill-{}", std::process::id());
+    let alone = rig
+        .run(json!({"command": format!("pkill {ANCESTORS_TOO}-f {marker}")}))
+        .await;
+    assert!(
+        matches!(alone.ended, Ended::Exited { .. }),
+        "a lone pkill of its own words ends as pkill, not killed: {alone:?}"
+    );
+}
+
+#[tokio::test]
 async fn the_command_text_reaches_sh_whole_and_leaves_nothing_in_the_environment() {
     let rig = Rig::new("script_whole");
     assert_eq!(

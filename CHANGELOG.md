@@ -82,7 +82,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   process running (3 calls of the same runs): the closed pipe ends gzip after tar, and under a PID 1 that never reaps
   it stays a zombie in the group. A member that has exited no longer counts.
 - **A `pkill -f` of a call's own words no longer ends the call:** the command's text is not in the argv of the `sh`
-  tongs starts.
+  tongs starts; sh reads it from a variable it drops before the text runs. A lone outside command (`python3 train.py`,
+  `npm run dev > out.log 2>&1`; not a list, a pipeline or a builtin) is still exec'd in sh's place, as bash-as-sh did,
+  so a signal that kills it is said as that signal. Under a dash `/bin/sh` (Debian, Ubuntu), which never exec'd, such a
+  command is now said as `killed by signal S` where it was exit 128+S with a `Killed` line; a list is said as before.
+  dash's own error lines now begin with `eval: ` or `exec: `, and bash-as-sh exits 1, not 2, on a syntax error.
 - **`tongs-core`: `Session::end_session` returns `(JobsLeft, Result<(), SessionError>)`,** with `tools::Jobs`,
   `JobView`, `JobEnd`, `Which`, `JobsLeft` and `KeptJob` new, and `Session::jobs`, `wake` and `nudge_jobs`; `ToolError`
   has `TooManyJobs`, `NoJobLog` and `JobOutsideRun`, `NoteKind` has `Job`, `ShellReport` has `job`, `Executor` has the
