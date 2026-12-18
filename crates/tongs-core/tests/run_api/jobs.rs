@@ -972,3 +972,153 @@ async fn a_calls_finish_event_says_its_jobs_number_group_and_log_for_the_card_an
     hooked.unwrap();
     assert_eq!(left.stopped.len(), 2, "both jobs end with the session");
 }
+
+async fn press_when(
+    started: PathBuf,
+    jobs: Arc<tongs_core::tools::Jobs>,
+    session: tongs_core::ids::SessionId,
+) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "the call began within 10 s");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    jobs.move_running(session)
+}
+
+#[tokio::test]
+async fn a_model_call_moved_to_the_background_returns_at_once_and_its_job_ends_with_the_commands_own_exit()
+ {
+    let (dir, work) = two("jobs-moved");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let press = tokio::spawn(press_when(
+        work.join("started"),
+        session.jobs().unwrap(),
+        session.id(),
+    ));
+    within(prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call(
+                "c1",
+                "shell",
+                &json!({ "command": "echo before; touch started; until [ -e go ]; do sleep 0.01; done; echo after; exit 3" }),
+            ),
+            Step::reply(&["Moved."]),
+        ],
+    ))
+    .await;
+    assert!(press.await.unwrap(), "a job had room");
+    let log = log_of(&dir, &session, 1);
+    let moved = output_of(&rig, &session, "c1").await;
+    let pgid = group_of(&moved);
+    assert_eq!(
+        moved,
+        format!(
+            "[1] still running in the background: pid {pgid}, log {}.",
+            log.display()
+        ),
+        "the call returns at once with the job's line, as a command that left a process does"
+    );
+    assert!(alive(pgid), "the command runs on");
+    work.file("go", "");
+    let jobs = session.jobs().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let end = loop {
+        if let Some(end) = jobs.list(session.id()).first().and_then(|job| job.end) {
+            break end;
+        }
+        assert!(Instant::now() < deadline, "the job ended within 10 s");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(
+        end,
+        JobEnd::Exited(3),
+        "the moved shell is the job's leader, so its exit is the job's"
+    );
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        text, "before\nafter\n",
+        "the log holds what it printed before and after the move"
+    );
+    within(session.end_session(SessionEndReason::Done, CancellationToken::new()))
+        .await
+        .1
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_move_reaches_only_a_model_call_of_its_session_that_runs_when_it_is_asked() {
+    let (dir, work) = two("jobs-not-moved");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let other = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let jobs = session.jobs().unwrap();
+    assert!(
+        jobs.move_running(session.id()),
+        "a press with nothing running"
+    );
+    let press = tokio::spawn(press_when(
+        work.join("started"),
+        Arc::clone(&jobs),
+        other.id(),
+    ));
+    let go = work.join("go");
+    let opener = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::write(go, "").unwrap();
+    });
+    within(prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call(
+                "c1",
+                "shell",
+                &json!({ "command": "touch started; until [ -e go ]; do sleep 0.01; done; echo whole" }),
+            ),
+            Step::reply(&["Done."]),
+        ],
+    ))
+    .await;
+    press.await.unwrap();
+    opener.await.unwrap();
+    assert!(
+        output_of(&rig, &session, "c1").await == "exit_code: 0\nwhole\n",
+        "neither an earlier press nor another session's moves the call: {:?}",
+        output_of(&rig, &session, "c1").await
+    );
+    std::fs::remove_file(work.join("started")).unwrap();
+    std::fs::remove_file(work.join("go")).unwrap();
+    let press = tokio::spawn(press_when(
+        work.join("started"),
+        Arc::clone(&jobs),
+        session.id(),
+    ));
+    let go = work.join("go");
+    let opener = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::write(go, "").unwrap();
+    });
+    let outcome = within(session.run_command_outcome(
+        "touch started; until [ -e go ]; do sleep 0.01; done; echo whole",
+        CancellationToken::new(),
+    ))
+    .await
+    .unwrap();
+    press.await.unwrap();
+    opener.await.unwrap();
+    assert_eq!(
+        (outcome.entry.output.as_str(), jobs.list(session.id()).len()),
+        ("whole\n", 0),
+        "a person's line runs to its end"
+    );
+    for open in [session, other] {
+        within(open.end_session(SessionEndReason::Done, CancellationToken::new()))
+            .await
+            .1
+            .unwrap();
+    }
+}

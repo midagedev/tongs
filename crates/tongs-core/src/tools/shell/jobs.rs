@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -85,6 +85,7 @@ pub struct JobView {
 pub struct Jobs {
     table: Mutex<Vec<Job>>,
     changed: Notify,
+    moving: watch::Sender<Option<SessionId>>,
 }
 
 #[derive(Debug)]
@@ -116,7 +117,7 @@ pub(crate) struct Watched {
     pub(crate) shown: String,
     pub(crate) kept: bool,
     pub(crate) person: bool,
-    pub(crate) adopted: bool,
+    pub(crate) leader_gone: bool,
     pub(crate) running: Box<dyn RunningCommand>,
     pub(crate) spool: Spool,
 }
@@ -130,6 +131,27 @@ pub enum Which {
 impl Jobs {
     fn lock(&self) -> MutexGuard<'_, Vec<Job>> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn move_running(&self, session: SessionId) -> bool {
+        let room = self.has_room();
+        if room {
+            self.moving.send_replace(Some(session));
+        }
+        room
+    }
+
+    pub(crate) fn moves(&self, session: SessionId) -> impl Future<Output = ()> + use<> {
+        let mut moves = self.moving.subscribe();
+        async move {
+            // WHY: only a press after the call began moves it; a closed channel (the table dropped) never does.
+            while moves.changed().await.is_ok() {
+                if *moves.borrow_and_update() == Some(session) {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        }
     }
 
     pub(crate) fn has_room(&self) -> bool {
@@ -149,7 +171,7 @@ impl Jobs {
         let work: BoxFuture<'static, ()> = Box::pin(watch(
             Arc::downgrade(self),
             number,
-            job.adopted,
+            job.leader_gone,
             job.running,
             job.spool,
             stop.clone(),
@@ -352,14 +374,14 @@ impl Jobs {
 async fn watch(
     jobs: Weak<Jobs>,
     number: u64,
-    adopted: bool,
+    leader_gone: bool,
     mut running: Box<dyn RunningCommand>,
     mut spool: Spool,
     stop: CancellationToken,
 ) {
     let mut capture = Capture::new(TAIL_BYTES);
-    // WHY: an adopted group's leader, the shell that left it, was reaped by the call: its exit is not the job's.
-    let mut left = adopted;
+    // WHY: a left group's leader, the shell that left it, was reaped by the call: its exit is not the job's.
+    let mut left = leader_gone;
     let end = loop {
         let done = drive(
             &mut *running,
@@ -367,9 +389,10 @@ async fn watch(
             &mut spool,
             &stop,
             tokio::time::sleep(Duration::MAX),
+            super::never_moved(),
         )
         .await;
-        let Ok(done) = done else {
+        let Ok(Some(done)) = done else {
             break JobEnd::Failed;
         };
         if done.left == LeftBehind::Running && done.ended != Ended::Cancelled {

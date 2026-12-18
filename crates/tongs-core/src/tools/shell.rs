@@ -399,6 +399,7 @@ pub(crate) struct Done {
 enum Heard {
     Cancelled,
     DeadlinePassed,
+    Moved,
     Event(Result<Event, ExecError>),
 }
 
@@ -406,6 +407,7 @@ async fn hear(
     running: &mut dyn RunningCommand,
     cancel: &CancellationToken,
     mut deadline: Pin<&mut impl Future<Output = ()>>,
+    moved: &mut BoxFuture<'static, ()>,
 ) -> Heard {
     let mut cancelled = pin!(cancel.cancelled());
     let mut event = running.next();
@@ -416,9 +418,16 @@ async fn hear(
         if deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Heard::DeadlinePassed);
         }
+        if moved.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Heard::Moved);
+        }
         event.as_mut().poll(cx).map(Heard::Event)
     })
     .await
+}
+
+pub(crate) fn never_moved() -> BoxFuture<'static, ()> {
+    Box::pin(std::future::pending())
 }
 
 async fn drive(
@@ -427,12 +436,14 @@ async fn drive(
     spool: &mut Spool,
     cancel: &CancellationToken,
     deadline: impl Future<Output = ()>,
-) -> Result<Done, ToolError> {
+    mut moved: BoxFuture<'static, ()>,
+) -> Result<Option<Done>, ToolError> {
     let mut deadline = pin!(deadline);
     let mut phase = Phase::Running;
     loop {
         let event = match phase {
-            Phase::Running => match hear(running, cancel, deadline.as_mut()).await {
+            Phase::Running => match hear(running, cancel, deadline.as_mut(), &mut moved).await {
+                Heard::Moved => return Ok(None),
                 Heard::Cancelled => {
                     phase = Phase::caused(Cause::Cancelled, running.end().await?);
                     continue;
@@ -451,11 +462,11 @@ async fn drive(
                 spool.push(earlier, bytes, cancel).await;
             }
             Event::Exited { exit, output, left } => {
-                return Ok(Done {
+                return Ok(Some(Done {
                     ended: phase.ended(exit),
                     output_end: output,
                     left,
-                });
+                }));
             }
         }
     }
@@ -475,10 +486,10 @@ pub(crate) async fn launch(
         timeout,
         output_cap,
         &mut Spool::off(),
-        false,
+        None,
     )
     .await?;
-    Ok((done, output))
+    Ok((done.ok_or(ToolError::JobOutsideRun)?, output))
 }
 
 async fn launch_into(
@@ -488,15 +499,16 @@ async fn launch_into(
     timeout: Millis,
     output_cap: usize,
     spool: &mut Spool,
-    keep: bool,
-) -> Result<(Done, Captured, Box<dyn RunningCommand>), ToolError> {
+    kept: Option<BoxFuture<'static, ()>>,
+) -> Result<(Option<Done>, Captured, Box<dyn RunningCommand>), ToolError> {
     let mut running = cx.executor().spawn(request).await?;
-    if keep {
+    if kept.is_some() {
         running.keep_left();
     }
+    let moved = kept.unwrap_or_else(never_moved);
     let mut capture = Capture::new(output_cap);
     let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
-    let done = drive(&mut *running, &mut capture, spool, cancel, deadline).await?;
+    let done = drive(&mut *running, &mut capture, spool, cancel, deadline, moved).await?;
     Ok((done, capture.finish(), running))
 }
 
@@ -600,14 +612,38 @@ impl ShellTool {
                 person,
             };
             return job
-                .start(cx, &request, spool, None, Vec::new(), cancel)
+                .start(cx, &request, spool, Handed::Fresh, Vec::new(), cancel)
                 .await
                 .map(Ran::Job);
         }
         let cap = usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX);
         let kills = self.kill_count.so_far(cancel).await;
+        let kept = match (&home, self.whose) {
+            (Ok(session), Whose::Model) => {
+                Some(Box::pin(cx.jobs().moves(*session)) as BoxFuture<'static, ()>)
+            }
+            (Ok(_), Whose::Person) => Some(never_moved()),
+            (Err(_), Whose::Model | Whose::Person) => None,
+        };
         let (done, output, running) =
-            launch_into(cx, &request, cancel, timeout, cap, &mut spool, home.is_ok()).await?;
+            launch_into(cx, &request, cancel, timeout, cap, &mut spool, kept).await?;
+        let Some(done) = done else {
+            let earlier = if output.dropped_bytes == 0 {
+                output.head.into_bytes()
+            } else {
+                Vec::new()
+            };
+            let job = Job {
+                session: home?,
+                command,
+                kept: false,
+                person,
+            };
+            return job
+                .start(cx, &request, spool, Handed::Moved(running), earlier, cancel)
+                .await
+                .map(Ran::Job);
+        };
         let (job, log) = match home {
             Ok(session)
                 if done.left == LeftBehind::Running
@@ -625,7 +661,7 @@ impl ShellTool {
                     person,
                 };
                 // WHY: a job that cannot be kept (its log refused) is dropped, which kills its group as before.
-                let job = job.start(cx, &request, spool, Some(running), earlier, cancel);
+                let job = job.start(cx, &request, spool, Handed::Left(running), earlier, cancel);
                 (job.await.ok(), None)
             }
             Ok(_) | Err(_) => {
@@ -678,6 +714,12 @@ fn job_home(cx: &ToolCx) -> Result<SessionId, ToolError> {
     Ok(session)
 }
 
+enum Handed {
+    Fresh,
+    Left(Box<dyn RunningCommand>),
+    Moved(Box<dyn RunningCommand>),
+}
+
 struct Job<'a> {
     session: SessionId,
     command: &'a str,
@@ -691,7 +733,7 @@ impl Job<'_> {
         cx: &'a ToolCx,
         request: &'a ExecRequest,
         mut spool: Spool,
-        running: Option<Box<dyn RunningCommand>>,
+        handed: Handed,
         earlier: Vec<u8>,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<JobStarted, ToolError>>
@@ -702,15 +744,16 @@ impl Job<'_> {
             // WHY: the first push makes the log now, through the spool's own create, with what the call printed so far.
             spool.push(Some(earlier), Vec::new(), cancel).await;
             let (log, shown, file) = spool.for_job(self.kept).ok_or(ToolError::NoJobLog)?;
-            let adopted = running.is_some();
-            let mut running = if let Some(running) = running {
-                running
-            } else {
-                let spawning = match file {
-                    Some(file) => cx.executor().spawn_kept(request, file),
-                    None => cx.executor().spawn(request),
-                };
-                spawning.await?
+            let (mut running, still, leader_gone) = match handed {
+                Handed::Left(running) => (running, "still ", true),
+                Handed::Moved(running) => (running, "still ", false),
+                Handed::Fresh => {
+                    let spawning = match file {
+                        Some(file) => cx.executor().spawn_kept(request, file),
+                        None => cx.executor().spawn(request),
+                    };
+                    (spawning.await?, "", false)
+                }
             };
             running.keep_left();
             let pgid = running.group().ok_or(ExecError::Io {
@@ -721,7 +764,6 @@ impl Job<'_> {
                 .file_stem()
                 .and_then(|stem| stem.to_str()?.strip_prefix("shell-")?.parse().ok())
                 .unwrap_or_default();
-            let still = if adopted { "still " } else { "" };
             let mut line =
                 format!("[{number}] {still}running in the background: pid {pgid}, log {shown}.");
             let mut row = format!("[{number}] running · pid {pgid} · {}", near(&shown));
@@ -737,7 +779,7 @@ impl Job<'_> {
                 shown,
                 kept: self.kept,
                 person: self.person,
-                adopted,
+                leader_gone,
                 running,
                 spool,
             });
@@ -988,10 +1030,12 @@ mod tests {
                 &mut Spool::off(),
                 cancel,
                 deadline.cancelled(),
+                never_moved(),
             ),
         )
         .await
-        .expect("the command was read to its exit within 30 s")?;
+        .expect("the command was read to its exit within 30 s")?
+        .expect("a call nobody moved runs to its end");
         Ok((done, capture.finish().head))
     }
 
@@ -1130,22 +1174,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_of_three_ready_inputs_is_the_cancel_then_the_deadline_then_the_event() {
+    async fn the_first_of_four_ready_inputs_is_the_cancel_then_the_deadline_then_the_move_then_the_event()
+     {
         let (cancel, deadline) = two();
         let mut command = Scripted::new(vec![output("a\n")]);
         let mut late = pin!(deadline.cancelled());
+        let mut still = never_moved();
         assert!(
             matches!(
-                hear(&mut command, &cancel, late.as_mut()).await,
+                hear(&mut command, &cancel, late.as_mut(), &mut still).await,
                 Heard::Event(Ok(Event::Output(_)))
             ),
             "only the event is ready"
         );
         let mut command = Scripted::new(vec![output("a\n")]);
+        let mut moved: BoxFuture<'static, ()> = Box::pin(std::future::ready(()));
+        assert!(
+            matches!(
+                hear(&mut command, &cancel, late.as_mut(), &mut moved).await,
+                Heard::Moved
+            ),
+            "the move and the event are ready: the move"
+        );
+        let mut command = Scripted::new(vec![output("a\n")]);
         deadline.cancel();
         assert!(
             matches!(
-                hear(&mut command, &cancel, late.as_mut()).await,
+                hear(&mut command, &cancel, late.as_mut(), &mut moved).await,
                 Heard::DeadlinePassed
             ),
             "the deadline and the event are ready: the deadline"
@@ -1154,7 +1209,7 @@ mod tests {
         cancel.cancel();
         assert!(
             matches!(
-                hear(&mut command, &cancel, late.as_mut()).await,
+                hear(&mut command, &cancel, late.as_mut(), &mut moved).await,
                 Heard::Cancelled
             ),
             "all three are ready: the cancel"
