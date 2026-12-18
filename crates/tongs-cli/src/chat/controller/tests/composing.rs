@@ -58,6 +58,7 @@ fn remembered(actions: &[Action]) -> Vec<Vec<String>> {
             | Action::ReadHistory
             | Action::Bytes(_)
             | Action::Tell(_)
+            | Action::Jobs(_)
             | Action::Edit { .. } => None,
         })
         .collect()

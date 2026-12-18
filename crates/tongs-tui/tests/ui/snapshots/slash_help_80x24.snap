@@ -24,6 +24,8 @@ the commands you can type
   /memory         the notes earlier sessions saved, and the files they are in
   /todo [change]  the todo list with numbers; add TEXT, done N, drop N or clear
                   change it between runs
+  /jobs [action]  the background jobs with number, state, time, command and log;
+                  N shows the end of a log, kill N or kill all stops
   /skills         the Agent Skills loaded for this session
   /hooks [trust]  the lifecycle hooks configured for this session; `trust` or
                   `untrust` manages repository hooks
@@ -39,7 +41,7 @@ the commands you can type
   /inspect        inspect reasoning and tool activity from this session (Ctrl-X)
   //WORD          send /WORD as a message, not as a command
 
-  ↑ 13 lines above
+  ↑ 15 lines above
 ────────────────────────────────────────────────────────────────────────────────
 ›
   / commands  ^D quit  ⏎ send  ⇧⏎ newline    qwen3.8-27b q4 · 44k/131k ctx (33%)
@@ -50,11 +52,11 @@ cursor (2, 22)
 TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 0: [18..40) ash
- 1: [18..73) ash
- 2: [18..77) ash
- 3: [18..79) ash
- 4: [18..40) ash
+ 0: [18..77) ash
+ 1: [18..79) ash
+ 2: [18..40) ash
+ 3: [18..80) ash
+ 4: [18..68) ash
  5: [18..58) ash
  6: [18..77) ash
  7: [18..52) ash
@@ -78,11 +80,11 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
- 0: [18..40) ash
- 1: [18..73) ash
- 2: [18..77) ash
- 3: [18..79) ash
- 4: [18..40) ash
+ 0: [18..77) ash
+ 1: [18..79) ash
+ 2: [18..40) ash
+ 3: [18..80) ash
+ 4: [18..68) ash
  5: [18..58) ash
  6: [18..77) ash
  7: [18..52) ash

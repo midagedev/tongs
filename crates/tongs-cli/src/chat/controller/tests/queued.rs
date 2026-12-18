@@ -29,6 +29,7 @@ fn runtime_asks(rig: &mut Rig) -> Vec<String> {
             | Action::Remember { .. }
             | Action::Edit { .. }
             | Action::Tell(_)
+            | Action::Jobs(_)
             | Action::Bytes(_) => None,
         })
         .collect()

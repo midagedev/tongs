@@ -5,7 +5,7 @@ source: crates/tongs-tui/tests/ui/short.rs
  1|  /inspect        inspect reasoning and tool activity from this session (Ctrl-X)
  2|  //WORD          send /WORD as a message, not as a command
  3|
- 4|  ↑ 28 lines above
+ 4|  ↑ 30 lines above
  5|────────────────────────────────────────────────────────────────────────────────
  6|›
  7|  / commands  ^D quit  ⏎ send  ⇧⏎ newline    qwen3.8-27b q4 · 44k/131k ctx (33%)

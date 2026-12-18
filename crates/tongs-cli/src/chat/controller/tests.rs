@@ -188,6 +188,7 @@ impl Rig {
                 | Action::Remember { .. }
                 | Action::Edit { .. }
                 | Action::Tell(_)
+                | Action::Jobs(_)
                 | Action::Bytes(_) => {}
             }
         }
@@ -3326,6 +3327,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Open { .. }
         | Action::Edit { .. }
         | Action::Tell(_)
+        | Action::Jobs(_)
         | Action::Files
         | Action::Memory
         | Action::Server { .. }
@@ -4546,6 +4548,7 @@ mod editing {
                 | Action::ReadHistory
                 | Action::Remember { .. }
                 | Action::Tell(_)
+                | Action::Jobs(_)
                 | Action::Bytes(_) => None,
             })
     }
@@ -5028,6 +5031,7 @@ mod held {
             | Action::Remember { .. }
             | Action::Edit { .. }
             | Action::Tell(_)
+            | Action::Jobs(_)
             | Action::Bytes(_) => None,
         })
     }

@@ -234,6 +234,7 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             | Effect::UntrustProjectHooks
             | Effect::ListStats
             | Effect::ListServer
+            | Effect::Jobs { .. }
             | Effect::Compact
             | Effect::NewSession
             | Effect::CycleMode

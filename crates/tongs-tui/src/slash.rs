@@ -104,6 +104,9 @@ table! {
     Todo: "todo", Shape::Words("change"), true,
         "the todo list with numbers; add TEXT, done N, drop N or clear change it between runs",
         "nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message";
+    Jobs: "jobs", Shape::Words("action"), true,
+        "the background jobs with number, state, time, command and log; N shows the end of a log, kill N or kill all stops",
+        "the jobs listed from what the screen holds; N reads the end of that job's log, and kill stops the job's process group (SIGTERM, then SIGKILL after the grace), during a turn too";
     Skills: "skills", Shape::NoArgument, true,
         "the Agent Skills loaded for this session",
         "the loaded, unlisted, skipped and shadowed skills: the chat answers with their list, which the UI draws in the transcript";
@@ -173,6 +176,7 @@ pub(crate) enum Command {
     Mcp,
     Memory,
     Todo(Option<Word>),
+    Jobs(Option<Word>),
     Skills,
     Hooks(Option<Word>),
     Stats,
@@ -199,6 +203,7 @@ impl Command {
             Command::Mcp => Name::Mcp,
             Command::Memory => Name::Memory,
             Command::Todo(_) => Name::Todo,
+            Command::Jobs(_) => Name::Jobs,
             Command::Skills => Name::Skills,
             Command::Hooks(_) => Name::Hooks,
             Command::Stats => Name::Stats,
@@ -230,6 +235,7 @@ impl Command {
             Name::Mcp => Command::Mcp,
             Name::Memory => Command::Memory,
             Name::Todo => Command::Todo(argument.map(|words| Word(words.to_owned()))),
+            Name::Jobs => Command::Jobs(argument.map(|words| Word(words.to_owned()))),
             Name::Skills => Command::Skills,
             Name::Hooks => Command::Hooks(argument.map(|word| Word(word.to_owned()))),
             Name::Stats => Command::Stats,

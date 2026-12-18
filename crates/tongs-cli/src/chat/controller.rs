@@ -1,7 +1,7 @@
 mod job;
 mod lending;
 
-use std::fmt::Display;
+use std::fmt::{Display, Write as _};
 use std::mem;
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use tongs_core::store::{Recalled, StoreError};
 use tongs_core::todo::{TodoEdit, TodoList};
 use tongs_core::tools::{
     AllPermit, ApprovalMode, Decision, JobEnd, JobView, ModeSeat, Recorded,
-    STOPPED_BACKGROUND_NOTICE, ToolError, WorkFiles,
+    STOPPED_BACKGROUND_NOTICE, ToolError, Which, WorkFiles,
 };
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::title;
@@ -82,6 +82,12 @@ const READ_OUT: &str =
 
 const DROPPED: &str =
     "the move the chat waited behind did not end within its grace after the quit and was dropped";
+
+#[derive(Debug)]
+pub(crate) enum JobsAsk {
+    Stop(Which),
+    Log(String),
+}
 
 #[derive(Debug)]
 pub(crate) enum Action {
@@ -148,6 +154,7 @@ pub(crate) enum Action {
     },
     Bytes(Written),
     Tell(Word),
+    Jobs(JobsAsk),
     Edit {
         given: String,
         line: CommandLine,
@@ -179,6 +186,7 @@ impl Action {
             | Action::Remember { .. }
             | Action::Bytes(_)
             | Action::Tell(_)
+            | Action::Jobs(_)
             | Action::Edit { .. } => false,
         }
     }
@@ -322,6 +330,7 @@ pub(crate) enum Wake {
     Files(Result<WorkFiles, ToolError>),
     Memory(Result<String, MemoryError>),
     Server(String),
+    Said(String),
     Todo(Result<(TodoEdit, TodoList), SessionError>),
     History(Result<Recalled, StoreError>),
     Remembered(Result<usize, StoreError>),
@@ -351,6 +360,7 @@ impl Wake {
             | Wake::Files(_)
             | Wake::Memory(_)
             | Wake::Server(_)
+            | Wake::Said(_)
             | Wake::Todo(_)
             | Wake::History(_)
             | Wake::Remembered(_)
@@ -796,6 +806,7 @@ impl Controller {
             Wake::Files(result) => self.told([files_event(result)]),
             Wake::Memory(result) => self.told([memory_event(result)]),
             Wake::Server(text) => self.show(UiEvent::ConfigListed { text }),
+            Wake::Said(text) => self.show(UiEvent::SetDone { text }),
             Wake::Todo(edited) => self.told([todo::edited_event(edited)]),
             Wake::History(result) => self.told(history_events(result)),
             Wake::Remembered(result) => self.told(kept_event(result)),
@@ -1976,6 +1987,49 @@ impl Controller {
         self.jobs = jobs;
     }
 
+    fn jobs_command(&mut self, words: &str) {
+        let parts: Vec<&str> = words.split_whitespace().collect();
+        let number = |at: usize| {
+            parts
+                .get(at)
+                .and_then(|word| word.trim_start_matches('%').parse::<u64>().ok())
+        };
+        let log = number(0).and_then(|number| self.jobs.iter().find(|job| job.number == number));
+        match (parts.as_slice(), number(1), log) {
+            ([], _, _) => {
+                let mut text = String::new();
+                for job in &self.jobs {
+                    let ran = job.ran.as_secs();
+                    let state = match job.end {
+                        None => format!("running {}m{:02}s", ran / 60, ran % 60),
+                        Some(JobEnd::Exited(code)) => format!("exit {code} after {ran}s"),
+                        Some(_) => format!("ended after {ran}s"),
+                    };
+                    let command = job.command.lines().next().unwrap_or_default();
+                    writeln!(text, "[{}] {state} · {command} · {}", job.number, job.log).ok();
+                }
+                if text.is_empty() {
+                    text.push_str("no jobs in this session (no_jobs)");
+                }
+                self.show(UiEvent::SetDone { text });
+            }
+            (["kill", "all"], _, _) => self.actions.push(Action::Jobs(JobsAsk::Stop(Which::All))),
+            (["kill", _], Some(number), _) => {
+                self.actions
+                    .push(Action::Jobs(JobsAsk::Stop(Which::One(number))));
+            }
+            ([_], _, Some(job)) => self
+                .actions
+                .push(Action::Jobs(JobsAsk::Log(job.log.clone()))),
+            _ => self.show(UiEvent::Note {
+                id: Some("unknown_jobs_action".to_owned()),
+                reason: format!("`/jobs {words}` names no job here"),
+                next_step: "use /jobs, /jobs N, /jobs kill N or /jobs kill all".to_owned(),
+            }),
+        }
+        self.pacer.mark_dirty();
+    }
+
     fn jobs_running(&mut self) -> bool {
         let mut running = String::new();
         for job in self.jobs.iter().filter(|job| job.end.is_none()) {
@@ -1984,7 +2038,7 @@ impl Controller {
                 .get(..command.floor_char_boundary(40))
                 .unwrap_or_default();
             let stays = if job.kept { " (stays)" } else { "" };
-            running.push_str(&format!(", [{}] {cut}{stays}", job.number));
+            write!(running, ", [{}] {cut}{stays}", job.number).ok();
         }
         if running.is_empty() || mem::replace(&mut self.jobs_told, true) {
             return false;
@@ -2479,6 +2533,7 @@ impl Controller {
                 Effect::ListStats => self.show(UiEvent::StatsListed {
                     card: speed::card(&self.here.speeds),
                 }),
+                Effect::Jobs { words } => self.jobs_command(&words),
                 Effect::ListServer => self.actions.push(Action::Server {
                     after_miss: self.here.last_missed,
                 }),

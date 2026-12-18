@@ -1,6 +1,13 @@
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "a test reads the one kind of action it looks for"
+)]
+
 use std::time::Duration;
 
 use tongs_core::tools::{JobEnd, JobView};
+
+use crate::chat::controller::JobsAsk;
 
 use super::*;
 
@@ -87,5 +94,60 @@ fn quitting_with_a_running_job_names_it_once_and_the_second_quit_leaves() {
         rig.chat.ending(),
         Some(Exit::Terminated),
         "a signal is never held by a job"
+    );
+}
+
+fn command(rig: &mut Rig, line: &str) {
+    rig.typed(line);
+    rig.key(Key::plain(KeyCode::Enter));
+}
+
+fn job_actions(rig: &mut Rig) -> Vec<String> {
+    rig.asked_of_runtime()
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::Jobs(JobsAsk::Stop(which)) => Some(format!("stop {which:?}")),
+            Action::Jobs(JobsAsk::Log(log)) => Some(format!("log {log}")),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn slash_jobs_lists_the_jobs_stops_one_or_all_and_reads_a_log() {
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![
+        view(3, "npm run dev", None, 72),
+        view(2, "cargo test", Some(JobEnd::Exited(1)), 4),
+    ]);
+    command(&mut rig, "/jobs");
+    let text = rig.draw();
+    assert!(
+        text.contains("[3] running 1m12s · npm run dev · logs/shell-3.log")
+            && text.contains("[2] exit 1 after 4s · cargo test · logs/shell-2.log"),
+        "each job is a row with its number, state, time, command and log:\n{text}"
+    );
+    for line in ["/jobs kill 3", "/jobs kill %3", "/jobs kill all", "/jobs 2"] {
+        command(&mut rig, line);
+    }
+    assert_eq!(
+        job_actions(&mut rig),
+        [
+            "stop One(3)",
+            "stop One(3)",
+            "stop All",
+            "log logs/shell-2.log"
+        ],
+        "kill takes a number, %N or all, and a number reads that job's log"
+    );
+    command(&mut rig, "/jobs 9");
+    assert!(
+        job_actions(&mut rig).is_empty(),
+        "a number with no job asks nothing"
+    );
+    let text = rig.draw().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("`/jobs 9` names no job here — use /jobs, /jobs N, /jobs kill N or /jobs kill all (unknown_jobs_action)"),
+        "and says what the command takes:\n{text}"
     );
 }

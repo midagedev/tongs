@@ -36,7 +36,7 @@ pub(crate) use self::tasks::Flushed;
 use self::tasks::Tasks;
 use super::approver::Ask;
 use super::context::{Context, Window};
-use super::controller::{Action, Controller, Finish, Opening, Wake};
+use super::controller::{Action, Controller, Finish, JobsAsk, Opening, Wake};
 use super::editor::{self, CommandLine, Editing, Outcome, Spawn, Word};
 use super::engines::{self, Connected, Engines, Placed};
 use super::listing::{Listing, listing};
@@ -68,6 +68,11 @@ const QUIT_GRACE: Duration = Duration::from_secs(5);
 
 // PIN(2026-12-09): design value; a paste is one message, so 256 is seconds of the fastest typing.
 const INPUT_QUEUE: usize = 256;
+
+// PIN(2026-12-18): design value. `/jobs N` shows a screenful of a log's end, read from its last 16 KiB at most, so a
+// server's long log is never read whole.
+const JOB_TAIL_LINES: usize = 20;
+const JOB_TAIL_BYTES: u64 = 16 * 1024;
 
 struct Clock {
     start: Instant,
@@ -392,6 +397,7 @@ enum Done {
     Files(Result<WorkFiles, ToolError>),
     Memory(Result<String, MemoryError>),
     Server(String),
+    Said(String),
     Todo(Result<(TodoEdit, TodoList), SessionError>),
     Branch(Branch),
     History(Result<Recalled, StoreError>),
@@ -725,6 +731,7 @@ fn wake_task(done: Done, saved: &mut Saved, controller: &mut Controller, now: No
         Done::Files(result) => controller.wake(Wake::Files(result), now),
         Done::Memory(result) => controller.wake(Wake::Memory(result), now),
         Done::Server(text) => controller.wake(Wake::Server(text), now),
+        Done::Said(text) => controller.wake(Wake::Said(text), now),
         Done::Todo(edited) => controller.wake(Wake::Todo(edited), now),
         Done::Branch(branch) => controller.wake(Wake::Branch(branch), now),
         Done::History(result) => controller.wake(Wake::History(result), now),
@@ -827,6 +834,49 @@ async fn waited(wait: Option<Duration>, session: &Session) {
     timeout(wait.unwrap_or(Duration::MAX), jobs.changed().notified())
         .await
         .ok();
+}
+
+fn jobs_asked(tasks: &mut Tasks, session: &Session, ask: JobsAsk) {
+    let which = match ask {
+        JobsAsk::Stop(which) => which,
+        JobsAsk::Log(log) => return job_log(tasks, log),
+    };
+    let (jobs, id) = (session.jobs().unwrap_or_default(), session.id());
+    tasks.spawn(async move {
+        let stopped = jobs.stop(id, which, true).await;
+        let mut text = String::from("no running job to stop (no_job)");
+        if !stopped.is_empty() {
+            let numbers: Vec<String> = stopped.iter().map(|number| format!("[{number}]")).collect();
+            text = format!("stopped {}", numbers.join(" "));
+        }
+        Done::Said(text)
+    });
+}
+
+fn job_log(tasks: &mut Tasks, log: String) {
+    tasks.spawn(async move {
+        let read = tokio::task::spawn_blocking(move || log_tail(&log));
+        Done::Said(match read.await {
+            Ok(Ok(text)) => text,
+            Ok(Err(error)) => format!("the log could not be read: {error} (no_job_log)"),
+            Err(error) => format!("the log could not be read: {error} (no_job_log)"),
+        })
+    });
+}
+
+fn log_tail(log: &str) -> std::io::Result<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(log)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(JOB_TAIL_BYTES)))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines
+        .get(lines.len().saturating_sub(JOB_TAIL_LINES)..)
+        .unwrap_or_default();
+    Ok(format!("the end of {log}:\n{}", tail.join("\n")))
 }
 
 fn woke(controller: &mut Controller, session: &Session) {
@@ -969,6 +1019,7 @@ fn act(
                 .write(written.bytes())
                 .map_err(ChatError::Terminal)?,
             Action::Tell(word) => tell(lend, tasks, word),
+            Action::Jobs(ask) => jobs_asked(tasks, session, ask),
             Action::Edit { given, line, erase } => {
                 lend.input.ask();
                 lend.hand.ask(Pending { given, line, erase });

@@ -242,6 +242,7 @@ fn land_records(rig: &mut Rig, result: impl Fn() -> Result<(), SessionError>) ->
                 | Action::Remember { .. }
                 | Action::Bytes(_)
                 | Action::Tell(_)
+                | Action::Jobs(_)
                 | Action::Edit { .. } => None,
             })
             .collect();
@@ -472,6 +473,7 @@ fn record_in(actions: &[Action]) -> Option<(ApprovalMode, CancellationToken)> {
         | Action::Remember { .. }
         | Action::Bytes(_)
         | Action::Tell(_)
+        | Action::Jobs(_)
         | Action::Edit { .. } => None,
     })
 }

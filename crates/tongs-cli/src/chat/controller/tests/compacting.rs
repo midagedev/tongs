@@ -50,6 +50,7 @@ fn compactions(rig: &mut Rig) -> Vec<(CancellationToken, Option<CoreTokens>)> {
             | Action::ReadHistory
             | Action::Remember { .. }
             | Action::Tell(_)
+            | Action::Jobs(_)
             | Action::Bytes(_) => {}
         }
     }
@@ -778,6 +779,7 @@ fn asked_of_the_runtime(rig: &mut Rig) -> (usize, Vec<ApprovalMode>) {
                 | Action::Remember { .. }
                 | Action::Edit { .. }
                 | Action::Tell(_)
+                | Action::Jobs(_)
                 | Action::Bytes(_) => {}
             }
         }
