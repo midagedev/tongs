@@ -1101,9 +1101,7 @@ impl Afloat<'_> {
         } else {
             Compaction::NotDue
         };
-        let jobs = finish_session_hooks(&session, &mut driver, ended, failed.is_some())
-            .await
-            .map_err(play)?;
+        let jobs = finish_session_hooks(&session, &mut driver, ended, failed.is_some()).await?;
         let cause = driver.cause;
         let Verdict { exit, line } =
             verdict(failed.as_ref(), cause, &whole, driver.tally.exit_refusals());
@@ -1211,7 +1209,7 @@ async fn finish_session_hooks(
     driver: &mut Driver<'_>,
     ended: Ended,
     had_failure: bool,
-) -> Result<JobsLeft, PlayError> {
+) -> Result<JobsLeft, Failure> {
     let (end_reason, notify_reason) =
         if driver.cause.is_some() || ended == Ended::Stopped(Stop::Cancelled) {
             (SessionEndReason::Cancelled, "cancelled")
@@ -1235,7 +1233,9 @@ async fn finish_session_hooks(
         )
         .await;
     while let Some(event) = driver.events.try_next() {
-        driver.see(&event)?;
+        driver
+            .see(&event)
+            .map_err(|error| Failure::Play(Box::new(error)))?;
     }
     Ok(jobs)
 }
