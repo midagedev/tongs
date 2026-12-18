@@ -2146,3 +2146,251 @@ fn a_job_row_without_colour_says_the_same_words_in_the_terminals_own_style() {
         "no colour reaches the row"
     );
 }
+
+fn keys(s: &mut State, typed: &str) -> Vec<crate::msg::Effect> {
+    typed
+        .chars()
+        .flat_map(|c| reduce(s, Msg::Key(Key::char(c))))
+        .collect()
+}
+
+fn press(s: &mut State, code: KeyCode) -> Vec<crate::msg::Effect> {
+    reduce(s, Msg::Key(Key::plain(code)))
+}
+
+fn open_jobs(s: &mut State) {
+    keys(s, "/jobs");
+    press(s, KeyCode::Enter);
+}
+
+fn two_jobs(cols: u16, rows: u16) -> State {
+    let mut s = State::new(Config {
+        cols,
+        rows,
+        theme: Theme::Dark,
+        depth: Depth::TrueColor,
+        motion: Motion::Full,
+        keys: Keys::Disambiguated,
+    });
+    at(&mut s, 100_000);
+    let mut kept = job(5, "vite --port 5173", None);
+    kept.kept = true;
+    jobs(
+        &mut s,
+        vec![
+            JobLine {
+                ran_ms: 4_000,
+                end: Some(JobLineEnd {
+                    words: "failed · exit 1".to_owned(),
+                    failed: true,
+                }),
+                ..job(2, "cargo test", None)
+            },
+            JobLine {
+                ran_ms: 72_000,
+                ..job(3, "npm run dev", None)
+            },
+            kept,
+        ],
+    );
+    s
+}
+
+#[test]
+fn slash_jobs_opens_a_list_of_every_job_that_arrows_move_in_and_esc_q_and_ctrl_c_close() {
+    let mut s = two_jobs(COLS, 24);
+    open_jobs(&mut s);
+    let rows = frame_rows(&s);
+    assert!(
+        rows.first()
+            .is_some_and(|row| row.starts_with("tongs · jobs")
+                && row
+                    .trim_end()
+                    .ends_with("↑↓ move  ⏎ follow  x stop  esc close")),
+        "a title and the keys, as the session list has them: {rows:?}"
+    );
+    let listed: Vec<&str> = rows
+        .iter()
+        .skip(2)
+        .take(3)
+        .map(|row| row.trim_end())
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "› [2] failed · exit 1 after 4s · cargo test · logs/shell-2.log",
+            "  [3] running 1m12s · npm run dev · logs/shell-3.log",
+            "  [5] running 5s · stays · vite --port 5173 · logs/shell-5.log",
+        ]
+    );
+    press(&mut s, KeyCode::Down);
+    keys(&mut s, "j");
+    keys(&mut s, "j");
+    assert!(
+        frame_rows(&s).iter().any(|row| row.starts_with("› [5]")),
+        "down and j move, and stop at the last"
+    );
+    keys(&mut s, "k");
+    assert!(frame_rows(&s).iter().any(|row| row.starts_with("› [3]")));
+    for close in [Key::plain(KeyCode::Esc), Key::char('q'), Key::ctrl('c')] {
+        let mut s = two_jobs(COLS, 24);
+        open_jobs(&mut s);
+        reduce(&mut s, Msg::Key(close));
+        assert!(
+            !frame_rows(&s)
+                .iter()
+                .any(|row| row.starts_with("tongs · jobs")),
+            "{close:?} closes the list"
+        );
+    }
+}
+
+#[test]
+fn x_stops_the_selected_job_only_when_pressed_again_within_the_quit_window_and_says_why_it_cannot()
+{
+    let mut s = two_jobs(COLS, 24);
+    open_jobs(&mut s);
+    press(&mut s, KeyCode::Down);
+    assert!(keys(&mut s, "x").is_empty(), "the first x stops nothing");
+    assert!(
+        frame_rows(&s)
+            .iter()
+            .any(|row| row.trim_end() == "x again to stop [3]"),
+        "and says what the second does: {:?}",
+        frame_rows(&s)
+    );
+    at(&mut s, 100_500);
+    assert_eq!(
+        keys(&mut s, "x"),
+        [crate::msg::Effect::Jobs {
+            words: "kill 3".to_owned()
+        }],
+        "the second, within the window, stops it as /jobs kill 3 does"
+    );
+    keys(&mut s, "x");
+    at(&mut s, 102_000);
+    assert!(
+        keys(&mut s, "x").is_empty(),
+        "a second x after the window arms again"
+    );
+    press(&mut s, KeyCode::Down);
+    assert!(
+        keys(&mut s, "x").is_empty() && keys(&mut s, "x").is_empty(),
+        "a kept job is never stopped from here"
+    );
+    assert!(
+        frame_rows(&s)
+            .iter()
+            .any(|row| row.trim_end() == "[5] stays after tongs: tongs does not stop it"),
+        "and the list says why: {:?}",
+        frame_rows(&s)
+    );
+    press(&mut s, KeyCode::Up);
+    press(&mut s, KeyCode::Up);
+    assert!(keys(&mut s, "xx").is_empty());
+    assert!(
+        frame_rows(&s)
+            .iter()
+            .any(|row| row.trim_end() == "[2] has ended")
+    );
+}
+
+#[test]
+fn enter_follows_the_selected_jobs_log_reading_it_again_each_second_and_esc_goes_back_to_the_list()
+{
+    let mut s = two_jobs(COLS, 24);
+    open_jobs(&mut s);
+    press(&mut s, KeyCode::Down);
+    assert_eq!(
+        press(&mut s, KeyCode::Enter),
+        [crate::msg::Effect::JobTail { number: 3 }],
+        "Enter asks for the log's end"
+    );
+    event(
+        &mut s,
+        UiEvent::JobTail {
+            number: 3,
+            lines: vec!["ready in 312 ms".to_owned(), "GET / 200".to_owned()],
+        },
+    );
+    let rows = frame_rows(&s);
+    assert!(
+        rows.first()
+            .is_some_and(|row| row.starts_with("tongs · [3] npm run dev")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.get(1).map(|row| row.trim_end()),
+        Some("ready in 312 ms")
+    );
+    assert_eq!(rows.get(2).map(|row| row.trim_end()), Some("GET / 200"));
+    assert!(
+        rows.last()
+            .is_some_and(|row| row.trim_end() == "running 1m12s · logs/shell-3.log"),
+        "{rows:?}"
+    );
+    event(
+        &mut s,
+        UiEvent::JobTail {
+            number: 2,
+            lines: vec!["not this one".to_owned()],
+        },
+    );
+    assert!(
+        !frame_rows(&s)
+            .iter()
+            .any(|row| row.contains("not this one"))
+    );
+    assert_eq!(s.tick_interval(), Some(1_000));
+    assert!(
+        reduce(&mut s, Msg::Tick { at: Mono(100_500) })
+            .iter()
+            .all(|effect| *effect != crate::msg::Effect::JobTail { number: 3 }),
+        "not before the second"
+    );
+    assert!(
+        reduce(&mut s, Msg::Tick { at: Mono(101_000) })
+            .contains(&crate::msg::Effect::JobTail { number: 3 }),
+        "and again at it"
+    );
+    press(&mut s, KeyCode::Esc);
+    assert!(
+        frame_rows(&s)
+            .iter()
+            .any(|row| row.starts_with("tongs · jobs"))
+    );
+    press(&mut s, KeyCode::Esc);
+    assert!(!frame_rows(&s).iter().any(|row| row.starts_with("tongs ·")));
+}
+
+#[test]
+fn the_job_list_fits_a_narrow_short_screen_and_slash_jobs_with_none_asks_the_chat() {
+    for (cols, rows) in [(20, 24), (72, 4), (12, 3), (1, 1)] {
+        let mut s = two_jobs(cols, rows);
+        open_jobs(&mut s);
+        let drawn = frame_rows(&s);
+        assert!(
+            drawn
+                .iter()
+                .all(|row| display_width(row.trim_end()) <= cols),
+            "{cols}x{rows}: {drawn:?}"
+        );
+        press(&mut s, KeyCode::Enter);
+        let drawn = frame_rows(&s);
+        assert!(
+            drawn
+                .iter()
+                .all(|row| display_width(row.trim_end()) <= cols),
+            "{cols}x{rows} following: {drawn:?}"
+        );
+    }
+    let mut s = state(COLS, Motion::Full);
+    keys(&mut s, "/jobs");
+    assert_eq!(
+        press(&mut s, KeyCode::Enter),
+        [crate::msg::Effect::Jobs {
+            words: String::new()
+        }],
+        "with no job to list the chat answers"
+    );
+}

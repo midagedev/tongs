@@ -162,6 +162,7 @@ pub enum Effect {
     ListStats,
     ListServer,
     Jobs { words: String },
+    JobTail { number: u64 },
     ListConfig,
     Set { key: String, value: String },
     Resume { session: SessionId },

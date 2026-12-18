@@ -2140,7 +2140,7 @@ mod tests {
         ("command.rs", "·…"),
         ("esc.rs", "⇧"),
         ("inspect.rs", "→"),
-        ("jobs.rs", "·…"),
+        ("jobs.rs", "·…↑↓"),
         ("layout.rs", "…↑"),
         ("markdown.rs", "•─▎▏"),
         ("mention.rs", "·…"),

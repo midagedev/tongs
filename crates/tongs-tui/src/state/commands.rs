@@ -3,6 +3,7 @@ use std::mem;
 use super::{Compose, Last, Mode, Opened, Overlay, Queued, State, ThemePulse};
 use crate::cards::{note_rows, refusal_rows};
 use crate::composer::{HISTORY_LIMIT, Pushed};
+use crate::jobs::JobsView;
 use crate::layout::above_rows;
 use crate::menu::{Choice, Kind};
 use crate::msg::{Effect, Key, KeyCode};
@@ -208,6 +209,9 @@ impl State {
                 Ok(effects) => Answered::Used(effects),
                 Err(refusal) => self.refuse(&refusal),
             },
+            Command::Jobs(None) if !self.jobs.is_empty() => {
+                Answered::Used(self.open_overlay(Overlay::Jobs(JobsView::default())))
+            }
             Command::Jobs(words) => Answered::Used(vec![Effect::Jobs {
                 words: words
                     .as_ref()

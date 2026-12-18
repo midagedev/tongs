@@ -31,7 +31,7 @@ use crate::event::{
     TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::inspect::{InspectLog, InspectView};
-use crate::jobs::{self, JobsSeen};
+use crate::jobs::{self, JobsSeen, JobsStep};
 use crate::mention::{Arrival, Files, Mention};
 use crate::menu::OpenMenu;
 use crate::meter::meter_rows;
@@ -569,6 +569,9 @@ impl State {
 
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
+        if let Some(Overlay::Jobs(view)) = self.mode.overlay() {
+            return view.wait(&self.jobs, self.now);
+        }
         let (moving, run) = match &self.mode {
             Mode::Idle {
                 overlay: Overlay::Closed,
@@ -581,7 +584,8 @@ impl State {
                 ..
             } => (self.animating(), None),
             Mode::Idle {
-                overlay: Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_),
+                overlay:
+                    Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
                 ..
             } => (false, None),
             Mode::Running(run) => match &run.activity {
@@ -597,7 +601,8 @@ impl State {
                     ..
                 } => (true, Some(run)),
                 Activity::Free {
-                    overlay: Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_),
+                    overlay:
+                        Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
                     ..
                 } => (false, None),
             },
@@ -828,7 +833,8 @@ impl State {
     pub fn holds_keys(&self) -> bool {
         match self.mode.overlay() {
             Some(Overlay::Closed) => false,
-            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => true,
+            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_))
+            | None => true,
         }
     }
 
@@ -920,7 +926,10 @@ impl State {
     pub fn tree_selection(&self) -> Option<NodeId> {
         match self.mode.overlay() {
             Some(Overlay::Tree) => self.tree.selected_id(),
-            Some(Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => None,
+            Some(
+                Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
+            )
+            | None => None,
         }
     }
 
@@ -928,7 +937,10 @@ impl State {
     pub fn tree_open(&self) -> bool {
         match self.mode.overlay() {
             Some(Overlay::Tree) => true,
-            Some(Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => false,
+            Some(
+                Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
+            )
+            | None => false,
         }
     }
 
@@ -936,7 +948,10 @@ impl State {
     pub fn tree_chosen(&self) -> Option<NodeId> {
         match self.mode.overlay() {
             Some(Overlay::Tree) => self.tree.chosen_id(),
-            Some(Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => None,
+            Some(
+                Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_),
+            )
+            | None => None,
         }
     }
 
@@ -1568,7 +1583,7 @@ impl State {
         self.put(rows);
     }
 
-    fn open_overlay(&mut self, overlay: Overlay) -> Vec<Effect> {
+    pub(super) fn open_overlay(&mut self, overlay: Overlay) -> Vec<Effect> {
         match self.try_open(overlay) {
             Opened::Open => Vec::new(),
             Opened::Refused => vec![Effect::Bell],
@@ -1743,6 +1758,11 @@ impl State {
             UiEvent::Checked { line } => self.checked(&line),
             UiEvent::Hooked { line, kind } => self.hooked(&line, kind),
             UiEvent::Jobs { jobs } => self.jobs.told(jobs, self.now),
+            UiEvent::JobTail { number, lines } => {
+                if let Some(Overlay::Jobs(view)) = self.mode.overlay_mut() {
+                    view.tail(number, lines);
+                }
+            }
         }
         Vec::new()
     }
@@ -1893,6 +1913,15 @@ impl State {
         if cycles_mode(key) && !self.overlay_is_up() {
             return self.cycle_mode();
         }
+        if let Some(Overlay::Jobs(view)) = self.mode.overlay_mut() {
+            match view.key(key, &self.jobs, self.now) {
+                JobsStep::Stay(effects) => return effects,
+                JobsStep::Close => {
+                    self.mode.close_overlay();
+                    return Vec::new();
+                }
+            }
+        }
         let screen = (self.cols, self.rows);
         let (mode, keyed) = mem::take(&mut self.mode).key(
             (key, at),
@@ -1916,7 +1945,7 @@ impl State {
     fn overlay_is_up(&self) -> bool {
         matches!(
             self.mode.overlay(),
-            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_))
+            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_))
         )
     }
 
@@ -2087,6 +2116,10 @@ impl State {
                 "the inspector is open",
                 "close it with Esc, then press Ctrl-G in the composer",
             ),
+            Some(Overlay::Jobs(_)) => (
+                "the job list is open",
+                "close it with Esc, then press Ctrl-G in the composer",
+            ),
             Some(Overlay::Closed) | None => (
                 "a tool call is waiting for your answer",
                 "answer it, then press Ctrl-G in the composer",
@@ -2197,10 +2230,17 @@ impl State {
                 self.rows = rows;
                 Vec::new()
             }
-            Msg::Tick { at } => match self.tick(at) {
-                Ticked::Changed => vec![Effect::Redraw],
-                Ticked::Same => Vec::new(),
-            },
+            Msg::Tick { at } => {
+                let mut effects = match self.tick(at) {
+                    Ticked::Changed => vec![Effect::Redraw],
+                    Ticked::Same => Vec::new(),
+                };
+                let now = self.now;
+                if let Some(Overlay::Jobs(view)) = self.mode.overlay_mut() {
+                    effects.extend(view.due(now));
+                }
+                effects
+            }
             Msg::Focus { focused } => {
                 self.window = self.window.focus(focused);
                 Vec::new()
@@ -2346,7 +2386,9 @@ mod tests {
     fn inline(s: &State) -> bool {
         match s.mode.overlay() {
             Some(Overlay::Closed) => true,
-            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_)) => false,
+            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_) | Overlay::Jobs(_)) => {
+                false
+            }
             None => card(s).is_some_and(|(_, view)| view == CardView::Inline),
         }
     }

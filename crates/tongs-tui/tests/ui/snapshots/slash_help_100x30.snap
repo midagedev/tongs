@@ -23,8 +23,8 @@ the commands you can type
   /memory         the notes earlier sessions saved, and the files they are in
   /todo [change]  the todo list with numbers; add TEXT, done N, drop N or clear change it between
                   runs
-  /jobs [action]  the background jobs with number, state, time, command and log; N shows the end of
-                  a log, kill N or kill all stops
+  /jobs [action]  the background jobs in a list: Enter follows a log, x twice stops; N shows a log's
+                  end, kill N or all stops
   /skills         the Agent Skills loaded for this session
   /hooks [trust]  the lifecycle hooks configured for this session; `trust` or `untrust` manages
                   repository hooks
@@ -60,8 +60,8 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  7: [18..77) ash
  8: [18..97) ash
  9: [18..22) ash
-10: [18..99) ash
-11: [18..49) ash
+10: [18..100) ash
+11: [18..42) ash
 12: [18..58) ash
 13: [18..95) ash
 14: [18..34) ash
@@ -94,8 +94,8 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  7: [18..77) ash
  8: [18..97) ash
  9: [18..22) ash
-10: [18..99) ash
-11: [18..49) ash
+10: [18..100) ash
+11: [18..42) ash
 12: [18..58) ash
 13: [18..95) ash
 14: [18..34) ash

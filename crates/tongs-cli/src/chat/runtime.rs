@@ -398,6 +398,7 @@ enum Done {
     Memory(Result<String, MemoryError>),
     Server(String),
     Said(String),
+    Tail(u64, Vec<String>),
     Todo(Result<(TodoEdit, TodoList), SessionError>),
     Branch(Branch),
     History(Result<Recalled, StoreError>),
@@ -732,6 +733,7 @@ fn wake_task(done: Done, saved: &mut Saved, controller: &mut Controller, now: No
         Done::Memory(result) => controller.wake(Wake::Memory(result), now),
         Done::Server(text) => controller.wake(Wake::Server(text), now),
         Done::Said(text) => controller.wake(Wake::Said(text), now),
+        Done::Tail(number, lines) => controller.wake(Wake::Tail { number, lines }, now),
         Done::Todo(edited) => controller.wake(Wake::Todo(edited), now),
         Done::Branch(branch) => controller.wake(Wake::Branch(branch), now),
         Done::History(result) => controller.wake(Wake::History(result), now),
@@ -840,6 +842,10 @@ fn jobs_asked(tasks: &mut Tasks, session: &Session, ask: JobsAsk) {
     let which = match ask {
         JobsAsk::Stop(which) => which,
         JobsAsk::Log(log) => return job_log(tasks, log),
+        JobsAsk::Tail { number, log } => {
+            tasks.spawn_blocking(move || Done::Tail(number, log_tail(&log).unwrap_or_default()));
+            return;
+        }
     };
     let (jobs, id) = (session.jobs().unwrap_or_default(), session.id());
     tasks.spawn(async move {
@@ -853,14 +859,14 @@ fn jobs_asked(tasks: &mut Tasks, session: &Session, ask: JobsAsk) {
 
 fn job_log(tasks: &mut Tasks, log: String) {
     tasks.spawn_blocking(move || {
-        Done::Said(
-            log_tail(&log)
-                .unwrap_or_else(|error| format!("the log could not be read: {error} (no_job_log)")),
-        )
+        Done::Said(match log_tail(&log) {
+            Ok(lines) => format!("the end of {log}:\n{}", lines.join("\n")),
+            Err(error) => format!("the log could not be read: {error} (no_job_log)"),
+        })
     });
 }
 
-fn log_tail(log: &str) -> std::io::Result<String> {
+fn log_tail(log: &str) -> std::io::Result<Vec<String>> {
     use std::io::{Read as _, Seek as _, SeekFrom};
     let mut file = std::fs::File::open(log)?;
     let len = file.metadata()?.len();
@@ -872,7 +878,7 @@ fn log_tail(log: &str) -> std::io::Result<String> {
     let tail = lines
         .get(lines.len().saturating_sub(JOB_TAIL_LINES)..)
         .unwrap_or_default();
-    Ok(format!("the end of {log}:\n{}", tail.join("\n")))
+    Ok(tail.iter().map(|line| (*line).to_owned()).collect())
 }
 
 fn woke(controller: &mut Controller, session: &Session) {

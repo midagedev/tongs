@@ -8,7 +8,7 @@ use crate::composer::{PROMPT_WIDTH, Position, SearchView, VisualRow};
 use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
 use crate::inspect::InspectView;
-use crate::jobs;
+use crate::jobs::{self, JobsView};
 use crate::layout::{
     HINT_MIN_ROWS, MenuShare, MenuWant, POPUP_MIN_ROWS, Wants, above_line, popup_max, share, window,
 };
@@ -1483,6 +1483,7 @@ enum Cover<'a> {
     Tree,
     Sessions(&'a SessionsModel),
     Inspect(InspectView),
+    Jobs(&'a JobsView),
     Whole { card: &'a Approval, top: usize },
 }
 
@@ -1506,6 +1507,7 @@ fn cover(mode: &Mode) -> Option<Cover<'_>> {
         Overlay::Tree => Some(Cover::Tree),
         Overlay::Sessions(list) => Some(Cover::Sessions(list)),
         Overlay::Inspect(view) => Some(Cover::Inspect(*view)),
+        Overlay::Jobs(view) => Some(Cover::Jobs(view)),
     }
 }
 
@@ -1555,6 +1557,7 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
             Cover::Tree => state.tree.draw(buf, state.palette),
             Cover::Sessions(list) => list.draw(buf, state.palette),
             Cover::Inspect(view) => view.draw(&state.inspect, buf, state.palette),
+            Cover::Jobs(view) => view.draw(&state.jobs, state.now, buf, state.palette),
             Cover::Whole { card, top } => draw_whole(card, top, buf, state.palette),
         }
         return Frame {

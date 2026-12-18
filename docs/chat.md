@@ -213,7 +213,7 @@ is built.
   | `/mcp` | the MCP servers of the config file and how each started |
   | `/memory` | the notes earlier sessions saved, and the files they are in |
   | `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs |
-  | `/jobs [action]` | the background jobs with number, state, time, command and log; N shows the end of a log, kill N or kill all stops |
+  | `/jobs [action]` | the background jobs in a list: Enter follows a log, x twice stops; N shows a log's end, kill N or all stops |
   | `/skills` | the Agent Skills loaded for this session |
   | `/hooks [trust]` | the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks |
   | `/stats` | last run and session speed: tokens a second, prompt processing, first token |

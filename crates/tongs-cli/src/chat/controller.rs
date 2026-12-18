@@ -87,6 +87,7 @@ const DROPPED: &str =
 pub(crate) enum JobsAsk {
     Stop(Which),
     Log(String),
+    Tail { number: u64, log: String },
 }
 
 #[derive(Debug)]
@@ -331,6 +332,10 @@ pub(crate) enum Wake {
     Memory(Result<String, MemoryError>),
     Server(String),
     Said(String),
+    Tail {
+        number: u64,
+        lines: Vec<String>,
+    },
     Todo(Result<(TodoEdit, TodoList), SessionError>),
     History(Result<Recalled, StoreError>),
     Remembered(Result<usize, StoreError>),
@@ -361,6 +366,7 @@ impl Wake {
             | Wake::Memory(_)
             | Wake::Server(_)
             | Wake::Said(_)
+            | Wake::Tail { .. }
             | Wake::Todo(_)
             | Wake::History(_)
             | Wake::Remembered(_)
@@ -811,6 +817,7 @@ impl Controller {
             Wake::Memory(result) => self.told([memory_event(result)]),
             Wake::Server(text) => self.show(UiEvent::ConfigListed { text }),
             Wake::Said(text) => self.show(UiEvent::SetDone { text }),
+            Wake::Tail { number, lines } => self.show(UiEvent::JobTail { number, lines }),
             Wake::Todo(edited) => self.told([todo::edited_event(edited)]),
             Wake::History(result) => self.told(history_events(result)),
             Wake::Remembered(result) => self.told(kept_event(result)),
@@ -2026,23 +2033,10 @@ impl Controller {
         };
         let log = number(0).and_then(|number| self.jobs.iter().find(|job| job.number == number));
         match (parts.as_slice(), number(1), log) {
-            ([], _, _) => {
-                let mut text = String::new();
-                for job in &self.jobs {
-                    let ran = job.ran.as_secs();
-                    let state = match job.end {
-                        None => format!("running {}m{:02}s", ran / 60, ran % 60),
-                        Some(JobEnd::Exited(code)) => format!("exit {code} after {ran}s"),
-                        Some(_) => format!("ended after {ran}s"),
-                    };
-                    let command = job.command.lines().next().unwrap_or_default();
-                    writeln!(text, "[{}] {state} · {command} · {}", job.number, job.log).ok();
-                }
-                if text.is_empty() {
-                    text.push_str("no jobs in this session (no_jobs)");
-                }
-                self.show(UiEvent::SetDone { text });
-            }
+            // WHY: with jobs to list the screen opens its list and asks nothing; this is the session with none.
+            ([], _, _) => self.show(UiEvent::SetDone {
+                text: "no jobs in this session (no_jobs)".to_owned(),
+            }),
             (["kill", "all"], _, _) => self.actions.push(Action::Jobs(JobsAsk::Stop(Which::All))),
             (["kill", _], Some(number), _) => {
                 self.actions
@@ -2573,6 +2567,13 @@ impl Controller {
                     card: speed::card(&self.here.speeds),
                 }),
                 Effect::Jobs { words } => self.jobs_command(&words),
+                Effect::JobTail { number } => {
+                    if let Some(job) = self.jobs.iter().find(|job| job.number == number) {
+                        let log = job.log.clone();
+                        self.actions
+                            .push(Action::Jobs(JobsAsk::Tail { number, log }));
+                    }
+                }
                 Effect::ListServer => self.actions.push(Action::Server {
                     after_miss: self.here.last_missed,
                 }),

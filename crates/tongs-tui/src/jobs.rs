@@ -1,9 +1,18 @@
+use crate::buffer::Buffer;
 use crate::event::{JobLine, Mono};
+use crate::layout::{more, window_slice};
+use crate::msg::{Effect, Key, KeyCode};
+use crate::sessions::{hints, overlay_title, put_pair};
+use crate::state::QUIT_WINDOW_MS;
 use crate::status::elapsed;
-use crate::style::{Palette, Role, Style};
+use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
 use crate::todo::{INDENT, NONE_AT, TEXT_MIN};
 use crate::width::{clean, display_width, truncate_boundary};
+
+// PIN(2026-12-18): design value. A followed log is read again once a second: a person reads a server's lines at that
+// pace, and each read is at most 16 KiB of the file's end.
+const FOLLOW_MS: u64 = 1_000;
 
 // PIN(2026-12-18): design value. Three rows name what runs without taking a 24-row screen's transcript; `/jobs` has
 // the rest, and the status rule counts them all.
@@ -29,6 +38,10 @@ impl JobsSeen {
                 line,
             })
             .collect();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
     }
 
     pub(crate) fn running(&self) -> impl Iterator<Item = &Seen> {
@@ -111,4 +124,233 @@ fn live_row(seen: &Seen, now: Mono, mark: (&str, Style), width: u16, palette: Pa
         line.push_text(&truncate_boundary(&last, left - 3), dim);
     }
     line
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct JobsView {
+    selected: usize,
+    follow: Option<Follow>,
+    armed: Option<(u64, Mono)>,
+    said: Option<String>,
+}
+
+#[derive(Debug)]
+struct Follow {
+    number: u64,
+    lines: Vec<String>,
+    asked: Mono,
+}
+
+pub(crate) enum JobsStep {
+    Stay(Vec<Effect>),
+    Close,
+}
+
+impl JobsView {
+    pub(crate) fn key(&mut self, key: Key, jobs: &JobsSeen, now: Mono) -> JobsStep {
+        let ctrl = key.mods.ctrl && !key.mods.alt;
+        if ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o')) {
+            return JobsStep::Close;
+        }
+        let armed = self.armed.take();
+        self.said = None;
+        let back = !ctrl && matches!(key.code, KeyCode::Esc | KeyCode::Char('q'));
+        if self.follow.is_some() {
+            if back {
+                self.follow = None;
+            }
+            return JobsStep::Stay(Vec::new());
+        }
+        let last = jobs.rows.len().saturating_sub(1);
+        self.selected = self.selected.min(last);
+        let job = jobs.rows.get(self.selected).map(|seen| &seen.line);
+        let up = !ctrl && matches!(key.code, KeyCode::Up | KeyCode::Char('k'));
+        let down = !ctrl && matches!(key.code, KeyCode::Down | KeyCode::Char('j'));
+        let stop = !ctrl && key.code == KeyCode::Char('x');
+        if back {
+            return JobsStep::Close;
+        } else if up || down {
+            self.selected = if down {
+                (self.selected + 1).min(last)
+            } else {
+                self.selected.saturating_sub(1)
+            };
+        } else if let Some(job) = job.filter(|_| key.code == KeyCode::Enter) {
+            self.follow = Some(Follow {
+                number: job.number,
+                lines: Vec::new(),
+                asked: now,
+            });
+            return JobsStep::Stay(vec![Effect::JobTail { number: job.number }]);
+        } else if let Some(job) = job.filter(|_| stop) {
+            let number = job.number;
+            if job.end.is_some() {
+                self.said = Some(format!("[{number}] has ended"));
+            } else if job.kept {
+                self.said = Some(format!(
+                    "[{number}] stays after tongs: tongs does not stop it"
+                ));
+            } else if armed
+                .is_some_and(|(at, since)| at == number && now.since(since) < QUIT_WINDOW_MS)
+            {
+                return JobsStep::Stay(vec![Effect::Jobs {
+                    words: format!("kill {number}"),
+                }]);
+            } else {
+                self.armed = Some((number, now));
+            }
+        }
+        JobsStep::Stay(Vec::new())
+    }
+
+    pub(crate) fn tail(&mut self, number: u64, lines: Vec<String>) {
+        if let Some(follow) = self
+            .follow
+            .as_mut()
+            .filter(|follow| follow.number == number)
+        {
+            follow.lines = lines;
+        }
+    }
+
+    pub(crate) fn due(&mut self, now: Mono) -> Option<Effect> {
+        let follow = self.follow.as_mut()?;
+        (now.since(follow.asked) >= FOLLOW_MS).then(|| {
+            follow.asked = now;
+            Effect::JobTail {
+                number: follow.number,
+            }
+        })
+    }
+
+    pub(crate) fn wait(&self, jobs: &JobsSeen, now: Mono) -> Option<u64> {
+        let follow = self
+            .follow
+            .as_ref()
+            .map(|follow| FOLLOW_MS.saturating_sub(now.since(follow.asked)).max(1));
+        let armed = self
+            .armed
+            .map(|(_, since)| QUIT_WINDOW_MS.saturating_sub(now.since(since)).max(1));
+        [follow, armed, jobs.to_next_second(now)]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    pub(crate) fn draw(&self, jobs: &JobsSeen, now: Mono, buf: &mut Buffer, palette: Palette) {
+        let (w, h) = (buf.width(), buf.height());
+        if w == 0 || h == 0 {
+            return;
+        }
+        if let Some(follow) = &self.follow {
+            let seen = jobs
+                .rows
+                .iter()
+                .find(|seen| seen.line.number == follow.number);
+            let what = seen.map_or_else(String::new, |seen| {
+                let command = clean(seen.line.command.lines().next().unwrap_or_default());
+                format!("[{}] {command}", follow.number)
+            });
+            put_pair(
+                buf,
+                0,
+                &overlay_title(&what, palette),
+                Some(&hints(&[("esc", "back")], palette)),
+            );
+            let room = usize::from(h.saturating_sub(2));
+            let skip = follow.lines.len().saturating_sub(room);
+            for (y, text) in (1..).zip(follow.lines.iter().skip(skip)) {
+                buf.put_line(
+                    0,
+                    y,
+                    &Line::styled(&clean(text), palette.style(Role::Text)).truncated(w),
+                    w,
+                );
+            }
+            if let Some(seen) = seen.filter(|_| h >= 3) {
+                let foot = format!("{} · {}", state_words(seen, now), seen.line.log);
+                buf.put_line(
+                    0,
+                    h - 1,
+                    &Line::styled(&foot, palette.style(Role::Dim)).truncated(w),
+                    w,
+                );
+            }
+            return;
+        }
+        let keys = hints(
+            &[
+                ("↑↓", "move"),
+                ("⏎", "follow"),
+                ("x", "stop"),
+                ("esc", "close"),
+            ],
+            palette,
+        );
+        put_pair(buf, 0, &overlay_title("jobs", palette), Some(&keys));
+        let foot = match (&self.armed, &self.said) {
+            (Some((number, _)), _) => Some(hints(
+                &[("x", &format!("again to stop [{number}]"))],
+                palette,
+            )),
+            (None, Some(said)) => Some(Line::styled(said, palette.style(Role::Dim))),
+            (None, None) => None,
+        }
+        .filter(|_| h >= 3);
+        let top = if h >= 6 { 2 } else { 1 };
+        let room = h.saturating_sub(top + u16::from(foot.is_some()));
+        let selected = self.selected.min(jobs.rows.len().saturating_sub(1));
+        let slice = window_slice(jobs.rows.len(), selected, usize::from(room));
+        let mut y = top;
+        if slice.above > 0 {
+            buf.put_line(0, y, &more(slice.above, palette), w);
+            y += 1;
+        }
+        for (at, seen) in jobs
+            .rows
+            .iter()
+            .enumerate()
+            .take(slice.end)
+            .skip(slice.start)
+        {
+            let on = |role: Role| {
+                if at == selected {
+                    palette.on(role, Tint::Selected)
+                } else {
+                    palette.style(role)
+                }
+            };
+            let mark = if at == selected { "› " } else { "  " };
+            let mut line = Line::styled(mark, on(Role::Accent));
+            line.push_text(&format!("[{}] ", seen.line.number), on(Role::Text));
+            let failed = seen.line.end.as_ref().is_some_and(|end| end.failed);
+            line.push_text(
+                &state_words(seen, now),
+                on(if failed { Role::Warn } else { Role::Dim }),
+            );
+            line.push_text(" · ", on(Role::Faint));
+            line.push_text(
+                &clean(seen.line.command.lines().next().unwrap_or_default()),
+                on(Role::Text),
+            );
+            line.push_text(" · ", on(Role::Faint));
+            line.push_text(&seen.line.log, on(Role::Dim));
+            buf.put_line(0, y, &line.truncated(w), w);
+            y += 1;
+        }
+        if slice.below > 0 && y < h {
+            buf.put_line(0, y, &more(slice.below, palette), w);
+        }
+        if let Some(foot) = foot {
+            buf.put_line(0, h - 1, &foot.truncated(w), w);
+        }
+    }
+}
+
+fn state_words(seen: &Seen, now: Mono) -> String {
+    match &seen.line.end {
+        None if seen.line.kept => format!("running {} · stays", elapsed(now.since(seen.since))),
+        None => format!("running {}", elapsed(now.since(seen.since))),
+        Some(end) => format!("{} after {}", end.words, elapsed(seen.line.ran_ms)),
+    }
 }

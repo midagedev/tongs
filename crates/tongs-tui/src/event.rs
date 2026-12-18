@@ -779,6 +779,10 @@ pub enum UiEvent {
     Jobs {
         jobs: Vec<JobLine>,
     },
+    JobTail {
+        number: u64,
+        lines: Vec<String>,
+    },
     SchemeIs {
         scheme: Scheme,
     },
