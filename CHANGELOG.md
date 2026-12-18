@@ -69,7 +69,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **Chat: `/jobs`, `!cmd &`, end rows and a quit that names running jobs.** `/jobs` lists each job with its number,
   state, time, command and log; `/jobs 3` shows the end of its log; `/jobs kill 3`, `%3` or `all` stops jobs, during a
   turn too. A `!` line that leaves a process running (`!npm run dev &`) keeps it as a job that never wakes the model.
-  A job's end is a transcript row, between turns too: `[3] done · exit 0 after 2m 3s (job_ended)`. The first quit with
+  A job's end is a transcript row, between turns too: `[3] done · exit 0 after 2m 3s (job_ended)`, or `[3] ended …` for one kept from what a line left running, whose exit is not its own. The first quit with
   jobs running names them (`there are running jobs: [3] npm run dev — quit again to stop them and leave
   (jobs_running)`), kept ones as staying, and so does the first `/new` or opening of another session; a signal is
   never held. The approval card says when a call runs on as a job.

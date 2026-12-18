@@ -313,7 +313,8 @@ is built.
 - **Background jobs.** What a command leaves running (`!npm run dev &`, or a model's `cmd &`) runs on as job [N]
   instead of being stopped, and a model's call can ask for one with `run_in_background`. Its output goes to the
   session's `logs/shell-N.log`. When a job ends, the transcript gets a row, between turns too: `[3] done · exit 0 after
-  2m 3s (job_ended)`, a failure in the warning tone. A model's job is told to the model at its next request, and a
+  2m 3s (job_ended)`, a failure in the warning tone; a job kept from what a line left running (`!npm run dev &`) has no
+  exit of its own, the line's shell having exited already, and its row reads `[3] ended after 2m 3s`. A model's job is told to the model at its next request, and a
   chat whose turn has ended starts a turn for it once the composer is empty; your own `!` jobs never wake it. `/jobs`
   lists them, `/jobs 3` shows the end of a log, `/jobs kill 3` or `/jobs kill all` stops them, during a turn too. The
   session's jobs stop when the chat quits or moves to another session, except those the model started with `keep`;

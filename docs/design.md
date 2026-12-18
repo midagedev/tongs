@@ -1117,9 +1117,9 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   after that, a wrap of the whole id space (32 768 ids by default on Linux) inside the window between the last
   member's end and the signal. For a foreground call that window is one 10 ms poll (each finds a member alive or sees
   `ESRCH`/`EPERM` and disarms the group). A job widens it (2026-12-18): its group is signalled by number after its
-  leader was reaped, by a model's `stop`, a person's `/jobs kill`, the end of the session and the group's drop, each a
-  `SIGTERM`, then after the grace a `SIGKILL` every 10 ms while a member lives (zombies not counted) and for at most
-  2 s (`KILL_WAIT`), and a kept group's end is looked for every 250 ms (`KEPT_POLL`), so a number can stay armed up to
+  leader was reaped: a model's `stop`, a person's `/jobs kill` and the end of the session send `SIGTERM`, then after
+  the grace a `SIGKILL` every 10 ms while a member lives (zombies not counted) and for at most 2 s (`KILL_WAIT`), and
+  the group's drop sends one `SIGKILL`; and a kept group's end is looked for every 250 ms (`KEPT_POLL`), so a number can stay armed up to
   250 ms after the group emptied. The harm is one `SIGTERM` or `SIGKILL` to a group of the same user. Closing it fully needs the leader kept unreaped until the group is empty
   (`waitid` with `WNOWAIT`) or a pidfd, and std and tokio offer neither without `unsafe`. **What the command left is said**
   (2026-12-13, issue #19): a command that ended on its own with a process it started still in its group ends its result
@@ -1166,7 +1166,8 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   (`KEPT_POLL`) once its leader is gone, and it ends when no member lives. **Its end is told once**: the next fresh
   request of the session (every request after a readable answer, so mid-run too) carries one `job` note, `[N] exited C
   after T: COMMAND (log: PATH, L lines)` (`killed by signal S`, `was stopped`, or `ended` for a kept group whose
-  leader's exit is not the job's), then the last 3 lines of its output on exit 0 and the last 20 on failure, at most 2
+  leader's exit is not the job's), then the last 3 lines of its output on exit 0 and the last 20 otherwise (a kept
+  group's `ended` among them, its exit being unknown), at most 2
   KB (`TAIL_LINES_OK`, `TAIL_LINES_FAILED`, `TAIL_MOST`, from a 4 KiB capture the watcher keeps, so no second read of
   the file). The note rides the time note's append (`tell_time`). A chat whose turn has ended starts a turn for it
   (`Session::wake`: no user entry, the note is the request's last entry) once the chat is free and its composer empty,
