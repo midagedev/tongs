@@ -212,3 +212,36 @@ fn a_quit_after_a_turn_names_the_running_jobs_again() {
         "the warning before the turn does not count for a quit after it"
     );
 }
+
+fn status_rule(rig: &mut Rig) -> String {
+    rig.draw()
+        .lines()
+        .rfind(|row| row.contains("───"))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn the_status_rule_counts_this_sessions_running_jobs_and_drops_the_count_with_them() {
+    let mut rig = Rig::new();
+    assert!(!status_rule(&mut rig).contains("job"));
+    rig.chat.jobs_now(vec![
+        view(3, "npm run dev", None, 72),
+        view(4, "vite", None, 2),
+        view(2, "cargo test", Some(JobEnd::Exited(1)), 4),
+    ]);
+    let rule = status_rule(&mut rig);
+    assert!(rule.contains("2 jobs"), "the running two: {rule}");
+    rig.chat.jobs_now(vec![
+        view(3, "npm run dev", None, 73),
+        view(4, "vite", Some(JobEnd::Stopped), 3),
+    ]);
+    let rule = status_rule(&mut rig);
+    assert!(rule.contains("1 job"), "one left: {rule}");
+    rig.chat.jobs_now(Vec::new());
+    let rule = status_rule(&mut rig);
+    assert!(
+        !rule.contains("job"),
+        "a session moved to has none of the last one's: {rule}"
+    );
+}

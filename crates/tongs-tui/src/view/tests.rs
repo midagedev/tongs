@@ -3,8 +3,8 @@ use crate::buffer::Cell;
 use crate::cards::{Opening, SPLASH_COLS, header, opening_form};
 use crate::esc::Keys;
 use crate::event::{
-    Ask, DecodeRate, Figures, Held, Mono, NodeId, Price, RateSource, Stop, Tokens, TreeNode,
-    TreeSnapshot, UiEvent, WaitKind,
+    Ask, DecodeRate, Figures, Held, JobLine, JobLineEnd, Mono, NodeId, Price, RateSource, Stop,
+    Tokens, TreeNode, TreeSnapshot, UiEvent, WaitKind,
 };
 use crate::gleed::{EYES_COLS, Eyes, GLEED_COLS};
 use crate::msg::{Key, KeyCode, Msg};
@@ -1907,4 +1907,65 @@ fn every_key_of_the_idle_hint_row_has_a_row_in_the_key_card() {
             );
         }
     }
+}
+
+fn job(number: u64, command: &str, end: Option<&str>) -> JobLine {
+    JobLine {
+        number,
+        command: command.to_owned(),
+        pid: 41_000 + u32::try_from(number).unwrap_or(0),
+        log: format!("logs/shell-{number}.log"),
+        kept: false,
+        ran_ms: 5_000,
+        last: String::new(),
+        end: end.map(|words| JobLineEnd {
+            words: words.to_owned(),
+            failed: false,
+        }),
+    }
+}
+
+fn jobs(s: &mut State, jobs: Vec<JobLine>) {
+    event(s, UiEvent::Jobs { jobs });
+}
+
+#[test]
+fn the_status_rule_counts_the_running_jobs_and_says_nothing_when_none_runs() {
+    let mut s = state(COLS, Motion::Full);
+    assert!(!rule(&s).text.contains("job"), "no jobs, no count");
+    jobs(
+        &mut s,
+        vec![
+            job(2, "make", Some("done · exit 0")),
+            job(3, "npm run dev", None),
+            job(4, "cargo test", None),
+        ],
+    );
+    let text = rule(&s).text;
+    assert!(
+        text.trim_end().ends_with("2 jobs ─"),
+        "an ended job is not counted: {text}"
+    );
+    jobs(&mut s, vec![job(3, "npm run dev", None)]);
+    assert!(rule(&s).text.trim_end().ends_with("1 job ─"));
+    jobs(&mut s, vec![job(3, "npm run dev", Some("stopped"))]);
+    assert!(
+        !rule(&s).text.contains("job"),
+        "the count leaves with the last running job: {}",
+        rule(&s).text
+    );
+    let mut narrow = state(16, Motion::Full);
+    jobs(&mut narrow, vec![job(3, "npm run dev", None)]);
+    assert!(
+        rule(&narrow).text.contains("1 job"),
+        "a narrow rule still counts: {}",
+        rule(&narrow).text
+    );
+    let mut tiny = state(8, Motion::Full);
+    jobs(&mut tiny, vec![job(3, "npm run dev", None)]);
+    assert!(
+        !rule(&tiny).text.contains("job"),
+        "a rule with no room drops the count whole: {}",
+        rule(&tiny).text
+    );
 }

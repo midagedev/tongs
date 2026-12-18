@@ -12,6 +12,7 @@ mod fuzzy;
 mod gleed;
 mod highlight;
 mod inspect;
+mod jobs;
 mod layout;
 mod log;
 mod markdown;
@@ -49,11 +50,11 @@ pub use composer::{HISTORY_LIMIT, KeyUse, is_interrupt_key, key_use, opens_edito
 pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, scrub, setup, teardown};
 pub use event::{
     Ask, Cut, DecodeRate, Edited, Engine, Figures, FileListing, Held, HookListing, HookRow,
-    HookRowKind, KeptTurn, LeftOut, McpCard, McpListing, McpState, Mono, MoveKind, NodeId, Price,
-    RateSource, ReadSpan, Reason, RetryWhy, SessionCard, SessionId, ShadowedSkillRow, ShellEnd,
-    SkillCommand, SkillListing, SkillRow, SkippedSkillRow, SkippedTool, StatsCard, StatsRequest,
-    StatsSession, Stop, Tokens, ToolFilter, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage,
-    UiVerdict, UnlistedSkillRow, UntrustedProjectHooks, WaitKind,
+    HookRowKind, JobLine, JobLineEnd, KeptTurn, LeftOut, McpCard, McpListing, McpState, Mono,
+    MoveKind, NodeId, Price, RateSource, ReadSpan, Reason, RetryWhy, SessionCard, SessionId,
+    ShadowedSkillRow, ShellEnd, SkillCommand, SkillListing, SkillRow, SkippedSkillRow, SkippedTool,
+    StatsCard, StatsRequest, StatsSession, Stop, Tokens, ToolFilter, ToolOutcome, TreeNode,
+    TreeSnapshot, UiEvent, UiImage, UiVerdict, UnlistedSkillRow, UntrustedProjectHooks, WaitKind,
 };
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};

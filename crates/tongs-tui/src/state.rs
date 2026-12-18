@@ -31,6 +31,7 @@ use crate::event::{
     TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::inspect::{InspectLog, InspectView};
+use crate::jobs::JobsSeen;
 use crate::mention::{Arrival, Files, Mention};
 use crate::menu::OpenMenu;
 use crate::meter::meter_rows;
@@ -381,6 +382,7 @@ pub struct State {
     pub(crate) keys: Keys,
     pub(crate) show: Show,
     pub(crate) todo: Todo,
+    pub(crate) jobs: JobsSeen,
     pub(crate) thought_all: bool,
     pub(crate) now: Mono,
     window: Window,
@@ -437,6 +439,7 @@ impl State {
             keys: config.keys,
             show: Show::default(),
             todo: Todo::default(),
+            jobs: JobsSeen::default(),
             now: Mono(0),
             window: Window::Seen,
             lent: Lent::Held,
@@ -1724,6 +1727,7 @@ impl State {
             UiEvent::Noted { text } => self.noted(&text),
             UiEvent::Checked { line } => self.checked(&line),
             UiEvent::Hooked { line, kind } => self.hooked(&line, kind),
+            UiEvent::Jobs { jobs } => self.jobs.told(jobs),
         }
         Vec::new()
     }

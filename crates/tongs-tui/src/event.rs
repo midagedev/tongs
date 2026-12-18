@@ -536,6 +536,28 @@ pub struct FileListing {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobLine {
+    pub number: u64,
+    pub command: String,
+    pub pid: u32,
+    pub log: String,
+    #[serde(default)]
+    pub kept: bool,
+    pub ran_ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<JobLineEnd>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobLineEnd {
+    pub words: String,
+    #[serde(default)]
+    pub failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum UiEvent {
     Opened {
@@ -750,6 +772,9 @@ pub enum UiEvent {
         line: String,
         #[serde(default)]
         kind: HookRowKind,
+    },
+    Jobs {
+        jobs: Vec<JobLine>,
     },
     SchemeIs {
         scheme: Scheme,

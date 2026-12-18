@@ -8,6 +8,7 @@ use crate::composer::{PROMPT_WIDTH, Position, SearchView, VisualRow};
 use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
 use crate::inspect::InspectView;
+use crate::jobs;
 use crate::layout::{
     HINT_MIN_ROWS, MenuShare, MenuWant, POPUP_MIN_ROWS, Wants, above_line, popup_max, share, window,
 };
@@ -482,10 +483,26 @@ fn draw_status(state: &State, plan: Plan, buf: &mut Buffer, y: u16) {
         (Some(only), None) | (None, Some(only)) => Some(only),
         (None, None) => None,
     };
+    let right = with_jobs(state, left.as_ref(), right, width);
     let right = attach_cockpit_badges(state, plan, left.as_ref(), right, width);
     let glow = status_rule_glow(state);
     let line = status_rule(left.as_ref(), right.as_ref(), glow, width, state.palette);
     buf.put_line(0, y, &line, width);
+}
+
+fn with_jobs(state: &State, left: Option<&Line>, right: Option<Line>, width: u16) -> Option<Line> {
+    let Some(mut badge) = jobs::count_badge(state.jobs.running().count(), state.palette) else {
+        return right;
+    };
+    let wide = right.as_ref().map_or(0, |right| right.width() + SEPARATOR);
+    if badge.width() + wide > right_room(left, width) {
+        return right;
+    }
+    if let Some(right) = right {
+        badge.push_text(" · ", state.palette.style(Role::Faint));
+        badge.append(&right);
+    }
+    Some(badge)
 }
 
 fn status_rule_glow(state: &State) -> RuleGlow {

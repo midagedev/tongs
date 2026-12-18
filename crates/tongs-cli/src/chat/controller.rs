@@ -24,10 +24,10 @@ use tongs_core::tools::{
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::title;
 use tongs_tui::{
-    Config, Decision as UiDecision, Effect, Engine, Held, HookListing, Key, KeyCode, Mono,
-    MoveKind, Msg, NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme, SessionId as CardId,
-    Show, ShowKey, SkillCommand, SkillListing, State, Stop, TodoChange, TodoSwitch, Tokens, Ui,
-    UiEvent, copy_to_clipboard, opens_editor,
+    Config, Decision as UiDecision, Effect, Engine, Held, HookListing, JobLine, JobLineEnd, Key,
+    KeyCode, Mono, MoveKind, Msg, NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme,
+    SessionId as CardId, Show, ShowKey, SkillCommand, SkillListing, State, Stop, TodoChange,
+    TodoSwitch, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -404,6 +404,7 @@ pub(crate) struct Controller {
     workspace: Workspace,
     titled: Titled,
     jobs: Vec<JobView>,
+    jobs_shown: Vec<JobLine>,
     jobs_told: bool,
     woken_for: u64,
 }
@@ -448,6 +449,7 @@ impl Controller {
             workspace: Workspace::unread(),
             titled: Titled::default(),
             jobs: Vec::new(),
+            jobs_shown: Vec::new(),
             jobs_told: false,
             woken_for: 0,
         }
@@ -1962,14 +1964,7 @@ impl Controller {
         for job in &jobs {
             let was = self.jobs.iter().find(|old| old.number == job.number);
             if let (None | Some(None), Some(end)) = (was.map(|old| old.end), job.end) {
-                let (words, failed) = match end {
-                    JobEnd::Exited(0) => ("done · exit 0".to_owned(), false),
-                    JobEnd::Exited(code) => (format!("failed · exit {code}"), true),
-                    JobEnd::Signaled(signal) => (format!("killed by signal {signal}"), true),
-                    JobEnd::Stopped => ("stopped".to_owned(), false),
-                    JobEnd::Left => ("ended".to_owned(), false),
-                    JobEnd::Failed => ("lost".to_owned(), true),
-                };
+                let (words, failed) = end_words(end);
                 let ran = job.ran.as_secs();
                 let reason = format!("[{}] {words} after {}m {}s", job.number, ran / 60, ran % 60);
                 self.show(if failed {
@@ -1985,6 +1980,22 @@ impl Controller {
                 });
                 self.pacer.mark_dirty();
             }
+        }
+        let lines: Vec<JobLine> = jobs.iter().map(job_line).collect();
+        // WHY: a running job's time grows on every look; the screen counts it from the start it was told, so only
+        // another change is news.
+        let still = |line: &JobLine| JobLine {
+            ran_ms: if line.end.is_none() { 0 } else { line.ran_ms },
+            ..line.clone()
+        };
+        if !lines
+            .iter()
+            .map(still)
+            .eq(self.jobs_shown.iter().map(still))
+        {
+            self.jobs_shown.clone_from(&lines);
+            self.show(UiEvent::Jobs { jobs: lines });
+            self.pacer.mark_dirty();
         }
         self.jobs = jobs;
     }
@@ -2986,6 +2997,33 @@ impl Controller {
             reason: named_last("the chat ended before the request was sent", "not_sent"),
             next_step: "open the session again and send it".to_owned(),
         });
+    }
+}
+
+fn end_words(end: JobEnd) -> (String, bool) {
+    match end {
+        JobEnd::Exited(0) => ("done · exit 0".to_owned(), false),
+        JobEnd::Exited(code) => (format!("failed · exit {code}"), true),
+        JobEnd::Signaled(signal) => (format!("killed by signal {signal}"), true),
+        JobEnd::Stopped => ("stopped".to_owned(), false),
+        JobEnd::Left => ("ended".to_owned(), false),
+        JobEnd::Failed => ("lost".to_owned(), true),
+    }
+}
+
+fn job_line(job: &JobView) -> JobLine {
+    JobLine {
+        number: job.number,
+        command: job.command.clone(),
+        pid: job.pgid,
+        log: job.log.clone(),
+        kept: job.kept,
+        ran_ms: u64::try_from(job.ran.as_millis()).unwrap_or(u64::MAX),
+        last: job.last.clone(),
+        end: job.end.map(|end| {
+            let (words, failed) = end_words(end);
+            JobLineEnd { words, failed }
+        }),
     }
 }
 
