@@ -260,6 +260,15 @@ impl Jobs {
         told.then_some(text)
     }
 
+    #[must_use]
+    pub fn said_stopped(stopped: &[u64]) -> Option<String> {
+        let mut text = String::from("stopped");
+        for number in stopped {
+            push_fmt(&mut text, format_args!(" [{number}]"));
+        }
+        (!stopped.is_empty()).then_some(text)
+    }
+
     pub fn stop(&self, session: SessionId, which: Which, person: bool) -> BoxFuture<'_, Vec<u64>> {
         Box::pin(self.stopping(session, which, person))
     }

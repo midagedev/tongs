@@ -557,14 +557,10 @@ impl ShellTool {
                 .jobs()
                 .stop(session, which, self.whose == Whose::Person)
                 .await;
-            let mut text = String::from("no running job of yours to stop");
-            for (at, number) in stopped.iter().enumerate() {
-                if at == 0 {
-                    text = String::from("stopped");
-                }
-                push_fmt(&mut text, format_args!(" [{number}]"));
-            }
-            return Ok(Ran::Job(text));
+            let text = Jobs::said_stopped(&stopped);
+            return Ok(Ran::Job(text.unwrap_or_else(|| {
+                String::from("no running job of yours to stop")
+            })));
         }
         let [Effect::Process { command, cwd }] = plan.effects() else {
             return Err(plan.foreign());

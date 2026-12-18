@@ -23,7 +23,7 @@ use tongs_core::store::{
     Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError, StoreOp,
 };
 use tongs_core::todo::{Nudge, TodoEdit, TodoList};
-use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
+use tongs_core::tools::{Jobs, ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{
@@ -844,23 +844,19 @@ fn jobs_asked(tasks: &mut Tasks, session: &Session, ask: JobsAsk) {
     let (jobs, id) = (session.jobs().unwrap_or_default(), session.id());
     tasks.spawn(async move {
         let stopped = jobs.stop(id, which, true).await;
-        let mut text = String::from("no running job to stop (no_job)");
-        if !stopped.is_empty() {
-            let numbers: Vec<String> = stopped.iter().map(|number| format!("[{number}]")).collect();
-            text = format!("stopped {}", numbers.join(" "));
-        }
-        Done::Said(text)
+        Done::Said(
+            Jobs::said_stopped(&stopped)
+                .unwrap_or_else(|| String::from("no running job to stop (no_job)")),
+        )
     });
 }
 
 fn job_log(tasks: &mut Tasks, log: String) {
-    tasks.spawn(async move {
-        let read = tokio::task::spawn_blocking(move || log_tail(&log));
-        Done::Said(match read.await {
-            Ok(Ok(text)) => text,
-            Ok(Err(error)) => format!("the log could not be read: {error} (no_job_log)"),
-            Err(error) => format!("the log could not be read: {error} (no_job_log)"),
-        })
+    tasks.spawn_blocking(move || {
+        Done::Said(
+            log_tail(&log)
+                .unwrap_or_else(|error| format!("the log could not be read: {error} (no_job_log)")),
+        )
     });
 }
 

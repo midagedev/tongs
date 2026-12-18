@@ -662,7 +662,7 @@ fn approval(
         guard_parts.push(guard.words().to_owned());
     }
     let asked: serde_json::Value = serde_json::from_str(request.arguments()).unwrap_or_default();
-    let set = |key: &str| asked.get(key) == Some(&serde_json::Value::Bool(true));
+    let set = |key: &str| asked.get(key).and_then(serde_json::Value::as_bool) == Some(true);
     if request.tool().as_str() == "shell" && set("run_in_background") {
         guard_parts.push(if set("keep") {
             "runs on as a job that keeps running after the chat ends".to_owned()

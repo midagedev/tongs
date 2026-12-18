@@ -1177,8 +1177,9 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   `run_in_background`) is a job that outlives tongs: its output is the log file's own descriptor, tongs never signals
   its group, and it is still told when it ends while tongs runs, with no last lines. **A resumed session knows nothing of
   an earlier process's jobs** beyond the results in its history: a group number from an earlier process may name a
-  stranger's group by now, so tongs neither watches nor signals one. Tests: `run_api/jobs.rs`, the chat's
-  `controller/tests/jobs.rs`.
+  stranger's group by now, so tongs neither watches nor signals one. **Not done**: a call that reaches its timeout is
+  ended as before, not moved to the background; `run_in_background` is the way to a job that runs longer. Tests:
+  `run_api/jobs.rs`, the chat's `controller/tests/jobs.rs`.
 - **A kill for memory is said** (2026-12-17). In a container the kernel's kill reaches the model as `Killed`, a 137 or
   nothing at all, and `free` shows the host's memory, so a model rules memory out. When the cgroup's count of such kills
   rose while the command ran, the result has one line after the output: `note: the kernel killed a process for memory
