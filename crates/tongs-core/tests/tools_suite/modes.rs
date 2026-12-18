@@ -306,6 +306,47 @@ async fn the_order_a_deny_rule_beats_plan_mode_beats_a_remembered_rejection_beat
 }
 
 #[tokio::test]
+async fn an_allow_rule_covers_a_background_run_of_its_command_but_never_one_kept_past_tongs() {
+    let dir = TempDir::new("modes_kept");
+    let toolbox = toolbox_with(cx_over(&[dir.path()]), Arc::new(DenyAll::new("no")));
+    let plan_of = |args: serde_json::Value| {
+        toolbox
+            .prepare("shell", &args.to_string())
+            .expect("the call plans")
+            .plan()
+            .clone()
+    };
+    let foreground = plan_of(json!({"command": "npm run dev"}));
+    let background = plan_of(json!({"command": "npm run dev", "run_in_background": true}));
+    let kept = plan_of(json!({"command": "npm run dev", "run_in_background": true, "keep": true}));
+    let allowing = gate(&["shell(npm run *)"], &[]);
+    assert_eq!(
+        verdict(allowing.judge_under(&foreground, Ask)),
+        Verdict::ByRule
+    );
+    assert_eq!(
+        verdict(allowing.judge_under(&background, Ask)),
+        Verdict::ByRule,
+        "a background job ends with the session, as `npm run dev &` does"
+    );
+    assert_eq!(
+        verdict(allowing.judge_under(&kept, Ask)),
+        Verdict::Asks,
+        "a job that outlives tongs is the person's to grant on its card"
+    );
+    assert_eq!(
+        verdict(allowing.judge_under(&kept, All)),
+        Verdict::ByMode(All),
+        "mode all asks nothing"
+    );
+    assert_eq!(
+        verdict(gate(&[], &["shell(npm *)"]).judge_under(&kept, All)),
+        Verdict::Denied,
+        "and a deny rule still reaches it"
+    );
+}
+
+#[tokio::test]
 async fn plan_mode_outranks_an_earlier_allow_always() {
     let dir = TempDir::new("modes_plan_always");
     let kinds = kinds(&dir);

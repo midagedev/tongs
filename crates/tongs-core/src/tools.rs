@@ -47,7 +47,7 @@ pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;
 pub use output::{APPLIED_DIFF_ROWS, AppliedChange, Said, ToolOutput};
-pub use plan::{AlwaysKey, Effect, KeyPart, MemoryAct, Plan};
+pub use plan::{AlwaysKey, Effect, KeyPart, MemoryAct, Plan, Runs};
 pub use registry::{Registry, Tool};
 pub use rules::{
     BUILTIN, BadRule, HOOK_TOOLS, RULE_MAX_CHARS, Rule, RuleError, Rules, Sense, Subject,

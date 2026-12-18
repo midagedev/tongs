@@ -241,10 +241,12 @@ Stated once, here; the first step that applies decides. `ApprovalGate::judge_und
 4. **An earlier rejection:** a "reject always" the host recorded in this gate refuses the call. It outranks an allow
    rule. It is held in the gate's memory only: it is not written to the journal, and a gate that is built again (a
    reopened session, a move to another branch) does not have it.
-5. **An allow rule matches:** the call runs.
+5. **An allow rule matches:** the call runs. A `shell` rule covers a call's `run_in_background` job, which the end of
+   the session stops, but not one with `keep: true`, which outlives tongs: that one goes on to the next step.
 6. **The mode:** a call whose effects none asks under the mode runs.
 7. **An earlier "always"** you gave on this branch covers the call (a grant is a `policy` entry of the journal, and a
-   gate holds those on the active path).
+   gate holds those on the active path). A `shell` grant is for the command and how it runs: `process:CMD` in the foreground,
+   `background:CMD` as a job, `kept:CMD` as a job kept past tongs; one does not cover another.
 8. **You are asked.**
 
 A refused call is the model's next input, not the end of the turn. The call's event records why it ran

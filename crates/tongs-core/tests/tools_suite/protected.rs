@@ -517,6 +517,7 @@ fn every_effect_a_protected_place_can_guard_is_beyond_reading_so_plan_mode_refus
         Effect::Process {
             command: "git status".to_owned(),
             cwd: path(".git"),
+            runs: tongs_core::tools::Runs::Foreground,
         },
         Effect::Host {
             class: "desktop".to_owned(),

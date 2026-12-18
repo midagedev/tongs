@@ -276,7 +276,7 @@ fn effect_json(effect: &Effect) -> Value {
         Effect::Read(path) => json!({"kind": "read", "path": path.shown()}),
         Effect::Write(path) => json!({"kind": "write", "path": path.shown()}),
         Effect::Network { host } => json!({"kind": "network", "host": host}),
-        Effect::Process { command, cwd } => {
+        Effect::Process { command, cwd, .. } => {
             json!({"kind": "process", "command": command, "cwd": cwd.shown()})
         }
         Effect::Host { class } => json!({"kind": "host", "class": class}),

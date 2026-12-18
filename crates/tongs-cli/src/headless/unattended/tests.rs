@@ -60,6 +60,7 @@ fn shell(command: &str) -> ApprovalRequest {
         vec![Effect::Process {
             command: command.to_owned(),
             cwd: work_path("."),
+            runs: tongs_core::tools::Runs::Foreground,
         }],
     )
 }

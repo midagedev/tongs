@@ -5,7 +5,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
     AllowAll, Allowance, ApprovalError, ApprovalGate, ApprovalPolicy, ApprovalRequest, Approver,
-    BoxFuture, Decision, DenyAll, Effect, ReadPolicy, Scripted, ToolError, Toolbox,
+    BoxFuture, Decision, DenyAll, Effect, KeyPart, ReadPolicy, Runs, Scripted, ToolError, Toolbox,
 };
 
 use crate::support::{TempDir, cx_over, toolbox_with};
@@ -214,6 +214,68 @@ async fn allow_always_for_a_process_covers_that_exact_command_and_nothing_else()
         5,
         "the always, then each of the four other strings"
     );
+}
+
+#[tokio::test]
+async fn allow_always_for_a_command_in_the_foreground_does_not_cover_it_in_the_background_or_kept()
+{
+    let (_dir, approver, toolbox) =
+        scripted_box("gate_always_runs", vec![always(), once(), always(), once()]);
+    let foreground = json!({"command": "npm run dev"});
+    let background = json!({"command": "npm run dev", "run_in_background": true});
+    let kept = json!({"command": "npm run dev", "run_in_background": true, "keep": true});
+    let first = admit(&toolbox, "shell", &foreground).await.expect("always");
+    assert!(
+        matches!(&first, Allowance::Always(key) if key.to_string() == "process:npm run dev"),
+        "{first:?}"
+    );
+    assert_eq!(
+        admit(&toolbox, "shell", &background).await.expect("asked"),
+        Allowance::Once,
+        "a job that runs on past the call is another grant"
+    );
+    let kept_first = admit(&toolbox, "shell", &kept).await.expect("always");
+    assert!(
+        matches!(&kept_first, Allowance::Always(key) if key.to_string() == "kept:npm run dev"),
+        "a job kept past tongs is a grant of its own: {kept_first:?}"
+    );
+    assert_eq!(
+        admit(&toolbox, "shell", &kept).await.expect("granted"),
+        Allowance::Granted,
+        "which covers itself"
+    );
+    assert_eq!(
+        admit(&toolbox, "shell", &foreground)
+            .await
+            .expect("granted"),
+        Allowance::Granted
+    );
+    assert_eq!(
+        admit(&toolbox, "shell", &background).await.expect("asked"),
+        Allowance::Once,
+        "and neither grant covers the background run"
+    );
+    assert_eq!(approver.asked().len(), 4);
+}
+
+#[test]
+fn a_process_key_says_how_the_command_runs_and_an_old_key_is_the_foreground() {
+    for (text, runs) in [
+        ("process:a: b", Runs::Foreground),
+        ("background:a: b", Runs::Background),
+        ("kept:a: b", Runs::Kept),
+    ] {
+        let part = KeyPart::parse(text).expect("the key parses");
+        assert_eq!(
+            part,
+            KeyPart::Process {
+                command: "a: b".to_owned(),
+                runs,
+            },
+            "{text}"
+        );
+        assert_eq!(part.to_string(), text, "and is written back the same");
+    }
 }
 
 #[tokio::test]

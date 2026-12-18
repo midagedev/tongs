@@ -37,7 +37,7 @@ use super::cx::{DEFAULT_SHELL_TIMEOUT, MAX_SHELL_TIMEOUT, PersonEnv, ShellConfig
 use super::error::ToolError;
 use super::name::ToolName;
 use super::output::{Said, ToolOutput};
-use super::plan::{Effect, Plan};
+use super::plan::{Effect, Plan, Runs};
 use super::registry::Tool;
 use super::seam::{BoxFuture, Millis};
 use super::spec::ToolSpec;
@@ -562,7 +562,7 @@ impl ShellTool {
                 String::from("no running job of yours to stop")
             })));
         }
-        let [Effect::Process { command, cwd }] = plan.effects() else {
+        let [Effect::Process { command, cwd, .. }] = plan.effects() else {
             return Err(plan.foreign());
         };
         let config = cx.shell();
@@ -818,6 +818,11 @@ impl Tool for ShellTool {
             vec![Effect::Process {
                 command: args.command,
                 cwd,
+                runs: match (args.run_in_background, args.keep) {
+                    (false, _) => Runs::Foreground,
+                    (true, false) => Runs::Background,
+                    (true, true) => Runs::Kept,
+                },
             }],
         ))
     }

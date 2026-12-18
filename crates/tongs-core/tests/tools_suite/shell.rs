@@ -1172,6 +1172,7 @@ async fn the_plan_has_one_process_effect_with_the_command_exactly_as_received() 
     let tongs_core::tools::Effect::Process {
         command: planned,
         cwd,
+        ..
     } = plan.effects().first().expect("one effect")
     else {
         panic!("the effect is a process: {:?}", plan.effects());

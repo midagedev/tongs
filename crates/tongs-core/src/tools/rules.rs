@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::name::ToolName;
-use super::plan::{Effect, Plan};
+use super::plan::{Effect, Plan, Runs};
 use crate::mcp::{PREFIX as MCP_PREFIX, ServerName, hidden, is_mcp_tool};
 use crate::text::cut_chars;
 
@@ -351,6 +351,16 @@ fn shape_matches(shape: &Shape, sense: Sense, plan: &Plan) -> bool {
 }
 
 fn admits_commands(sense: Sense, pattern: &Pattern, effects: &[Effect]) -> bool {
+    // WHY: a job kept past tongs's exit is out of its reach for good, so a rule written for a command does not grant it.
+    let kept = effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Process {
+                runs: Runs::Kept,
+                ..
+            }
+        )
+    });
     let commands: Vec<&str> = effects
         .iter()
         .filter_map(|effect| match effect {
@@ -367,6 +377,7 @@ fn admits_commands(sense: Sense, pattern: &Pattern, effects: &[Effect]) -> bool 
     match sense {
         Sense::Allow => {
             !commands.is_empty()
+                && !kept
                 && commands
                     .iter()
                     .all(|command| Rule::allowed_command(pattern, command))

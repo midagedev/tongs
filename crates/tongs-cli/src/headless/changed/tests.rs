@@ -163,6 +163,7 @@ fn a_shell_command_or_an_mcp_tool_is_counted_never_listed_and_a_read_is_nothing(
                 effects: vec![Effect::Process {
                     command: "make".to_owned(),
                     cwd: cwd.clone(),
+                    runs: tongs_core::tools::Runs::Foreground,
                 }],
             },
             started(call, "shell"),

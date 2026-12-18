@@ -16,7 +16,7 @@ use tongs_core::run::Stop as CoreStop;
 use tongs_core::speed::Totals;
 use tongs_core::tools::{
     AlwaysKey, AppliedChange, ApprovalMode, ApprovalRequest, Bar, Effect, FROZEN_ERROR_NAME,
-    KeyPart, ModeError, Reopened, Said,
+    KeyPart, ModeError, Reopened, Runs, Said,
 };
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
@@ -584,7 +584,12 @@ fn folder(cwd: &WorkPath, home: Option<&str>) -> String {
 fn always_words(key: &AlwaysKey, home: Option<&str>) -> String {
     key.parts()
         .map(|part| match part {
-            KeyPart::Process { .. } => "this exact command".to_owned(),
+            KeyPart::Process { runs, .. } => match runs {
+                Runs::Foreground => "this exact command",
+                Runs::Background => "this exact command as a background job",
+                Runs::Kept => "this exact command as a job kept after tongs ends",
+            }
+            .to_owned(),
             KeyPart::Read { tool, root } => format!("{tool} reading in {}", under_home(root, home)),
             KeyPart::Write { tool, root } => {
                 format!("{tool} writing in {}", under_home(root, home))
@@ -619,7 +624,7 @@ fn approval(
     home: Option<&str>,
 ) -> UiEvent {
     let process = request.effects().iter().find_map(|effect| match effect {
-        Effect::Process { command, cwd } => Some(Ask::Command {
+        Effect::Process { command, cwd, .. } => Some(Ask::Command {
             command: command.clone(),
             folder: Some(folder(cwd, home)),
         }),

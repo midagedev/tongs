@@ -672,6 +672,7 @@ fn a_planned_call_lists_each_kind_of_effect_by_name() {
         Effect::Process {
             command: "ls -l".to_owned(),
             cwd: work_path("."),
+            runs: tongs_core::tools::Runs::Foreground,
         },
         Effect::Host {
             class: "clipboard".to_owned(),

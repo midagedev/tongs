@@ -28,7 +28,8 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   call in a session leaves running (`cmd &`), and a call with `run_in_background: true`, runs on past the call as a job,
   under the same sandbox and environment; tongs stops it when the session ends, unless a `run_in_background` call also
   says `keep: true`, which leaves it running after tongs exits, out of tongs's reach, writing to its log with no size
-  limit. The approval card says when a call runs on as a job and when it is kept. A call's `stop` (it names jobs to
+  limit. The approval card says when a call runs on as a job and when it is kept, and an "always" given for a command
+  in the foreground covers neither; an `allow` rule covers a job but never a kept one, which asks. A call's `stop` (it names jobs to
   stop) has no effect to approve and runs in every mode, `plan` included; it reaches only the jobs the model started. In the mode `ask` (the default) every
   command asks before it runs; the modes `all` and an `allow` rule of your config file let one run without asking
   (`docs/permissions.md`). There is no `shell` on Windows, and no Windows build.

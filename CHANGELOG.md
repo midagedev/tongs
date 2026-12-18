@@ -87,6 +87,10 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `JobView`, `JobEnd`, `Which`, `JobsLeft` and `KeptJob` new, and `Session::jobs`, `wake` and `nudge_jobs`; `ToolError`
   has `TooManyJobs`, `NoJobLog` and `JobOutsideRun`, `NoteKind` has `Job`, `ShellReport` has `job`, `Executor` has the
   provided `spawn_kept` and `RunningCommand` the provided `group` and `keep_left`.
+- **`tongs-core`: `Effect::Process` and `KeyPart::Process` carry `runs`, a `Runs`** (`Foreground`, `Background`,
+  `Kept`): an "always" for a command in the foreground (`process:CMD`, the key it always had) does not cover it as a
+  job (`background:CMD`) or kept past tongs (`kept:CMD`), and an `allow` rule never covers a kept job; mode `all` asks
+  nothing, as before. A struct literal or a pattern without `..` needs the field.
 - **`tongs-core`: `Store::logs` is new,** a provided method (`DirStore` names `<session>/logs`, other stores `None`), and so
   are `WorkFolder::with_logs`/`logs` and `ShellReport::log` (a `KeptLog`). A struct literal of `ShellReport` needs the
   new field.

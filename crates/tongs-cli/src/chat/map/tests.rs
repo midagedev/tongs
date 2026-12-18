@@ -2536,6 +2536,52 @@ fn the_line_under_a_failed_call_says_what_failed_and_ends_with_its_name() {
 }
 
 #[test]
+fn a_cards_always_says_whether_it_covers_the_command_as_a_job_or_kept() {
+    use tongs_core::tools::Runs;
+
+    let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
+    let always_of = |runs: Runs| {
+        let mut effects = crate::chat::tests::fixtures::shell_effects("npm run dev");
+        if let Some(tongs_core::tools::Effect::Process { runs: how, .. }) = effects.first_mut() {
+            *how = runs;
+        }
+        let plan = Plan::new(
+            tongs_core::tools::ToolName::new("shell").unwrap(),
+            r#"{"command":"npm run dev"}"#,
+            effects,
+        );
+        let Judgment::Ask(request) = gate.judge(&plan) else {
+            panic!("the default policy asks for a process");
+        };
+        let event = Event::ApprovalRequested {
+            call: CallId::new("c1"),
+            request: Arc::new(request),
+        };
+        map(&mut Mapper::new(None), &event)
+            .into_iter()
+            .find_map(|event| {
+                if let UiEvent::ApprovalRequested { always, .. } = event {
+                    always
+                } else {
+                    None
+                }
+            })
+    };
+    assert_eq!(
+        always_of(Runs::Foreground).as_deref(),
+        Some("this exact command")
+    );
+    assert_eq!(
+        always_of(Runs::Background).as_deref(),
+        Some("this exact command as a background job")
+    );
+    assert_eq!(
+        always_of(Runs::Kept).as_deref(),
+        Some("this exact command as a job kept after tongs ends")
+    );
+}
+
+#[test]
 fn a_shell_cards_guard_says_plainly_that_the_call_runs_on_as_a_job_and_whether_it_stays() {
     let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
     let guard_of = |arguments: &str| {
