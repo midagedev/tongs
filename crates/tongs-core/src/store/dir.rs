@@ -2,6 +2,7 @@ pub(crate) mod durable;
 pub(crate) mod history;
 
 pub use history::{Appended, ENTRY_MAX, FILE_MAX, HistoryKey, Recalled};
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -94,6 +95,28 @@ impl DirStore {
         op: StoreOp,
         work: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
+        let erased = self
+            .blocking_erased(
+                id,
+                op,
+                Box::new(move || work().map(|value| Box::new(value) as Box<dyn Any + Send>)),
+            )
+            .await?;
+        // WHY: the box holds the `T` the closure above made; a different type cannot reach here.
+        erased
+            .downcast::<T>()
+            .map(|value| *value)
+            .map_err(|_other| StoreError::ShutDown { op })
+    }
+
+    // WHY: one task body for every store operation, so the gate, the channel and the wait are not compiled once per
+    // result type (docs/size.md).
+    async fn blocking_erased(
+        &self,
+        id: Option<SessionId>,
+        op: StoreOp,
+        work: ErasedWork,
+    ) -> Result<Box<dyn Any + Send>, StoreError> {
         let runtime = Handle::try_current().map_err(|_outside| StoreError::NoRuntime)?;
         let held = match id {
             Some(id) => Some(self.gate(&id).lock_owned().await),
@@ -112,6 +135,8 @@ impl DirStore {
         rx.await.map_err(|_join| StoreError::ShutDown { op })?
     }
 }
+
+type ErasedWork = Box<dyn FnOnce() -> Result<Box<dyn Any + Send>, StoreError> + Send + 'static>;
 
 #[inline(never)]
 fn spawn_on_runtime(runtime: &Handle, work: Box<dyn FnOnce() + Send + 'static>) {
