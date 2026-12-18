@@ -289,7 +289,8 @@ impl JobsView {
                 &overlay_title(&what, palette),
                 Some(&hints(&[("esc", "back")], palette)),
             );
-            let room = usize::from(h.saturating_sub(2));
+            let foot = u16::from(seen.is_some() && h >= 3);
+            let room = usize::from(h.saturating_sub(1 + foot));
             let skip = follow.lines.len().saturating_sub(room);
             for (y, text) in (1..).zip(follow.lines.iter().skip(skip)) {
                 buf.put_line(

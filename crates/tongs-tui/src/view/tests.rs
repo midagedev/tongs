@@ -2515,3 +2515,20 @@ fn an_x_whose_window_passed_is_taken_back_on_the_tick_and_wakes_the_loop_no_more
         "an x after it arms again and stops nothing"
     );
 }
+
+#[test]
+fn a_follow_view_two_rows_high_gives_its_second_row_to_the_logs_last_line() {
+    let mut seen = crate::jobs::JobsSeen::default();
+    seen.told(vec![job(3, "npm run dev", None)], Mono(60_000));
+    let mut view = crate::jobs::JobsView::default();
+    let _ = view.key(Key::plain(KeyCode::Enter), &seen, Mono(60_000));
+    view.tail(3, vec!["older".to_owned(), "GET / 200".to_owned()]);
+    let mut buf = Buffer::new(40, 2);
+    view.draw(&seen, Mono(60_000), &mut buf, palette());
+    assert!(buf.row_text(0).starts_with("tongs · [3] npm run dev"));
+    assert_eq!(
+        buf.row_text(1).trim_end(),
+        "GET / 200",
+        "with no room for the foot the row holds the log"
+    );
+}
