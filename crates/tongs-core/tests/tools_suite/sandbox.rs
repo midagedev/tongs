@@ -1545,3 +1545,44 @@ async fn seatbelt_blocks_all_eight_shell_roads_onto_frozen_globs_while_allowing_
         "sibling write inside ancestor dir stays writable: {sibling:?}"
     );
 }
+
+#[tokio::test]
+async fn a_confined_command_reads_a_session_log_outside_the_work_folder_and_cannot_write_beside_it()
+{
+    let Some(rig) = Rig::confined("sandbox-logs") else {
+        return;
+    };
+    let logs = rig.outside().join("logs");
+    let work = WorkFolder::new([rig.work()])
+        .expect("grant the work folder")
+        .with_logs(logs.clone());
+    let cx = ToolCx::new(work, Arc::new(LocalExecutor::new(TEST_GRACE)))
+        .with_shell(rig.cx.shell().clone());
+
+    let cut = rig.run_in(&cx, "seq 1 20000").await;
+    let log = cut.log.expect("cut output is kept in a log");
+    let path = PathBuf::from(log.path());
+    assert_eq!(
+        path,
+        logs.join("shell-1.log"),
+        "the log is in the session's logs folder"
+    );
+    let read = rig
+        .run_in(&cx, &format!("tail -n 1 {0} && grep -c . {0}", word(&path)))
+        .await;
+    assert_eq!(
+        (read.ended, read.output.head.as_str()),
+        (Ended::Exited { code: 0 }, "20000\n20000\n"),
+        "the sandbox lets a command read the log: {}",
+        read.render()
+    );
+    let planted = logs.join("planted");
+    let write = rig
+        .run_in(&cx, &format!("echo x > {}", word(&planted)))
+        .await;
+    assert!(
+        exit_code(&write) != 0 && !planted.exists(),
+        "the logs folder is not a place a confined command writes: {}",
+        write.render()
+    );
+}

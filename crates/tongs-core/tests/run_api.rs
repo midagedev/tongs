@@ -50,6 +50,8 @@ mod reopen;
 mod retry;
 #[path = "run_api/rounds.rs"]
 mod rounds;
+#[path = "run_api/shell_logs.rs"]
+mod shell_logs;
 #[path = "run_api/sight.rs"]
 mod sight;
 #[path = "run_api/speed.rs"]

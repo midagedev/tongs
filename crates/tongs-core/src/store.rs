@@ -227,6 +227,10 @@ pub trait Store: Send + Sync {
     fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>>;
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>>;
+
+    fn logs(&self, _id: &SessionId) -> Option<PathBuf> {
+        None
+    }
 }
 
 fn first_line_len(bytes: &[u8]) -> usize {

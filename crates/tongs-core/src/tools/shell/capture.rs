@@ -31,16 +31,24 @@ impl Capture {
         }
     }
 
-    pub(crate) fn push(&mut self, bytes: &[u8]) {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let before = self.total;
         self.total = self
             .total
             .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        let cap = u64::try_from(self.head_cap + self.tail_cap).unwrap_or(u64::MAX);
+        let first_cut = (before <= cap && self.total > cap).then(|| {
+            let mut held = self.head.clone();
+            held.extend(self.tail.iter());
+            held
+        });
         let room = self.head_cap.saturating_sub(self.head.len());
         let (for_head, rest) = bytes.split_at(room.min(bytes.len()));
         self.head.extend_from_slice(for_head);
         self.tail.extend(rest);
         let excess = self.tail.len().saturating_sub(self.tail_cap);
         self.tail.drain(..excess);
+        first_cut
     }
 
     pub(crate) fn finish(self) -> Captured {
@@ -110,7 +118,7 @@ mod tests {
     fn captured(cap: usize, chunks: &[&[u8]]) -> Captured {
         let mut capture = Capture::new(cap);
         for chunk in chunks {
-            capture.push(chunk);
+            drop(capture.push(chunk));
         }
         capture.finish()
     }
@@ -152,6 +160,27 @@ mod tests {
         assert_eq!(result.tail, "PQRST", "the last half of the cap");
         assert_eq!(result.total_bytes, 30, "all bytes are counted");
         assert_eq!(result.dropped_bytes, 20, "30 seen, 10 kept");
+    }
+
+    #[test]
+    fn the_push_that_first_cuts_hands_back_every_byte_before_it_and_no_other_push_does() {
+        let mut capture = Capture::new(10);
+        assert_eq!(
+            capture.push(b"0123"),
+            None,
+            "under the cap nothing is handed back"
+        );
+        assert_eq!(
+            capture.push(b"456789"),
+            None,
+            "at the cap nothing is cut yet"
+        );
+        assert_eq!(
+            capture.push(b"ab").as_deref(),
+            Some(b"0123456789".as_slice()),
+            "the first push past the cap hands back all that came before it"
+        );
+        assert_eq!(capture.push(b"cd"), None, "a later push hands back nothing");
     }
 
     #[test]

@@ -411,6 +411,7 @@ impl Session {
         id: SessionId,
         work: WorkFolder,
     ) -> Result<Self, SessionError> {
+        let work = seats.logged(work, &id);
         let (journal, repair) = Journal::open_with_blobs(
             Arc::clone(&seats.store),
             seats.blobs.clone(),

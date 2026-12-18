@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use super::error::{ConfigError, SessionError, SwitchError};
@@ -540,8 +541,10 @@ impl Harness {
                 .ok_or_else(|| SessionError::UnknownEngine { engine: id.clone() })?,
             None => self.seats.default_engine(),
         };
+        let id = self.seats.ids.session();
         let work = spec.work.unwrap_or_else(WorkFolder::none);
         let folder = Folder::started_in(&work);
+        let work = self.seats.logged(work, &id);
         let sight = self.seats.sight_of(engine.as_ref());
         let tools = SessionTools::listed(self.seats.tools.as_ref(), &spec.tools, work, sight)?;
         let header = HeaderEntry {
@@ -559,16 +562,7 @@ impl Harness {
             spec.reasoning,
             spec.extra,
         )?;
-        Session::create(
-            &self.seats,
-            self.seats.ids.session(),
-            header,
-            engine,
-            fields,
-            tools,
-            sight,
-        )
-        .await
+        Session::create(&self.seats, id, header, engine, fields, tools, sight).await
     }
 
     pub async fn open_session(&self, id: &SessionId) -> Result<Session, SessionError> {
@@ -681,7 +675,19 @@ impl Harness {
     }
 }
 
+fn absolute_logs(dir: PathBuf) -> PathBuf {
+    // WHY: a folder whose path cannot be made whole is left as given; a relative one is then refused by the file tools.
+    std::path::absolute(&dir).unwrap_or(dir)
+}
+
 impl Seats {
+    pub(crate) fn logged(&self, work: WorkFolder, id: &SessionId) -> WorkFolder {
+        match self.store.logs(id) {
+            Some(dir) => work.with_logs(absolute_logs(dir)),
+            None => work,
+        }
+    }
+
     pub(crate) async fn facts_of(&self, engine: &EngineId) -> Result<EngineFacts, JournalError> {
         let configured = self.engines().facts.get(engine).clone();
         let stored = match &self.fact_store {
@@ -712,5 +718,31 @@ impl Seats {
 
     fn engines(&self) -> std::sync::RwLockReadGuard<'_, Engines> {
         self.engines.read().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_logs_folder_is_made_whole_against_the_process_folder_once() {
+        let made = absolute_logs(PathBuf::from("state/sessions/one/logs"));
+        assert!(
+            made.is_absolute(),
+            "the file tools take only a whole path: {}",
+            made.display()
+        );
+        assert!(
+            made.ends_with("state/sessions/one/logs"),
+            "the same folder, from where tongs started: {}",
+            made.display()
+        );
+        let whole = PathBuf::from("/s/sessions/one/logs");
+        assert_eq!(
+            absolute_logs(whole.clone()),
+            whole,
+            "a whole path stays as given"
+        );
     }
 }
