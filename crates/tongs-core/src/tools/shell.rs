@@ -71,18 +71,15 @@ struct Args {
     run_in_background: bool,
     #[serde(default)]
     keep: bool,
-    stop: Option<serde_json::Value>,
+    stop: Option<String>,
 }
 
 impl Args {
-    fn stop(&self) -> Option<Result<Which, ()>> {
-        let stop = self.stop.as_ref()?;
-        let word = stop.as_str().map(|word| word.trim_start_matches('%'));
-        Some(match (stop.as_u64(), word) {
-            (Some(number), _) => Ok(Which::One(number)),
-            (None, Some("all")) => Ok(Which::All),
-            (None, Some(word)) => word.parse().map(Which::One).map_err(|_| ()),
-            (None, None) => Err(()),
+    fn stop(&self) -> Option<Option<Which>> {
+        let word = self.stop.as_deref()?.trim_start_matches('%');
+        Some(match word {
+            "all" => Some(Which::All),
+            word => word.parse().ok().map(Which::One),
         })
     }
 }
@@ -552,7 +549,7 @@ impl ShellTool {
         cancel: &CancellationToken,
     ) -> Result<Ran, ToolError> {
         let args: Args = parse_args(plan.tool(), plan.arguments())?;
-        if let Some(Ok(which)) = args.stop() {
+        if let Some(Some(which)) = args.stop() {
             let session = cx.site().ok_or(ToolError::JobOutsideRun)?.session;
             let stopped = cx
                 .jobs()
@@ -795,7 +792,7 @@ impl Tool for ShellTool {
             detail: detail.to_owned(),
         };
         match args.stop() {
-            Some(Ok(_)) if args.command.is_empty() => {
+            Some(Some(_)) if args.command.is_empty() => {
                 return Ok(Plan::new(self.spec.name().clone(), arguments, Vec::new()));
             }
             Some(_) => return Err(bad("stop takes a job number or all, and no command")),
