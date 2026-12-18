@@ -567,8 +567,9 @@ impl Failure {
                 LaunchError::Exec { .. }
                 | LaunchError::Handover { .. }
                 | LaunchError::Receive { .. }
-                | LaunchError::Handoff(_)
-                | LaunchError::Hardening(_) => Exit::Internal,
+                | LaunchError::Handoff(_) => Exit::Internal,
+                #[cfg(target_os = "linux")]
+                LaunchError::Hardening(_) => Exit::Internal,
             },
             Self::Ids(_)
             | Self::Config(_)
