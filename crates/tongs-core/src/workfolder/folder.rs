@@ -154,6 +154,7 @@ pub enum GrantOutcome {
 pub struct WorkFolder {
     roots: Vec<Root>,
     ephemeral: Option<Box<Root>>,
+    logs: Option<PathBuf>,
     home: Option<Lexical>,
 }
 
@@ -163,6 +164,7 @@ impl WorkFolder {
         Self {
             roots: Vec::new(),
             ephemeral: None,
+            logs: None,
             home: None,
         }
     }
@@ -211,6 +213,7 @@ impl WorkFolder {
         Ok(Self {
             roots: granted,
             ephemeral: None,
+            logs: None,
             home: None,
         })
     }
@@ -246,6 +249,7 @@ impl WorkFolder {
             folder: Self {
                 roots,
                 ephemeral: self.ephemeral.clone(),
+                logs: self.logs.clone(),
                 home: self.home.clone(),
             },
             added,
@@ -269,6 +273,19 @@ impl WorkFolder {
             ephemeral: Some(Box::new(root)),
             ..self
         }
+    }
+
+    #[must_use]
+    pub fn with_logs(self, dir: PathBuf) -> Self {
+        Self {
+            logs: Some(dir),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn logs(&self) -> Option<&Path> {
+        self.logs.as_deref()
     }
 
     #[must_use]
@@ -309,7 +326,10 @@ impl WorkFolder {
         resolve_with_ephemeral(
             &StdProbe,
             &self.roots,
-            self.ephemeral.as_deref(),
+            Beside {
+                temp: self.ephemeral.as_deref(),
+                logs: self.logs.as_deref(),
+            },
             self.home.as_ref(),
             requested,
         )
@@ -360,16 +380,22 @@ fn grant<P: Probe>(probe: &P, given: &Path, access: Access) -> Result<Root, Work
     Root::new(canonical, case, access).map_err(bad)
 }
 
+#[derive(Clone, Copy, Default)]
+struct Beside<'a> {
+    temp: Option<&'a Root>,
+    logs: Option<&'a Path>,
+}
+
 fn resolve_with_ephemeral<P: Probe>(
     probe: &P,
     roots: &[Root],
-    ephemeral: Option<&Root>,
+    beside: Beside<'_>,
     home: Option<&Lexical>,
     requested: &str,
 ) -> Result<WorkPath, WorkFolderError> {
     let first = roots.first().ok_or(WorkFolderError::NotGranted)?;
     match tilde(first.canonical.style(), requested) {
-        Tilde::Absent => place(probe, roots, ephemeral, requested, requested),
+        Tilde::Absent => place(probe, roots, beside, requested, requested),
         Tilde::Named => Err(WorkFolderError::OtherHome {
             requested: requested.to_owned(),
         }),
@@ -377,7 +403,7 @@ fn resolve_with_ephemeral<P: Probe>(
             let home = home.ok_or_else(|| WorkFolderError::NoHome {
                 requested: requested.to_owned(),
             })?;
-            place(probe, roots, ephemeral, requested, &under_home(home, below))
+            place(probe, roots, beside, requested, &under_home(home, below))
         }
     }
 }
@@ -393,7 +419,7 @@ fn under_home(home: &Lexical, below: &str) -> String {
 fn place<P: Probe>(
     probe: &P,
     roots: &[Root],
-    ephemeral: Option<&Root>,
+    beside: Beside<'_>,
     requested: &str,
     read: &str,
 ) -> Result<WorkPath, WorkFolderError> {
@@ -415,16 +441,31 @@ fn place<P: Probe>(
         WalkError::BadTarget { link, fault } => WorkFolderError::BadLink { link, fault },
         WalkError::Probe(ProbeError { kind, at }) => WorkFolderError::Unreadable { at, kind },
     })?;
-    let (root, held, in_ephemeral) = if let Some((idx, held)) = roots
+    let logs;
+    let (root, held, beside_roots) = if let Some((idx, held)) = roots
         .iter()
         .enumerate()
         .find(|(_, held)| resolved.is_within(&held.canonical, held.case))
     {
         (idx, held, false)
-    } else if let Some(temp) =
-        ephemeral.filter(|held| resolved.is_within(&held.canonical, held.case))
+    } else if let Some(temp) = beside
+        .temp
+        .filter(|held| resolved.is_within(&held.canonical, held.case))
     {
         (roots.len(), temp, true)
+    } else if let Some(found) = beside
+        .logs
+        .and_then(|dir| logs_root(probe, dir))
+        .filter(|held| resolved.is_within(&held.canonical, held.case))
+        .filter(|_| {
+            matches!(
+                probe.kind(&absolute),
+                Ok(Kind::Dir | Kind::File | Kind::Missing)
+            )
+        })
+    {
+        logs = found;
+        (roots.len().saturating_add(1), &logs, true)
     } else {
         return Err(WorkFolderError::Outside {
             requested: requested.to_owned(),
@@ -433,7 +474,7 @@ fn place<P: Probe>(
         });
     };
     let below = resolved.below(&held.canonical);
-    let shown = if !in_ephemeral && roots.len() == 1 {
+    let shown = if !beside_roots && roots.len() == 1 {
         relative_shown(&below)
     } else {
         resolved.render()
@@ -449,6 +490,20 @@ fn place<P: Probe>(
         case: held.case,
         access: held.access,
     })
+}
+
+fn logs_root<P: Probe>(probe: &P, dir: &Path) -> Option<Root> {
+    let base = dir.parent()?.parent()?;
+    let below = dir.strip_prefix(base).ok()?;
+    let lexical = Lexical::parse(PathStyle::HOST, dir.to_str()?).ok()?;
+    // WHY: a logs folder not made yet holds nothing to read, so a path there is outside like any other.
+    if !matches!(probe.kind(&lexical), Ok(Kind::Dir)) {
+        return None;
+    }
+    let logs = grant(probe, dir, Access::ReadOnly).ok()?;
+    let held = grant(probe, base, Access::ReadOnly).ok()?;
+    let real = Path::new(&held.canonical.render()).join(below);
+    (Path::new(&logs.canonical.render()) == real).then_some(logs)
 }
 
 fn relative_shown(below: &[String]) -> String {
@@ -556,7 +611,7 @@ mod tests {
         home: Option<&Lexical>,
         requested: &str,
     ) -> Result<WorkPath, WorkFolderError> {
-        resolve_with_ephemeral(probe, roots, None, home, requested)
+        resolve_with_ephemeral(probe, roots, Beside::default(), home, requested)
     }
 
     fn resolve_in<P: Probe>(
@@ -564,7 +619,7 @@ mod tests {
         roots: &[Root],
         requested: &str,
     ) -> Result<WorkPath, WorkFolderError> {
-        place(probe, roots, None, requested, requested)
+        place(probe, roots, Beside::default(), requested, requested)
     }
 
     #[cfg(unix)]
@@ -1296,5 +1351,212 @@ mod tests {
                 "{name:?}: the roots and the recorded folder are one text"
             );
         }
+    }
+
+    #[cfg(unix)]
+    struct Logged {
+        _scratch: Scratch,
+        work: WorkFolder,
+        session: PathBuf,
+    }
+
+    #[cfg(unix)]
+    fn logged(name: &str) -> Logged {
+        let scratch = Scratch::new(name);
+        let base = fs::canonicalize(&scratch.0).expect("resolve the scratch directory");
+        let (project, session) = (base.join("project"), base.join("state/sessions/one"));
+        fs::create_dir_all(&project).expect("the work folder");
+        fs::create_dir_all(session.join("logs")).expect("the session's logs folder");
+        fs::write(session.join("journal.jsonl"), "{}\n").expect("a journal beside the logs");
+        fs::write(session.join("logs/shell-1.log"), "all of it\n").expect("a log");
+        let work = WorkFolder::new([&project])
+            .expect("grant the work folder")
+            .with_logs(session.join("logs"));
+        Logged {
+            _scratch: scratch,
+            work,
+            session,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_in_the_session_logs_folder_resolves_read_only_and_is_shown_whole() {
+        let logged = logged("tongs-logs-read");
+        let log = logged.session.join("logs/shell-1.log");
+        let path = logged
+            .work
+            .resolve(log.to_str().expect("utf-8"))
+            .expect("a log of the session is readable");
+        assert_eq!(
+            path.shown(),
+            log.to_str().expect("utf-8"),
+            "a log is shown by its whole path, which the tools take back"
+        );
+        assert!(
+            matches!(
+                path.ensure_writable(),
+                Err(WorkFolderError::ReadOnly { .. })
+            ),
+            "a log is never writable through a tool: {path:?}"
+        );
+        let folder = logged
+            .work
+            .resolve(logged.session.join("logs").to_str().expect("utf-8"))
+            .expect("the logs folder itself can be listed");
+        assert!(folder.is_root(), "the logs folder is the place's root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_rest_of_the_state_folder_stays_outside_beside_the_logs() {
+        let logged = logged("tongs-logs-beside");
+        std::os::unix::fs::symlink(
+            logged.session.join("journal.jsonl"),
+            logged.session.join("logs/journal-link"),
+        )
+        .expect("a link out of the logs folder");
+        assert!(
+            logged
+                .work
+                .resolve(
+                    logged
+                        .session
+                        .join("logs/shell-1.log")
+                        .to_str()
+                        .expect("utf-8")
+                )
+                .is_ok(),
+            "the log itself is readable, beside the paths that are not"
+        );
+        for refused in [
+            logged.session.join("journal.jsonl"),
+            logged.session.join("logs/../journal.jsonl"),
+            logged.session.join("logs/journal-link"),
+            logged.session.clone(),
+        ] {
+            let text = refused.to_str().expect("utf-8");
+            assert!(
+                matches!(
+                    logged.work.resolve(text),
+                    Err(WorkFolderError::Outside { .. })
+                ),
+                "{text} is not in the logs folder and stays outside"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_logs_folder_or_session_folder_that_is_a_link_grants_nothing() {
+        let logged = logged("tongs-logs-linked");
+        let sessions = logged
+            .session
+            .parent()
+            .expect("the sessions folder")
+            .to_path_buf();
+        let two = sessions.join("two");
+        fs::create_dir_all(&two).expect("another session");
+        fs::write(two.join("secret"), "not this session's\n").expect("its file");
+        let log = logged.session.join("logs/shell-1.log");
+        assert!(
+            logged.work.resolve(log.to_str().expect("utf-8")).is_ok(),
+            "a real logs folder is readable"
+        );
+        fs::remove_dir_all(logged.session.join("logs")).expect("the real folder goes");
+        std::os::unix::fs::symlink("../two", logged.session.join("logs"))
+            .expect("a link in its place");
+        for refused in [logged.session.join("logs/secret"), two.join("secret")] {
+            let text = refused.to_str().expect("utf-8");
+            assert!(
+                matches!(
+                    logged.work.resolve(text),
+                    Err(WorkFolderError::Outside { .. })
+                ),
+                "{text}: a logs folder that is a link grants nothing"
+            );
+        }
+        let moved = sessions.join("one-moved");
+        fs::rename(&logged.session, &moved).expect("the session folder moves");
+        fs::remove_file(moved.join("logs")).expect("the link goes");
+        fs::create_dir(moved.join("logs")).expect("a real logs folder");
+        fs::write(moved.join("logs/shell-1.log"), "x\n").expect("a log");
+        std::os::unix::fs::symlink(&moved, &logged.session).expect("a link for the session folder");
+        assert!(
+            matches!(
+                logged.work.resolve(log.to_str().expect("utf-8")),
+                Err(WorkFolderError::Outside { .. })
+            ),
+            "a session folder that is a link grants nothing either"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_in_the_logs_folder_that_is_a_link_is_refused_even_to_a_log_beside_it() {
+        let logged = logged("tongs-logs-file-link");
+        let (log, alias) = (
+            logged.session.join("logs/shell-1.log"),
+            logged.session.join("logs/shell-2.log"),
+        );
+        std::os::unix::fs::symlink(&log, &alias).expect("a link among the logs");
+        assert!(
+            logged.work.resolve(log.to_str().expect("utf-8")).is_ok(),
+            "the log it points to is readable"
+        );
+        assert!(
+            matches!(
+                logged.work.resolve(alias.to_str().expect("utf-8")),
+                Err(WorkFolderError::Outside { .. })
+            ),
+            "a log that is a link is not followed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_logs_folder_not_made_yet_grants_nothing_and_a_later_one_is_seen() {
+        let logged = logged("tongs-logs-later");
+        let logs = logged.session.join("logs");
+        fs::remove_dir_all(&logs).expect("no logs folder yet");
+        let log = logs.join("shell-1.log");
+        assert!(
+            matches!(
+                logged.work.resolve(log.to_str().expect("utf-8")),
+                Err(WorkFolderError::Outside { .. })
+            ),
+            "no folder, nothing to read"
+        );
+        fs::create_dir(&logs).expect("the folder is made later");
+        fs::write(&log, "late\n").expect("a log");
+        assert!(
+            logged.work.resolve(log.to_str().expect("utf-8")).is_ok(),
+            "the same work folder sees a logs folder made after it"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_grant_keeps_the_logs_place() {
+        let logged = logged("tongs-logs-grant");
+        let added = logged.session.join("../../../added");
+        fs::create_dir_all(&added).expect("a folder to add");
+        let GrantOutcome::Granted { folder, .. } = logged
+            .work
+            .grant_read_only(&fs::canonicalize(&added).expect("resolve it"))
+            .expect("the grant")
+        else {
+            panic!("the added folder was not covered before");
+        };
+        assert_eq!(
+            folder.logs(),
+            logged.work.logs(),
+            "a grant keeps the session's logs place"
+        );
+        assert!(
+            !folder.roots().iter().any(|root| root.ends_with("/logs")),
+            "the logs place is never a root: {:?}",
+            folder.roots()
+        );
     }
 }
