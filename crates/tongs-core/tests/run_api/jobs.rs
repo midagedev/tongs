@@ -173,10 +173,10 @@ async fn a_running_job_is_stopped_at_the_end_of_the_session_and_its_log_stays() 
     .await;
     let pgid = group_of(&output_of(&rig, &session, "c1").await);
     assert!(alive(pgid), "the job runs after the run ended");
-    let left = session
+    let (left, hooked) = session
         .end_session(SessionEndReason::Done, CancellationToken::new())
-        .await
-        .unwrap();
+        .await;
+    hooked.unwrap();
     assert_eq!(
         (left.stopped, left.kept),
         (vec!["shell-1".to_owned()], Vec::new()),
@@ -215,10 +215,10 @@ async fn a_job_kept_outlives_the_session_and_the_harness_and_is_listed_with_its_
         "the call says the job is kept: {started}"
     );
     let log = log_of(&dir, &session, 1);
-    let left = session
+    let (left, hooked) = session
         .end_session(SessionEndReason::Done, CancellationToken::new())
-        .await
-        .unwrap();
+        .await;
+    hooked.unwrap();
     assert_eq!(
         (left.stopped, left.kept),
         (
@@ -298,10 +298,10 @@ async fn a_ninth_job_at_once_is_refused_by_name() {
         ),
         other => panic!("the ninth is refused, not {other:?}"),
     }
-    let left = session
+    let (left, hooked) = session
         .end_session(SessionEndReason::Done, CancellationToken::new())
-        .await
-        .unwrap();
+        .await;
+    hooked.unwrap();
     assert_eq!(left.stopped.len(), 8, "the eight are stopped at the end");
 }
 
@@ -323,4 +323,37 @@ async fn keep_without_background_is_a_bad_argument() {
         ToolResult::Error { name, .. } => assert_eq!(name.as_str(), "bad_arguments", "keep alone"),
         other => panic!("keep alone is refused, not {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn a_job_that_ends_while_the_run_goes_on_is_told_in_the_same_run() {
+    let (dir, work) = two("jobs-mid-run");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let mut steps = vec![
+        Step::reply(&[]).call("c1", "shell", &job("echo $$ > job.pid; exit 4")),
+        Step::reply(&[]).call(
+            "c2",
+            "shell",
+            &json!({ "command": "until [ -s job.pid ] && kill -0 $(cat job.pid) 2>&1 | grep -q 'No such process'; do sleep 0.01; done" }),
+        ),
+    ];
+    for n in 3..12 {
+        steps.push(Step::reply(&[]).call(
+            format!("c{n}").leak(),
+            "shell",
+            &json!({ "command": format!("echo {n}") }),
+        ));
+    }
+    steps.push(Step::reply(&["Done."]));
+    prompt(&rig, &session, steps).await;
+    let entries = rig.entries(session.id()).await;
+    let told = entries.iter().position(|entry| {
+        matches!(&entry.body, EntryBody::Note(note) if note.note == NoteKind::Job && note.text.contains("shell-1 ended: exit 4 after "))
+    });
+    assert!(
+        told.is_some(),
+        "the end is told in the one run, at a request after it: {:?}",
+        super::support::kinds(&entries)
+    );
 }

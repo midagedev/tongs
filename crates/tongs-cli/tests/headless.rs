@@ -6919,3 +6919,80 @@ async fn a_session_is_exported_as_an_atif_trajectory_from_its_journal_alone() ->
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_stops_its_background_job_at_its_end_and_lists_a_kept_one_that_outlives_it() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        Reply::Answer(
+            Answer::text("")
+                .with_call(ToolCallReply::new(
+                    "c1",
+                    "shell",
+                    &json!({"command": "echo $$ > job.pid; exec /bin/sleep 300", "background": true}).to_string(),
+                ))
+                .with_call(ToolCallReply::new(
+                    "c2",
+                    "shell",
+                    &json!({"command": "echo $$ > kept.pid; exec /bin/sleep 300", "background": true, "keep": true}).to_string(),
+                )),
+        ),
+        Reply::text("Started."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--mode", "all", "--json"], "start")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let (job, kept) = (rig.work().join("job.pid"), rig.work().join("kept.pid"));
+    gone(&job)?;
+    let survivor = pid_in(&kept)?;
+    let outlived = test_kill_process(survivor).is_ok();
+    // WHY: the kept job is the test's to end; one already gone fails the assert below.
+    kill_process(survivor, Signal::KILL).ok();
+    assert!(outlived, "the kept job outlived the run");
+    let lines = objects(&ran.stdout)?;
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["jobs"]["stopped"], json!(["shell-1"]), "{result}");
+    let kept_row = &result["jobs"]["kept"][0];
+    assert_eq!(
+        (&kept_row["name"], &kept_row["pgid"]),
+        (&json!("shell-2"), &json!(survivor.as_raw_nonzero().get())),
+        "the kept job is listed with its process group: {result}"
+    );
+    assert!(
+        kept_row["log"]
+            .as_str()
+            .is_some_and(|log| log.ends_with("shell-2.log")),
+        "and its log: {result}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_stops_a_background_job_with_the_run() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call(
+            "c1",
+            "shell",
+            &json!({"command": "echo $$ > job.pid; exec /bin/sleep 300", "background": true}),
+        ),
+        call("c2", "shell", &sleeper()),
+    ])
+    .await?;
+    let child = rig.spawn(&server.url(), &["--mode", "all", "--json"], "start")?;
+    let tongs = Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
+    let job = rig.work().join("job.pid");
+    pid_in(&job)?;
+    pid_in(&rig.work().join("sh.pid"))?;
+    kill_process(tongs, Signal::TERM)?;
+    let out = timeout(DEADLINE, child.wait_with_output()).await??;
+    assert_eq!(out.status.code(), Some(TERMINATED));
+    gone(&job)?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let result = objects(&stdout)?.pop().ok_or("no lines")?;
+    assert_eq!(result["jobs"]["stopped"], json!(["shell-1"]), "{result}");
+    Ok(())
+}

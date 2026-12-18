@@ -1222,10 +1222,10 @@ async fn finish_session_hooks(
         };
     // WHY: session_end hooks are observe-only; a busy/closed session cannot run them, and any hook failure
     // is already emitted on the session's event stream below. Its jobs are stopped either way.
-    let jobs = session
+    let (jobs, hooked) = session
         .end_session(end_reason, CancellationToken::new())
-        .await
-        .unwrap_or_default();
+        .await;
+    drop(hooked);
     session
         .notify(
             tongs_core::hooks::NotifyKind::RunEnded,

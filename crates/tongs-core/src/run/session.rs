@@ -547,13 +547,13 @@ impl Session {
         &self,
         reason: SessionEndReason,
         cancel: CancellationToken,
-    ) -> Result<JobsLeft, SessionError> {
+    ) -> (JobsLeft, Result<(), SessionError>) {
         let hooked = self.end_hooks(reason, cancel).await;
         let left = match &self.inner.seats.tools {
             Some(seat) => seat.set.jobs().end(self.inner.id).await,
             None => JobsLeft::default(),
         };
-        hooked.map(|()| left)
+        (left, hooked)
     }
 
     async fn end_hooks(
