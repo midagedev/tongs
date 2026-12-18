@@ -2437,6 +2437,12 @@ fn while_the_models_shell_call_runs_ctrl_b_asks_to_move_it_and_the_hint_row_says
         "{:?}",
         hint_row(&s, COLS, None)
     );
+    reduce(&mut s, Msg::Key(Key::char('w')));
+    assert!(
+        ctrl_b(&mut s).is_empty(),
+        "with text in the composer the key moves nothing"
+    );
+    reduce(&mut s, Msg::Key(Key::plain(KeyCode::Backspace)));
     assert_eq!(ctrl_b(&mut s), [crate::msg::Effect::Background]);
     event(
         &mut s,

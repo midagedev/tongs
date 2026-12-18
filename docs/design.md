@@ -1160,7 +1160,7 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   ended on its own hands over: a timeout or a cancel ends the group, and a cut result keeps naming its log. The one
   other handover is the person's: in a chat, Ctrl-B while the model's `shell` call runs (`Jobs::move_running`) hands
   the running group over as it is, its shell still the leader, so the job's end is that shell's own exit; the call
-  returns the same `still running` line, its output so far at the head of the log, and its timeout no longer applies.
+  returns the `still running` line alone, its output so far only at the head of the log, and its timeout no longer applies.
   A person's `!` line is not moved: its journal record (`CommandEnd`) has no value for a command still running. A call with no session
   (a stop check, a hook), no logs folder (`MemStore`) or a full table still stops what it left, with the old line that
   names `run_in_background`; `STOPPED_BACKGROUND_NOTICE` is kept for the `!` line of such a chat. **`run_in_background: true`**

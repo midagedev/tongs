@@ -1020,7 +1020,7 @@ async fn a_model_call_moved_to_the_background_returns_at_once_and_its_job_ends_w
             "[1] still running in the background: pid {pgid}, log {}.",
             log.display()
         ),
-        "the call returns at once with the job's line, as a command that left a process does"
+        "the call returns at once with the job's line alone; what it printed is in the log"
     );
     assert!(alive(pgid), "the command runs on");
     work.file("go", "");

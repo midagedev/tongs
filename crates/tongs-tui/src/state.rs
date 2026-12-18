@@ -916,9 +916,20 @@ impl State {
 
     #[must_use]
     pub(crate) fn shell_running(&self) -> bool {
+        // WHY: only where the hint row names it: with text in the composer Ctrl-B may be a reflex for cursor-left.
+        let quiet = self.composer.is_empty() && !self.composer.is_searching();
         match &self.mode {
             Mode::Running(run) => {
-                !run.activity.stopping() && run.tools.iter().any(|tool| tool.name == SHELL_TOOL)
+                quiet
+                    && run.queued.is_empty()
+                    && matches!(
+                        run.activity,
+                        Activity::Free {
+                            stage: Stage::Working | Stage::Waiting { .. },
+                            overlay: Overlay::Closed,
+                        }
+                    )
+                    && run.tools.iter().any(|tool| tool.name == SHELL_TOOL)
             }
             Mode::Idle { .. } => false,
         }
