@@ -71,7 +71,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   turn too. A `!` line that leaves a process running (`!npm run dev &`) keeps it as a job that never wakes the model.
   A job's end is a transcript row, between turns too: `[3] done · exit 0 after 2m 3s (job_ended)`. The first quit with
   jobs running names them (`there are running jobs: [3] npm run dev — quit again to stop them and leave
-  (jobs_running)`), kept ones as staying; a signal is never held. The approval card says when a call runs on as a job.
+  (jobs_running)`), kept ones as staying, and so does the first `/new` or opening of another session; a signal is
+  never held. The approval card says when a call runs on as a job.
 - **The tool definitions of a new session change: the `shell` description's sentence on longer jobs is rewritten and
   its schema gains `run_in_background`, `keep` and `stop`, with `command` no longer required** (391 bytes;
   `tests/golden/tools/01.request.json` re-recorded, the one difference). A session made earlier keeps the definitions

@@ -316,7 +316,9 @@ is built.
   2m 3s (job_ended)`, a failure in the warning tone. A model's job is told to the model at its next request, and a
   chat whose turn has ended starts a turn for it once the composer is empty; your own `!` jobs never wake it. `/jobs`
   lists them, `/jobs 3` shows the end of a log, `/jobs kill 3` or `/jobs kill all` stops them, during a turn too. The
-  session's jobs stop when the chat quits or moves to another session, except those the model started with `keep`.
+  session's jobs stop when the chat quits or moves to another session, except those the model started with `keep`;
+  the first `/new` or opening of another session with jobs running names them (`— ask again to stop them and leave
+  this session`), as the first quit does.
 - **MCP tools.** The servers under `mcpServers` in your config file start with the chat, and the model can call the
   tools they list; every call asks first, like a command does. A server that cannot start is a named row in the
   transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config

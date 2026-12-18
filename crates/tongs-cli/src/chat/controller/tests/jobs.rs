@@ -97,6 +97,39 @@ fn quitting_with_a_running_job_names_it_once_and_the_second_quit_leaves() {
     );
 }
 
+#[test]
+fn a_new_session_with_a_running_job_names_it_once_and_the_second_ask_moves() {
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![view(3, "npm run dev", None, 72)]);
+    let news = |rig: &mut Rig| {
+        rig.asked_of_runtime()
+            .into_iter()
+            .filter(|action| matches!(action, Action::New))
+            .count()
+    };
+    command(&mut rig, "/new");
+    assert_eq!(news(&mut rig), 0, "the first /new stays");
+    let text = rig.draw().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains(
+            "there are running jobs: [3] npm run dev — ask again to stop them and leave this session (jobs_running)"
+        ),
+        "and names the job the move would stop:\n{text}"
+    );
+    command(&mut rig, "/new");
+    assert_eq!(news(&mut rig), 1, "the second moves");
+
+    let mut rig = Rig::new();
+    rig.chat
+        .jobs_now(vec![view(3, "npm run dev", Some(JobEnd::Stopped), 7)]);
+    command(&mut rig, "/new");
+    assert_eq!(
+        news(&mut rig),
+        1,
+        "with no job running the first /new moves"
+    );
+}
+
 fn command(rig: &mut Rig, line: &str) {
     rig.typed(line);
     rig.key(Key::plain(KeyCode::Enter));

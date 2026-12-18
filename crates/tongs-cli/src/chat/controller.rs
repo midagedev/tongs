@@ -2032,7 +2032,7 @@ impl Controller {
         self.pacer.mark_dirty();
     }
 
-    fn jobs_running(&mut self) -> bool {
+    fn jobs_running(&mut self, next_step: &str) -> bool {
         let mut running = String::new();
         for job in self.jobs.iter().filter(|job| job.end.is_none()) {
             let command = job.command.lines().next().unwrap_or_default();
@@ -2051,7 +2051,7 @@ impl Controller {
                 "there are running jobs: {}",
                 running.trim_start_matches(", ")
             ),
-            next_step: "quit again to stop them and leave".to_owned(),
+            next_step: next_step.to_owned(),
         });
         true
     }
@@ -2112,6 +2112,11 @@ impl Controller {
     fn ask_for(&mut self, want: Want) {
         if self.ui.state().is_running() {
             self.bell();
+            return;
+        }
+        if matches!(want, Want::New | Want::Open(_))
+            && self.jobs_running("ask again to stop them and leave this session")
+        {
             return;
         }
         if self.free() {
@@ -2878,7 +2883,7 @@ impl Controller {
     }
 
     fn quit(&mut self, exit: Exit) {
-        if exit == Exit::Ok && self.jobs_running() {
+        if exit == Exit::Ok && self.jobs_running("quit again to stop them and leave") {
             return;
         }
         let (unsent, then) = match &mut self.out {
