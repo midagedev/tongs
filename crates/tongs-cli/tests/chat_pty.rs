@@ -5731,6 +5731,51 @@ fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
     Ok(())
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn a_chat_that_panics_while_a_job_runs_leaves_no_process_of_the_job_behind() -> Res<()> {
+    if common::external_binary().is_some() {
+        return Ok(());
+    }
+    let dir = Tmp::new("panic-job")?;
+    let (_runtime, server) = fake(vec![])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            env: &[
+                ("PATH", "/usr/bin:/bin"),
+                ("TONGS_DEBUG_PANIC_AFTER", "zqzq"),
+            ],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"!sleep 300 & echo $! > sleeper.pid\r")?;
+    chat.expect("running · pid ")?;
+    let pid: u32 = fs::read_to_string(dir.0.join("work").join("sleeper.pid"))?
+        .trim()
+        .parse()?;
+    chat.keys(b"zqzq")?;
+    chat.expect("zqzq")?;
+    chat.keys(b"x")?;
+    assert_eq!(
+        chat.exit()?,
+        Some(101),
+        "the write after the one that drew the typed word panics:\n{}",
+        chat.text()
+    );
+    let until = Instant::now() + STEP;
+    while test_kill_process(Pid::from_raw(i32::try_from(pid)?).ok_or("a pid")?).is_ok() {
+        assert!(
+            Instant::now() < until,
+            "the job's process {pid} outlived the chat that panicked"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
 #[test]
 fn escape_stops_a_running_shell_line_and_leaves_no_process_behind() -> Res<()> {
     let dir = Tmp::new("bang-stop")?;
