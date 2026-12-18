@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::fmt;
 use std::fs::File;
 use std::io;
@@ -47,6 +48,26 @@ where
     T: Send + 'static,
     F: FnOnce(&Stop) -> Result<T, ToolError> + Send + 'static,
 {
+    let erased = blocking_erased(
+        cancel,
+        Box::new(move |stop: &Stop| work(stop).map(|value| Box::new(value) as Box<dyn Any + Send>)),
+    )
+    .await?;
+    // WHY: the box holds the `T` the closure above made; a different type cannot reach here.
+    erased
+        .downcast::<T>()
+        .map(|value| *value)
+        .map_err(|_other| ToolError::WorkerLost)
+}
+
+type ErasedWork = Box<dyn FnOnce(&Stop) -> Result<Box<dyn Any + Send>, ToolError> + Send + 'static>;
+
+// WHY: one task body for every tool, so the token, the channel and the wait are not compiled once per result type
+// (docs/size.md).
+async fn blocking_erased(
+    cancel: &CancellationToken,
+    work: ErasedWork,
+) -> Result<Box<dyn Any + Send>, ToolError> {
     let token = cancel.child_token();
     let guard = token.clone().drop_guard();
     let stop = Stop(token);

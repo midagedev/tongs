@@ -82,9 +82,17 @@ type instantiates a separate tokio `BlockingTask` harness, poll table, and drop 
 Instead, route blocking work through a single `#[inline(never)]` erased wrapper taking
 `Box<dyn FnOnce() + Send + 'static>` and returning the result via `tokio::sync::oneshot::channel`:
 
-- `DirStore::blocking` -> `spawn_on_runtime` (`crates/tongs-core/src/store/dir.rs`)
-- Tool workers -> `spawn_blocking_erased` (`crates/tongs-core/src/tools/support.rs`)
+- `DirStore::blocking` -> `blocking_erased` -> `spawn_on_runtime` (`crates/tongs-core/src/store/dir.rs`)
+- Tool workers -> `tools::support::blocking` -> `blocking_erased` -> `spawn_blocking_erased`
+  (`crates/tongs-core/src/tools/support.rs`)
 - Chat runtime -> `run_blocking` -> `spawn_erased_blocking` (`crates/tongs-cli/src/chat/runtime.rs`)
+
+The first two erase the result type too: the work returns a `Box<dyn Any + Send>`, so the wait (the gate or the
+cancellation token, the `oneshot` channel and its receiver) is one non-generic `async fn`, and the generic shell left per
+result type only boxes the closure and downcasts the answer; a downcast that fails maps to the helper's existing error
+(`StoreError::ShutDown`, `ToolError::WorkerLost`), never a panic. A helper generic over its result type compiles the whole
+wait once per type: −70,752 section bytes for these two on `aarch64-apple-darwin` (`docs/size.md`, 2026-12-18, "The
+blocking helpers' result type erased"). The chat runtime's `run_blocking` has two callers and is left generic.
 
 > **Critical concurrency trap with `oneshot` + mutex guards:**
 > When a type-erased `spawn_blocking` closure captures a lock guard (such as `DirStore`'s per-session `OwnedMutexGuard`),
@@ -131,10 +139,12 @@ was awaited from `PageTool::run` and, through `Session::run`, from `run::check::
 browser round trip) does not feel. Use it for an `async fn` that a second crate reaches through a generic or a closure and
 that is not on a path somebody waits on.
 
-> **Measured, not taken (2026-12-14):** splitting the generic part of `DirStore::blocking` into a non-generic `launch`
-> took 2.5 KB off 16 instances, and the same split of `tools::support::blocking` took 340 bytes off 19: the wrappers are
-> as thin as they get. What is left of those instances is the work bodies (`FnOnce` vtable shims, 19 and 17 of them), one
-> per operation, and no wrapper can make them one.
+> **Measured, not taken (2026-12-14), then taken another way (2026-12-18):** splitting the generic shell of
+> `DirStore::blocking` into a non-generic `launch` took 2.5 KB off 16 instances, and the same split of
+> `tools::support::blocking` 340 bytes off 19, because the result type was kept and the channel and the wait on it were
+> still compiled per type. Erasing the result type, so that the wait itself is one function, took 37,856 and 32,896
+> section bytes (section 3.1). The work bodies (`FnOnce` vtable shims) are still one per operation, and no wrapper can
+> make them one.
 
 ---
 
