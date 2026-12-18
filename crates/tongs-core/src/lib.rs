@@ -18,6 +18,8 @@ pub mod hooks;
 pub mod ids;
 pub mod image;
 pub mod inbox;
+#[cfg(unix)]
+pub mod inherit;
 pub mod jobs;
 pub mod journal;
 pub mod mcp;

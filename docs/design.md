@@ -1062,7 +1062,14 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   its own words found it: sh runs `eval "unset TONGS_COMMAND;…"` with the text in that variable. A lone command is
   handed to `sh -c` as before, which bash-as-sh runs in its own place, so its results are unchanged; a lone `pkill -f`
   under dash, which does not, still matches its own sh), `cwd` under a granted root
-  (default: the first), stdin closed, and an environment of exactly the variables the session's config lists, the
+  (default: the first), stdin closed, no descriptor tongs was started with (2026-12-19, issue #45: the CLI's `main`,
+  right after `launch` and before any thread, marks every descriptor above 2 close-on-exec once, through the
+  `close_fds` crate, since a `pre_exec` hook is `unsafe`, R1; after `launch`, because its `exec` would close a marked
+  one. Marked, not closed, so tongs still reads one it was handed, such as `--config <(...)`; an MCP server and a hook
+  get none either. A library host calls `inherit::mark_inherited_descriptors` the same way, at its start and before it
+  builds a `Toolset`; `tongs-core` marks nothing of a host's itself. A descriptor made later by std, mio, tokio or
+  rustix is close-on-exec from birth, except, on macOS, a pipe or socket, which gets the flag in a second call: a child
+  another thread starts in between still gets it), and an environment of exactly the variables the session's config lists, the
   child's own cleared first. The CLI lists `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where set, and
   nothing else but the names the person gave (2026-12-12: repeatable `--shell-env NAME`, the config file's
   `shell_env`; a program that starts tongs for long unattended work needs `SSH_AUTH_SOCK` or a token variable and

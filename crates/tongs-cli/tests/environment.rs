@@ -8,6 +8,7 @@ mod common;
 
 use std::fs;
 use std::future::Future;
+use std::os::fd::AsRawFd;
 use std::process::Stdio;
 use std::sync::{Mutex, PoisonError};
 
@@ -401,6 +402,70 @@ fn a_large_environment_is_handed_over_whole_on_both_systems() -> Res<()> {
         assert!(
             tool_result(&server)?.contains("len=100000"),
             "400,000 bytes of environment, over what a pipe takes (65,536 on macOS, and the default on Linux), arrive whole"
+        );
+        Ok(())
+    })
+}
+
+fn inherited_probe(number: i32) -> String {
+    format!(
+        "for n in 2 {number}; do [ -e /dev/fd/$n ] && echo \"$n open\" || echo \"$n closed\"; done"
+    )
+}
+
+#[test]
+fn a_descriptor_tongs_was_started_with_reaches_no_command_hook_or_mcp_server() -> Res<()> {
+    alone(async {
+        let rig = Rig::new()?;
+        let null = fs::File::open("/dev/null")?;
+        let held = rustix::io::fcntl_dupfd_cloexec(&null, 200)?;
+        rustix::io::fcntl_setfd(&held, rustix::io::FdFlags::empty())?;
+        let number = held.as_raw_fd();
+        let probe = inherited_probe(number);
+        let control = Command::new("/bin/sh")
+            .args(["-c", &probe])
+            .stdin(Stdio::null())
+            .output()
+            .await?;
+        assert_eq!(
+            String::from_utf8_lossy(&control.stdout),
+            format!("2 open\n{number} open\n"),
+            "a plain child of this test gets the descriptor, so tongs is started with it"
+        );
+        let hook = rig.tmp.path().join("hook.txt");
+        let mcp = rig.tmp.path().join("mcp.txt");
+        let config = rig.tmp.path().join("config.json");
+        fs::write(
+            &config,
+            json!({
+                "hooks": {"session_start": [{"name": "probe", "command":
+                    ["/bin/sh", "-c", format!("{probe} > '{}'", hook.display())]}]},
+                "mcpServers": {"probe": {"command": "/bin/sh", "args":
+                    ["-c", format!("{probe} > '{}'", mcp.display())]}},
+            })
+            .to_string(),
+        )?;
+        let server = fake(&probe, None).await?;
+        let config = config.display().to_string();
+        let ran = rig.run(&server.url(), &["--config", &config], &[]).await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        let wanted = format!("2 open\n{number} closed\n");
+        assert!(
+            tool_result(&server)?.contains(&wanted),
+            "the model's command has its standard streams and not the descriptor: {}",
+            tool_result(&server)?
+        );
+        assert_eq!(
+            fs::read_to_string(&hook)?,
+            wanted,
+            "nor has a hook: {}",
+            ran.stderr
+        );
+        assert_eq!(
+            fs::read_to_string(&mcp)?,
+            wanted,
+            "nor has an MCP server: {}",
+            ran.stderr
         );
         Ok(())
     })

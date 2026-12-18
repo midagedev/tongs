@@ -73,6 +73,11 @@ nix = { version = "0.32", default-features = false, features = ["signal", "sched
 # never looked up by name again (design §7.4). std offers none of them without `unsafe` (R1), and `cap-std` would be a
 # new crate for the same calls.
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+# close_fds: MIT; its own two dependencies, libc and cfg-if, are already in the tree. `inherit`: marks every descriptor a
+# process was started with close-on-exec (`close_range(CLOSE_RANGE_CLOEXEC)` on Linux, a `/proc/self/fd` or `/dev/fd`
+# walk otherwise), so no child gets one. std and rustix set the flag only on a handle they own, and an inherited
+# descriptor has only a number (R1); the `pre_exec` hook that would do it in the child is `unsafe`.
+close_fds = { version = "0.3", default-features = false }
 
 # The sandbox of the `shell` tool on Linux (docs/permissions.md "The sandbox"). Neither is built elsewhere.
 [target.'cfg(target_os = "linux")'.dependencies]

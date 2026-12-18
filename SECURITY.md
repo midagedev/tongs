@@ -24,7 +24,12 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where they are set, and each variable you name with
   `--shell-env NAME` (or the config file's `shell_env`) where it is set, so an API key you did not name is not passed to
   it, and it cannot read tongs's own environment either (the next item). A name you give reaches the MCP servers too, and
-  tongs tells the model which extra names the shell has (names, not values). Its standard input is closed and it runs in its own process group. What a
+  tongs tells the model which extra names the shell has (names, not values). Its standard input is closed, and it runs in
+  its own process group. It gets no descriptor that tongs was started with (a `--config <(...)`, one the program that
+  started tongs left open): tongs marks them close-on-exec when it starts, keeps reading its own, and an MCP server and
+  a hook get none either. A program that links `tongs-core` does the same with
+  `tongs_core::inherit::mark_inherited_descriptors()` at its own start, before it builds a `Toolset` (`docs/design.md`
+  section 7.5). What a
   call in a session leaves running (`cmd &`), and a call with `run_in_background: true`, runs on past the call as a job,
   under the same sandbox and environment; tongs stops it when the session ends, unless a `run_in_background` call also
   says `keep: true`, which leaves it running after tongs exits, out of tongs's reach, writing to its log with no size

@@ -128,6 +128,13 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **`tongs-core`: `Store::logs` is new,** a provided method (`DirStore` names `<session>/logs`, other stores `None`), and so
   are `WorkFolder::with_logs`/`logs` and `ShellReport::log` (a `KeptLog`). A struct literal of `ShellReport` needs the
   new field.
+- **A command gets no descriptor tongs was started with (#45).** A `shell` command, an MCP server and a hook inherited
+  every descriptor tongs was started with that lacked close-on-exec: a `--config <(...)`, or one the program that
+  started tongs left open. `tongs` now marks them close-on-exec as it starts, keeps reading its own, and no child gets
+  them. On macOS a pipe or socket opened on another thread in the instant a command starts can still reach it.
+- **`tongs-core`: `inherit::mark_inherited_descriptors` is new** (Unix). A program that links `tongs-core` calls it once
+  at its start, before it builds a `Toolset`, so its commands, hooks and MCP servers get none of its inherited
+  descriptors; `tongs-core` changes no descriptor of a host's by itself.
 
 ### Binary size
 

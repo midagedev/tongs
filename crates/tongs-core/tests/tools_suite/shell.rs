@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -315,6 +316,29 @@ async fn standard_input_is_closed() {
         rig.text("read line; echo \"status=$?\"").await,
         "exit_code: 0\nstatus=1\n",
         "read hits the end of input"
+    );
+}
+
+#[tokio::test]
+async fn a_descriptor_the_host_was_started_with_does_not_reach_the_command_once_the_host_marks_them()
+ {
+    let rig = Rig::new("fd_inherited");
+    let null = fs::File::open("/dev/null").expect("open /dev/null");
+    let held = rustix::io::fcntl_dupfd_cloexec(&null, 200).expect("a copy at 200 or above");
+    rustix::io::fcntl_setfd(&held, rustix::io::FdFlags::empty()).expect("clear its close-on-exec");
+    let number = held.as_raw_fd();
+    tongs_core::inherit::mark_inherited_descriptors();
+    assert_eq!(
+        rig.text(&format!(
+            "for n in 2 {number}; do [ -e /dev/fd/$n ] && echo \"$n open\" || echo \"$n closed\"; done"
+        ))
+        .await,
+        format!("exit_code: 0\n2 open\n{number} closed\n"),
+        "the command has its standard streams and not the descriptor the host was started with"
+    );
+    assert!(
+        rustix::io::fcntl_getfd(&held).is_ok(),
+        "the descriptor stays open in the host: only the command loses it"
     );
 }
 

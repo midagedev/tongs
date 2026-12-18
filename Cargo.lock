@@ -123,6 +123,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "close_fds"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc416f33de9d59e79e57560f450d21ff8393adcf1cdfc3e6d8fb93d5f88a2ed"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1321,6 +1331,7 @@ name = "tongs-core"
 version = "0.1.6"
 dependencies = [
  "bytes",
+ "close_fds",
  "http-body-util",
  "hyper",
  "hyper-rustls",
