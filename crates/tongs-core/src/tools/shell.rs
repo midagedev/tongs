@@ -167,7 +167,13 @@ pub struct ShellReport {
     pub left: LeftBehind,
     pub memory_kill: Option<MemoryKill>,
     pub log: Option<KeptLog>,
-    pub job: Option<String>,
+    pub job: Option<JobStarted>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobStarted {
+    pub line: String,
+    pub row: String,
 }
 
 impl ShellReport {
@@ -195,6 +201,9 @@ impl ShellReport {
 
     #[must_use]
     pub fn said(&self) -> Said {
+        if let Some(job) = &self.job {
+            return Said::job(&job.row);
+        }
         match self.ended {
             Ended::Exited { code: 0 } | Ended::TimedOut | Ended::Cancelled => return Said::Nothing,
             Ended::Exited { .. } | Ended::Signaled { .. } => {}
@@ -280,7 +289,7 @@ impl ShellReport {
 
     fn push_left_running(&self, out: &mut String) {
         let line = match &self.job {
-            Some(job) => job.as_str(),
+            Some(job) => job.line.as_str(),
             None if self.stopped_background() => LEFT_RUNNING,
             None => return,
         };
@@ -558,9 +567,10 @@ impl ShellTool {
                 .stop(session, which, self.whose == Whose::Person)
                 .await;
             let text = Jobs::said_stopped(&stopped);
-            return Ok(Ran::Job(text.unwrap_or_else(|| {
-                String::from("no running job of yours to stop")
-            })));
+            return Ok(Ran::Job(JobStarted {
+                line: text.unwrap_or_else(|| String::from("no running job of yours to stop")),
+                row: String::new(),
+            }));
         }
         let [Effect::Process { command, cwd, .. }] = plan.effects() else {
             return Err(plan.foreign());
@@ -654,7 +664,7 @@ impl ShellTool {
 
 enum Ran {
     Report(ShellReport),
-    Job(String),
+    Job(JobStarted),
 }
 
 fn job_home(cx: &ToolCx) -> Result<SessionId, ToolError> {
@@ -684,7 +694,7 @@ impl Job<'_> {
         running: Option<Box<dyn RunningCommand>>,
         earlier: Vec<u8>,
         cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<String, ToolError>>
+    ) -> BoxFuture<'a, Result<JobStarted, ToolError>>
     where
         Self: 'a,
     {
@@ -714,8 +724,10 @@ impl Job<'_> {
             let still = if adopted { "still " } else { "" };
             let mut line =
                 format!("[{number}] {still}running in the background: pid {pgid}, log {shown}.");
+            let mut row = format!("[{number}] running · pid {pgid} · {shown}");
             if self.kept {
                 line.push_str(" It stays running after tongs ends.");
+                row.push_str(" · stays after tongs");
             }
             cx.jobs().adopt(Watched {
                 session: self.session,
@@ -729,7 +741,7 @@ impl Job<'_> {
                 running,
                 spool,
             });
-            Ok(line)
+            Ok(JobStarted { line, row })
         })
     }
 }
@@ -836,7 +848,9 @@ impl Tool for ShellTool {
         Box::pin(async move {
             let report = match self.ran(&plan, cx, cancel).await? {
                 Ran::Report(report) => report,
-                Ran::Job(text) => return Ok(ToolOutput::new(text)),
+                Ran::Job(job) => {
+                    return Ok(ToolOutput::new(job.line).with_said(Said::job(&job.row)));
+                }
             };
             let text = ToolOutput::new(report.render()).with_said(report.said());
             match report.ended {

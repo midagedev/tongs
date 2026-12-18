@@ -1183,6 +1183,9 @@ pub(crate) fn reason_of_said(said: &Said) -> Reason {
             short: (*short).to_owned(),
             shorter: (*shorter).to_owned(),
         },
+        Said::Job(line) => Reason::Job {
+            line: line.to_string(),
+        },
     }
 }
 

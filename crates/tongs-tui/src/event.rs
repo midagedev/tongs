@@ -328,6 +328,9 @@ pub enum Reason {
         #[serde(default)]
         shorter: String,
     },
+    Job {
+        line: String,
+    },
 }
 
 impl Reason {
@@ -340,7 +343,7 @@ impl Reason {
     pub fn line(&self) -> Option<&str> {
         let line = match self {
             Self::Unsaid => return None,
-            Self::Said { line } => line,
+            Self::Said { line } | Self::Job { line } => line,
             Self::Sandbox { short, .. } => short,
         };
         Some(line.as_str()).filter(|line| !line.trim().is_empty())
@@ -350,7 +353,7 @@ impl Reason {
     pub fn forms(&self) -> [&str; 2] {
         match self {
             Self::Unsaid => [""; 2],
-            Self::Said { line } => [line.as_str(), ""],
+            Self::Said { line } | Self::Job { line } => [line.as_str(), ""],
             Self::Sandbox { short, shorter } => [short.as_str(), shorter.as_str()],
         }
     }

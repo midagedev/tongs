@@ -1006,7 +1006,9 @@ impl State {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
         let ran = outcome.ran();
-        let said = outcome.says_why().then(|| reason.line()).flatten();
+        let said = (outcome.says_why() || matches!(reason, Reason::Job { .. }))
+            .then(|| reason.line())
+            .flatten();
         let rows = if let Some(mut tool) = started {
             let ok = matches!(
                 outcome,
@@ -3243,6 +3245,64 @@ mod tests {
                 "{outcome:?} has its one row and no reason row: {rows:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_call_that_started_a_job_says_its_number_group_and_log_on_a_dim_row_under_its_card() {
+        let mut s = state(72, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        let job = Reason::Job {
+            line: "[3] running · pid 41022 · logs/shell-3.log".to_owned(),
+        };
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                1,
+                "shell",
+                "npm run dev",
+                ToolOutcome::Done { exit: Some(0) },
+                job.clone()
+            ),
+            [
+                "✓ shell npm run dev  1s",
+                "  [3] running · pid 41022 · logs/shell-3.log"
+            ],
+            "a call that succeeded still says the job it left"
+        );
+        let rows = finished_rows(
+            &mut s,
+            2,
+            "shell",
+            "make & false",
+            ToolOutcome::Done { exit: Some(1) },
+            job,
+        );
+        assert_eq!(
+            rows.get(1).map(String::as_str),
+            Some("  [3] running · pid 41022 · logs/shell-3.log"),
+            "and so does one that failed: {rows:?}"
+        );
+        let mut narrow = state(24, 12);
+        type_text(&mut narrow, "q");
+        enter(&mut narrow);
+        committed(&mut narrow);
+        let rows = finished_rows(
+            &mut narrow,
+            1,
+            "shell",
+            "npm run dev",
+            ToolOutcome::Done { exit: Some(0) },
+            Reason::Job {
+                line: "[3] running · pid 41022 · logs/shell-3.log".to_owned(),
+            },
+        );
+        assert_eq!(
+            rows.get(1).map(String::as_str),
+            Some("  [3] running · pid 410…"),
+            "a narrow card cuts the row: {rows:?}"
+        );
     }
 
     #[test]

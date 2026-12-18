@@ -245,3 +245,32 @@ fn the_status_rule_counts_this_sessions_running_jobs_and_drops_the_count_with_th
         "a session moved to has none of the last one's: {rule}"
     );
 }
+
+#[test]
+fn a_persons_job_gets_a_start_row_once_and_a_models_job_leaves_it_to_its_card() {
+    let mut rig = Rig::new();
+    let mut theirs = view(3, "npm run dev", None, 0);
+    theirs.person = true;
+    rig.chat
+        .jobs_now(vec![theirs.clone(), view(4, "cargo watch", None, 0)]);
+    let text = rig.draw();
+    assert!(
+        text.contains("[3] running · pid 41022 · logs/shell-3.log"),
+        "a `!` line's job says its number, group and log:\n{text}"
+    );
+    assert!(
+        !text.contains("[4] running"),
+        "a model's job is said under the call's card:\n{text}"
+    );
+    rig.chat.jobs_now(vec![theirs.clone()]);
+    assert_eq!(rig.draw().matches("[3] running · pid").count(), 1, "once");
+
+    let mut rig = Rig::new();
+    let mut ended = theirs;
+    ended.end = Some(JobEnd::Exited(0));
+    rig.chat.jobs_now(vec![ended]);
+    assert!(
+        !rig.draw().contains("[3] running"),
+        "a job first seen already ended gets its end row only"
+    );
+}

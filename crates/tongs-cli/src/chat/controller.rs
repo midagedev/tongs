@@ -1962,8 +1962,25 @@ impl Controller {
 
     pub(crate) fn jobs_now(&mut self, jobs: Vec<JobView>) {
         for job in &jobs {
-            let was = self.jobs.iter().find(|old| old.number == job.number);
-            if let (None | Some(None), Some(end)) = (was.map(|old| old.end), job.end) {
+            let was = self
+                .jobs
+                .iter()
+                .find(|old| old.number == job.number)
+                .map(|old| old.end);
+            // WHY: a model's call says its job under its own card; a `!` line has no card, so its job gets the row.
+            if was.is_none() && job.end.is_none() && job.person {
+                let kept = if job.kept {
+                    " · stays after tongs"
+                } else {
+                    ""
+                };
+                let text = format!(
+                    "[{}] running · pid {} · {}{kept}",
+                    job.number, job.pgid, job.log
+                );
+                self.show(UiEvent::Info { text });
+            }
+            if let (None | Some(None), Some(end)) = (was, job.end) {
                 let (words, failed) = end_words(end);
                 let ran = job.ran.as_secs();
                 let reason = format!("[{}] {words} after {}m {}s", job.number, ran / 60, ran % 60);

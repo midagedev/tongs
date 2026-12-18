@@ -13,12 +13,13 @@ use nix::unistd::Pid;
 use serde_json::json;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
+use tongs_core::events::{CallOutcome, Event};
 use tongs_core::hooks::SessionEndReason;
 use tongs_core::run::{Session, UserInput};
 use tongs_core::store::{DirStore, Holder, Store};
-use tongs_core::tools::{AllowAll, JobEnd, JobView, KeptJob, Which};
+use tongs_core::tools::{AllowAll, JobEnd, JobView, KeptJob, Said, Which};
 
-use super::support::{Rig, Step, TempDir, result_of, rig, tool_spec, within};
+use super::support::{Rig, Step, TempDir, drain, result_of, rig, tool_spec, within};
 
 fn dir_rig(dir: &TempDir) -> Rig {
     rig()
@@ -921,4 +922,59 @@ async fn a_model_stops_only_its_own_jobs_and_a_persons_stop_does_not_wake_it() {
         .await
         .1
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_calls_finish_event_says_its_jobs_number_group_and_log_for_the_card_and_the_journal_keeps_the_models_line()
+ {
+    let (dir, work) = two("jobs-said");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let mut events = session.events();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call("c1", "shell", &job("sleep 30")),
+            Step::reply(&[]).call("c2", "shell", &json!({ "command": "sleep 30 &" })),
+            Step::reply(&["Started."]),
+        ],
+    )
+    .await;
+    let said: Vec<Said> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::CallFinished {
+                outcome: CallOutcome::Output { said, .. },
+                ..
+            } => Some(said),
+            _ => None,
+        })
+        .collect();
+    let first = group_of(&output_of(&rig, &session, "c1").await);
+    let second = group_of(&output_of(&rig, &session, "c2").await);
+    assert_eq!(
+        said,
+        [
+            Said::job(&format!(
+                "[1] running · pid {first} · {}",
+                log_of(&dir, &session, 1).display()
+            )),
+            Said::job(&format!(
+                "[2] running · pid {second} · {}",
+                log_of(&dir, &session, 2).display()
+            )),
+        ],
+        "a job started and a job kept from what a call left both say the row the card draws"
+    );
+    assert!(
+        output_of(&rig, &session, "c1")
+            .await
+            .starts_with("[1] running in the background: pid "),
+        "the model's line is as it was"
+    );
+    let (left, hooked) =
+        within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
+    hooked.unwrap();
+    assert_eq!(left.stopped.len(), 2, "both jobs end with the session");
 }
