@@ -178,8 +178,10 @@ says; tongs does not start or stop one.
   under 30 seconds waits the 30, so the ten retries always cover 300 seconds. Under a `--timeout` a request-rate `429`
   is asked again past the 15th retry too, every 30 seconds while the wait and 30 seconds more fit in the time left. A
   compaction's summary request keeps the five retries for every status. A `429` whose body says the quota or
-  balance is spent (z.ai code `1309`, OpenAI `insufficient_quota`) is not retried, in a turn or in a compaction: it ends
-  `quota_spent`, exit 69, and says to renew or top up. A lost connection is retried the same way once the run has been answered; a server that was never
+  balance is spent (z.ai codes `1309`, `1113` and `1314`, OpenAI `insufficient_quota`) is not retried, in a turn or in a
+  compaction: it ends `quota_spent`, exit 69, and says to renew or top up. A z.ai usage limit that resets at a time its
+  message names (`1308`, `1310`, `1316` to `1321`) ends the same way, and says to run again after the time the server
+  names. A lost connection is retried the same way once the run has been answered; a server that was never
   reached fails at once (`connect`, exit 69). A stream that began is sent again in two cases: it ends in an `error` event
   that names a load (code `429`, `502`, `503`, `504`, `529` or `1305`, or type `rate_limit_error` or `overloaded_error`), or it
   says nothing for `idle_timeout` seconds (300; `--idle-timeout` on `tongs run PROMPT`) after its first piece; a keep-alive comment, an empty chunk or a usage chunk is the server speaking and counts as something. The text
