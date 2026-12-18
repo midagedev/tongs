@@ -9,7 +9,7 @@ use crate::sessions::{hints, put_pair};
 use crate::status::elapsed;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
-use crate::width::{clean, wrap_words};
+use crate::width::{clean, first_line, wrap_words};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_BYTES: usize = 64 * 1024;
@@ -145,11 +145,7 @@ impl InspectLog {
         if trimmed.is_empty() {
             return;
         }
-        let first = trimmed
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("thought");
+        let first = first_line(trimmed).unwrap_or("thought");
         let title = if lines > 1 {
             format!("{first} ({lines} lines)")
         } else {

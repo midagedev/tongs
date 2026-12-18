@@ -6,7 +6,7 @@ use crate::meter::{at_most, format_tokens};
 use crate::sessions::{hints, overlay_title};
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
-use crate::width::{clean, display_width, truncate_boundary};
+use crate::width::{clean, display_width, first_line, truncate_boundary};
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
@@ -134,11 +134,7 @@ impl TreeModel {
                 .collect(),
             None => Vec::new(),
         };
-        let first = text
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or_default();
+        let first = first_line(text).unwrap_or_default();
         crumbs.push(crumb(first));
         self.crumbs = Crumbs::Ahead(crumbs);
     }
@@ -537,7 +533,7 @@ impl TreeModel {
         let preview_row = (h >= 12)
             .then(|| self.selected_node().and_then(|n| n.prompt.as_deref()))
             .flatten()
-            .and_then(|p| p.lines().map(str::trim).find(|l| !l.is_empty()))
+            .and_then(first_line)
             .map(clean);
         let footer = if h >= 6 {
             2 + u16::from(preview_row.is_some())
