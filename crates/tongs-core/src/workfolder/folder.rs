@@ -192,7 +192,7 @@ impl WorkFolder {
     {
         let mut granted: Vec<Root> = Vec::new();
         for (given, access) in roots {
-            let root = grant(&StdProbe, given.as_ref(), access)?;
+            let root = grant_here(given.as_ref(), access)?;
             if granted.contains(&root) {
                 continue;
             }
@@ -219,7 +219,7 @@ impl WorkFolder {
     }
 
     pub fn grant_read_only(&self, dir: &Path) -> Result<GrantOutcome, WorkFolderError> {
-        let root = grant(&StdProbe, dir, Access::ReadOnly)?;
+        let root = grant_here(dir, Access::ReadOnly)?;
         if self
             .roots
             .iter()
@@ -263,7 +263,7 @@ impl WorkFolder {
         }
         // WHY: the sandbox temp folder may not exist in unit tests with synthetic paths, or may already lie under
         // or overlap an existing root; leave `self` unchanged rather than failing context construction.
-        let Ok(root) = grant(&StdProbe, dir, Access::ReadOnly) else {
+        let Ok(root) = grant_here(dir, Access::ReadOnly) else {
             return self;
         };
         if self.roots.iter().any(|held| root.overlaps(held)) {
@@ -351,6 +351,12 @@ impl WorkFolder {
             })
         }
     }
+}
+
+// WHY: not generic and never inlined, so the generic `granting` a caller builds in its own crate reaches one copy of `grant`.
+#[inline(never)]
+fn grant_here(given: &Path, access: Access) -> Result<Root, WorkFolderError> {
+    grant(&StdProbe, given, access)
 }
 
 fn grant<P: Probe>(probe: &P, given: &Path, access: Access) -> Result<Root, WorkFolderError> {
