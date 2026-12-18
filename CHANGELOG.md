@@ -73,6 +73,15 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   jobs running names them (`there are running jobs: [3] npm run dev — quit again to stop them and leave
   (jobs_running)`), kept ones as staying, and so does the first `/new` or opening of another session; a signal is
   never held. The approval card says when a call runs on as a job.
+- **Chat: running jobs are on the screen.** The status rule counts them (`2 jobs`, only while one runs), and a row
+  above the rule names each, at most three, with its time and its log's last line (`● [3] npm run dev · 1m12s ·
+  Listening on :3000`), then `… N more · /jobs`; a narrow screen drops the last line and then the command, and a
+  screen of 6 rows or fewer draws none. The mark is still `●` between turns, so an idle chat redraws once a second
+  for the time only. `show.jobs: false` hides the rows; the count stays. `/jobs` opens a list (`↑↓ move  ⏎ follow  x
+  stop  esc close`): Enter follows a job's log, its last 16 KiB read again once a second, `x` asks `x again to stop
+  [3]` and a second `x` within a second stops it, as Ctrl-C's quit does. `/jobs 3` and `/jobs kill 3` work as
+  before. A job's start is a dim row: under the call's card (`[3] running · pid 4242 · logs/shell-3.log`), and for a
+  `!` line in the transcript. What the model reads does not change.
 - **The tool definitions of a new session change: the `shell` description's sentence on longer jobs is rewritten and
   its schema gains `run_in_background`, `keep` and `stop`, with `command` no longer required** (391 bytes;
   `tests/golden/tools/01.request.json` re-recorded, the one difference). A session made earlier keeps the definitions
@@ -91,8 +100,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   error lines begin with `eval: `, and bash-as-sh exits 1, not 2, on a syntax error.
 - **`tongs-core`: `Session::end_session` returns `(JobsLeft, Result<(), SessionError>)`,** with `tools::Jobs`,
   `JobView`, `JobEnd`, `Which`, `JobsLeft` and `KeptJob` new, and `Session::jobs`, `wake` and `nudge_jobs`; `ToolError`
-  has `TooManyJobs`, `NoJobLog` and `JobOutsideRun`, `NoteKind` has `Job`, `ShellReport` has `job`, `Executor` has the
-  provided `spawn_kept` and `RunningCommand` the provided `group` and `keep_left`.
+  has `TooManyJobs`, `NoJobLog` and `JobOutsideRun`, `NoteKind` has `Job`, `ShellReport` has `job` (a `JobStarted`:
+  the model's `line` and the screen's `row`), `Said` has `Job`, `Executor` has the provided `spawn_kept` and
+  `RunningCommand` the provided `group` and `keep_left`.
 - **`tongs-core`: `Effect::Process` and `KeyPart::Process` carry `runs`, a `Runs`** (`Foreground`, `Background`,
   `Kept`): an "always" for a command in the foreground (`process:CMD`, the key it always had) does not cover it as a
   job (`background:CMD`) or kept past tongs (`kept:CMD`), and an `allow` rule never covers a kept job; mode `all` asks
