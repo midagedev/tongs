@@ -51,6 +51,35 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   or disk that cannot take the file leaves the call as it was, with the old marker; so does a host whose store has no
   folder. Only the marker's text changes: the description and the schema do not, so the cache prefix does not move.
   `SECURITY.md` says what is now on disk, and that the marker gives the model the state directory's path.
+- **A `shell` call can start a job that runs past it: `background: true`.** In 21 of 157 Terminal-Bench runs of 0.1.6
+  (14 tasks) a server or a long job the model started with `&` or `nohup` died when its call ended, and the model then
+  copied the `perl … setsid` line a result gave, 45 times, each with calls and idle waits after it; one run hung on a
+  daemon that held the output pipe `[m: trial journals, tongs 0.1.6, Terminal-Bench 2.1, 157 runs]`. Such a call starts
+  the command under the same sandbox and environment as any other, in its own process group with no input, and
+  returns at once: `shell-N runs in the background as process group PGID, writing to PATH. You will be told when it
+  ends; kill -- -PGID stops it.` Its output goes to the session's `logs/shell-N.log` from the first byte (the same
+  numbering and 64 MiB cap), which `read`, `grep` and the shell can open while it runs. When it ends, the next request
+  carries one note, once: `shell-N ended: exit C after T.` and the last lines of its output. At most 8 run at once; a
+  ninth call is `too_many_jobs`. The end of the session stops them (`SIGTERM` to the group, `SIGKILL` after the
+  grace): at the end of `tongs run`, which lists them in its result as `jobs.stopped`, and when a chat quits or moves
+  to another session. `keep: true` leaves a job running after tongs exits (a service a task says to leave up); tongs
+  never signals it, and `tongs run` lists it as `jobs.kept` with its process group and log. A reopened session knows
+  an earlier process's jobs only by the results in its history. The results that named the `perl … setsid` line (a
+  process left running, the longest limit) now name `background: true`. Not covered: on macOS under the sandbox a
+  later call's `kill -- -PGID` is refused, since seatbelt lets a confined process signal only its own sandbox.
+- **The tool definitions of a new session change: the `shell` description gains one sentence and its schema
+  `background` and `keep`** (457 bytes; `tests/golden/tools/01.request.json` re-recorded, the one difference). A
+  session made earlier keeps the definitions in its header, so its prefix does not move; its `shell` takes the two
+  arguments all the same, and the two results above name them to it. The wire function writes nothing new, so there
+  is no `PREFIX_MOVES` entry.
+- **A pipeline's exited member is not a process left running (Linux).** `tar xzvf f | head` was told as having left a
+  process running (3 calls of the same runs): the closed pipe ends gzip after tar, and under a PID 1 that never reaps
+  it stays a zombie in the group. A member that has exited no longer counts.
+- **A `pkill -f` of a call's own words no longer ends the call:** the command's text is not in the argv of the `sh`
+  tongs starts.
+- **`tongs-core`: `Session::end_session` returns `(JobsLeft, Result<(), SessionError>)`,** with `tools::JobsLeft` and
+  `tools::KeptJob` new; `ToolError` has `TooManyJobs`, `NoJobLog` and `JobOutsideRun`, `NoteKind` has `Job`, and
+  `Executor` has the provided `spawn_kept` and `RunningCommand` the provided `group`.
 - **`tongs-core`: `Store::logs` is new,** a provided method (`DirStore` names `<session>/logs`, other stores `None`), and so
   are `WorkFolder::with_logs`/`logs` and `ShellReport::log` (a `KeptLog`). A struct literal of `ShellReport` needs the
   new field.

@@ -51,7 +51,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Shell passthrough | `!cmd` runs a command without the model | 5 | yes (`!cmd`: the shell tool's owner with the chat's own environment, no approval, journaled and read by the next request with its output enclosed as data; Esc ends its process group; refused with `--no-tools`) | - |
 | Plan mode | read-only planning before edits | 5 | yes (`tongs chat` and `tongs run PROMPT --mode plan`: the mode `plan` refuses every call that does more than read and tells the model; `docs/permissions.md`) | - |
 | Sub-agents | delegate to a child agent | 5 | no | L |
-| Background commands | long process keeps running while the agent works | 5 | no | L |
+| Background commands | long process keeps running while the agent works | 5 | yes (`shell` with `background: true`: the call returns at once with the job's process group and its log in the session's logs folder, the next request says once when it ended with its exit and last lines, at most 8 at once, stopped at the end of the session unless `keep: true`; design §7.5) | - |
 | Custom commands or prompt templates | user-defined `/name` from a file | 5 | no | M |
 | Custom key bindings | rebind keys in a file | 5 | no | M |
 | IDE integration | editor companion or context sharing | 5 | no | L |
@@ -140,7 +140,7 @@ Works today ([`chat.md`](chat.md) describes each part):
   argument rewrites, shorter-or-equal `post_tool` result filters, journaled replay without re-running, and `--no-hooks`
   / `"hooks": "off"` ([`hooks.md`](hooks.md)).
 
-Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, plugins, background jobs, git
+Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, plugins, git
 awareness beyond `.gitignore` and one line saying whether the folder is a repository, web fetch and search, IDE
 integration, and any use of what a server offers beyond the OpenAI API (forked and saved cache states). Tool calls that
 change files are not undone when you switch branches: a branch is of the conversation, not of the folder.

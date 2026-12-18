@@ -24,7 +24,11 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where they are set, and each variable you name with
   `--shell-env NAME` (or the config file's `shell_env`) where it is set, so an API key you did not name is not passed to
   it, and it cannot read tongs's own environment either (the next item). A name you give reaches the MCP servers too, and
-  tongs tells the model which extra names the shell has (names, not values). Its standard input is closed and it runs in its own process group. In the mode `ask` (the default) every
+  tongs tells the model which extra names the shell has (names, not values). Its standard input is closed and it runs in its own process group. A call with
+  `background: true` starts the same command, under the same sandbox and environment, as a job that runs past the
+  call; tongs stops it when the session ends, unless the call also says `keep: true`, which leaves it running after
+  tongs exits, out of tongs's reach, writing to its log with no size limit. Approval shows the command; `background`
+  and `keep` are in the call's arguments, so read them before you allow a call that keeps a job. In the mode `ask` (the default) every
   command asks before it runs; the modes `all` and an `allow` rule of your config file let one run without asking
   (`docs/permissions.md`). There is no `shell` on Windows, and no Windows build.
 - **tongs's own environment is not readable from a `shell` command; everything else that holds it still is.** A command

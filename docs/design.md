@@ -1150,22 +1150,27 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   watched by one task that the session's harness owns (`tools::shell::jobs`, held by the `Toolset`, so a rebuilt
   toolbox or a `/model` move keeps it); when the leader exits, the group is cleared as a foreground command's is
   (what it left is stopped, so a daemonizing program is run in the job's foreground: the schema says to give the
-  program itself, not `&` or `nohup`), and the next fresh request of that session carries one `job` note, once:
-  `shell-N ended: exit C after T.` (or `killed by signal S`), a sentence when it left processes that were stopped, and
-  the last lines of its log (at most 5 lines in 600 bytes, `TAIL_LINES`, `TAIL_BYTES`). The note is appended where the
-  inbox's messages and the time note are (`Run::opened`, a fresh ask), and the job leaves the table only after the
-  note is journaled. At most 8 jobs run at once (`MOST_JOBS`); a ninth call is `too_many_jobs`, and a job that ended
-  and was not yet told does not count. A session kept in memory (`MemStore`) has no logs folder, so a job there is
+  program itself, not `&` or `nohup`), and the next fresh request of that session (every request after a readable
+  answer, so mid-run too) carries one `job` note, once: `shell-N ended: exit C after T.` (or `killed by signal S`), a
+  sentence when it left processes that were stopped, and the last lines of its output, `The end of its output, in
+  PATH:` (at most 5 lines of a 1,200-byte head-and-tail capture the watcher keeps, `TAIL_LINES`, `TAIL_BYTES`, so no
+  second read of the file). The note rides the time note's append (`tell_time`, one await site for both), and the
+  job leaves the table when the note is made: a journal that fails to take it ends the run anyway. At most 8 jobs run
+  at once (`MOST_JOBS`), counted over the harness; a ninth call is `too_many_jobs`, and a job that ended and was not
+  yet told does not count. The count is read before the start and the job is added after it, which holds because a
+  turn's calls run one at a time. A session kept in memory (`MemStore`) has no logs folder, so a job there is
   `no_job_log`; a call outside a run (a stop check, a `!` line) is `job_outside_run`. **The end of a session**
   (`Session::end_session`, which `tongs run` calls at its end and the chat calls when it quits or moves to another
   session) stops its jobs: `SIGTERM` to the group, `SIGKILL` after the executor's grace, all at once, and returns
-  `JobsLeft { stopped, kept }`; `tongs run`'s result has them as `jobs`, and its summary line names them. A harness
+  `JobsLeft { stopped, kept }` beside the end hooks' result, so a failing hook cannot hide a kept job; `tongs run`'s
+  result has them as `jobs`, and its summary line names them. A first signal or `--timeout` ends the run through the
+  same end; a second signal, or any other way out, drops the harness, which kills them. A harness
   dropped without it (a run that failed on the way) kills them, as a dropped foreground command is. **`keep: true`** is
   a job that outlives tongs (a service the task says to leave running): its output is the log file's own descriptor,
   not a pipe tongs reads, so it keeps writing after tongs is gone, and tongs never signals its group, at its exit, at
   the end or on a drop; so `LOG_CAP` does not hold it, and its leftovers are not cleared. It is still told when it ends
-  while tongs runs, and the end lists it with its group and log; the chat says nothing of it at quit beyond the
-  call's own result row. **A resumed session knows nothing of an earlier process's jobs** beyond the results in its
+  while tongs runs, with no last lines (its output never passes through tongs), and the end lists it with its group
+  and log; the chat says nothing of it at quit beyond the call's own result row, which named its group and log. **A resumed session knows nothing of an earlier process's jobs** beyond the results in its
   history: a process cannot wait for a job it did not start, and a group number from an earlier process may name a
   stranger's group by now, so tongs neither watches nor signals one, and says nothing of it; the model reads the old
   result and the log. **Open**: on macOS under the sandbox a later call cannot signal a job, since seatbelt lets a
