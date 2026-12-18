@@ -320,3 +320,20 @@ fn a_persons_job_gets_a_start_row_once_and_a_models_job_leaves_it_to_its_card() 
         "a job first seen already ended gets its end row only"
     );
 }
+
+#[test]
+fn a_screen_row_names_a_jobs_log_by_its_folder_and_file() {
+    assert_eq!(
+        crate::chat::controller::near("/state/sessions/01ab/logs/shell-3.log"),
+        "logs/shell-3.log"
+    );
+    assert_eq!(
+        crate::chat::controller::near(r"C:\state\logs\shell-3.log"),
+        r"logs\shell-3.log"
+    );
+    assert_eq!(
+        crate::chat::controller::near("shell-3.log"),
+        "shell-3.log",
+        "a bare name is kept"
+    );
+}

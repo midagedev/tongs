@@ -3029,12 +3029,19 @@ fn end_words(end: JobEnd) -> (String, bool) {
     }
 }
 
+// WHY: a screen row names the log by its folder and file (`logs/shell-3.log`); `/jobs N` keeps the whole path.
+fn near(path: &str) -> &str {
+    path.rmatch_indices(['/', '\\'])
+        .nth(1)
+        .map_or(path, |(at, _)| &path[at + 1..])
+}
+
 fn job_line(job: &JobView) -> JobLine {
     JobLine {
         number: job.number,
         command: job.command.clone(),
         pid: job.pgid,
-        log: job.log.clone(),
+        log: near(&job.log).to_owned(),
         kept: job.kept,
         ran_ms: u64::try_from(job.ran.as_millis()).unwrap_or(u64::MAX),
         last: job.last.clone(),

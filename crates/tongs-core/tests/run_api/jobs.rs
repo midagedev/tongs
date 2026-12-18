@@ -956,16 +956,10 @@ async fn a_calls_finish_event_says_its_jobs_number_group_and_log_for_the_card_an
     assert_eq!(
         said,
         [
-            Said::job(&format!(
-                "[1] running · pid {first} · {}",
-                log_of(&dir, &session, 1).display()
-            )),
-            Said::job(&format!(
-                "[2] running · pid {second} · {}",
-                log_of(&dir, &session, 2).display()
-            )),
+            Said::job(&format!("[1] running · pid {first} · logs/shell-1.log")),
+            Said::job(&format!("[2] running · pid {second} · logs/shell-2.log")),
         ],
-        "a job started and a job kept from what a call left both say the row the card draws"
+        "a job started and a job kept from what a call left both say the row the card draws, its log by folder and file"
     );
     assert!(
         output_of(&rig, &session, "c1")

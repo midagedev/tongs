@@ -724,7 +724,7 @@ impl Job<'_> {
             let still = if adopted { "still " } else { "" };
             let mut line =
                 format!("[{number}] {still}running in the background: pid {pgid}, log {shown}.");
-            let mut row = format!("[{number}] running · pid {pgid} · {shown}");
+            let mut row = format!("[{number}] running · pid {pgid} · {}", near(&shown));
             if self.kept {
                 line.push_str(" It stays running after tongs ends.");
                 row.push_str(" · stays after tongs");
@@ -863,6 +863,13 @@ impl Tool for ShellTool {
             }
         })
     }
+}
+
+// WHY: a screen row names the log by its folder and file (`logs/shell-3.log`); the model's line keeps the whole path.
+fn near(path: &str) -> &str {
+    path.rmatch_indices(['/', '\\'])
+        .nth(1)
+        .map_or(path, |(at, _)| &path[at + 1..])
 }
 
 #[cfg(test)]
