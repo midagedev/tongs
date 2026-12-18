@@ -1156,8 +1156,9 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   then the rest as it arrives, 0600 in a 0700 folder, up to 64 MiB (`LOG_CAP`). A call whose output was shown whole,
   stopped or not, leaves nothing; a call stopped after its output was cut keeps what it printed. N is one above the
   highest `shell-N.log` in the folder, and the file is made with `create_new`, taking the next number while one is
-  taken, so two calls never share a file; the folder is the session's, so a reopen and a branch count on. Every file
-  is named by the result that cut, so no number a result named is given again. The marker gives the path the file
+  taken, so two calls never share a file; the folder is the session's, so a reopen and a branch count on. A file is
+  named by the result that cut it, so no number a result named is given again; a call cancelled after its output passed
+  the cap keeps its file, but its journaled result is a bare `Cancelled` and names none. The marker gives the path the file
   tools take: `[... D of T output bytes not shown; all of it is in PATH]`, or `the first B are in PATH` past the cap.
   The marker is the only byte that changes: the description and the schema do not mention the file, so the prefix does
   not move. `read`, `grep` and `list` take a path in that folder though it is outside the work folder, read-only
