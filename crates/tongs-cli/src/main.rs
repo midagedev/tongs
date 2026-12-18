@@ -99,6 +99,10 @@ fn main() -> ExitCode {
             return ExitCode::from(app::refuse(&Failure::Launch(Box::new(error)), &mut err).code());
         }
     };
+    // WHY: after `enter`, not before: the first image's `exec` would close a marked descriptor, and `--config <(...)`
+    // names one that is read later.
+    #[cfg(unix)]
+    tongs_core::inherit::mark_inherited_descriptors();
     let var = |name: &str| environment.get(name);
     let exit = match holder() {
         Ok(holder) => app::execute(
