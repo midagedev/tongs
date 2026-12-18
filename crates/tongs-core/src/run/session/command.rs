@@ -1,10 +1,11 @@
 use super::{Busy, Session};
+use crate::BoxFuture;
 use crate::engine::CancellationToken;
 use crate::entry::{CommandEntry, EntryBody};
 use crate::run::error::CommandError;
 use crate::run::turn::{Ctx, Run};
 use crate::store::Durability;
-use crate::tools::ShellTool;
+use crate::tools::{ShellReport, ShellTool, ToolCx, ToolError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandOutcome {
@@ -30,9 +31,7 @@ impl Session {
             return Err(CommandError::NoShell);
         };
         let cx = seat.set.cx(state.tools.work().clone());
-        let report = ShellTool::for_person()?
-            .run_line(command, &cx, &cancel)
-            .await?;
+        let report = run_line(&ShellTool::for_person()?, command, &cx, &cancel).await?;
         let entry = CommandEntry {
             command: command.to_owned(),
             ended: report.end(),
@@ -64,4 +63,15 @@ impl Session {
             .await
             .map(|outcome| outcome.entry)
     }
+}
+
+// WHY: boxed and never inlined, so the shell future is built once, here, and not again in each crate that awaits a command.
+#[inline(never)]
+fn run_line<'a>(
+    shell: &'a ShellTool,
+    command: &'a str,
+    cx: &'a ToolCx,
+    cancel: &'a CancellationToken,
+) -> BoxFuture<'a, Result<ShellReport, ToolError>> {
+    Box::pin(shell.run_line(command, cx, cancel))
 }
