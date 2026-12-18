@@ -198,7 +198,7 @@ def main():
         else:
             work = os.path.join(scratch, "work") if name != "grep" else args.tree
             argv = ["run", f"SCEN:{name}", "--endpoint", endpoint, "--mode", "all", "--work", work, "--no-mcp",
-                    "--no-memory", "--no-page-check", "--no-project-file", "--sandbox", "off", "--quiet",
+                    "--no-memory", "--no-project-file", "--sandbox", "off", "--quiet",
                     "--state-dir", os.path.join(scratch, "state")]
             cwd, rounds = scratch, args.rounds
 
