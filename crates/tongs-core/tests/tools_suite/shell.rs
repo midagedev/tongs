@@ -10,8 +10,9 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
     Bytes, Confine, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport,
-    KeptLog, Limit, LocalExecutor, Millis, OutputEnd, Plan, RunningCommand, Said, ShellConfig,
-    ShellEnv, ShellReport, ShellTool, Tool, ToolCx, ToolError,
+    KeptLog, Limit, LocalExecutor, Millis, OutputEnd, Plan, Probe, RunningCommand, Said, Sandbox,
+    SandboxChoice, SandboxState, ShellConfig, ShellEnv, ShellReport, ShellTool, Tool, ToolCx,
+    ToolError,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -127,6 +128,44 @@ async fn the_command_runs_through_sh_dash_c() {
             .await,
         "exit_code: 0\n5 10\nhas-name\n",
         "variables, arithmetic and tests work"
+    );
+}
+
+// WHY: BSD pkill passes over its own ancestors unless told with -a; procps pkill matches them, as in a Linux container.
+const ANCESTORS_TOO: &str = if cfg!(target_os = "macos") { "-a " } else { "" };
+
+#[tokio::test]
+async fn a_pkill_of_the_commands_own_text_does_not_end_the_call() {
+    let rig = Rig::with(
+        "pkill_self",
+        ShellConfig {
+            sandbox: SandboxState::resolve(
+                SandboxChoice::Named(Sandbox::Off),
+                &Probe::detect(),
+                None,
+                &[],
+            ),
+            ..shell_config(&[])
+        },
+    );
+    let marker = format!("tongs-pkill-{}", std::process::id());
+    let report = rig
+        .run(json!({"command": format!("pkill {ANCESTORS_TOO}-f {marker}; echo survived")}))
+        .await;
+    assert_eq!(
+        report.output.head, "survived\n",
+        "the shell tongs starts does not carry the command in its argv, so pkill cannot match it: {report:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_command_text_reaches_sh_whole_and_leaves_nothing_in_the_environment() {
+    let rig = Rig::new("script_whole");
+    assert_eq!(
+        rig.text("echo \"$0\" $# 'a  b'; env | grep -c TONGS_COMMAND; exit 7")
+            .await,
+        "exit_code: 7\n/bin/sh 0 a  b\n0\n",
+        "$0 and $# are those of sh -c, quoting is the shell's, and the variable that carried the text is gone"
     );
 }
 

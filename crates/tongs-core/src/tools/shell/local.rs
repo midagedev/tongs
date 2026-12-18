@@ -174,9 +174,10 @@ mod unix {
         if request.argv.is_empty() {
             return Err(ExecError::EmptyCommand);
         }
+        let (shown, script) = out_of_argv(&request.argv);
         let argv = request
             .confine
-            .command_line(&request.argv)
+            .command_line(&shown)
             .map_err(ExecError::Sandbox)?;
         let (program, arguments) = argv.split_first().ok_or(ExecError::EmptyCommand)?;
         let io = |op| {
@@ -209,6 +210,9 @@ mod unix {
             if let Some(temp) = request.confine.temp() {
                 command.env("TMPDIR", temp);
             }
+            if let Some(script) = script {
+                command.env(SCRIPT_VAR, script);
+            }
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(for_stdout))
@@ -229,6 +233,21 @@ mod unix {
             drain: DRAIN_WAIT,
             room: DRAIN_ROOM,
         }))
+    }
+
+    const SCRIPT_VAR: &str = "TONGS_COMMAND";
+
+    // WHY: a script in the argv of tongs's own `sh` is matched by a `pkill -f` the script runs, which then ends the call.
+    const FROM_ENV: &str = "eval \"unset TONGS_COMMAND;$TONGS_COMMAND\"";
+
+    fn out_of_argv(argv: &[String]) -> (std::borrow::Cow<'_, [String]>, Option<&str>) {
+        match argv {
+            [sh, flag, script] if sh == "/bin/sh" && flag == "-c" => (
+                std::borrow::Cow::Owned(vec![sh.clone(), flag.clone(), FROM_ENV.to_owned()]),
+                Some(script.as_str()),
+            ),
+            _ => (std::borrow::Cow::Borrowed(argv), None),
+        }
     }
 
     // WHY: a group is signalled by number, so a number freed by an empty group may name a stranger's: accepted, see
