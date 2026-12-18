@@ -9,9 +9,9 @@ use nix::unistd::Pid;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
-    Bytes, Confine, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, Limit,
-    LocalExecutor, Millis, OutputEnd, Plan, RunningCommand, Said, ShellConfig, ShellEnv,
-    ShellReport, ShellTool, Tool, ToolCx, ToolError,
+    Bytes, Confine, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport,
+    KeptLog, Limit, LocalExecutor, Millis, OutputEnd, Plan, RunningCommand, Said, ShellConfig,
+    ShellEnv, ShellReport, ShellTool, Tool, ToolCx, ToolError,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -1500,5 +1500,68 @@ async fn dropping_a_command_whose_output_closed_kills_the_group() {
     assert!(
         gone_within_5s(pid).await,
         "the command was dropped and the group with it (pid {pid})"
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_command_whose_output_was_cut_keeps_what_it_printed_in_its_log() {
+    let rig = Rig::new("cancel_log");
+    let logs = rig.dir.join("state/logs");
+    fs::create_dir(rig.dir.join("state")).expect("the session's folder, which the store makes");
+    let work = WorkFolder::new([rig.dir.path()])
+        .expect("grant the folder")
+        .with_logs(logs.clone());
+    let cx = ToolCx::new(work, std::sync::Arc::new(LocalExecutor::new(TEST_GRACE)))
+        .with_shell(shell_config(&[]));
+    let plan = rig
+        .tool
+        .plan(
+            &json!({"command": "seq 1 20000; echo working; sleep 300"}).to_string(),
+            &cx,
+        )
+        .expect("plans");
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let log = logs.join("shell-1.log");
+    let watched = log.clone();
+    let (result, ()) = tokio::join!(
+        bounded(
+            "the cancelled command",
+            rig.tool.execute(&plan, &cx, &cancel)
+        ),
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !fs::read_to_string(&watched).is_ok_and(|text| text.ends_with("working\n")) {
+                assert!(Instant::now() < deadline, "the log was not written in 10 s");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            trigger.cancel();
+        }
+    );
+    let report = result.expect("a cancelled command still reports");
+    assert_eq!(report.ended, Ended::Cancelled, "the cancel ended it");
+    assert_eq!(
+        report.log,
+        Some(KeptLog::Whole {
+            path: "state/logs/shell-1.log".to_owned()
+        }),
+        "a cut log is kept, and named as the file tools take it: inside the one work folder, by its path there"
+    );
+    let mut printed: String = String::new();
+    for n in 1..=20000 {
+        printed.push_str(&n.to_string());
+        printed.push('\n');
+    }
+    printed.push_str("working\n");
+    assert_eq!(
+        fs::read_to_string(&log).expect("the log stays"),
+        printed,
+        "what it printed before the cancel is in the log"
+    );
+    assert!(
+        report
+            .render()
+            .contains("all of it is in state/logs/shell-1.log]"),
+        "the marker names it"
     );
 }

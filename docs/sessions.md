@@ -7,6 +7,7 @@ empty or not an absolute path is skipped).
 ```
 STATE/sessions/ID/journal.jsonl   the session: one JSON object a line, only ever appended to
 STATE/sessions/ID/lock            held while a chat or a run has the session open
+STATE/sessions/ID/logs/shell-N.log the whole output of a shell call whose result was cut
 STATE/sessions/history/           the prompt history, a file for each work folder
 STATE/memory/user.md              the notes for every folder (plain text, yours to edit)
 STATE/memory/projects/KEY.md      the notes of one work folder; KEY names the folder as its prompt history's does
@@ -18,6 +19,11 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
   version `v`; this build reads v1 and refuses another by name (`unknown_version`). A reopened session can carry a
   reasoning budget the first run did not send (when the server declares or saved facts record one and the session was
   not started with thinking off); that changes a top-level request field, not the message prefix.
+- A `shell` result over the output cap keeps its head and tail and names the file that holds all of it,
+  `logs/shell-N.log` in the session's folder; the model reads it with `read` or `grep`, which take that folder though it
+  is outside the work folder, and with nothing else of the state directory. Output that fits the cap writes nothing to
+  disk, stopped or not. N counts on across a reopen and a branch. A file holds at most 64 MiB. Removing the session's
+  folder removes its logs.
 - A session is open in one chat or run at a time. A second one is refused as `locked`. `tongs sessions` reads the
   journals without taking their locks, so it works beside an open chat.
 - `tongs sessions` prints one line for each session, in the order they were made: `ID LAST-ACTIVITY (UTC) TURNS HEADS

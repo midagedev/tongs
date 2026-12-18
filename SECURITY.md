@@ -137,6 +137,18 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   that already exists keeps its mode, so sessions made by an earlier build stay as they were (`chmod -R go-rwx` on the
   state directory closes them). The state directory is `--state-dir`, else `$XDG_DATA_HOME/tongs` or
   `~/.local/share/tongs` on Linux and `~/Library/Application Support/tongs` on macOS.
+- **Shell logs keep what a result cut.** Nothing is written while a command's output fits the result's cap (30,000
+  bytes by default): that output lives only in memory and in the journal, as before. Once it passes the cap, tongs
+  makes `<state>/sessions/<id>/logs/` (0700) if it is missing, writes `shell-N.log` (0600, made new, never a file that
+  is there) with all the output so far, and appends the rest as it comes, up to 64 MiB; a command that is stopped keeps
+  what it printed. Before this, the bytes between the head and the tail were not kept anywhere. A secret a command
+  printed in the cut part is there too, until the session's folder is removed. A log is never written through a link,
+  and a write that fails removes the file. The marker in the result gives the file's whole path, so the model, and the
+  endpoint that serves it, learn where the state directory is, as they already learn the work folder's path. The
+  model's `read`, `grep` and `list` may read that one folder of its own session, read-only and without asking, and no
+  other part of the state directory: a logs folder or session folder that is a link grants nothing, and a log that
+  is a link is not followed. A command, sandboxed or not, can read it as it can read any file of yours, and the
+  sandbox does not let it write there.
 - **Prompt history** is plain text too: every prompt you send is kept in `<state>/sessions/history/<key>.jsonl` for the
   folder (`history` in the config file turns it off), with a `.1` file and a `.lock` file beside it. The directory is
   made 0700 and the files 0600.

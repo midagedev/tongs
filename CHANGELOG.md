@@ -38,6 +38,23 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **`tongs-core`: `probe::ask_budget_while_busy` is new,** with its `BusyQuestion` and `AskAgain`, and `probe::NoAnswer` has
   `QuotaSpent`. `probe::ask_budget` is as it was.
 
+### Tools
+
+- **Output a `shell` result cut is kept, and the result says where.** Past the 30,000-byte cap a result keeps the head
+  and the tail, and the bytes between were lost. Once a call's output passes the cap, tongs now writes all of it, and
+  then the rest as it arrives, to `<state>/sessions/<id>/logs/shell-N.log`, and the cut result's marker names that file
+  by the path the file tools take: `[... 41233 of 71233 output bytes not shown; all of it is in PATH]`. Output that fits
+  writes nothing to disk. `read`, `grep` and `list` open that folder of the session's own though it is outside the work
+  folder, read-only, and nothing else of the state directory; a command, sandboxed or not, can read it too. A call its
+  limit or a cancel stopped keeps what it printed; a file holds at most 64 MiB, and the marker says when it holds only
+  the first part. N counts on across a reopen and a branch, and a number a result named is never given again. A folder
+  or disk that cannot take the file leaves the call as it was, with the old marker; so does a host whose store has no
+  folder. Only the marker's text changes: the description and the schema do not, so the cache prefix does not move.
+  `SECURITY.md` says what is now on disk, and that the marker gives the model the state directory's path.
+- **`tongs-core`: `Store::logs` is new,** a provided method (`DirStore` names `<session>/logs`, other stores `None`), and so
+  are `WorkFolder::with_logs`/`logs` and `ShellReport::log` (a `KeptLog`). A struct literal of `ShellReport` needs the
+  new field.
+
 ## 0.1.6 — 2026-12-17
 
 This release comes from reading where tongs failed. It was run on Terminal-Bench 2.1, the 87 tasks of the public Harness

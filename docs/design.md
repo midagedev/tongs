@@ -1149,6 +1149,28 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   dropped; invalid UTF-8 is replaced, and the result says so; the exit code is always in it. The line of the time left
   that a run under a time limit ends a turn's last result with (§6.2) is the run's, added to the journaled text after
   this cap and not counted in it, for this tool as for every other.
+- **What the cap cut stays readable** (2026-12-18). A session kept in a folder (`DirStore`; `Store::logs` names
+  `<session>/logs/`, made whole with `std::path::absolute` where the state directory was given relative) gets a file for
+  a call only once its output passes the result's cap: until then nothing touches the disk, and the push that cuts
+  hands the spool every byte the capture held (`Capture::push`), so the file is `logs/shell-N.log` with all the output,
+  then the rest as it arrives, 0600 in a 0700 folder, up to 64 MiB (`LOG_CAP`). A call whose output was shown whole,
+  stopped or not, leaves nothing; a call stopped after its output was cut keeps what it printed. N is one above the
+  highest `shell-N.log` in the folder, and the file is made with `create_new`, taking the next number while one is
+  taken, so two calls never share a file; the folder is the session's, so a reopen and a branch count on. Every file
+  is named by the result that cut, so no number a result named is given again. The marker gives the path the file
+  tools take: `[... D of T output bytes not shown; all of it is in PATH]`, or `the first B are in PATH` past the cap.
+  The marker is the only byte that changes: the description and the schema do not mention the file, so the prefix does
+  not move. `read`, `grep` and `list` take a path in that folder though it is outside the work folder, read-only
+  (`WorkFolder::with_logs`): the place is looked up when a path is resolved, so a folder made later is seen; it grants
+  only when the logs folder and the session folder are real folders (their canonical path is the canonical sessions
+  folder with the two names below it), a file there that is a link is refused, and a path that resolves anywhere
+  else, the journal beside it or a link out of it, stays `outside_work_folder`. The sandbox lets a confined command
+  read it, as it lets it read any file (§7.4), and not write it. A folder that cannot take the file, a link in its
+  place, a full disk or a failed write ends the log, removes the file and leaves the call as it was, with today's
+  marker; so does a store with no folder (`MemStore`). The writes go through one blocking job type, and the spool's
+  push is boxed, to keep the drive loop small. Tests:
+  `run_api/shell_logs.rs`, `tools::shell::log`, `workfolder::folder` (`logs`), and
+  `a_confined_command_reads_a_session_log_outside_the_work_folder_and_cannot_write_beside_it`.
 - **A model's command is held to the work folder by the OS** (§7.4, "The sandbox"; `tools_suite/sandbox.rs`): it writes
   only below the work folder and the session's temp folder, which it gets as `TMPDIR`, and a child, a grandchild and a
   process left behind are held to the same (`a_write_inside_the_work_folder_works_and_one_outside_is_refused`,

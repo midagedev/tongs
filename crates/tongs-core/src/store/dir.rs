@@ -28,6 +28,7 @@ use durable::{Durable, let_go, sync_dir};
 
 const JOURNAL: &str = "journal.jsonl";
 const LOCK: &str = "lock";
+const LOGS: &str = "logs";
 const TEMPORARY: &str = ".tmp-";
 const FACTS: &str = "facts";
 const BLOBS: &str = "blobs";
@@ -328,6 +329,10 @@ impl Drop for SessionLock {
 }
 
 impl Store for DirStore {
+    fn logs(&self, id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_dir(id).join(LOGS))
+    }
+
     fn create<'a>(
         &'a self,
         id: &'a SessionId,

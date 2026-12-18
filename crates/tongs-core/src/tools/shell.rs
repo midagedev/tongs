@@ -1,6 +1,7 @@
 mod capture;
 mod executor;
 mod local;
+mod log;
 mod oom;
 mod sandbox;
 
@@ -18,6 +19,7 @@ pub use executor::{
     NoExecutor, OutputEnd, RunningCommand,
 };
 pub use local::LocalExecutor;
+pub use log::KeptLog;
 pub use oom::{MEMORY_KILL_NOTICE, MemoryKill};
 pub use sandbox::{
     Confine, Engine, Kept, Probe, Sandbox, SandboxChoice, SandboxError, SandboxState, Unavailable,
@@ -25,6 +27,7 @@ pub use sandbox::{
 };
 
 pub(crate) use self::capture::Capture;
+use self::log::Spool;
 use self::oom::KillCount;
 use super::cx::{DEFAULT_SHELL_TIMEOUT, MAX_SHELL_TIMEOUT, PersonEnv, ShellConfig, ToolCx};
 use super::error::ToolError;
@@ -145,6 +148,7 @@ pub struct ShellReport {
     pub denial_hint: Option<Sandbox>,
     pub left: LeftBehind,
     pub memory_kill: Option<MemoryKill>,
+    pub log: Option<KeptLog>,
 }
 
 impl ShellReport {
@@ -289,13 +293,26 @@ impl ShellReport {
             if !out.ends_with('\n') {
                 out.push('\n');
             }
-            push_fmt(
-                out,
-                format_args!(
-                    "[... {} of {} output bytes not shown ...]\n{}",
-                    self.output.dropped_bytes, self.output.total_bytes, self.output.tail
+            let (dropped, total) = (self.output.dropped_bytes, self.output.total_bytes);
+            match &self.log {
+                None => push_fmt(
+                    out,
+                    format_args!("[... {dropped} of {total} output bytes not shown ...]\n"),
                 ),
-            );
+                Some(KeptLog::Whole { path }) => push_fmt(
+                    out,
+                    format_args!(
+                        "[... {dropped} of {total} output bytes not shown; all of it is in {path}]\n"
+                    ),
+                ),
+                Some(KeptLog::First { path, bytes }) => push_fmt(
+                    out,
+                    format_args!(
+                        "[... {dropped} of {total} output bytes not shown; the first {bytes} are in {path}]\n"
+                    ),
+                ),
+            }
+            out.push_str(&self.output.tail);
         }
         if self.output.invalid_utf8 {
             if !out.ends_with('\n') {
@@ -371,6 +388,7 @@ async fn hear(
 async fn drive(
     running: &mut dyn RunningCommand,
     capture: &mut Capture,
+    spool: &mut Spool,
     cancel: &CancellationToken,
     deadline: impl Future<Output = ()>,
 ) -> Result<Done, ToolError> {
@@ -392,7 +410,10 @@ async fn drive(
             Phase::Ending(_) | Phase::Finishing => running.next().await?,
         };
         match event {
-            Event::Output(bytes) => capture.push(&bytes),
+            Event::Output(bytes) => {
+                let earlier = capture.push(&bytes);
+                spool.push(earlier, bytes, cancel).await;
+            }
             Event::Exited { exit, output, left } => {
                 return Ok(Done {
                     ended: phase.ended(exit),
@@ -411,10 +432,21 @@ pub(crate) async fn launch(
     timeout: Millis,
     output_cap: usize,
 ) -> Result<(Done, Captured), ToolError> {
+    launch_into(cx, request, cancel, timeout, output_cap, &mut Spool::off()).await
+}
+
+async fn launch_into(
+    cx: &ToolCx,
+    request: &ExecRequest,
+    cancel: &CancellationToken,
+    timeout: Millis,
+    output_cap: usize,
+    spool: &mut Spool,
+) -> Result<(Done, Captured), ToolError> {
     let mut running = cx.executor().spawn(request).await?;
     let mut capture = Capture::new(output_cap);
     let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
-    let done = drive(&mut *running, &mut capture, cancel, deadline).await?;
+    let done = drive(&mut *running, &mut capture, spool, cancel, deadline).await?;
     Ok((done, capture.finish()))
 }
 
@@ -485,7 +517,9 @@ impl ShellTool {
         };
         let cap = usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX);
         let kills = self.kill_count.so_far(cancel).await;
-        let (done, output) = launch(cx, &request, cancel, timeout, cap).await?;
+        let mut spool = Spool::waiting(cx.work());
+        let (done, output) = launch_into(cx, &request, cancel, timeout, cap, &mut spool).await?;
+        let log = spool.finish();
         let memory_kill = self.kill_count.since(kills, cancel).await;
         let denial_hint = denial_hint(command, request.confine.level(), done.ended, &output);
         Ok(ShellReport {
@@ -498,6 +532,7 @@ impl ShellTool {
             denial_hint,
             left: done.left,
             memory_kill,
+            log,
         })
     }
 
@@ -721,7 +756,13 @@ mod tests {
         let mut capture = Capture::new(1024);
         let done = tokio::time::timeout(
             Duration::from_secs(30),
-            drive(command, &mut capture, cancel, deadline.cancelled()),
+            drive(
+                command,
+                &mut capture,
+                &mut Spool::off(),
+                cancel,
+                deadline.cancelled(),
+            ),
         )
         .await
         .expect("the command was read to its exit within 30 s")?;
@@ -1264,6 +1305,7 @@ mod tests {
             denial_hint: None,
             left: LeftBehind::Nothing,
             memory_kill: None,
+            log: None,
         }
     }
 
@@ -1382,6 +1424,55 @@ mod tests {
             dropped_bytes,
             invalid_utf8: false,
         }
+    }
+
+    #[test]
+    fn a_cut_marker_names_the_log_whole_or_its_first_bytes_and_nothing_without_one() {
+        let cut = Captured {
+            head: "head\n".to_owned(),
+            tail: "tail\n".to_owned(),
+            total_bytes: 30,
+            dropped_bytes: 20,
+            invalid_utf8: false,
+        };
+        let with = |log: Option<KeptLog>| ShellReport {
+            log,
+            ..report(cut.clone(), OutputEnd::Closed)
+        };
+        let status = "exit_code: 0\n";
+        for (log, marker) in [
+            (None, "[... 20 of 30 output bytes not shown ...]"),
+            (
+                Some(KeptLog::Whole {
+                    path: "/s/logs/shell-4.log".to_owned(),
+                }),
+                "[... 20 of 30 output bytes not shown; all of it is in /s/logs/shell-4.log]",
+            ),
+            (
+                Some(KeptLog::First {
+                    path: "/s/logs/shell-4.log".to_owned(),
+                    bytes: 25,
+                }),
+                "[... 20 of 30 output bytes not shown; the first 25 are in /s/logs/shell-4.log]",
+            ),
+        ] {
+            assert_eq!(
+                with(log).render(),
+                format!("{status}head\n{marker}\ntail\n"),
+                "the marker is the one line that says where the rest is"
+            );
+        }
+        let whole = ShellReport {
+            log: Some(KeptLog::Whole {
+                path: "/s/logs/shell-5.log".to_owned(),
+            }),
+            ..report(captured("all\n", 0), OutputEnd::Closed)
+        };
+        assert_eq!(
+            whole.render(),
+            format!("{status}all\n"),
+            "an output shown whole names no log, kept or not"
+        );
     }
 
     #[test]
