@@ -766,7 +766,10 @@ gate measures, was not built.
 | `1e88452f` (main after #72 and #73) | 7,916,400 | 7,776,640 | — |
 | the commits above, rebased onto it | 7,733,280 | 7,599,858 | −176,782 |
 | `grant::<StdProbe>` reached through a non-generic `grant_here` | 7,733,248 | 7,594,618 | −5,240 |
-| total on `1e88452f` | −183,152 | −182,022 | |
+| one `capped::read` in the cli for six capped reads | 7,733,248 | 7,595,206 | +588 |
+| `LaunchError::Hardening` on Linux only | 7,733,248 | 7,594,966 | −240 |
+| the editor's read-back, a seventh capped read, through `capped::read` | 7,733,248 | 7,593,914 | −1,052 |
+| total on `1e88452f` | −183,152 | −182,726 | |
 
 **Why the cli built the engine twice.** `Transport::status` (the server line), `OpenAi::connect` (every start) and
 `OpenAi::sample` (the effort probe, through `probe::ask_budget`) were `pub async fn`s that the `tongs` crate awaited, so it
@@ -786,21 +789,32 @@ own and inlines `SseDecoder::feed` into `Machine::step`, and no allocation or `d
 Boxing the whole of `Session::run_command_outcome` was measured at +6,436 section bytes (its own body moves from the cli at
 `"z"` into tongs-core at `3`, with nothing to share), so only its `run_line` call is boxed.
 
-**The streamed reply, timed.** `tongs run -p` of `1e88452f` (B) and of this branch (N), stripped release files, against a
-loopback server (Python, standard library) that streams one reply of 3,000 content chunks (465,478 bytes; at 20,000 the
-printer falls behind and the run ends `events_lagged`), in blocks of B N N B and N B B N alternating, 40 blocks (80 runs an
-arm), three times, on a machine whose load average was 7.5 to 8.6 from other builds. Medians, ms:
+**The streamed reply, timed.** `tongs run -p` of `1e88452f` (B) and of this branch at its last code commit (N),
+stripped release files, against a loopback server (Python, standard library) that streams one reply of 3,000 content
+chunks (465,478 bytes; at 20,000 the printer falls behind and the run ends `events_lagged`), either in one write or with
+each event in a write of its own, so that the reader wakes more often (about 1 ms more cpu a run; how many reads the
+client made was not counted, and sends on loopback can coalesce). Blocks of B N N B and N B B N alternating, 40 blocks (80 runs an arm) a pass. The ruler is
+the same pass with two builds of `1e88452f`, byte-identical files at two paths, as B and N. The machine's load average
+was 8.7 to 10.3 from other builds. Child cpu (user + system), medians and range, ms:
 
-| Run | B wall | N wall | N / B | B cpu | N cpu | N / B | ruler B2/B1, N2/N1 (cpu) |
-|---|---:|---:|---:|---:|---:|---:|---|
-| 1 | 30.7 (28.7–46.5) | 30.6 (28.5–40.8) | 0.994 | 12.7 (12.0–14.8) | 12.5 (11.8–13.9) | 0.987 | 1.004, 1.002 |
-| 2 | 31.5 (29.4–39.2) | 31.5 (28.6–36.5) | 1.000 | 12.8 (12.0–14.3) | 12.7 (11.9–15.8) | 0.999 | 1.001, 0.999 |
-| 3 | 31.6 (29.4–37.5) | 31.5 (29.5–36.1) | 0.998 | 12.9 (12.0–15.3) | 12.7 (12.0–14.4) | 0.981 | 1.001, 1.004 |
+| Pass | Writes | B cpu | N cpu | N / B | paired N / B | ruler N / B, paired |
+|---|---|---:|---:|---:|---:|---|
+| 1 | each event | 15.6 (13.1–23.5) | 15.4 (12.8–26.6) | 0.983 | 1.001 | 0.989, 0.998 |
+| 1 | one | 14.4 (12.6–22.4) | 14.1 (12.9–16.7) | 0.980 | 0.992 | 0.992, 0.998 |
+| 2 | each event | 14.6 (12.9–17.2) | 14.1 (12.9–19.0) | 0.966 | 0.992 | 1.001, 0.996 |
+| 2 | one | 14.2 (12.9–20.2) | 13.9 (12.8–19.2) | 0.984 | 0.988 | 1.006, 1.001 |
+| 3 | each event | 15.2 (13.9–18.3) | 15.0 (13.8–18.8) | 0.986 | 0.989 | 1.001, 0.999 |
+| 3 | one | 13.6 (12.4–20.9) | 13.5 (12.4–16.9) | 0.990 | 0.996 | 0.995, 0.994 |
 
-N is not slower: every N / B is at or under 1.000, and two copies of one file differ by up to 0.4 % of cpu (1.5 % of wall).
-The process start is most of a run (a 1,500-chunk reply takes 10.8 ms of cpu against 12.8 ms at 3,000), so the per-chunk
-part is about 4 ms of a 12.8 ms run, and a change in it of more than about 5 % would show above the ruler.
+N is not slower: its paired cpu ratio is 0.988 to 1.001 where two copies of one file give 0.994 to 1.001, and the wall
+time's N / B is 0.998 to 1.004 against a ruler of 0.978 to 1.002 (single wall times reached 213.8 ms under the load). The
+process start is most of a run (a 1,500-chunk reply took 10.8 ms of cpu against 12.8 ms at 3,000 in an earlier pass),
+so the per-chunk part is about a third of a run, and a change in it of more than about 5 % would show above the ruler.
 
-**Measured and not taken.** One `read(&mut dyn Read, limit)` for eight capped reads: +1,808 section bytes in tongs-core and
-+732 in the cli, since each copy is one call into a shared `Take::read_to_end` instance and the helper only adds a frame; the
-copies stay, an R26 breach left open. `LaunchError::Hardening` behind `cfg(target_os = "linux")`: −240, under the floor.
+**Taken under the floor, and not taken.** `capped::read(&mut dyn Read, limit)`, in the cli for its seven capped reads,
+costs +588 for the first six, since each was one call into a shared `Take::read_to_end` instance and the helper only adds
+a frame, and saves 1,052 on the seventh, whose take and limit check sat in two functions; it was taken for R26.
+`LaunchError::Hardening` behind `cfg(target_os = "linux")`, −240, was taken because only Linux builds the variant and
+clippy warned of it on macOS. The same helper for tongs-core's own capped reads (the two skill readers, and the file
+tools' and grep's, which read into a buffer sized ahead) was measured at +1,808 before the rebase and not taken: those
+copies stay, an R26 breach left open.

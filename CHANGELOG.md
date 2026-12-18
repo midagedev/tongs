@@ -55,6 +55,18 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   are `WorkFolder::with_logs`/`logs` and `ShellReport::log` (a `KeptLog`). A struct literal of `ShellReport` needs the
   new field.
 
+### Binary size
+
+- **The engine is built once (−183,152 bytes of the file, −182,726 bytes of sections on `aarch64-apple-darwin`; the
+  x86_64 Linux file was not built; no output change, the streamed reply no slower):** the `tongs` crate awaited
+  `tongs-core`'s connect, status, sample and shell futures and so built them, and the hyper client under them, a second
+  time at `opt-level = "z"`; they are now boxed and built once. `system/core.md` is embedded once, and character cuts,
+  first lines and the `tongs` crate's capped file reads, written many times, are one helper each `[m: docs/size.md]`.
+- **`tongs-core`: `Transport::status`, `OpenAi::connect` and `OpenAi::sample` return a `BoxFuture`** where they were
+  `async fn`s; a caller that awaits them is unchanged. `OpenAi::connect_ready` takes its notice as
+  `&mut dyn FnMut(Loading)`, so its future is not `Send`, even for a `Send` closure. New: `text::{cut_chars, fit_chars,
+  first_line}` and `BudgetField::name_or_default`.
+
 ## 0.1.6 — 2026-12-17
 
 This release comes from reading where tongs failed. It was run on Terminal-Bench 2.1, the 87 tasks of the public Harness
