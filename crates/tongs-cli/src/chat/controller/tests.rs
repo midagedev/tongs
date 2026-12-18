@@ -188,6 +188,7 @@ impl Rig {
                 | Action::Remember { .. }
                 | Action::Edit { .. }
                 | Action::Tell(_)
+                | Action::Jobs(_)
                 | Action::Bytes(_) => {}
             }
         }
@@ -2504,7 +2505,7 @@ fn r_in_the_tree_while_the_tree_is_read_retries_once_it_lands_and_the_retried_tu
         rig.chat.move_done(Ok(()));
         let actions = rig.chat.actions();
         assert!(
-            matches!(actions.as_slice(), [Action::Resume { cancel }] if !cancel.is_cancelled()),
+            matches!(actions.as_slice(), [Action::Resume { cancel, woken: false }] if !cancel.is_cancelled()),
             "the request is sent again: {actions:?}"
         );
     }
@@ -3326,6 +3327,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Open { .. }
         | Action::Edit { .. }
         | Action::Tell(_)
+        | Action::Jobs(_)
         | Action::Files
         | Action::Memory
         | Action::Server { .. }
@@ -4501,6 +4503,7 @@ fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_ch
 }
 
 mod compacting;
+mod jobs;
 mod queued;
 
 mod composing;
@@ -4545,6 +4548,7 @@ mod editing {
                 | Action::ReadHistory
                 | Action::Remember { .. }
                 | Action::Tell(_)
+                | Action::Jobs(_)
                 | Action::Bytes(_) => None,
             })
     }
@@ -5027,6 +5031,7 @@ mod held {
             | Action::Remember { .. }
             | Action::Edit { .. }
             | Action::Tell(_)
+            | Action::Jobs(_)
             | Action::Bytes(_) => None,
         })
     }

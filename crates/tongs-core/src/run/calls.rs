@@ -1282,7 +1282,10 @@ impl ToolError {
             | Self::CannotSee { .. }
             | Self::NoBlobStore
             | Self::TooManyImages { .. }
-            | Self::WorkerLost => false,
+            | Self::WorkerLost
+            | Self::TooManyJobs { .. }
+            | Self::NoJobLog
+            | Self::JobOutsideRun => false,
         }
     }
 }

@@ -27,7 +27,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
     /new            a new session in this folder, here; this one stays saved
     /edit           write the message in your editor (Ctrl-G)
     /compact        summarize the conversation so far to free context
-  … 14 more
+  … 15 more
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 › /
   ^N/^P pick  esc close                                          qwen3.8-27b q4 · 44k/131k ctx (33%)

@@ -51,7 +51,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Shell passthrough | `!cmd` runs a command without the model | 5 | yes (`!cmd`: the shell tool's owner with the chat's own environment, no approval, journaled and read by the next request with its output enclosed as data; Esc ends its process group; refused with `--no-tools`) | - |
 | Plan mode | read-only planning before edits | 5 | yes (`tongs chat` and `tongs run PROMPT --mode plan`: the mode `plan` refuses every call that does more than read and tells the model; `docs/permissions.md`) | - |
 | Sub-agents | delegate to a child agent | 5 | no | L |
-| Background commands | long process keeps running while the agent works | 5 | no | L |
+| Background commands | long process keeps running while the agent works | 5 | yes (`shell` keeps what a command leaves running, `cmd &`, as job [N], and `run_in_background` starts one: the call returns at once with the job's number, process group and log, the next request says once when it ended with its exit and last lines, an idle chat is woken for it, `stop` and `/jobs kill` stop it, at most 8 at once, stopped at the end of the session unless `keep: true`; design §7.5) | - |
 | Custom commands or prompt templates | user-defined `/name` from a file | 5 | no | M |
 | Custom key bindings | rebind keys in a file | 5 | no | M |
 | IDE integration | editor companion or context sharing | 5 | no | L |
@@ -102,7 +102,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Empty answer asked again | a model that thinks and then ends its turn with nothing is asked once more, visibly, instead of ending the run | - | yes (an answer that ends with `stop` and holds no text and no call is kept off the path as an `empty` entry, and the run asks once more after an `empty` note, with the answer and its reasoning in no request; a second empty answer in the turn ends the run, `tongs run` exit 79 saying it was asked again; a thought of 16 KiB or more that ended with nothing is kept on the path and sent back with the note, up to 2 re-asks in a row, when it fits the window; the chat shows one row, `tongs run` an outcome line ending `empty:asked`, `empty:twice` or `empty:barred`, `--json` the same word on `turn_ended` and a `noted` event; each request counts in the speed figures; the re-ask counts toward `--max-turns`) | - |
 | Seeing the server | see health, slots, cache and metrics from inside tongs, without curl | - | yes (`tongs server [--json] [--watch SECONDS]` reads `/health`, `/props`, `/slots`, `/metrics`, bloomery's `/cache` and `/cache/files`, and Ollama's `/api/version` and `/api/ps` when `/props` did not answer, at the same time under one 10 s bound; each section says `not offered`, `refused (401)`, `loading`, `unreachable` or `unreadable`, never an invented value, and a route that answered 404 is not asked again; `/server` in the chat reads the engine the chat is on, and after a missed reuse adds what the server shows about the slot; `docs/servers.md`, "Seeing the server") | - |
 
-86 rows: 59 yes, 10 partial, 0 in progress, 17 no.
+86 rows: 60 yes, 10 partial, 0 in progress, 16 no.
 
 ## What works, and what does not exist yet
 
@@ -140,7 +140,7 @@ Works today ([`chat.md`](chat.md) describes each part):
   argument rewrites, shorter-or-equal `post_tool` result filters, journaled replay without re-running, and `--no-hooks`
   / `"hooks": "off"` ([`hooks.md`](hooks.md)).
 
-Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, plugins, background jobs, git
+Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, plugins, git
 awareness beyond `.gitignore` and one line saying whether the folder is a repository, web fetch and search, IDE
 integration, and any use of what a server offers beyond the OpenAI API (forked and saved cache states). Tool calls that
 change files are not undone when you switch branches: a branch is of the conversation, not of the folder.

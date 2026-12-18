@@ -666,6 +666,7 @@ async fn pre_compact_session_start_replay_and_session_end_full_lifecycle() {
     session
         .end_session(SessionEndReason::Exit, CancellationToken::new())
         .await
+        .1
         .unwrap();
     assert_eq!(r.entries(session.id()).await.len(), entries_before_end);
 

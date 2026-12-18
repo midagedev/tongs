@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io;
 
 use thiserror::Error;
@@ -66,6 +67,12 @@ pub trait RunningCommand: Send {
     fn next(&mut self) -> BoxFuture<'_, Result<Event, ExecError>>;
 
     fn end(&mut self) -> BoxFuture<'_, Result<EndOutcome, ExecError>>;
+
+    fn keep_left(&mut self) {}
+
+    fn group(&self) -> Option<u32> {
+        None
+    }
 }
 
 pub trait Executor: Send + Sync {
@@ -73,6 +80,17 @@ pub trait Executor: Send + Sync {
         &'a self,
         request: &'a ExecRequest,
     ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>>;
+
+    fn spawn_kept<'a>(
+        &'a self,
+        _request: &'a ExecRequest,
+        _log: File,
+    ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>> {
+        Box::pin(std::future::ready(Err(ExecError::Unsupported {
+            platform: "this host",
+            what: "its executor cannot start a job that outlives tongs",
+        })))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -47,7 +47,7 @@ pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;
 pub use output::{APPLIED_DIFF_ROWS, AppliedChange, Said, ToolOutput};
-pub use plan::{AlwaysKey, Effect, KeyPart, MemoryAct, Plan};
+pub use plan::{AlwaysKey, Effect, KeyPart, MemoryAct, Plan, Runs};
 pub use registry::{Registry, Tool};
 pub use rules::{
     BUILTIN, BadRule, HOOK_TOOLS, RULE_MAX_CHARS, Rule, RuleError, Rules, Sense, Subject,
@@ -58,10 +58,10 @@ pub use seam::{BoxFuture, Bytes, Millis};
 pub(crate) use shell::{Capture, does_nothing};
 pub use shell::{
     Captured, Confine, EndOutcome, Ended, Engine, Event, ExecEnv, ExecError, ExecRequest, Executor,
-    ExitReport, Kept, KeptLog, LeftBehind, Limit, LocalExecutor, MEMORY_KILL_NOTICE, MemoryKill,
-    NoExecutor, OutputEnd, Probe, RunningCommand, STOPPED_BACKGROUND_NOTICE, Sandbox,
-    SandboxChoice, SandboxError, SandboxState, ShellReport, ShellTool, Unavailable,
-    WorkConfinement,
+    ExitReport, JobEnd, JobView, Jobs, JobsLeft, Kept, KeptJob, KeptLog, LeftBehind, Limit,
+    LocalExecutor, MEMORY_KILL_NOTICE, MemoryKill, NoExecutor, OutputEnd, Probe, RunningCommand,
+    STOPPED_BACKGROUND_NOTICE, Sandbox, SandboxChoice, SandboxError, SandboxState, ShellReport,
+    ShellTool, Unavailable, Which, WorkConfinement,
 };
 pub use skill::{SKILL_TOOL_DESCRIPTION, SKILL_TOOL_NAME, SkillTool};
 pub use spec::ToolSpec;

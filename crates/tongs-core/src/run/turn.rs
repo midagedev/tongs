@@ -850,6 +850,7 @@ impl<'s, 'c> Run<'s, 'c> {
         let prompt_additions = match &input {
             Some(user_input)
                 if user_input.mode() == TurnMode::Normal
+                    && !user_input.parts().is_empty()
                     && self.ctx.seats.hooks.has_hooks(HookEvent::UserPrompt) =>
             {
                 let additions = self.run_user_prompt_hooks(user_input, cancel).await?;
@@ -892,7 +893,8 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Arc<Entry>, RunError> {
         if ask == Ask::Fresh {
             last = self.receive(last).await?.0;
-            last = self.tell_time(last).await?;
+            let ended = self.jobs_note(true);
+            last = self.tell_time(last, ended).await?;
         }
         if ask == Ask::Limit {
             let note = NoteEntry::of(NoteKind::Limit, limit_note(max_turns));
@@ -1433,7 +1435,7 @@ impl<'s, 'c> Run<'s, 'c> {
         mut last: Arc<Entry>,
     ) -> Result<Arc<Entry>, JournalError> {
         let (notes, parts) = input.into_entries();
-        last = self.tell_time(last).await?;
+        last = self.tell_time(last, None).await?;
         for note in notes {
             last = self.append_note(note).await?;
         }
@@ -1446,6 +1448,18 @@ impl<'s, 'c> Run<'s, 'c> {
             last = self.append_path(EntryBody::User(part)).await?;
         }
         self.todo_note(last).await
+    }
+
+    pub(super) fn jobs_note(&self, ended: bool) -> Option<NoteEntry> {
+        let seat = self.ctx.seats.tools.as_ref()?;
+        let session = self.state.journal.session();
+        let jobs = seat.set.jobs();
+        let text = if ended {
+            jobs.note(session)?
+        } else {
+            jobs.running(session)?
+        };
+        Some(NoteEntry::of(NoteKind::Job, text))
     }
 
     async fn todo_note(&mut self, last: Arc<Entry>) -> Result<Arc<Entry>, JournalError> {

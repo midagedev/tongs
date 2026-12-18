@@ -1,0 +1,214 @@
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "a test reads the one kind of action it looks for"
+)]
+
+use std::time::Duration;
+
+use tongs_core::tools::{JobEnd, JobView};
+
+use crate::chat::controller::JobsAsk;
+
+use super::*;
+
+fn view(number: u64, command: &str, end: Option<JobEnd>, ran: u64) -> JobView {
+    JobView {
+        number,
+        command: command.to_owned(),
+        pgid: 41022,
+        log: format!("logs/shell-{number}.log"),
+        kept: false,
+        person: false,
+        ran: Duration::from_secs(ran),
+        last: String::new(),
+        end,
+    }
+}
+
+#[test]
+fn a_jobs_end_is_a_row_in_the_transcript_between_turns_a_failure_in_the_warning_tone() {
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![
+        view(3, "npm run dev", None, 5),
+        view(4, "cargo test", None, 1),
+    ]);
+    assert!(
+        !rig.draw().contains("job_ended"),
+        "a running job has no end row"
+    );
+    rig.chat.jobs_now(vec![
+        view(3, "npm run dev", Some(JobEnd::Exited(0)), 123),
+        view(4, "cargo test", Some(JobEnd::Exited(1)), 4),
+    ]);
+    let text = rig.draw();
+    assert!(
+        text.contains("[3] done · exit 0 after 2m 3s (job_ended)"),
+        "the end row names the job, its exit and its time:\n{text}"
+    );
+    assert!(
+        text.contains("[4] failed · exit 1 after 0m 4s (job_ended)"),
+        "and a failure is said as one:\n{text}"
+    );
+    rig.chat
+        .jobs_now(vec![view(3, "npm run dev", Some(JobEnd::Exited(0)), 123)]);
+    assert_eq!(
+        rig.draw().matches("[3] done").count(),
+        1,
+        "an end is a row once"
+    );
+}
+
+#[test]
+fn quitting_with_a_running_job_names_it_once_and_the_second_quit_leaves() {
+    let mut rig = Rig::new();
+    let mut kept = view(5, "vite --port 5173\nsecond line", None, 2);
+    kept.kept = true;
+    rig.chat
+        .jobs_now(vec![view(3, "npm run dev", None, 72), kept]);
+    rig.key(Key::ctrl('d'));
+    assert_eq!(rig.chat.ending(), None, "the first quit stays");
+    let text = rig.draw().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains(
+            "there are running jobs: [3] npm run dev, [5] vite --port 5173 (stays) — quit again to stop them and leave (jobs_running)"
+        ),
+        "and says which jobs run and which stay:\n{text}"
+    );
+    rig.key(Key::ctrl('d'));
+    assert_eq!(rig.chat.ending(), Some(Exit::Ok), "the second leaves");
+
+    let mut rig = Rig::new();
+    rig.chat
+        .jobs_now(vec![view(3, "npm run dev", Some(JobEnd::Stopped), 7)]);
+    rig.key(Key::ctrl('d'));
+    assert_eq!(
+        rig.chat.ending(),
+        Some(Exit::Ok),
+        "with no job running the first quit leaves"
+    );
+
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![view(3, "npm run dev", None, 72)]);
+    rig.signal(Exit::Terminated);
+    assert_eq!(
+        rig.chat.ending(),
+        Some(Exit::Terminated),
+        "a signal is never held by a job"
+    );
+}
+
+#[test]
+fn a_new_session_with_a_running_job_names_it_once_and_the_second_ask_moves() {
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![view(3, "npm run dev", None, 72)]);
+    let news = |rig: &mut Rig| {
+        rig.asked_of_runtime()
+            .into_iter()
+            .filter(|action| matches!(action, Action::New))
+            .count()
+    };
+    command(&mut rig, "/new");
+    assert_eq!(news(&mut rig), 0, "the first /new stays");
+    let text = rig.draw().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains(
+            "there are running jobs: [3] npm run dev — ask again to stop them and leave this session (jobs_running)"
+        ),
+        "and names the job the move would stop:\n{text}"
+    );
+    command(&mut rig, "/new");
+    assert_eq!(news(&mut rig), 1, "the second moves");
+
+    let mut rig = Rig::new();
+    rig.chat
+        .jobs_now(vec![view(3, "npm run dev", Some(JobEnd::Stopped), 7)]);
+    command(&mut rig, "/new");
+    assert_eq!(
+        news(&mut rig),
+        1,
+        "with no job running the first /new moves"
+    );
+}
+
+fn command(rig: &mut Rig, line: &str) {
+    rig.typed(line);
+    rig.key(Key::plain(KeyCode::Enter));
+}
+
+fn job_actions(rig: &mut Rig) -> Vec<String> {
+    rig.asked_of_runtime()
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::Jobs(JobsAsk::Stop(which)) => Some(format!("stop {which:?}")),
+            Action::Jobs(JobsAsk::Log(log)) => Some(format!("log {log}")),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn slash_jobs_lists_the_jobs_stops_one_or_all_and_reads_a_log() {
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![
+        view(3, "npm run dev", None, 72),
+        view(2, "cargo test", Some(JobEnd::Exited(1)), 4),
+    ]);
+    command(&mut rig, "/jobs");
+    let text = rig.draw();
+    assert!(
+        text.contains("[3] running 1m12s · npm run dev · logs/shell-3.log")
+            && text.contains("[2] exit 1 after 4s · cargo test · logs/shell-2.log"),
+        "each job is a row with its number, state, time, command and log:\n{text}"
+    );
+    for line in ["/jobs kill 3", "/jobs kill %3", "/jobs kill all", "/jobs 2"] {
+        command(&mut rig, line);
+    }
+    assert_eq!(
+        job_actions(&mut rig),
+        [
+            "stop One(3)",
+            "stop One(3)",
+            "stop All",
+            "log logs/shell-2.log"
+        ],
+        "kill takes a number, %N or all, and a number reads that job's log"
+    );
+    command(&mut rig, "/jobs 9");
+    assert!(
+        job_actions(&mut rig).is_empty(),
+        "a number with no job asks nothing"
+    );
+    let text = rig.draw().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("`/jobs 9` names no job here — use /jobs, /jobs N, /jobs kill N or /jobs kill all (unknown_jobs_action)"),
+        "and says what the command takes:\n{text}"
+    );
+}
+
+#[test]
+fn a_job_first_seen_already_ended_still_gets_its_end_row() {
+    let mut rig = Rig::new();
+    rig.chat
+        .jobs_now(vec![view(6, "make", Some(JobEnd::Exited(0)), 1)]);
+    let text = rig.draw();
+    assert!(
+        text.contains("[6] done · exit 0 after 0m 1s (job_ended)"),
+        "a job that started and ended between two looks is told:\n{text}"
+    );
+}
+
+#[test]
+fn a_quit_after_a_turn_names_the_running_jobs_again() {
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![view(3, "npm run dev", None, 72)]);
+    rig.key(Key::ctrl('d'));
+    let run = rig.send("one more thing");
+    drop(run);
+    rig.end(Stop::EndTurn);
+    rig.key(Key::ctrl('d'));
+    assert_eq!(
+        rig.chat.ending(),
+        None,
+        "the warning before the turn does not count for a quit after it"
+    );
+}

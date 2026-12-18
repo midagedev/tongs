@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
 
@@ -38,7 +39,17 @@ impl KeptLog {
 #[derive(Debug)]
 pub(crate) struct Spool {
     state: State,
+    seen: Option<Arc<Mutex<Seen>>>,
 }
+
+#[derive(Debug, Default)]
+pub(crate) struct Seen {
+    pub(crate) last: String,
+    pub(crate) lines: u64,
+}
+
+// PIN(2026-12-18): design value. The last line a job's live row shows: wider than any terminal row it is cut to.
+const LAST_MOST: usize = 240;
 
 #[derive(Debug)]
 enum State {
@@ -85,7 +96,14 @@ enum Job {
 
 impl Spool {
     pub(crate) const fn off() -> Self {
-        Self { state: State::Off }
+        Self {
+            state: State::Off,
+            seen: None,
+        }
+    }
+
+    pub(crate) fn watched(&mut self, seen: Arc<Mutex<Seen>>) {
+        self.seen = Some(seen);
     }
 
     pub(crate) fn waiting(work: &WorkFolder) -> Self {
@@ -95,6 +113,7 @@ impl Spool {
                     dir: dir.to_path_buf(),
                     work: work.clone(),
                 },
+                seen: None,
             },
             None => Self::off(),
         }
@@ -107,6 +126,22 @@ impl Spool {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            if let Some(seen) = &self.seen {
+                let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                let text = String::from_utf8_lossy(&bytes);
+                let count = u64::try_from(text.matches('\n').count()).unwrap_or(u64::MAX);
+                seen.lines = seen.lines.saturating_add(count);
+                if let Some(line) = text
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                {
+                    line.get(..line.floor_char_boundary(LAST_MOST))
+                        .unwrap_or_default()
+                        .clone_into(&mut seen.last);
+                }
+            }
             let job = match std::mem::replace(&mut self.state, State::Off) {
                 State::Waiting { dir, work } => {
                     let Some(mut all) = earlier else {
@@ -131,6 +166,21 @@ impl Spool {
                 .await
                 .unwrap_or(State::Off);
         })
+    }
+
+    pub(crate) fn for_job(&mut self, kept: bool) -> Option<(PathBuf, String, Option<File>)> {
+        let State::Writing(open) = &mut self.state else {
+            return None;
+        };
+        open.named.keep = true;
+        let named = (open.named.path.clone(), open.shown.clone());
+        if !kept {
+            return Some((named.0, named.1, None));
+        }
+        let State::Writing(open) = std::mem::replace(&mut self.state, State::Off) else {
+            return None;
+        };
+        Some((named.0, named.1, Some(open.file)))
     }
 
     pub(crate) fn finish(self) -> Option<KeptLog> {
@@ -286,6 +336,7 @@ mod tests {
 
         fn writing(&self) -> Spool {
             Spool {
+                seen: None,
                 state: State::Writing(create(&self.logs(), &self.work()).expect("a log")),
             }
         }

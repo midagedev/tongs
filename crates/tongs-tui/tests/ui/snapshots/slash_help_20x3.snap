@@ -69,6 +69,15 @@ the commands you…
     N, drop N or
     clear change it
     between runs
+  /jobs [action]
+    the background
+    jobs with
+    number, state,
+    time, command
+    and log; N shows
+    the end of a
+    log, kill N or
+    kill all stops
   /skills
     the Agent Skills
     loaded for this
@@ -133,7 +142,7 @@ the commands you…
     message, not as
     a command
 
-  ↑ 130 lines above
+  ↑ 139 lines above
 ────────────────────
 ›
 --

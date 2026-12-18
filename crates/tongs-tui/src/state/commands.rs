@@ -208,6 +208,11 @@ impl State {
                 Ok(effects) => Answered::Used(effects),
                 Err(refusal) => self.refuse(&refusal),
             },
+            Command::Jobs(words) => Answered::Used(vec![Effect::Jobs {
+                words: words
+                    .as_ref()
+                    .map_or_else(String::new, |words| words.as_str().to_owned()),
+            }]),
             Command::Skills => Answered::Used(vec![Effect::ListSkills]),
             Command::Hooks(None) => Answered::Used(vec![Effect::ListHooks]),
             Command::Hooks(Some(word)) => {

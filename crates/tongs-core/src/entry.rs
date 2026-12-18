@@ -390,10 +390,11 @@ pub enum NoteKind {
     TodoCarried,
     TodoEdited,
     TodoNudge,
+    Job,
 }
 
 impl NoteKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Place,
         Self::Memory,
         Self::Unattended,
@@ -407,6 +408,7 @@ impl NoteKind {
         Self::TodoCarried,
         Self::TodoEdited,
         Self::TodoNudge,
+        Self::Job,
     ];
 
     #[must_use]
@@ -425,6 +427,7 @@ impl NoteKind {
             Self::TodoCarried => "todo_carried",
             Self::TodoEdited => "todo_edited",
             Self::TodoNudge => "todo_nudge",
+            Self::Job => "job",
         }
     }
 
@@ -441,7 +444,8 @@ impl NoteKind {
             | Self::Empty
             | Self::Length
             | Self::Deadline
-            | Self::Check => false,
+            | Self::Check
+            | Self::Job => false,
         }
     }
 }
@@ -459,7 +463,8 @@ impl NoteKind {
             | Self::Check
             | Self::TodoCarried
             | Self::TodoEdited
-            | Self::TodoNudge => false,
+            | Self::TodoNudge
+            | Self::Job => false,
         }
     }
 }

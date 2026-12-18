@@ -151,7 +151,7 @@ against Strata 0.2.30 on 2026-12-13: a tool task and the chat worked, and its th
 rows did not. Each run is in [`docs/servers.md`](docs/servers.md#which-servers-and-models-it-was-run-against) and
 [`docs/records`](docs/records/); another server that speaks the OpenAI chat protocol may work and is not tested here.
 
-Not built yet: a Windows build, an ACP or RPC mode, sub-agents, plugins, background jobs, git awareness beyond
+Not built yet: a Windows build, an ACP or RPC mode, sub-agents, plugins, git awareness beyond
 `.gitignore`, web fetch and search, IDE integration, undoing file changes when you switch branches, and saved or forked
 server cache states. [`docs/features.md`](docs/features.md) has the full lists of what works and what does not, and
 [`docs/ideas.md`](docs/ideas.md) what is planned.

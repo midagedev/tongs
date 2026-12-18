@@ -79,6 +79,7 @@ fn shell_plan(folder: &WorkFolder, cmd: &str) -> Plan {
         vec![Effect::Process {
             command: cmd.to_owned(),
             cwd,
+            runs: crate::tools::Runs::Foreground,
         }],
     )
 }

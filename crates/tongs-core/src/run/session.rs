@@ -36,7 +36,7 @@ use crate::projection::{PathImages, Projection, ProjectionError};
 use crate::sight::Sight;
 use crate::store::{BlobStore, Durability, FactStore, Store};
 use crate::todo::{Nudge, TodoEdit, TodoList, TodoTracker};
-use crate::tools::{ApprovalMode, Recorded, recorded_mode};
+use crate::tools::{ApprovalMode, Jobs, JobsLeft, Recorded, recorded_mode};
 use crate::tree::{
     ActiveWindow, FLAG_CHECK_RELEVANT, FLAG_POLICY_ALWAYS, FLAG_TODO_RELEVANT, SessionCard, Tree,
     TreeError, TreeView,
@@ -82,6 +82,7 @@ pub(crate) struct State {
     pub(crate) countings: Countings,
     pub(crate) timing: Timing,
     pub(crate) nudge: Nudge,
+    pub(crate) jobs_nudge: bool,
     pub(crate) todo: TodoTracker,
     pub(crate) checks: check::Record,
     pub(crate) start_hook: Option<SessionStartSource>,
@@ -126,6 +127,7 @@ impl State {
             countings: Countings::default(),
             timing: Timing::Open,
             nudge: Nudge::Off,
+            jobs_nudge: false,
             todo,
             checks,
             start_hook: Some(start_hook),
@@ -491,6 +493,16 @@ impl Session {
         self.run(RunStart::Prompt, Some(input), &cancel).await
     }
 
+    pub async fn wake(&self, cancel: CancellationToken) -> Option<Result<RunEnd, RunError>> {
+        if self.jobs()?.news(self.inner.id) == 0 {
+            return None;
+        }
+        Some(
+            self.run(RunStart::Prompt, Some(UserInput::woken()), &cancel)
+                .await,
+        )
+    }
+
     pub async fn resume_run(&self, cancel: CancellationToken) -> Result<RunEnd, RunError> {
         self.run(RunStart::Resume, None, &cancel).await
     }
@@ -543,7 +555,29 @@ impl Session {
         result
     }
 
+    #[must_use]
+    pub fn jobs(&self) -> Option<Arc<Jobs>> {
+        self.inner
+            .seats
+            .tools
+            .as_ref()
+            .map(|seat| Arc::clone(seat.set.jobs()))
+    }
+
     pub async fn end_session(
+        &self,
+        reason: SessionEndReason,
+        cancel: CancellationToken,
+    ) -> (JobsLeft, Result<(), SessionError>) {
+        let hooked = self.end_hooks(reason, cancel).await;
+        let left = match &self.inner.seats.tools {
+            Some(seat) => seat.set.jobs().end(self.inner.id).await,
+            None => JobsLeft::default(),
+        };
+        (left, hooked)
+    }
+
+    async fn end_hooks(
         &self,
         reason: SessionEndReason,
         cancel: CancellationToken,
@@ -834,6 +868,17 @@ impl Session {
             .hold()
             .map_err(|Busy| RunError::Busy { session })?;
         state.nudge = nudge;
+        Ok(())
+    }
+
+    pub fn nudge_jobs(&self) -> Result<(), RunError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| RunError::Busy { session })?;
+        state.jobs_nudge = true;
         Ok(())
     }
 

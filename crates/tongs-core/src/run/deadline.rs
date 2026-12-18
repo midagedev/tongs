@@ -233,14 +233,17 @@ fn is_span(text: &str) -> bool {
 }
 
 impl Run<'_, '_> {
-    pub(super) async fn tell_time(&mut self, last: Arc<Entry>) -> Result<Arc<Entry>, JournalError> {
+    pub(super) async fn tell_time(
+        &mut self,
+        mut last: Arc<Entry>,
+        first: Option<NoteEntry>,
+    ) -> Result<Arc<Entry>, JournalError> {
         let (timing, note) = self.state.timing.owes(self.ctx.seats.clock.now());
-        let Some(note) = note else {
-            return Ok(last);
-        };
-        let entry = self.append_note(note).await?;
+        for note in [first, note].into_iter().flatten() {
+            last = self.append_note(note).await?;
+        }
         self.state.timing = timing;
-        Ok(entry)
+        Ok(last)
     }
 }
 

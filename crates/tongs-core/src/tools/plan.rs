@@ -13,6 +13,14 @@ pub enum MemoryAct {
     Forget,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Runs {
+    #[default]
+    Foreground,
+    Background,
+    Kept,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Read(WorkPath),
@@ -23,6 +31,7 @@ pub enum Effect {
     Process {
         command: String,
         cwd: WorkPath,
+        runs: Runs,
     },
     Host {
         class: String,
@@ -49,7 +58,14 @@ impl Effect {
             Self::Read(path) => format!("read {}", path.shown()),
             Self::Write(path) => format!("write {}", path.shown()),
             Self::Network { host } => format!("network access to {host}"),
-            Self::Process { command, cwd } => format!("run {command:?} in {}", cwd.shown()),
+            Self::Process { command, cwd, runs } => {
+                let how = match runs {
+                    Runs::Foreground => "",
+                    Runs::Background => " as a background job",
+                    Runs::Kept => " as a job that keeps running after tongs ends",
+                };
+                format!("run {command:?} in {}{how}", cwd.shown())
+            }
             Self::Host { class } => format!("host action {class}"),
             Self::Mcp { server, tool } => format!("call {tool} on MCP server {server}"),
             Self::Memory {
@@ -95,8 +111,9 @@ impl Effect {
                 tool: tool.clone(),
                 host: host.clone(),
             }],
-            Self::Process { command, .. } => vec![KeyPart::Process {
+            Self::Process { command, runs, .. } => vec![KeyPart::Process {
                 command: command.clone(),
+                runs: *runs,
             }],
             Self::Host { class } => vec![KeyPart::Host {
                 tool: tool.clone(),
@@ -127,6 +144,7 @@ pub enum KeyPart {
     },
     Process {
         command: String,
+        runs: Runs,
     },
     Host {
         tool: ToolName,
@@ -142,9 +160,16 @@ impl KeyPart {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let (kind, rest) = text.split_once(':')?;
-        if kind == "process" {
+        let runs = match kind {
+            "process" => Some(Runs::Foreground),
+            "background" => Some(Runs::Background),
+            "kept" => Some(Runs::Kept),
+            _ => None,
+        };
+        if let Some(runs) = runs {
             return Some(Self::Process {
                 command: rest.to_owned(),
+                runs,
             });
         }
         let (owner, what) = rest.split_once(':')?;
@@ -171,7 +196,14 @@ impl fmt::Display for KeyPart {
             Self::Read { tool, root } => write!(f, "read:{tool}:{root}"),
             Self::Write { tool, root } => write!(f, "write:{tool}:{root}"),
             Self::Network { tool, host } => write!(f, "network:{tool}:{host}"),
-            Self::Process { command } => write!(f, "process:{command}"),
+            Self::Process { command, runs } => {
+                let kind = match runs {
+                    Runs::Foreground => "process",
+                    Runs::Background => "background",
+                    Runs::Kept => "kept",
+                };
+                write!(f, "{kind}:{command}")
+            }
             Self::Host { tool, class } => write!(f, "host:{tool}:{class}"),
             Self::Mcp { server, tool } => write!(f, "mcp:{server}:{tool}"),
         }

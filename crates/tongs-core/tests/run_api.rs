@@ -40,6 +40,8 @@ mod frozen;
 mod hooks;
 #[path = "run_api/inbox.rs"]
 mod inbox;
+#[path = "run_api/jobs.rs"]
+mod jobs;
 #[path = "run_api/m0.rs"]
 mod m0;
 #[path = "run_api/modes.rs"]

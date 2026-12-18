@@ -19,8 +19,8 @@ use crate::sight::Sight;
 use crate::store::{BlobStore, FactStore, Store};
 use crate::tools::{
     AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, FrozenBounds,
-    FrozenMode, ModeSeat, NoExecutor, Protected, Registry, Rules, ShellConfig, StopChecks, ToolCx,
-    Toolbox,
+    FrozenMode, Jobs, ModeSeat, NoExecutor, Protected, Registry, Rules, ShellConfig, StopChecks,
+    ToolCx, Toolbox,
 };
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::{Millis, Tokens};
@@ -138,6 +138,7 @@ pub struct Toolset {
     home: Option<String>,
     frozen_mode: FrozenMode,
     frozen_bounds: FrozenBounds,
+    jobs: Arc<Jobs>,
 }
 
 impl Toolset {
@@ -161,6 +162,7 @@ impl Toolset {
             home: None,
             frozen_mode: FrozenMode::default(),
             frozen_bounds: FrozenBounds::default(),
+            jobs: Arc::new(Jobs::default()),
         }
     }
 
@@ -253,6 +255,11 @@ impl Toolset {
             .with_file_limits(self.files.clone())
             .with_shell(self.shell.clone())
             .with_stop_checks(self.stop.clone())
+            .with_jobs(Arc::clone(&self.jobs))
+    }
+
+    pub(crate) const fn jobs(&self) -> &Arc<Jobs> {
+        &self.jobs
     }
 
     pub(crate) fn toolbox(&self, registry: Registry, work: WorkFolder, sight: Sight) -> Toolbox {

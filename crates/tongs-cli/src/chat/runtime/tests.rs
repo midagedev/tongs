@@ -766,3 +766,22 @@ async fn a_carried_budget_is_held_to_the_engine_that_takes_it() {
         "{refused}"
     );
 }
+
+#[test]
+fn a_logs_end_is_its_last_twenty_lines_read_from_its_last_bytes_only() {
+    let dir = std::env::temp_dir().join(format!("tongs-log-tail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let log = dir.join("shell-3.log");
+    let lines: Vec<String> = (1..=5000).map(|n| format!("line {n}")).collect();
+    std::fs::write(&log, lines.join("\n")).expect("written");
+    let log = log.display().to_string();
+    let tail = log_tail(&log).expect("read");
+    let expected: Vec<String> = (4981..=5000).map(|n| format!("line {n}")).collect();
+    assert_eq!(
+        tail,
+        format!("the end of {log}:\n{}", expected.join("\n")),
+        "the last twenty lines, after the log's path"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(log_tail(&log).is_err(), "a log that is gone is an error");
+}

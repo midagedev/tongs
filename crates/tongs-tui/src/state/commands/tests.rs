@@ -723,11 +723,12 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     // the model name at its right end. The check itself is unchanged.
     // PIN(2026-12-16): 12 rows, was 24: from 14 rows the popup lists the names and the row names the popup's keys; the list
     // in the row is what a screen too short for the popup shows. `/quit` moved to second place in the table.
+    // RE-PIN(2026-12-18): `/jobs` after `/todo`; 206 columns still hold the twenty-two names and the model name.
     let mut s = opened_state(206, 12);
     type_text(&mut s, "/");
     assert!(
         hint_row(&s).starts_with(
-            "  /help  /quit  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /todo  /skills  /hooks  /stats  /server  /config  /set  /theme  /thinking  /inspect"
+            "  /help  /quit  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /todo  /jobs  /skills  /hooks  /stats  /server  /config  /set  /theme  /thinking  /inspect"
         ),
         "every command, in the table's order: {:?}",
         hint_row(&s)

@@ -1950,6 +1950,7 @@ fn shell_result(output: &str, denial_hint: Option<Sandbox>) -> (ShellReport, Cal
         left: tongs_core::tools::LeftBehind::Nothing,
         memory_kill: None,
         log: None,
+        job: None,
     };
     let text = report.render();
     let outcome = CallOutcome::Output {
@@ -2532,4 +2533,104 @@ fn the_line_under_a_failed_call_says_what_failed_and_ends_with_its_name() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_cards_always_says_whether_it_covers_the_command_as_a_job_or_kept() {
+    use tongs_core::tools::Runs;
+
+    let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
+    let always_of = |runs: Runs| {
+        let mut effects = crate::chat::tests::fixtures::shell_effects("npm run dev");
+        if let Some(tongs_core::tools::Effect::Process { runs: how, .. }) = effects.first_mut() {
+            *how = runs;
+        }
+        let plan = Plan::new(
+            tongs_core::tools::ToolName::new("shell").unwrap(),
+            r#"{"command":"npm run dev"}"#,
+            effects,
+        );
+        let Judgment::Ask(request) = gate.judge(&plan) else {
+            panic!("the default policy asks for a process");
+        };
+        let event = Event::ApprovalRequested {
+            call: CallId::new("c1"),
+            request: Arc::new(request),
+        };
+        map(&mut Mapper::new(None), &event)
+            .into_iter()
+            .find_map(|event| {
+                if let UiEvent::ApprovalRequested { always, .. } = event {
+                    always
+                } else {
+                    None
+                }
+            })
+    };
+    assert_eq!(
+        always_of(Runs::Foreground).as_deref(),
+        Some("this exact command")
+    );
+    assert_eq!(
+        always_of(Runs::Background).as_deref(),
+        Some("this exact command as a background job")
+    );
+    assert_eq!(
+        always_of(Runs::Kept).as_deref(),
+        Some("this exact command as a job kept after tongs ends")
+    );
+}
+
+#[test]
+fn a_shell_cards_guard_says_plainly_that_the_call_runs_on_as_a_job_and_whether_it_stays() {
+    let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
+    let guard_of = |arguments: &str| {
+        let plan = Plan::new(
+            tongs_core::tools::ToolName::new("shell").unwrap(),
+            arguments,
+            crate::chat::tests::fixtures::shell_effects("npm run dev"),
+        );
+        let Judgment::Ask(request) = gate.judge(&plan) else {
+            panic!("the default policy asks for a process");
+        };
+        let event = Event::ApprovalRequested {
+            call: CallId::new("c1"),
+            request: Arc::new(request),
+        };
+        map(&mut Mapper::new(None), &event)
+            .into_iter()
+            .find_map(|event| {
+                if let UiEvent::ApprovalRequested { guard, .. } = event {
+                    Some(guard)
+                } else {
+                    None
+                }
+            })
+            .flatten()
+    };
+    assert_eq!(
+        guard_of(r#"{"command":"npm run dev"}"#),
+        None,
+        "a foreground call says nothing"
+    );
+    assert_eq!(
+        guard_of(r#"{"command":"npm run dev","run_in_background":true}"#).as_deref(),
+        Some("runs on as a job past this call, stopped when the session ends"),
+        "a job says it outlives the call"
+    );
+    assert_eq!(
+        guard_of(r#"{"command":"npm run dev","run_in_background":true,"keep":true}"#).as_deref(),
+        Some("runs on as a job that keeps running after the chat ends"),
+        "and a kept one that it outlives the chat"
+    );
+    let mcp = asked_mcp("docs", "search", r#"{"run_in_background":true}"#);
+    assert!(
+        map(&mut Mapper::new(None), &mcp)
+            .iter()
+            .all(|event| !matches!(
+                event,
+                UiEvent::ApprovalRequested { guard: Some(guard), .. } if guard.contains("job")
+            )),
+        "another tool's argument of the same name says nothing of a job"
+    );
 }

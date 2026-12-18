@@ -1,7 +1,7 @@
 mod job;
 mod lending;
 
-use std::fmt::Display;
+use std::fmt::{Display, Write as _};
 use std::mem;
 use std::sync::Arc;
 
@@ -18,8 +18,8 @@ use tongs_core::speed::{Ledger, Requested};
 use tongs_core::store::{Recalled, StoreError};
 use tongs_core::todo::{TodoEdit, TodoList};
 use tongs_core::tools::{
-    AllPermit, ApprovalMode, Decision, ModeSeat, Recorded, STOPPED_BACKGROUND_NOTICE, ToolError,
-    WorkFiles,
+    AllPermit, ApprovalMode, Decision, JobEnd, JobView, ModeSeat, Recorded,
+    STOPPED_BACKGROUND_NOTICE, ToolError, Which, WorkFiles,
 };
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::title;
@@ -84,6 +84,12 @@ const DROPPED: &str =
     "the move the chat waited behind did not end within its grace after the quit and was dropped";
 
 #[derive(Debug)]
+pub(crate) enum JobsAsk {
+    Stop(Which),
+    Log(String),
+}
+
+#[derive(Debug)]
 pub(crate) enum Action {
     Prompt {
         text: String,
@@ -91,6 +97,7 @@ pub(crate) enum Action {
     },
     Resume {
         cancel: CancellationToken,
+        woken: bool,
     },
     Compact {
         cancel: CancellationToken,
@@ -147,6 +154,7 @@ pub(crate) enum Action {
     },
     Bytes(Written),
     Tell(Word),
+    Jobs(JobsAsk),
     Edit {
         given: String,
         line: CommandLine,
@@ -178,6 +186,7 @@ impl Action {
             | Action::Remember { .. }
             | Action::Bytes(_)
             | Action::Tell(_)
+            | Action::Jobs(_)
             | Action::Edit { .. } => false,
         }
     }
@@ -197,6 +206,7 @@ enum Moving {
 enum Begin {
     Message(String),
     Again,
+    Woken,
     Compaction(By),
 }
 
@@ -320,6 +330,7 @@ pub(crate) enum Wake {
     Files(Result<WorkFiles, ToolError>),
     Memory(Result<String, MemoryError>),
     Server(String),
+    Said(String),
     Todo(Result<(TodoEdit, TodoList), SessionError>),
     History(Result<Recalled, StoreError>),
     Remembered(Result<usize, StoreError>),
@@ -349,6 +360,7 @@ impl Wake {
             | Wake::Files(_)
             | Wake::Memory(_)
             | Wake::Server(_)
+            | Wake::Said(_)
             | Wake::Todo(_)
             | Wake::History(_)
             | Wake::Remembered(_)
@@ -391,6 +403,9 @@ pub(crate) struct Controller {
     entries: Vec<Listed>,
     workspace: Workspace,
     titled: Titled,
+    jobs: Vec<JobView>,
+    jobs_told: bool,
+    woken_for: u64,
 }
 
 #[derive(Debug, Default)]
@@ -432,6 +447,9 @@ impl Controller {
             entries: Vec::new(),
             workspace: Workspace::unread(),
             titled: Titled::default(),
+            jobs: Vec::new(),
+            jobs_told: false,
+            woken_for: 0,
         }
     }
 
@@ -790,6 +808,7 @@ impl Controller {
             Wake::Files(result) => self.told([files_event(result)]),
             Wake::Memory(result) => self.told([memory_event(result)]),
             Wake::Server(text) => self.show(UiEvent::ConfigListed { text }),
+            Wake::Said(text) => self.show(UiEvent::SetDone { text }),
             Wake::Todo(edited) => self.told([todo::edited_event(edited)]),
             Wake::History(result) => self.told(history_events(result)),
             Wake::Remembered(result) => self.told(kept_event(result)),
@@ -1939,6 +1958,114 @@ impl Controller {
         self.settle();
     }
 
+    pub(crate) fn jobs_now(&mut self, jobs: Vec<JobView>) {
+        for job in &jobs {
+            let was = self.jobs.iter().find(|old| old.number == job.number);
+            if let (None | Some(None), Some(end)) = (was.map(|old| old.end), job.end) {
+                let (words, failed) = match end {
+                    JobEnd::Exited(0) => ("done · exit 0".to_owned(), false),
+                    JobEnd::Exited(code) => (format!("failed · exit {code}"), true),
+                    JobEnd::Signaled(signal) => (format!("killed by signal {signal}"), true),
+                    JobEnd::Stopped => ("stopped".to_owned(), false),
+                    JobEnd::Left => ("ended".to_owned(), false),
+                    JobEnd::Failed => ("lost".to_owned(), true),
+                };
+                let ran = job.ran.as_secs();
+                let reason = format!("[{}] {words} after {}m {}s", job.number, ran / 60, ran % 60);
+                self.show(if failed {
+                    UiEvent::Note {
+                        id: Some("job_ended".to_owned()),
+                        reason,
+                        next_step: String::new(),
+                    }
+                } else {
+                    UiEvent::Info {
+                        text: named_last(&reason, "job_ended"),
+                    }
+                });
+                self.pacer.mark_dirty();
+            }
+        }
+        self.jobs = jobs;
+    }
+
+    fn jobs_command(&mut self, words: &str) {
+        let parts: Vec<&str> = words.split_whitespace().collect();
+        let number = |at: usize| {
+            parts
+                .get(at)
+                .and_then(|word| word.trim_start_matches('%').parse::<u64>().ok())
+        };
+        let log = number(0).and_then(|number| self.jobs.iter().find(|job| job.number == number));
+        match (parts.as_slice(), number(1), log) {
+            ([], _, _) => {
+                let mut text = String::new();
+                for job in &self.jobs {
+                    let ran = job.ran.as_secs();
+                    let state = match job.end {
+                        None => format!("running {}m{:02}s", ran / 60, ran % 60),
+                        Some(JobEnd::Exited(code)) => format!("exit {code} after {ran}s"),
+                        Some(_) => format!("ended after {ran}s"),
+                    };
+                    let command = job.command.lines().next().unwrap_or_default();
+                    writeln!(text, "[{}] {state} · {command} · {}", job.number, job.log).ok();
+                }
+                if text.is_empty() {
+                    text.push_str("no jobs in this session (no_jobs)");
+                }
+                self.show(UiEvent::SetDone { text });
+            }
+            (["kill", "all"], _, _) => self.actions.push(Action::Jobs(JobsAsk::Stop(Which::All))),
+            (["kill", _], Some(number), _) => {
+                self.actions
+                    .push(Action::Jobs(JobsAsk::Stop(Which::One(number))));
+            }
+            ([_], _, Some(job)) => self
+                .actions
+                .push(Action::Jobs(JobsAsk::Log(job.log.clone()))),
+            _ => self.show(UiEvent::Note {
+                id: Some("unknown_jobs_action".to_owned()),
+                reason: format!("`/jobs {words}` names no job here"),
+                next_step: "use /jobs, /jobs N, /jobs kill N or /jobs kill all".to_owned(),
+            }),
+        }
+        self.pacer.mark_dirty();
+    }
+
+    fn jobs_running(&mut self, next_step: &str) -> bool {
+        let mut running = String::new();
+        for job in self.jobs.iter().filter(|job| job.end.is_none()) {
+            let command = job.command.lines().next().unwrap_or_default();
+            let cut = command
+                .get(..command.floor_char_boundary(40))
+                .unwrap_or_default();
+            let stays = if job.kept { " (stays)" } else { "" };
+            write!(running, ", [{}] {cut}{stays}", job.number).ok();
+        }
+        if running.is_empty() || mem::replace(&mut self.jobs_told, true) {
+            return false;
+        }
+        self.show(UiEvent::Note {
+            id: Some("jobs_running".to_owned()),
+            reason: format!(
+                "there are running jobs: {}",
+                running.trim_start_matches(", ")
+            ),
+            next_step: next_step.to_owned(),
+        });
+        true
+    }
+
+    // WHY: one woken turn for each piece of news: a turn that failed before it told the note does not start again.
+    pub(crate) fn job_ended(&mut self, news: u64) {
+        if news <= self.woken_for {
+            self.woken_for = news;
+        } else if self.free() && self.ui.state().untouched() {
+            self.woken_for = news;
+            self.begin(Begin::Woken);
+        }
+    }
+
     fn settle(&mut self) {
         self.start_owed();
         self.start_record();
@@ -1985,6 +2112,11 @@ impl Controller {
     fn ask_for(&mut self, want: Want) {
         if self.ui.state().is_running() {
             self.bell();
+            return;
+        }
+        if matches!(want, Want::New | Want::Open(_))
+            && self.jobs_running("ask again to stop them and leave this session")
+        {
             return;
         }
         if self.free() {
@@ -2412,6 +2544,7 @@ impl Controller {
                 Effect::ListStats => self.show(UiEvent::StatsListed {
                     card: speed::card(&self.here.speeds),
                 }),
+                Effect::Jobs { words } => self.jobs_command(&words),
                 Effect::ListServer => self.actions.push(Action::Server {
                     after_miss: self.here.last_missed,
                 }),
@@ -2479,18 +2612,20 @@ impl Controller {
             Out::Live(lanes) => lanes,
             Out::Open(_) | Out::Ended(_) => return,
         };
+        self.jobs_told = false;
         let cancel = CancellationToken::new();
         let doing = match &how {
-            Begin::Message(_) | Begin::Again => Doing::Turn,
+            Begin::Message(_) | Begin::Again | Begin::Woken => Doing::Turn,
             Begin::Compaction(by) => Doing::Compaction(*by),
         };
         lanes.job = Job::Run(Run::new(cancel.clone(), doing));
         self.sent = self.current;
         let action = match how {
             Begin::Message(text) => Action::Prompt { text, cancel },
-            Begin::Again => {
+            Begin::Again | Begin::Woken => {
                 self.show(UiEvent::TurnStarted);
-                Action::Resume { cancel }
+                let woken = matches!(how, Begin::Woken);
+                Action::Resume { cancel, woken }
             }
             Begin::Compaction(_) => Action::Compact {
                 cancel,
@@ -2501,6 +2636,7 @@ impl Controller {
     }
 
     fn shell(&mut self, command: String) {
+        self.jobs_told = false;
         let lanes = match &mut self.out {
             Out::Live(lanes) => lanes,
             Out::Open(_) => return self.command_not_run(),
@@ -2747,6 +2883,9 @@ impl Controller {
     }
 
     fn quit(&mut self, exit: Exit) {
+        if exit == Exit::Ok && self.jobs_running("quit again to stop them and leave") {
+            return;
+        }
         let (unsent, then) = match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.job) {
                 Job::Run(mut run) => match run.start {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::check::Session as Checks;
 use super::seam::{Bytes, Millis};
-use super::shell::{Executor, NoExecutor, SandboxState};
+use super::shell::{Executor, Jobs, NoExecutor, SandboxState};
 use super::stop::{StopChecks, Unpaid};
 use crate::ids::SessionId;
 use crate::sight::Sight;
@@ -170,6 +170,7 @@ pub struct ToolCx {
     stop: StopChecks,
     unpaid: Arc<Unpaid>,
     checks: Arc<Checks>,
+    jobs: Arc<Jobs>,
 }
 
 impl ToolCx {
@@ -185,6 +186,7 @@ impl ToolCx {
             stop: StopChecks::default(),
             unpaid: Arc::new(Unpaid::default()),
             checks: Arc::new(Checks::default()),
+            jobs: Arc::new(Jobs::default()),
         }
     }
 
@@ -238,6 +240,16 @@ impl ToolCx {
 
     pub(crate) fn unpaid(&self) -> &Unpaid {
         &self.unpaid
+    }
+
+    #[must_use]
+    pub(crate) fn with_jobs(mut self, jobs: Arc<Jobs>) -> Self {
+        self.jobs = jobs;
+        self
+    }
+
+    pub(crate) fn jobs(&self) -> &Arc<Jobs> {
+        &self.jobs
     }
 
     #[must_use]

@@ -51,6 +51,52 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   or disk that cannot take the file leaves the call as it was, with the old marker; so does a host whose store has no
   folder. Only the marker's text changes: the description and the schema do not, so the cache prefix does not move.
   `SECURITY.md` says what is now on disk, and that the marker gives the model the state directory's path.
+- **What a `shell` call leaves running is kept as a job, and `run_in_background` starts one.** In 21 of 157
+  Terminal-Bench runs of 0.1.6 (14 tasks) a server or a long job the model started with `&` or `nohup` died when its
+  call ended, and the model then copied the `perl … setsid` line a result gave, 45 times, each with calls and idle
+  waits after it; one run hung on a daemon that held the output pipe `[m: trial journals, tongs 0.1.6, Terminal-Bench
+  2.1, 157 runs]`. Now a call in a session that ends with processes still running in its group (after a 50 ms second
+  look, so a pipeline member the closed pipe is ending is not taken) returns its output and `[3] still running in the
+  background: pid PGID, log PATH.`, and the group's output goes on into the session's `logs/shell-3.log`.
+  `run_in_background: true` starts a job at once (`keep: true` with it leaves the job running after tongs exits, out
+  of its reach). When a job ends, the next request carries one note, `[3] exited C after T: COMMAND (log: PATH, L
+  lines)` and its last 3 lines (20 on failure); a chat whose turn has ended starts a turn for it once the composer is
+  empty. `stop: "3"`, `"%3"` or `"all"` stops the model's own jobs, with no approval: `SIGTERM` to the group, `SIGKILL` after the grace, from tongs, so the
+  macOS sandbox no longer refuses it. At most 8 at once. The end of the session stops them, and `tongs run` lists them
+  in its result as `jobs`; a run that answers while its jobs still run is told so once and goes on. A call with no
+  session (a stop check, a hook) still stops what it left. A reopened session knows an earlier process's jobs only by
+  the results in its history.
+- **Chat: `/jobs`, `!cmd &`, end rows and a quit that names running jobs.** `/jobs` lists each job with its number,
+  state, time, command and log; `/jobs 3` shows the end of its log; `/jobs kill 3`, `%3` or `all` stops jobs, during a
+  turn too. A `!` line that leaves a process running (`!npm run dev &`) keeps it as a job that never wakes the model.
+  A job's end is a transcript row, between turns too: `[3] done · exit 0 after 2m 3s (job_ended)`, or `[3] ended …` for one kept from what a line left running, whose exit is not its own. The first quit with
+  jobs running names them (`there are running jobs: [3] npm run dev — quit again to stop them and leave
+  (jobs_running)`), kept ones as staying, and so does the first `/new` or opening of another session; a signal is
+  never held. The approval card says when a call runs on as a job.
+- **The tool definitions of a new session change: the `shell` description's sentence on longer jobs is rewritten and
+  its schema gains `run_in_background`, `keep` and `stop`, with `command` no longer required** (391 bytes;
+  `tests/golden/tools/01.request.json` re-recorded, the one difference). A session made earlier keeps the definitions
+  in its header, so its prefix does not move; what its calls leave running is kept all the same. The wire function
+  writes nothing new, so there is no `PREFIX_MOVES` entry; adding to the schema of a built-in tool follows the
+  precedent of 362e08d0.
+- **A pipeline's exited member is not a process left running (Linux).** `tar xzvf f | head` was told as having left a
+  process running (3 calls of the same runs): the closed pipe ends gzip after tar, and under a PID 1 that never reaps
+  it stays a zombie in the group. A member that has exited no longer counts.
+- **A `pkill -f` of a call's own words no longer ends the call:** a command with a list, a pipeline, a `&`, a
+  subshell or a substitution in its text (`pkill -f server.py; python3 server.py &`) reaches sh through a variable sh
+  drops before the text runs, not in its argv, where pkill found it and ended the call with exit 143 before the rest
+  ran (3 calls in 157 Terminal-Bench runs of 0.1.6). A lone command is handed to `sh -c` as before, so its exit, a
+  signal that kills it and sh's own lines are as they were; under a dash `/bin/sh` (Debian, Ubuntu), which does not
+  run a lone command in its own place, a lone `pkill -f` of its own words still ends its call. For the others, dash's
+  error lines begin with `eval: `, and bash-as-sh exits 1, not 2, on a syntax error.
+- **`tongs-core`: `Session::end_session` returns `(JobsLeft, Result<(), SessionError>)`,** with `tools::Jobs`,
+  `JobView`, `JobEnd`, `Which`, `JobsLeft` and `KeptJob` new, and `Session::jobs`, `wake` and `nudge_jobs`; `ToolError`
+  has `TooManyJobs`, `NoJobLog` and `JobOutsideRun`, `NoteKind` has `Job`, `ShellReport` has `job`, `Executor` has the
+  provided `spawn_kept` and `RunningCommand` the provided `group` and `keep_left`.
+- **`tongs-core`: `Effect::Process` and `KeyPart::Process` carry `runs`, a `Runs`** (`Foreground`, `Background`,
+  `Kept`): an "always" for a command in the foreground (`process:CMD`, the key it always had) does not cover it as a
+  job (`background:CMD`) or kept past tongs (`kept:CMD`), and an `allow` rule never covers a kept job; mode `all` asks
+  nothing, as before. A struct literal or a pattern without `..` needs the field.
 - **`tongs-core`: `Store::logs` is new,** a provided method (`DirStore` names `<session>/logs`, other stores `None`), and so
   are `WorkFolder::with_logs`/`logs` and `ShellReport::log` (a `KeptLog`). A struct literal of `ShellReport` needs the
   new field.

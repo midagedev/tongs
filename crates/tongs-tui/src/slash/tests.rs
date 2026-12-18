@@ -45,6 +45,7 @@ fn name_of(command: &Command) -> Name {
         Command::Mcp => Name::Mcp,
         Command::Memory => Name::Memory,
         Command::Todo(_) => Name::Todo,
+        Command::Jobs(_) => Name::Jobs,
         Command::Skills => Name::Skills,
         Command::Hooks(_) => Name::Hooks,
         Command::Stats => Name::Stats,

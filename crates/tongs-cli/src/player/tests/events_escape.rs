@@ -272,6 +272,7 @@ fn call_cases() -> Vec<Case> {
                     Effect::Process {
                         command: HAZARD.to_owned(),
                         cwd: work_path("."),
+                        runs: tongs_core::tools::Runs::Foreground,
                     },
                     Effect::Host {
                         class: HAZARD.to_owned(),

@@ -161,6 +161,7 @@ pub enum Effect {
     UntrustProjectHooks,
     ListStats,
     ListServer,
+    Jobs { words: String },
     ListConfig,
     Set { key: String, value: String },
     Resume { session: SessionId },

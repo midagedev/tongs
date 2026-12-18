@@ -5,7 +5,7 @@ source: crates/tongs-tui/tests/ui/short.rs
  1|                  message, not as a
  2|                  command
  3|
- 4|  ↑ 75 lines above
+ 4|  ↑ 81 lines above
  5|────────────────────────────────────────
  6|›
  7|  / commands  ^D quit     qwen3.8-27b q4

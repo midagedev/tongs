@@ -19,6 +19,7 @@ fails by name when one of them disagrees with it.
 | `/mcp` | the MCP servers of the config file and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
 | `/memory` | the notes earlier sessions saved, and the files they are in | the notes files read now: the chat answers with each file's path and lines, in the transcript |
 | `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs | nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message |
+| `/jobs [action]` | the background jobs with number, state, time, command and log; N shows the end of a log, kill N or kill all stops | the jobs listed from what the screen holds; N reads the end of that job's log, and kill stops the job's process group (SIGTERM, then SIGKILL after the grace), during a turn too |
 | `/skills` | the Agent Skills loaded for this session | the loaded, unlisted, skipped and shadowed skills: the chat answers with their list, which the UI draws in the transcript |
 | `/hooks [trust]` | the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks | the configured hooks and whether any failed in the last run, or repository hooks trusted/untrusted and persisted to your config file |
 | `/stats` | last run and session speed: tokens a second, prompt processing, first token | the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript |
@@ -898,8 +899,6 @@ What is not built, and what no test covers. Each is a fact about today's program
   reaches it.
 - **A long tool loop is not compacted while its turn runs.** Compaction by itself runs between turns (`compact_at`), so
   one turn that goes on through many tool calls is compacted only after it ends.
-- **A `shell` call cannot leave a job running in the background.** There are no background jobs
-  (`docs/features.md`, "Background commands").
 - **A `!` line keeps the chat's controlling terminal, and no test covers it.** The command runs in its own process
   group, not its own session, so a program that opens `/dev/tty` itself can read the terminal while the chat holds it.
   A session leader (`CommandExt::setsid`) would prevent it, but that call is unstable on the pinned toolchain (1.93.1,

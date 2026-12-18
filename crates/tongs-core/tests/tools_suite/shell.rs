@@ -10,8 +10,9 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
     Bytes, Confine, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport,
-    KeptLog, Limit, LocalExecutor, Millis, OutputEnd, Plan, RunningCommand, Said, ShellConfig,
-    ShellEnv, ShellReport, ShellTool, Tool, ToolCx, ToolError,
+    KeptLog, Limit, LocalExecutor, Millis, OutputEnd, Plan, Probe, RunningCommand, Said, Sandbox,
+    SandboxChoice, SandboxState, ShellConfig, ShellEnv, ShellReport, ShellTool, Tool, ToolCx,
+    ToolError,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -127,6 +128,67 @@ async fn the_command_runs_through_sh_dash_c() {
             .await,
         "exit_code: 0\n5 10\nhas-name\n",
         "variables, arithmetic and tests work"
+    );
+}
+
+// WHY: BSD pkill passes over its own ancestors unless told with -a; procps pkill matches them, as in a Linux container.
+const ANCESTORS_TOO: &str = if cfg!(target_os = "macos") { "-a " } else { "" };
+
+#[tokio::test]
+async fn a_pkill_of_the_commands_own_text_does_not_end_the_call() {
+    let rig = Rig::with(
+        "pkill_self",
+        ShellConfig {
+            sandbox: SandboxState::resolve(
+                SandboxChoice::Named(Sandbox::Off),
+                &Probe::detect(),
+                None,
+                &[],
+            ),
+            ..shell_config(&[])
+        },
+    );
+    let marker = format!("tongs-pkill-{}", std::process::id());
+    let report = rig
+        .run(json!({"command": format!("pkill {ANCESTORS_TOO}-f {marker}; echo survived")}))
+        .await;
+    assert_eq!(
+        report.output.head, "survived\n",
+        "the shell tongs starts does not carry the command in its argv, so pkill cannot match it: {report:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_command_a_signal_kills_ends_as_the_same_sh_dash_c_ends() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let rig = Rig::new("as_sh_ends");
+    for script in ["sh -c 'kill -9 $$'", "true; sh -c 'kill -9 $$'"] {
+        let direct = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .output()
+            .expect("sh runs");
+        let expected = match (direct.status.code(), direct.status.signal()) {
+            (Some(code), _) => Ended::Exited { code },
+            (_, Some(signal)) => Ended::Signaled { signal },
+            (None, None) => panic!("a status is a code or a signal"),
+        };
+        let report = rig.run(json!({ "command": script })).await;
+        assert_eq!(
+            (report.ended, report.output.head.is_empty()),
+            (expected, direct.stderr.is_empty()),
+            "{script:?} ends as `sh -c` ends it, with sh's line or without: {report:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_command_text_reaches_sh_whole_and_leaves_nothing_in_the_environment() {
+    let rig = Rig::new("script_whole");
+    assert_eq!(
+        rig.text("echo \"$0\" $# 'a  b'; env | grep -c TONGS_COMMAND; exit 7")
+            .await,
+        "exit_code: 7\n/bin/sh 0 a  b\n0\n",
+        "$0 and $# are those of sh -c, quoting is the shell's, and the variable that carried the text is gone"
     );
 }
 
@@ -317,9 +379,10 @@ async fn the_timeout_is_never_above_the_hosts_limit() {
     // followed "before\n". Every line it had is still there, in its place.
     // RE-PIN(2026-12-17): the line at the longest limit also gives the way to leave the job running, which only a result
     // whose background job had been stopped gave. Red before the change: the line ended at "finish in time.".
+    // RE-PIN(2026-12-18): that way is `run_in_background`, no longer a `perl … setsid` line to copy.
     assert_eq!(
         report.render(),
-        "exit_code: none (timed_out after 1 s; the command and the processes it started were ended)\nnote: timeout_s 3600 s is above the limit; 1 s was used\nbefore\nnote: 1 s is the longest a command may run. Split the job into steps that each finish in time, or start it in a session of its own and look at its log in later calls: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1\n",
+        "exit_code: none (timed_out after 1 s; the command and the processes it started were ended)\nnote: timeout_s 3600 s is above the limit; 1 s was used\nbefore\nnote: 1 s is the longest a command may run. Split the job into steps that each finish in time, or start it with run_in_background and look at its log in later calls.\n",
         "the result says so, in bytes that do not change"
     );
     let default = rig.run(json!({"command": "true"})).await;
@@ -393,7 +456,7 @@ async fn a_default_that_is_the_longest_allowed_is_named_as_the_longest_and_a_sil
     assert_eq!(report.limit, Limit::Ceiling, "the default is the longest");
     assert_eq!(
         report.render(),
-        "exit_code: none (timed_out after 700 ms; the command and the processes it started were ended)\n(no output)\nnote: 700 ms is the longest a command may run. Split the job into steps that each finish in time, or start it in a session of its own and look at its log in later calls: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1\n",
+        "exit_code: none (timed_out after 700 ms; the command and the processes it started were ended)\n(no output)\nnote: 700 ms is the longest a command may run. Split the job into steps that each finish in time, or start it with run_in_background and look at its log in later calls.\n",
         "no output reads as (no output), and the note is a line of its own"
     );
     let above = rig
@@ -438,17 +501,19 @@ fn the_tools_description_names_the_limits_a_call_gets_by_default() {
     let (default, longest) = (config.default_timeout.words(), config.max_timeout.words());
     assert!(
         description.contains(&format!(
-            "A command with no timeout_s is ended after {default} and none runs longer than {longest}, "
+            "A command with no timeout_s is ended after {default} and none runs longer than {longest}. "
         )),
         "the default and the longest, in one sentence: {description}"
     );
     assert!(
-        description.contains("split a longer job into steps that each finish in time"),
+        description.contains(
+            "For a server or a longer job, end the command with & or set run_in_background"
+        ),
         "and what to do past it: {description}"
     );
     assert!(
         !description.contains("poll"),
-        "a process a command leaves running is ended with it, so the tool never tells a model to leave one to poll: {description}"
+        "a job's end is told, so the tool never tells a model to poll for it: {description}"
     );
 }
 
@@ -617,7 +682,7 @@ async fn a_command_that_ignores_terminate_is_killed_after_the_grace_period() {
     );
 }
 
-const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
+const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or with run_in_background to leave it running past the call.";
 
 const DETACHED_JOB: &str = "perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' sh -c 'sleep 1; echo done > detached.done' > job.log 2>&1";
 
@@ -719,30 +784,35 @@ async fn a_job_started_in_a_session_of_its_own_outlives_the_call_and_is_not_said
     file_exists(&rig.dir.join("detached.done")).await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn the_line_at_the_longest_limit_starts_a_job_that_outlives_the_call() {
-    let config = ShellConfig {
-        default_timeout: Millis::new(500),
-        max_timeout: Millis::new(500),
-        ..shell_config(&[])
+async fn a_member_that_exited_and_that_nobody_reaped_is_not_said_to_be_left_running() {
+    use std::os::unix::process::CommandExt as _;
+    let rig = Rig::new("zombie_member");
+    let plan = rig
+        .plan(&json!({"command": "echo $$ > group.pid; until [ -s zombie.pid ] && grep -q ') Z' /proc/$(cat zombie.pid)/stat; do sleep 0.01; done; echo over"}))
+        .expect("plans");
+    let cancel = CancellationToken::new();
+    let call = tokio::time::timeout(NEVER_ENDS, rig.tool.execute(&plan, &rig.cx, &cancel));
+    let joined = async {
+        let group = pid_in(&rig.dir.join("group.pid")).await;
+        let zombie = std::process::Command::new("true")
+            .process_group(group)
+            .spawn()
+            .expect("a process joins the command's group");
+        rig.dir.file("zombie.pid", &format!("{}\n", zombie.id()));
+        zombie
     };
-    let rig = Rig::with("ceiling_recipe", config);
-    let ended = rig.text("sleep 300").await;
-    let (_, recipe) = ended
-        .trim_end()
-        .rsplit_once("later calls: ")
-        .expect("the note ends with the command line");
-    let command = recipe.replace("JOB", "sh -c 'sleep 1; echo built; echo done > job.done'");
+    let (report, _unreaped) = tokio::join!(call, joined);
+    let report = report
+        .expect("the call ended by itself")
+        .expect("the command ran");
+    // WHY: the red line before the change: the zombie kept `killpg(pgid, 0)` answering, so the result ended with
+    // LEFT_RUNNING, as `tar xzf f | head` did under a PID 1 that never reaps.
     assert_eq!(
-        rig.text(&command).await,
-        "exit_code: 0\n(no output)",
-        "the call ends at once, under the limit that ended the job before"
-    );
-    file_exists(&rig.dir.join("job.done")).await;
-    assert_eq!(
-        rig.text("cat job.log").await,
-        "exit_code: 0\nbuilt\n",
-        "and a later call reads what it wrote"
+        report.render(),
+        "exit_code: 0\nover\n",
+        "a member that has exited is not a process left running, though nobody reaped it"
     );
 }
 
@@ -1125,6 +1195,7 @@ async fn the_plan_has_one_process_effect_with_the_command_exactly_as_received() 
     let tongs_core::tools::Effect::Process {
         command: planned,
         cwd,
+        ..
     } = plan.effects().first().expect("one effect")
     else {
         panic!("the effect is a process: {:?}", plan.effects());

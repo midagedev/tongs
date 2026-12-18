@@ -213,6 +213,7 @@ is built.
   | `/mcp` | the MCP servers of the config file and how each started |
   | `/memory` | the notes earlier sessions saved, and the files they are in |
   | `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs |
+  | `/jobs [action]` | the background jobs with number, state, time, command and log; N shows the end of a log, kill N or kill all stops |
   | `/skills` | the Agent Skills loaded for this session |
   | `/hooks [trust]` | the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks |
   | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
@@ -309,6 +310,16 @@ is built.
   the model reads what it printed with your next message (so `!env` shows your environment to the model too). `Esc`
   stops it. A space before the `!` sends the line as a message. It runs in every permission mode, `plan` included: the
   modes judge the model's calls, not your own command. See "The shell line" in `docs/commands.md`.
+- **Background jobs.** What a command leaves running (`!npm run dev &`, or a model's `cmd &`) runs on as job [N]
+  instead of being stopped, and a model's call can ask for one with `run_in_background`. Its output goes to the
+  session's `logs/shell-N.log`. When a job ends, the transcript gets a row, between turns too: `[3] done · exit 0 after
+  2m 3s (job_ended)`, a failure in the warning tone; a job kept from what a line left running (`!npm run dev &`) has no
+  exit of its own, the line's shell having exited already, and its row reads `[3] ended after 2m 3s`. A model's job is told to the model at its next request, and a
+  chat whose turn has ended starts a turn for it once the composer is empty; your own `!` jobs never wake it. `/jobs`
+  lists them, `/jobs 3` shows the end of a log, `/jobs kill 3` or `/jobs kill all` stops them, during a turn too. The
+  session's jobs stop when the chat quits or moves to another session, except those the model started with `keep`;
+  the first `/new` or opening of another session with jobs running names them (`— ask again to stop them and leave
+  this session`), as the first quit does.
 - **MCP tools.** The servers under `mcpServers` in your config file start with the chat, and the model can call the
   tools they list; every call asks first, like a command does. A server that cannot start is a named row in the
   transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config
@@ -321,7 +332,8 @@ is built.
   `/tree` sends the stopped request again instead. A tool call the stopped answer had begun is not carried; the model is
   told it did not run. A tool call that was running is ended and the model is told it was cancelled. On an approval
   card `Esc` rejects that one call and the run goes on; `Ctrl-C` stops the run. Ctrl-D quits at once on an empty
-  composer. Ctrl-C on an idle chat with an empty composer says `Ctrl-C again to quit` on the hint row, and a second press
+  composer, unless jobs run: then the first quit names them (`there are running jobs: [3] npm run dev — quit again to
+  stop them and leave (jobs_running)`) and the next one leaves. Ctrl-C on an idle chat with an empty composer says `Ctrl-C again to quit` on the hint row, and a second press
   within a second quits (any other key, or a paste, takes the question back); with text in the composer it clears the text, and in a
   menu or a view it closes only that menu or view. The hint row of an approval card says `←→ choose  ⏎ confirm  esc
   reject`. Ctrl-Y copies the answer so far, or the last one, as an OSC 52 sequence and says so in a dim row (`asked

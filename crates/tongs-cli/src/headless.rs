@@ -29,7 +29,7 @@ use tongs_core::sight::Sight;
 use tongs_core::skills::SkillCatalog;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::todo::Nudge;
-use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
+use tongs_core::tools::{AllPermit, ApprovalMode, JobsLeft, Reopened};
 use tongs_core::units::{Bytes, Millis};
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
@@ -777,6 +777,7 @@ fn bound(
 ) -> Result<(), RunError> {
     context.bound(session)?;
     session.set_todo_nudge(nudge)?;
+    session.nudge_jobs()?;
     session.set_deadline(timed.map(|timed| timed.deadline))
 }
 
@@ -871,6 +872,7 @@ impl Afloat<'_> {
             tally: &tally,
             show: self.basis.settings.show,
             validated_json: None,
+            jobs: JobsLeft::default(),
         };
         match self.agent.output {
             Output::Json => writeln!(out, "{}", report.result_json()).map_err(Failure::Output)?,
@@ -1100,9 +1102,7 @@ impl Afloat<'_> {
         } else {
             Compaction::NotDue
         };
-        finish_session_hooks(&session, &mut driver, ended, failed.is_some())
-            .await
-            .map_err(play)?;
+        let jobs = finish_session_hooks(&session, &mut driver, ended, failed.is_some()).await?;
         let cause = driver.cause;
         let Verdict { exit, line } =
             verdict(failed.as_ref(), cause, &whole, driver.tally.exit_refusals());
@@ -1118,6 +1118,7 @@ impl Afloat<'_> {
             tally: &driver.tally,
             show: self.basis.settings.show,
             validated_json: validated_json.as_deref(),
+            jobs,
         };
         finish(&mut driver.sink, &report, line.as_deref()).map_err(play)?;
         Ok(exit)
@@ -1209,7 +1210,7 @@ async fn finish_session_hooks(
     driver: &mut Driver<'_>,
     ended: Ended,
     had_failure: bool,
-) -> Result<(), PlayError> {
+) -> Result<JobsLeft, Failure> {
     let (end_reason, notify_reason) =
         if driver.cause.is_some() || ended == Ended::Stopped(Stop::Cancelled) {
             (SessionEndReason::Cancelled, "cancelled")
@@ -1219,12 +1220,11 @@ async fn finish_session_hooks(
             (SessionEndReason::Done, "done")
         };
     // WHY: session_end hooks are observe-only; a busy/closed session cannot run them, and any hook failure
-    // is already emitted on the session's event stream below.
-    drop(
-        session
-            .end_session(end_reason, CancellationToken::new())
-            .await,
-    );
+    // is already emitted on the session's event stream below. Its jobs are stopped either way.
+    let (jobs, hooked) = session
+        .end_session(end_reason, CancellationToken::new())
+        .await;
+    drop(hooked);
     session
         .notify(
             tongs_core::hooks::NotifyKind::RunEnded,
@@ -1234,9 +1234,11 @@ async fn finish_session_hooks(
         )
         .await;
     while let Some(event) = driver.events.try_next() {
-        driver.see(&event)?;
+        driver
+            .see(&event)
+            .map_err(|error| Failure::Play(Box::new(error)))?;
     }
-    Ok(())
+    Ok(jobs)
 }
 
 #[derive(Clone)]

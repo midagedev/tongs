@@ -16,7 +16,7 @@ use tongs_core::run::Stop as CoreStop;
 use tongs_core::speed::Totals;
 use tongs_core::tools::{
     AlwaysKey, AppliedChange, ApprovalMode, ApprovalRequest, Bar, Effect, FROZEN_ERROR_NAME,
-    KeyPart, ModeError, Reopened, Said,
+    KeyPart, ModeError, Reopened, Runs, Said,
 };
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
@@ -584,7 +584,12 @@ fn folder(cwd: &WorkPath, home: Option<&str>) -> String {
 fn always_words(key: &AlwaysKey, home: Option<&str>) -> String {
     key.parts()
         .map(|part| match part {
-            KeyPart::Process { .. } => "this exact command".to_owned(),
+            KeyPart::Process { runs, .. } => match runs {
+                Runs::Foreground => "this exact command",
+                Runs::Background => "this exact command as a background job",
+                Runs::Kept => "this exact command as a job kept after tongs ends",
+            }
+            .to_owned(),
             KeyPart::Read { tool, root } => format!("{tool} reading in {}", under_home(root, home)),
             KeyPart::Write { tool, root } => {
                 format!("{tool} writing in {}", under_home(root, home))
@@ -619,7 +624,7 @@ fn approval(
     home: Option<&str>,
 ) -> UiEvent {
     let process = request.effects().iter().find_map(|effect| match effect {
-        Effect::Process { command, cwd } => Some(Ask::Command {
+        Effect::Process { command, cwd, .. } => Some(Ask::Command {
             command: command.clone(),
             folder: Some(folder(cwd, home)),
         }),
@@ -660,6 +665,15 @@ fn approval(
     }
     if let Some(guard) = request.guard() {
         guard_parts.push(guard.words().to_owned());
+    }
+    let asked: serde_json::Value = serde_json::from_str(request.arguments()).unwrap_or_default();
+    let set = |key: &str| asked.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+    if request.tool().as_str() == "shell" && set("run_in_background") {
+        guard_parts.push(if set("keep") {
+            "runs on as a job that keeps running after the chat ends".to_owned()
+        } else {
+            "runs on as a job past this call, stopped when the session ends".to_owned()
+        });
     }
     let guard = (!guard_parts.is_empty()).then(|| guard_parts.join(" · "));
     UiEvent::ApprovalRequested {
@@ -1002,7 +1016,8 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
         | NoteKind::Limit
         | NoteKind::Message
         | NoteKind::Length
-        | NoteKind::Deadline => vec![UiEvent::Noted {
+        | NoteKind::Deadline
+        | NoteKind::Job => vec![UiEvent::Noted {
             text: crate::situation::said(note, text).to_owned(),
         }],
     }

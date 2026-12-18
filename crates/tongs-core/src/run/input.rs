@@ -44,6 +44,14 @@ impl UserInput {
         }
     }
 
+    pub(crate) const fn woken() -> Self {
+        Self {
+            notes: Vec::new(),
+            parts: Vec::new(),
+            mode: TurnMode::Normal,
+        }
+    }
+
     #[must_use]
     pub fn noted(mut self, notes: impl IntoIterator<Item = NoteEntry>) -> Self {
         self.notes.extend(notes);

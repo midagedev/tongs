@@ -637,8 +637,8 @@ fn a_paragraph_is_wrapped_at_the_width_without_trailing_blanks_and_ends_in_a_bla
     );
 }
 
-const NOT_COMMANDS: [&str; 10] = [
-    "models", "props", "type", "tmp", "health", "slots", "metrics", "cache", "api", "v1",
+const NOT_COMMANDS: [&str; 11] = [
+    "models", "props", "type", "tmp", "health", "slots", "metrics", "cache", "api", "v1", "proc",
 ];
 
 #[test]

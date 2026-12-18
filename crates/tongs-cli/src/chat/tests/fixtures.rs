@@ -19,6 +19,7 @@ pub(crate) fn shell_effects(command: &str) -> Vec<Effect> {
     vec![Effect::Process {
         command: command.to_owned(),
         cwd: work.resolve(".").unwrap(),
+        runs: tongs_core::tools::Runs::Foreground,
     }]
 }
 

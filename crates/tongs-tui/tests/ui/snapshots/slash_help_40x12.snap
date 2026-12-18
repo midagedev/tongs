@@ -45,6 +45,12 @@ the commands you can type
                   done N, drop N or
                   clear change it
                   between runs
+  /jobs [action]  the background jobs
+                  with number, state,
+                  time, command and log;
+                  N shows the end of a
+                  log, kill N or kill
+                  all stops
   /skills         the Agent Skills
                   loaded for this
                   session
@@ -86,7 +92,7 @@ the commands you can type
                   message, not as a
                   command
 
-  ↑ 71 lines above
+  ↑ 77 lines above
 ────────────────────────────────────────
 ›
   / commands  ^D quit     qwen3.8-27b q4

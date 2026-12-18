@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::select;
 use tokio::sync::mpsc;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tongs_core::clock::{Clock as _, SystemClock};
 use tongs_core::engine::CancellationToken;
 use tongs_core::events::{EventStream, Refusal};
@@ -23,7 +23,7 @@ use tongs_core::store::{
     Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError, StoreOp,
 };
 use tongs_core::todo::{Nudge, TodoEdit, TodoList};
-use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
+use tongs_core::tools::{Jobs, ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{
@@ -36,7 +36,7 @@ pub(crate) use self::tasks::Flushed;
 use self::tasks::Tasks;
 use super::approver::Ask;
 use super::context::{Context, Window};
-use super::controller::{Action, Controller, Finish, Opening, Wake};
+use super::controller::{Action, Controller, Finish, JobsAsk, Opening, Wake};
 use super::editor::{self, CommandLine, Editing, Outcome, Spawn, Word};
 use super::engines::{self, Connected, Engines, Placed};
 use super::listing::{Listing, listing};
@@ -68,6 +68,11 @@ const QUIT_GRACE: Duration = Duration::from_secs(5);
 
 // PIN(2026-12-09): design value; a paste is one message, so 256 is seconds of the fastest typing.
 const INPUT_QUEUE: usize = 256;
+
+// PIN(2026-12-18): design value. `/jobs N` shows a screenful of a log's end, read from its last 16 KiB at most, so a
+// server's long log is never read whole.
+const JOB_TAIL_LINES: usize = 20;
+const JOB_TAIL_BYTES: u64 = 16 * 1024;
 
 struct Clock {
     start: Instant,
@@ -392,6 +397,7 @@ enum Done {
     Files(Result<WorkFiles, ToolError>),
     Memory(Result<String, MemoryError>),
     Server(String),
+    Said(String),
     Todo(Result<(TodoEdit, TodoList), SessionError>),
     Branch(Branch),
     History(Result<Recalled, StoreError>),
@@ -689,7 +695,7 @@ async fn chat(
                     break Err(error);
                 }
             },
-            () = sleep(wait.unwrap_or_default()), if wait.is_some() => controller.wake(Wake::Timer, clock.now()),
+            () = waited(wait, session) => controller.wake(Wake::Timer, clock.now()),
         }
     };
     let history = tasks.writes_done(HISTORY_FLUSH).await;
@@ -725,6 +731,7 @@ fn wake_task(done: Done, saved: &mut Saved, controller: &mut Controller, now: No
         Done::Files(result) => controller.wake(Wake::Files(result), now),
         Done::Memory(result) => controller.wake(Wake::Memory(result), now),
         Done::Server(text) => controller.wake(Wake::Server(text), now),
+        Done::Said(text) => controller.wake(Wake::Said(text), now),
         Done::Todo(edited) => controller.wake(Wake::Todo(edited), now),
         Done::Branch(branch) => controller.wake(Wake::Branch(branch), now),
         Done::History(result) => controller.wake(Wake::History(result), now),
@@ -821,6 +828,72 @@ async fn ready(
     session.set_todo_nudge(nudge)
 }
 
+async fn waited(wait: Option<Duration>, session: &Session) {
+    let jobs = session.jobs().unwrap_or_default();
+    // WHY: no wait asked is no timer: only a job's change wakes the loop then.
+    timeout(wait.unwrap_or(Duration::MAX), jobs.changed().notified())
+        .await
+        .ok();
+}
+
+fn jobs_asked(tasks: &mut Tasks, session: &Session, ask: JobsAsk) {
+    let which = match ask {
+        JobsAsk::Stop(which) => which,
+        JobsAsk::Log(log) => return job_log(tasks, log),
+    };
+    let (jobs, id) = (session.jobs().unwrap_or_default(), session.id());
+    tasks.spawn(async move {
+        let stopped = jobs.stop(id, which, true).await;
+        Done::Said(
+            Jobs::said_stopped(&stopped)
+                .unwrap_or_else(|| String::from("no running job to stop (no_job)")),
+        )
+    });
+}
+
+fn job_log(tasks: &mut Tasks, log: String) {
+    tasks.spawn_blocking(move || {
+        Done::Said(
+            log_tail(&log)
+                .unwrap_or_else(|error| format!("the log could not be read: {error} (no_job_log)")),
+        )
+    });
+}
+
+fn log_tail(log: &str) -> std::io::Result<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(log)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(JOB_TAIL_BYTES)))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines
+        .get(lines.len().saturating_sub(JOB_TAIL_LINES)..)
+        .unwrap_or_default();
+    Ok(format!("the end of {log}:\n{}", tail.join("\n")))
+}
+
+fn woke(controller: &mut Controller, session: &Session) {
+    let Some(jobs) = session.jobs() else {
+        return;
+    };
+    controller.jobs_now(jobs.list(session.id()));
+    controller.job_ended(jobs.news(session.id()));
+}
+
+async fn resumed(
+    session: &Session,
+    woken: bool,
+    cancel: CancellationToken,
+) -> Result<RunEnd, RunError> {
+    if woken && let Some(end) = session.wake(cancel.clone()).await {
+        return end;
+    }
+    session.resume_run(cancel).await
+}
+
 fn act(
     controller: &mut Controller,
     terminal: &mut Terminal,
@@ -831,6 +904,7 @@ fn act(
 ) -> Result<(), ChatError> {
     let context = controller.planned();
     let nudge = saved.fixed.todo_nudge.nudge();
+    woke(controller, session);
     for action in controller.actions() {
         match action {
             Action::Prompt { text, cancel } => {
@@ -847,12 +921,12 @@ fn act(
                     Done::Run(Box::pin(with_grace(run, cancel.clone())).await)
                 });
             }
-            Action::Resume { cancel } => {
+            Action::Resume { cancel, woken } => {
                 let (session, placed) = (session.clone(), saved.placed.clone());
                 tasks.spawn(async move {
                     let run = async {
                         ready(&placed, &session, context, nudge).await?;
-                        session.resume_run(cancel.clone()).await
+                        resumed(&session, woken, cancel.clone()).await
                     };
                     Done::Run(Box::pin(with_grace(run, cancel.clone())).await)
                 });
@@ -939,6 +1013,7 @@ fn act(
                 .write(written.bytes())
                 .map_err(ChatError::Terminal)?,
             Action::Tell(word) => tell(lend, tasks, word),
+            Action::Jobs(ask) => jobs_asked(tasks, session, ask),
             Action::Edit { given, line, erase } => {
                 lend.input.ask();
                 lend.hand.ask(Pending { given, line, erase });
