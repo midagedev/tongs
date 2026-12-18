@@ -661,6 +661,15 @@ fn approval(
     if let Some(guard) = request.guard() {
         guard_parts.push(guard.words().to_owned());
     }
+    let asked: serde_json::Value = serde_json::from_str(request.arguments()).unwrap_or_default();
+    let set = |key: &str| asked.get(key) == Some(&serde_json::Value::Bool(true));
+    if set("run_in_background") {
+        guard_parts.push(if set("keep") {
+            "runs on as a job that keeps running after the chat ends".to_owned()
+        } else {
+            "runs on as a job past this call, stopped when the session ends".to_owned()
+        });
+    }
     let guard = (!guard_parts.is_empty()).then(|| guard_parts.join(" · "));
     UiEvent::ApprovalRequested {
         id,

@@ -2534,3 +2534,47 @@ fn the_line_under_a_failed_call_says_what_failed_and_ends_with_its_name() {
         );
     }
 }
+
+#[test]
+fn a_shell_cards_guard_says_plainly_that_the_call_runs_on_as_a_job_and_whether_it_stays() {
+    let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
+    let guard_of = |arguments: &str| {
+        let plan = Plan::new(
+            tongs_core::tools::ToolName::new("shell").unwrap(),
+            arguments,
+            crate::chat::tests::fixtures::shell_effects("npm run dev"),
+        );
+        let Judgment::Ask(request) = gate.judge(&plan) else {
+            panic!("the default policy asks for a process");
+        };
+        let event = Event::ApprovalRequested {
+            call: CallId::new("c1"),
+            request: Arc::new(request),
+        };
+        map(&mut Mapper::new(None), &event)
+            .into_iter()
+            .find_map(|event| {
+                if let UiEvent::ApprovalRequested { guard, .. } = event {
+                    Some(guard)
+                } else {
+                    None
+                }
+            })
+            .flatten()
+    };
+    assert_eq!(
+        guard_of(r#"{"command":"npm run dev"}"#),
+        None,
+        "a foreground call says nothing"
+    );
+    assert_eq!(
+        guard_of(r#"{"command":"npm run dev","run_in_background":true}"#).as_deref(),
+        Some("runs on as a job past this call, stopped when the session ends"),
+        "a job says it outlives the call"
+    );
+    assert_eq!(
+        guard_of(r#"{"command":"npm run dev","run_in_background":true,"keep":true}"#).as_deref(),
+        Some("runs on as a job that keeps running after the chat ends"),
+        "and a kept one that it outlives the chat"
+    );
+}
