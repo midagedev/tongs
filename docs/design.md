@@ -1057,7 +1057,11 @@ received. Each clause has a test, on fixed commands in a temporary directory:
 - **Approval belongs to the host**: the default asks for every command, showing its exact text; an allow-all approver
   is recorded in the session's first `policy` entry. (The chat's `--allow-all` is not that approver: it only permits the
   mode `all` via `/mode all` or `--mode all`, §7.3.)
-- **`sh -c <command>`** (Unix only: elsewhere the executor refuses by name, `Unsupported`), `cwd` under a granted root
+- **`sh -c <command>`** (Unix only: elsewhere the executor refuses by name, `Unsupported`; since 2026-12-18 the text
+  is not in sh's argv, where a `pkill -f` of its own words found it: sh runs `eval "unset TONGS_COMMAND;…"` with the
+  text in that variable, and `eval "…exec …"` for a lone outside command, one with no list, pipeline, `&`, subshell or
+  substitution whose first word is a plain name and no builtin, so such a command is in sh's place as bash-as-sh ran it
+  and a signal that ends it is the call's; dash never exec'd and does now), `cwd` under a granted root
   (default: the first), stdin closed, and an environment of exactly the variables the session's config lists, the
   child's own cleared first. The CLI lists `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where set, and
   nothing else but the names the person gave (2026-12-12: repeatable `--shell-env NAME`, the config file's
@@ -1110,9 +1114,13 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   number is safe while one member of the group lives (POSIX forbids giving a new process an id that is still a live
   group's); once the last member is gone, a late signal reaches a stranger only if the number was handed out again,
   the stranger leads a group of its own, and the signal is sent
-  after that, a wrap of the whole id space (32 768 ids by default on Linux) inside the short window between the last
-  member's end and the kill (every 10 ms poll finds a member alive or sees `ESRCH`/`EPERM` and disarms the group). The harm
-  is one `SIGKILL` to a group of the same user. Closing it fully needs the leader kept unreaped until the group is empty
+  after that, a wrap of the whole id space (32 768 ids by default on Linux) inside the window between the last
+  member's end and the signal. For a foreground call that window is one 10 ms poll (each finds a member alive or sees
+  `ESRCH`/`EPERM` and disarms the group). A job widens it (2026-12-18): its group is signalled by number after its
+  leader was reaped, by a model's `stop`, a person's `/jobs kill`, the end of the session and the group's drop, each a
+  `SIGTERM`, then after the grace a `SIGKILL` every 10 ms while a member lives (zombies not counted) and for at most
+  2 s (`KILL_WAIT`), and a kept group's end is looked for every 250 ms (`KEPT_POLL`), so a number can stay armed up to
+  250 ms after the group emptied. The harm is one `SIGTERM` or `SIGKILL` to a group of the same user. Closing it fully needs the leader kept unreaped until the group is empty
   (`waitid` with `WNOWAIT`) or a pidfd, and std and tokio offer neither without `unsafe`. **What the command left is said**
   (2026-12-13, issue #19): a command that ended on its own with a process it started still in its group ends its result
   with one line that says it was stopped, with no pid, and names the two ways to get the job done: the foreground, or
@@ -1175,7 +1183,11 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   returns `JobsLeft { stopped, kept }` beside the end hooks' result; `tongs run`'s result has them as `jobs`. A harness
   dropped without it (a panic, a second signal) kills them, as a dropped foreground command is. **`keep: true`** (with
   `run_in_background`) is a job that outlives tongs: its output is the log file's own descriptor, tongs never signals
-  its group, and it is still told when it ends while tongs runs, with no last lines. **A resumed session knows nothing of
+  its group, and it is still told when it ends while tongs runs, with no last lines. **How a call runs is part of its
+  approval**: `Effect::Process` carries `runs` (foreground, background, kept), an "always" for one covers neither other
+  (`process:CMD`, `background:CMD`, `kept:CMD`), and an allow rule covers a background job, which the session's end
+  stops as it stops `CMD &`, but never a kept one. **An ended job leaves the table** once its end was told and eight
+  newer ended ones were (`MOST_ENDED`), so a long session does not grow. **A resumed session knows nothing of
   an earlier process's jobs** beyond the results in its history: a group number from an earlier process may name a
   stranger's group by now, so tongs neither watches nor signals one. **Not done**: a call that reaches its timeout is
   ended as before, not moved to the background; `run_in_background` is the way to a job that runs longer. Tests:
