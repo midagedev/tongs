@@ -1969,3 +1969,180 @@ fn the_status_rule_counts_the_running_jobs_and_says_nothing_when_none_runs() {
         rule(&tiny).text
     );
 }
+
+fn frame_rows(s: &State) -> Vec<String> {
+    let mut buf = Buffer::new(1, 1);
+    let frame = view(s, &mut buf);
+    (0..frame.rows).map(|y| buf.row_text(y)).collect()
+}
+
+fn job_rows(s: &State) -> Vec<String> {
+    frame_rows(s)
+        .into_iter()
+        .filter(|row| row.starts_with("  ● [") || row.trim_start().starts_with("… "))
+        .map(|row| row.trim_end().to_owned())
+        .collect()
+}
+
+fn listening(number: u64, command: &str) -> JobLine {
+    JobLine {
+        last: "Listening on http://localhost:5173".to_owned(),
+        ..job(number, command, None)
+    }
+}
+
+#[test]
+fn a_running_job_is_a_row_above_the_rule_with_its_command_clock_and_last_line() {
+    let mut s = state(COLS, Motion::Full);
+    at(&mut s, 60_000);
+    jobs(
+        &mut s,
+        vec![
+            listening(3, "npm run dev\nsecond line"),
+            job(2, "make", Some("done · exit 0")),
+        ],
+    );
+    assert_eq!(
+        job_rows(&s),
+        ["  ● [3] npm run dev · 5s · Listening on http://localhost:5173"],
+        "one row a running job, its command's first line, its time and the last line it printed; an ended job has none"
+    );
+    let rows = frame_rows(&s);
+    let at_row = rows.iter().position(|row| row.starts_with("  ● [3]"));
+    let rule = rows.iter().rposition(|row| row.contains("───"));
+    assert_eq!(
+        at_row.map(|row| row + 1),
+        rule,
+        "the row stands right above the rule: {rows:?}"
+    );
+    at(&mut s, 125_000);
+    assert_eq!(
+        job_rows(&s),
+        ["  ● [3] npm run dev · 1m10s · Listening on http://localhost:5173"],
+        "its clock runs on the screen's own time"
+    );
+}
+
+#[test]
+fn job_rows_give_up_the_last_line_then_the_command_as_the_width_shrinks_and_leave_a_short_screen() {
+    let rows_at = |cols: u16, rows: u16| {
+        let mut s = State::new(Config {
+            cols,
+            rows,
+            theme: Theme::Dark,
+            depth: Depth::TrueColor,
+            motion: Motion::Full,
+            keys: Keys::Disambiguated,
+        });
+        at(&mut s, 60_000);
+        jobs(&mut s, vec![listening(3, "npm run dev")]);
+        job_rows(&s)
+    };
+    assert_eq!(rows_at(31, 24), ["  ● [3] npm run dev · 5s · Lis…"]);
+    assert_eq!(rows_at(30, 24), ["  ● [3] npm run dev · 5s"]);
+    assert_eq!(rows_at(20, 24), ["  ● [3] npm… · 5s"], "cut at a word");
+    assert_eq!(rows_at(14, 24), ["  ● [3] 5s"], "the number and the clock");
+    assert_eq!(rows_at(9, 24), ["  ● [3] …"], "and what fits of them");
+    assert!(
+        rows_at(COLS, 6).is_empty(),
+        "a short screen keeps its rows for the conversation"
+    );
+}
+
+#[test]
+fn past_three_running_jobs_the_last_row_counts_the_rest_and_show_jobs_false_hides_the_rows_not_the_count()
+ {
+    let mut s = state(COLS, Motion::Full);
+    at(&mut s, 60_000);
+    jobs(
+        &mut s,
+        (1..=5)
+            .map(|n| job(n, &format!("server {n}"), None))
+            .collect(),
+    );
+    assert_eq!(
+        job_rows(&s),
+        [
+            "  ● [1] server 1 · 5s",
+            "  ● [2] server 2 · 5s",
+            "  … 3 more · /jobs"
+        ]
+    );
+    let hidden = crate::show::Show::default()
+        .set(crate::show::ShowKey::Jobs, "false")
+        .unwrap_or_default();
+    event(&mut s, UiEvent::ShowIs { show: hidden });
+    assert!(job_rows(&s).is_empty(), "show.jobs = false draws no rows");
+    assert!(
+        rule(&s).text.contains("5 jobs"),
+        "and the rule still counts them: {}",
+        rule(&s).text
+    );
+}
+
+#[test]
+fn an_idle_chat_with_a_running_job_wakes_on_the_second_and_its_mark_moves_only_with_a_turn() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut s = state(COLS, motion);
+        at(&mut s, 60_000);
+        assert_eq!(
+            s.tick_interval(),
+            None,
+            "{motion:?}: nothing runs, no clock"
+        );
+        jobs(&mut s, vec![job(3, "npm run dev", None)]);
+        at(&mut s, 60_400);
+        assert_eq!(
+            s.tick_interval(),
+            Some(600),
+            "{motion:?}: an idle chat wakes when the job's clock turns its second, not at the ember's pace"
+        );
+        assert!(job_rows(&s).iter().all(|row| row.starts_with("  ● [3]")));
+    }
+    let mut s = state(COLS, Motion::Full);
+    at(&mut s, 60_000);
+    jobs(&mut s, vec![job(3, "npm run dev", None)]);
+    send(&mut s);
+    let marks: Vec<String> = (0..6)
+        .map(|tick| {
+            at(&mut s, 60_000 + tick * TICK_MS);
+            frame_rows(&s)
+                .into_iter()
+                .find(|row| row.contains("[3] npm run dev"))
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(
+        marks.windows(2).any(|pair| pair[0] != pair[1]),
+        "while a turn runs the mark is the ember and moves: {marks:?}"
+    );
+}
+
+#[test]
+fn a_job_row_without_colour_says_the_same_words_in_the_terminals_own_style() {
+    let mut s = State::new(Config {
+        cols: COLS,
+        rows: 24,
+        theme: Theme::Dark,
+        depth: Depth::NoColor,
+        motion: Motion::Reduced,
+        keys: Keys::Disambiguated,
+    });
+    at(&mut s, 60_000);
+    jobs(&mut s, vec![listening(3, "npm run dev")]);
+    assert_eq!(
+        job_rows(&s),
+        ["  ● [3] npm run dev · 5s · Listening on http://localhost:5173"]
+    );
+    let mut buf = Buffer::new(1, 1);
+    let frame = view(&s, &mut buf);
+    let y = (0..frame.rows)
+        .find(|y| buf.row_text(*y).starts_with("  ● [3]"))
+        .unwrap_or_default();
+    assert!(
+        buf.row(y)
+            .iter()
+            .all(|cell| cell.style().fg == crate::style::Color::Default),
+        "no colour reaches the row"
+    );
+}

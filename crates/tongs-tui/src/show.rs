@@ -272,6 +272,8 @@ choices! {
         "true (the default) or false: subtle background tints for code blocks, diffs, selected rows and badges on truecolour terminals; false leaves every background transparent";
     Title: "title", Row,
         "true (the default) or false: the terminal's window or tab title, which names the chat and the session, marks a run that works or waits for you, and is put back at exit; false writes nothing to it";
+    Jobs: "jobs", Row,
+        "true (the default) or false: a row above the status rule for each running background job, with its number, command, time and last line of output; the rule's `N jobs` count stays whatever this says";
 }
 
 impl ShowKey {

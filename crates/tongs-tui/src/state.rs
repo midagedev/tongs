@@ -31,7 +31,7 @@ use crate::event::{
     TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::inspect::{InspectLog, InspectView};
-use crate::jobs::JobsSeen;
+use crate::jobs::{self, JobsSeen};
 use crate::mention::{Arrival, Files, Mention};
 use crate::menu::OpenMenu;
 use crate::meter::meter_rows;
@@ -529,6 +529,13 @@ impl State {
         self.quit_armed.is_some()
     }
 
+    pub(crate) fn live_jobs(&self) -> usize {
+        if self.show.row(ShowKey::Jobs) == Row::Hidden {
+            return 0;
+        }
+        jobs::wanted_rows(self.jobs.running().count(), self.rows)
+    }
+
     #[must_use = "the fact says whether a frame is owed: `Msg::Tick` returns it as `Effect::Redraw`"]
     pub(crate) fn tick(&mut self, at: Mono) -> Ticked {
         let moving = self.tick_interval().is_some();
@@ -563,6 +570,12 @@ impl State {
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
         let (moving, run) = match &self.mode {
+            Mode::Idle {
+                overlay: Overlay::Closed,
+                ..
+            } if !self.animating() && self.live_jobs() > 0 => {
+                return self.jobs.to_next_second(self.now);
+            }
             Mode::Idle {
                 overlay: Overlay::Closed,
                 ..
@@ -1727,7 +1740,7 @@ impl State {
             UiEvent::Noted { text } => self.noted(&text),
             UiEvent::Checked { line } => self.checked(&line),
             UiEvent::Hooked { line, kind } => self.hooked(&line, kind),
-            UiEvent::Jobs { jobs } => self.jobs.told(jobs),
+            UiEvent::Jobs { jobs } => self.jobs.told(jobs, self.now),
         }
         Vec::new()
     }

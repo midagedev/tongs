@@ -2133,13 +2133,14 @@ mod tests {
         glyph.width() == Some(1) && glyph.width_cjk() == Some(1)
     }
 
-    const STILL_AMBIGUOUS: [(&str, &str); 21] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 22] = [
         ("title.rs", "·●"),
         ("approval.rs", "·…↑↓─│╭╰"),
         ("cards.rs", "·×–─┬┴╰○◐"),
         ("command.rs", "·…"),
         ("esc.rs", "⇧"),
         ("inspect.rs", "→"),
+        ("jobs.rs", "·…"),
         ("layout.rs", "…↑"),
         ("markdown.rs", "•─▎▏"),
         ("mention.rs", "·…"),
@@ -2153,7 +2154,7 @@ mod tests {
         ("todo.rs", "·●—…"),
         ("text.rs", "…"),
         ("tree.rs", "·…↑↓─│└├○●"),
-        ("view.rs", "·…←↑→▍"),
+        ("view.rs", "·…←↑→▍●"),
         ("width.rs", "…"),
     ];
 

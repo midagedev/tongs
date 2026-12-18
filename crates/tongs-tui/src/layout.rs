@@ -62,6 +62,7 @@ pub(crate) struct Wants {
     pub(crate) answers: bool,
     pub(crate) above: u16,
     pub(crate) todo: u16,
+    pub(crate) jobs: u16,
     pub(crate) answer: u16,
 }
 
@@ -98,6 +99,7 @@ pub(crate) struct Shares {
     pub(crate) menu: MenuShare,
     pub(crate) popup: u16,
     pub(crate) todo: u16,
+    pub(crate) jobs: u16,
     pub(crate) todo_blank: u16,
     pub(crate) tail: u16,
 }
@@ -159,7 +161,10 @@ pub(crate) fn share(wants: &Wants) -> Shares {
     let keep = wants.answer;
     shares.todo = wants.todo.min(free.saturating_sub(keep));
     free -= shares.todo;
-    shares.todo_blank = u16::from(shares.todo > 0 && rows >= BLANK_FROM && free > keep);
+    shares.jobs = wants.jobs.min(free.saturating_sub(keep));
+    free -= shares.jobs;
+    let docked = shares.todo + shares.jobs;
+    shares.todo_blank = u16::from(docked > 0 && rows >= BLANK_FROM && free > keep);
     free -= shares.todo_blank;
     shares.tail = free;
     shares

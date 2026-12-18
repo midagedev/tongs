@@ -209,6 +209,8 @@ show.surfaces true
 show.surfaces_source -
 show.title true
 show.title_source -
+show.jobs true
+show.jobs_source -
 skills_off -
 shell_env -
 checks -
@@ -554,6 +556,8 @@ show.surfaces true
 show.surfaces_source -
 show.title true
 show.title_source -
+show.jobs true
+show.jobs_source -
 skills_off -
 shell_env -
 checks -

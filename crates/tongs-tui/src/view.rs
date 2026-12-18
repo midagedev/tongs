@@ -51,6 +51,7 @@ pub(crate) struct Plan {
     pub(crate) note: u16,
     pub(crate) popup: u16,
     pub(crate) todo: u16,
+    pub(crate) jobs: u16,
     pub(crate) todo_blank: u16,
 }
 
@@ -105,6 +106,7 @@ fn wants(state: &State) -> Wants {
         todo: state
             .live_todo()
             .map_or(0, |list| count(todo::wanted_rows(list, state.rows))),
+        jobs: count(state.live_jobs()),
         answer: u16::from(tail_len(state) > 0),
         answers: state.rows < HINT_MIN_ROWS && hint_answers(state),
     }
@@ -190,6 +192,7 @@ pub(crate) fn plan(state: &State) -> Plan {
         note: shares.note,
         popup: shares.popup,
         todo: shares.todo,
+        jobs: shares.jobs,
         todo_blank: shares.todo_blank,
     }
 }
@@ -1177,6 +1180,7 @@ pub(crate) fn needed(state: &State) -> u16 {
                 + plan.menu.rows()
                 + plan.popup
                 + plan.todo
+                + plan.jobs
                 + plan.todo_blank
                 + bottom_rows(plan),
         )
@@ -1524,6 +1528,26 @@ fn draw_todo(state: &State, buf: &mut Buffer, y: u16, budget: u16) {
     }
 }
 
+// WHY: a job runs for minutes to hours: its mark moves only while a turn's ember already does, so an idle chat with a
+// server running wakes once a second for the clocks and not at the ember's pace.
+fn draw_jobs(state: &State, buf: &mut Buffer, y: u16, budget: u16) {
+    let mark = match state.mode.run() {
+        Some(_) => ember(state.now, state.motion, state.palette),
+        None => ("●", state.palette.style(Role::Accent)),
+    };
+    let rows = jobs::live_rows(
+        &state.jobs,
+        usize::from(budget),
+        state.now,
+        mark,
+        state.cols,
+        state.palette,
+    );
+    for (slot, line) in (y..).zip(rows.iter()) {
+        buf.put_line(0, slot, line, state.cols);
+    }
+}
+
 pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     buf.resize(state.cols, state.rows);
     if let Some(cover) = cover(&state.mode) {
@@ -1594,7 +1618,7 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     if plan.menu.rows() > 0 {
         y += draw_menu(state, buf, y, plan.menu);
     }
-    let docked = plan.popup + plan.todo + plan.todo_blank;
+    let docked = plan.popup + plan.todo + plan.jobs + plan.todo_blank;
     let status_y = (y + docked).max(state.held.min(state.rows).saturating_sub(bottom_rows(plan)));
     if plan.popup > 0 {
         let popup_y = status_y.saturating_sub(plan.popup);
@@ -1603,6 +1627,10 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     if plan.todo > 0 {
         let todo_y = status_y.saturating_sub(plan.popup + plan.todo);
         draw_todo(state, buf, todo_y, plan.todo);
+    }
+    if plan.jobs > 0 {
+        let jobs_y = status_y.saturating_sub(plan.popup + plan.todo + plan.jobs);
+        draw_jobs(state, buf, jobs_y, plan.jobs);
     }
     y = status_y;
     if plan.note > 0 {
