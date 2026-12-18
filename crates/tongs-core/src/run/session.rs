@@ -494,7 +494,7 @@ impl Session {
     }
 
     pub async fn wake(&self, cancel: CancellationToken) -> Option<Result<RunEnd, RunError>> {
-        if !self.jobs()?.has_news(self.inner.id) {
+        if self.jobs()?.news(self.inner.id) == 0 {
             return None;
         }
         Some(

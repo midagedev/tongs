@@ -700,3 +700,95 @@ async fn a_persons_line_ending_in_and_starts_a_job_that_never_wakes_the_model() 
         "nor is told to it"
     );
 }
+
+#[tokio::test]
+async fn a_call_the_timeout_ended_keeps_nothing_and_its_cut_output_keeps_its_log() {
+    let (dir, work) = two("jobs-timeout");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let left = "(trap '' TERM; exec sleep 300) & exec sleep 300";
+    let cut =
+        "head -c 200000 /dev/zero | tr '\\0' 'x'; (trap '' TERM; exec sleep 300) & exec sleep 300";
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[])
+                .call("c1", "shell", &json!({ "command": left, "timeout_s": 1 }))
+                .call("c2", "shell", &json!({ "command": cut, "timeout_s": 1 })),
+            Step::reply(&["Timed out."]),
+        ],
+    )
+    .await;
+    assert!(
+        session.jobs().unwrap().list(session.id()).is_empty(),
+        "a group the timeout ended is never kept"
+    );
+    let entries = rig.entries(session.id()).await;
+    let texts: Vec<String> = ["c1", "c2"]
+        .iter()
+        .map(|call| match result_of(&entries, call) {
+            ToolResult::Output { text, .. } | ToolResult::Error { message: text, .. } => text,
+            other => panic!("{call} has a result, not {other:?}"),
+        })
+        .collect();
+    assert!(
+        texts.iter().all(|text| !text.contains("in the background")),
+        "and no result names a job: {texts:?}"
+    );
+    assert!(
+        texts
+            .get(1)
+            .is_some_and(|text| text.contains(&log_of(&dir, &session, 1).display().to_string())),
+        "the cut result names its log, the first number: {texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_stops_only_its_own_jobs_and_a_persons_stop_does_not_wake_it() {
+    let (dir, work) = two("jobs-whose");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    within(session.run_command_outcome("exec sleep 300 &", CancellationToken::new()))
+        .await
+        .unwrap();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[])
+                .call("c1", "shell", &job("exec sleep 300"))
+                .call("c2", "shell", &json!({ "stop": "1" }))
+                .call("c3", "shell", &json!({ "stop": 3 })),
+            Step::reply(&["Tried."]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        output_of(&rig, &session, "c2").await,
+        "no running job of yours to stop",
+        "the person's job is not the model's to stop"
+    );
+    match result_of(&rig.entries(session.id()).await, "c3") {
+        ToolResult::Error { name, .. } => {
+            assert_eq!(name.as_str(), "bad_arguments", "stop is a string");
+        }
+        other => panic!("a number is refused by the schema, not {other:?}"),
+    }
+    let jobs = session.jobs().unwrap();
+    let stopped = within(jobs.stop(session.id(), Which::One(2), true)).await;
+    assert_eq!(stopped, vec![2], "the person stops the model's job");
+    assert_eq!(jobs.news(session.id()), 0, "which wakes no model");
+    prompt(&rig, &session, vec![Step::reply(&["Seen."])]).await;
+    assert!(
+        job_notes(&rig, &session)
+            .await
+            .iter()
+            .any(|note| note.contains("[2] was stopped after ")),
+        "but is told at its next request"
+    );
+    within(session.end_session(SessionEndReason::Done, CancellationToken::new()))
+        .await
+        .1
+        .unwrap();
+}

@@ -884,9 +884,7 @@ fn woke(controller: &mut Controller, session: &Session) {
         return;
     };
     controller.jobs_now(jobs.list(session.id()));
-    if jobs.has_news(session.id()) {
-        controller.job_ended();
-    }
+    controller.job_ended(jobs.news(session.id()));
 }
 
 async fn resumed(

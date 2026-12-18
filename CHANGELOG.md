@@ -73,7 +73,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   jobs running names them (`there are running jobs: [3] npm run dev — quit again to stop them and leave
   (jobs_running)`), kept ones as staying; a signal is never held. The approval card says when a call runs on as a job.
 - **The tool definitions of a new session change: the `shell` description's sentence on longer jobs is rewritten and
-  its schema gains `run_in_background`, `keep` and `stop`, with `command` no longer required** (387 bytes;
+  its schema gains `run_in_background`, `keep` and `stop`, with `command` no longer required** (391 bytes;
   `tests/golden/tools/01.request.json` re-recorded, the one difference). A session made earlier keeps the definitions
   in its header, so its prefix does not move; what its calls leave running is kept all the same. The wire function
   writes nothing new, so there is no `PREFIX_MOVES` entry; adding to the schema of a built-in tool follows the

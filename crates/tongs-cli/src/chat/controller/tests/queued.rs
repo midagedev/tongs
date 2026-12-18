@@ -494,7 +494,7 @@ fn woken(rig: &mut Rig) -> usize {
 fn a_model_jobs_end_wakes_an_idle_chat_once_and_waits_behind_a_draft_or_a_turn() {
     let mut rig = Rig::with_tree(Shown::default());
     rig.typed("half");
-    rig.chat.job_ended();
+    rig.chat.job_ended(1);
     assert_eq!(
         woken(&mut rig),
         0,
@@ -502,16 +502,36 @@ fn a_model_jobs_end_wakes_an_idle_chat_once_and_waits_behind_a_draft_or_a_turn()
     );
     rig.key(Key::ctrl('u'));
     let run = rig.send("first");
-    rig.chat.job_ended();
+    rig.chat.job_ended(1);
     assert_eq!(woken(&mut rig), 0, "and nothing starts under the turn");
     drop(run);
     rig.end(Stop::EndTurn);
     rig.asked_of_runtime();
-    rig.chat.job_ended();
-    rig.chat.job_ended();
+    rig.chat.job_ended(1);
+    rig.chat.job_ended(1);
     assert_eq!(
         woken(&mut rig),
         1,
         "an idle chat with an empty composer wakes, once while the woken turn runs"
     );
+}
+
+#[test]
+fn a_woken_turn_that_failed_before_it_told_the_note_does_not_start_again_for_the_same_news() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.chat.job_ended(1);
+    assert_eq!(woken(&mut rig), 1, "the news wakes the chat");
+    rig.chat.run_done(Finish::Returned(Err(RunError::Busy {
+        session: "0123456789abcdef0123456789abcdef"
+            .parse::<SessionId>()
+            .unwrap(),
+    })));
+    rig.chat.job_ended(1);
+    assert_eq!(
+        woken(&mut rig),
+        0,
+        "the same news does not start a second turn"
+    );
+    rig.chat.job_ended(2);
+    assert_eq!(woken(&mut rig), 1, "a second job's end does");
 }

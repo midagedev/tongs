@@ -151,3 +151,31 @@ fn slash_jobs_lists_the_jobs_stops_one_or_all_and_reads_a_log() {
         "and says what the command takes:\n{text}"
     );
 }
+
+#[test]
+fn a_job_first_seen_already_ended_still_gets_its_end_row() {
+    let mut rig = Rig::new();
+    rig.chat
+        .jobs_now(vec![view(6, "make", Some(JobEnd::Exited(0)), 1)]);
+    let text = rig.draw();
+    assert!(
+        text.contains("[6] done · exit 0 after 0m 1s (job_ended)"),
+        "a job that started and ended between two looks is told:\n{text}"
+    );
+}
+
+#[test]
+fn a_quit_after_a_turn_names_the_running_jobs_again() {
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![view(3, "npm run dev", None, 72)]);
+    rig.key(Key::ctrl('d'));
+    let run = rig.send("one more thing");
+    drop(run);
+    rig.end(Stop::EndTurn);
+    rig.key(Key::ctrl('d'));
+    assert_eq!(
+        rig.chat.ending(),
+        None,
+        "the warning before the turn does not count for a quit after it"
+    );
+}

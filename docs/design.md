@@ -1148,10 +1148,10 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   showed), and if members still live it hands the group over instead of killing it: the call returns its output so far
   (up to 64 KiB of what the pipe already held, `KEPT_ROOM`) and one line, `[N] still running in the background: pid
   PGID, log PATH.`; the rest of the group's output drains into `logs/shell-N.log`, which starts with what the call
-  printed. So `npm run dev &`, `nohup … &` and a daemon that holds the pipe no longer hang or die. A call with no session
+  printed. So `npm run dev &`, `nohup … &` and a daemon that holds the pipe no longer hang or die. Only a command that
+  ended on its own hands over: a timeout or a cancel ends the group, and a cut result keeps naming its log. A call with no session
   (a stop check, a hook), no logs folder (`MemStore`) or a full table still stops what it left, with the old line that
-  names `run_in_background`; `STOPPED_BACKGROUND_NOTICE` is kept for the `!` line of such a chat. A cancel or a
-  timeout ends the group as before: only a command that ended on its own hands over. **`run_in_background: true`**
+  names `run_in_background`; `STOPPED_BACKGROUND_NOTICE` is kept for the `!` line of such a chat. **`run_in_background: true`**
   starts the command as a job at once: `[N] running in the background: pid PGID, log PATH.` (and `It stays running
   after tongs ends.` with `keep`). The job is watched by one task that the session's harness owns (`tools::shell::jobs`,
   held by the `Toolset`, so a rebuilt toolbox or a `/model` move keeps it); a job's group is looked at every 250 ms
@@ -1165,9 +1165,10 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   so a draft or a card holds it back; a person's job (`!cmd &`) gets its transcript row only and never wakes the model.
   An unattended run (`tongs run`, `Session::nudge_jobs`) that answers while jobs it started still run is told once,
   `[N] still running: wait for it, stop it with stop, or start it again with keep …`, through the todo nudge's
-  once-a-run slot, and its next answer ends the run, which stops them. **`stop: N`, `%N` or `all`** stops jobs of the
-  session (the model's own; a person's `/jobs kill` takes any): `SIGTERM` to the group, `SIGKILL` after the executor's
-  grace, from tongs itself, so the macOS sandbox, which lets a confined process signal only its own sandbox, no longer
+  once-a-run slot, and its next answer ends the run, which stops them. **`stop: "N"`, `"%N"` or `"all"`** stops jobs
+  of the session (the model's own; a person's `/jobs kill` takes any, and its end is told at the model's next request
+  without waking it). A stop has no effect to approve, so it runs in every mode, `plan` included: `SIGTERM` to the
+  group, `SIGKILL` after the executor's grace, from tongs itself, so the macOS sandbox, which lets a confined process signal only its own sandbox, no longer
   stands in the way. At most 8 jobs run at once (`MOST_JOBS`); a ninth `run_in_background` is `too_many_jobs`, and a
   foreground call past the eighth stops what it leaves, as before. **The end of a session** (`Session::end_session`,
   which `tongs run` calls at its end and the chat calls when it quits or moves to another session) stops its jobs and

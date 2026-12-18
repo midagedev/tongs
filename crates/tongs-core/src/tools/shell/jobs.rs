@@ -77,6 +77,7 @@ struct Job {
     task: Option<JoinHandle<()>>,
     tail: String,
     told: bool,
+    wakes: bool,
 }
 
 impl Drop for Job {
@@ -150,6 +151,7 @@ impl Jobs {
             task: Some(tokio::spawn(work)),
             tail: String::new(),
             told: job.person,
+            wakes: !job.person,
         });
         drop(table);
         self.changed.notify_one();
@@ -228,10 +230,13 @@ impl Jobs {
     }
 
     #[must_use]
-    pub fn has_news(&self, session: SessionId) -> bool {
+    pub fn news(&self, session: SessionId) -> usize {
         self.lock()
             .iter()
-            .any(|job| job.session == session && job.view.end.is_some() && !job.told)
+            .filter(|job| {
+                job.session == session && job.view.end.is_some() && !job.told && job.wakes
+            })
+            .count()
     }
 
     pub(crate) fn running(&self, session: SessionId) -> Option<String> {
@@ -262,12 +267,13 @@ impl Jobs {
         for job in self.lock().iter_mut() {
             let picked = match which {
                 Which::One(number) => job.view.number == number,
-                Which::All => person || !job.view.person,
-            };
+                Which::All => true,
+            } && (person || !job.view.person);
             if !picked || job.session != session || job.view.kept {
                 continue;
             }
             if let Some(task) = job.task.take() {
+                job.wakes = !person;
                 job.stop.cancel();
                 stopped.push(job.view.number);
                 tasks.push(task);

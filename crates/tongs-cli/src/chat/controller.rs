@@ -405,6 +405,7 @@ pub(crate) struct Controller {
     titled: Titled,
     jobs: Vec<JobView>,
     jobs_told: bool,
+    woken_for: usize,
 }
 
 #[derive(Debug, Default)]
@@ -448,6 +449,7 @@ impl Controller {
             titled: Titled::default(),
             jobs: Vec::new(),
             jobs_told: false,
+            woken_for: 0,
         }
     }
 
@@ -1959,7 +1961,7 @@ impl Controller {
     pub(crate) fn jobs_now(&mut self, jobs: Vec<JobView>) {
         for job in &jobs {
             let was = self.jobs.iter().find(|old| old.number == job.number);
-            if let (Some(None), Some(end)) = (was.map(|old| old.end), job.end) {
+            if let (None | Some(None), Some(end)) = (was.map(|old| old.end), job.end) {
                 let (words, failed) = match end {
                     JobEnd::Exited(0) => ("done · exit 0".to_owned(), false),
                     JobEnd::Exited(code) => (format!("failed · exit {code}"), true),
@@ -2054,8 +2056,12 @@ impl Controller {
         true
     }
 
-    pub(crate) fn job_ended(&mut self) {
-        if self.free() && self.ui.state().untouched() {
+    // WHY: one woken turn for each piece of news: a turn that failed before it told the note does not start again.
+    pub(crate) fn job_ended(&mut self, news: usize) {
+        if news <= self.woken_for {
+            self.woken_for = news;
+        } else if self.free() && self.ui.state().untouched() {
+            self.woken_for = news;
             self.begin(Begin::Woken);
         }
     }
@@ -2601,6 +2607,7 @@ impl Controller {
             Out::Live(lanes) => lanes,
             Out::Open(_) | Out::Ended(_) => return,
         };
+        self.jobs_told = false;
         let cancel = CancellationToken::new();
         let doing = match &how {
             Begin::Message(_) | Begin::Again | Begin::Woken => Doing::Turn,
@@ -2624,6 +2631,7 @@ impl Controller {
     }
 
     fn shell(&mut self, command: String) {
+        self.jobs_told = false;
         let lanes = match &mut self.out {
             Out::Live(lanes) => lanes,
             Out::Open(_) => return self.command_not_run(),
