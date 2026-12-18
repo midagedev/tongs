@@ -620,7 +620,8 @@ impl ShellTool {
         let kills = self.kill_count.so_far(cancel).await;
         let kept = match (&home, self.whose) {
             (Ok(session), Whose::Model) => {
-                Some(Box::pin(cx.jobs().moves(*session)) as BoxFuture<'static, ()>)
+                Some(Box::pin(std::sync::Arc::clone(cx.jobs()).moves(*session))
+                    as BoxFuture<'static, ()>)
             }
             (Ok(_), Whose::Person) => Some(never_moved()),
             (Err(_), Whose::Model | Whose::Person) => None,

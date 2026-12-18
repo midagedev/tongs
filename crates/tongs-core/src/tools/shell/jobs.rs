@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use tokio::sync::{Notify, watch};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -85,7 +85,8 @@ pub struct JobView {
 pub struct Jobs {
     table: Mutex<Vec<Job>>,
     changed: Notify,
-    moving: watch::Sender<Option<SessionId>>,
+    asked: Mutex<(u64, Option<SessionId>)>,
+    moving: Notify,
 }
 
 #[derive(Debug)]
@@ -133,24 +134,31 @@ impl Jobs {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn asked(&self) -> MutexGuard<'_, (u64, Option<SessionId>)> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn move_running(&self, session: SessionId) -> bool {
         let room = self.has_room();
         if room {
-            self.moving.send_replace(Some(session));
+            let mut asked = self.asked();
+            *asked = (asked.0.wrapping_add(1), Some(session));
+            drop(asked);
+            self.moving.notify_waiters();
         }
         room
     }
 
-    pub(crate) fn moves(&self, session: SessionId) -> impl Future<Output = ()> + use<> {
-        let mut moves = self.moving.subscribe();
-        async move {
-            // WHY: only a press after the call began moves it; a closed channel (the table dropped) never does.
-            while moves.changed().await.is_ok() {
-                if *moves.borrow_and_update() == Some(session) {
-                    return;
-                }
+    pub(crate) async fn moves(self: Arc<Self>, session: SessionId) {
+        // WHY: only a press after the call began moves it, so the count it saw at its start is the one to pass.
+        let began = self.asked().0;
+        loop {
+            let pressed = self.moving.notified();
+            let asked = *self.asked();
+            if asked.0 != began && asked.1 == Some(session) {
+                return;
             }
-            std::future::pending::<()>().await;
+            pressed.await;
         }
     }
 
