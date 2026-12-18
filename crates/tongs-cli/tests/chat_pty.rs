@@ -2573,6 +2573,65 @@ fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn stop_lines(path: &Path) -> usize {
+    fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+#[test]
+fn a_stop_hook_runs_at_each_turn_end_in_a_new_chat_and_in_one_reopened_with_continue() -> Res<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Tmp::new("stop-hook")?;
+    let trace = dir.0.join("stops");
+    let script = dir.0.join("stop.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncat > /dev/null\necho ended >> '{}'\n",
+            trace.display()
+        ),
+    )?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    let config = dir.0.join("config.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"hooks":{{"stop":[{{"name":"turn-ended","command":["{}"]}}]}}}}"#,
+            script.display()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let (_runtime, server) = fake(vec![Reply::text("First."), Reply::text("Second.")])?;
+    for (more, typed, answer, stops) in [
+        (&["--config", config.as_str()][..], "one", "First.", 1),
+        (
+            &["--config", config.as_str(), "-c"][..],
+            "two",
+            "Second.",
+            2,
+        ),
+    ] {
+        let mut chat = Chat::start_with(&server.url(), &dir.0, &Start { more, ..PLAIN })?;
+        chat.expect("send")?;
+        assert!(
+            flat(&chat.text()).contains("hooks: 1"),
+            "the start row counts the hook:\n{}",
+            chat.text()
+        );
+        chat.keys(format!("{typed}\r").as_bytes())?;
+        chat.expect(answer)?;
+        chat.turn_over()?;
+        chat.keys(b"\x04")?;
+        assert_eq!(chat.exit()?, Some(0), "quit");
+        assert_eq!(
+            stop_lines(&trace),
+            stops,
+            "the stop hook ran once for each turn that ended, `{typed}` the last:\n{}",
+            chat.text()
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn the_first_screen_says_which_project_file_a_new_session_read_when_it_is_the_claude_md_or_both_are_there()
 -> Res<()> {
