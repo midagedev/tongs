@@ -14,7 +14,7 @@ use tongs_core::run::{Session, UserInput};
 use tongs_core::store::{DirStore, Holder, Store};
 use tongs_core::tools::{AllowAll, KeptJob};
 
-use super::support::{Rig, Step, TempDir, result_of, rig, tool_spec};
+use super::support::{Rig, Step, TempDir, result_of, rig, tool_spec, within};
 
 fn dir_rig(dir: &TempDir) -> Rig {
     rig()
@@ -173,9 +173,8 @@ async fn a_running_job_is_stopped_at_the_end_of_the_session_and_its_log_stays() 
     .await;
     let pgid = group_of(&output_of(&rig, &session, "c1").await);
     assert!(alive(pgid), "the job runs after the run ended");
-    let (left, hooked) = session
-        .end_session(SessionEndReason::Done, CancellationToken::new())
-        .await;
+    let (left, hooked) =
+        within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
     hooked.unwrap();
     assert_eq!(
         (left.stopped, left.kept),
@@ -215,9 +214,8 @@ async fn a_job_kept_outlives_the_session_and_the_harness_and_is_listed_with_its_
         "the call says the job is kept: {started}"
     );
     let log = log_of(&dir, &session, 1);
-    let (left, hooked) = session
-        .end_session(SessionEndReason::Done, CancellationToken::new())
-        .await;
+    let (left, hooked) =
+        within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
     hooked.unwrap();
     assert_eq!(
         (left.stopped, left.kept),
@@ -298,9 +296,8 @@ async fn a_ninth_job_at_once_is_refused_by_name() {
         ),
         other => panic!("the ninth is refused, not {other:?}"),
     }
-    let (left, hooked) = session
-        .end_session(SessionEndReason::Done, CancellationToken::new())
-        .await;
+    let (left, hooked) =
+        within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
     hooked.unwrap();
     assert_eq!(left.stopped.len(), 8, "the eight are stopped at the end");
 }
