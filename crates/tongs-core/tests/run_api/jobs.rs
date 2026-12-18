@@ -707,6 +707,39 @@ async fn a_later_jobs_end_is_news_by_its_number_after_an_earlier_end_was_told() 
 }
 
 #[tokio::test]
+async fn only_the_last_eight_ended_jobs_that_were_told_are_kept_in_the_table() {
+    let (dir, work) = two("jobs-pruned");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    for round in [
+        ["c0", "c1", "c2", "c3", "c4"],
+        ["c5", "c6", "c7", "c8", "c9"],
+    ] {
+        let mut step = Step::reply(&[]);
+        for id in round {
+            step = step.call(id, "shell", &job("sleep 0.5"));
+        }
+        prompt(&rig, &session, vec![step, Step::reply(&["Started."])]).await;
+        ended_by_now(&session).await;
+    }
+    let jobs = session.jobs().unwrap();
+    assert_eq!(
+        jobs.list(session.id()).len(),
+        10,
+        "untold ends are all kept"
+    );
+    prompt(&rig, &session, vec![Step::reply(&["Seen."])]).await;
+    assert_eq!(
+        jobs.list(session.id())
+            .iter()
+            .map(|job| job.number)
+            .collect::<Vec<_>>(),
+        (3..=10).collect::<Vec<_>>(),
+        "once told, the oldest ends leave"
+    );
+}
+
+#[tokio::test]
 async fn an_unattended_run_that_answers_with_a_job_running_is_told_once_and_goes_on() {
     let (dir, work) = two("jobs-nudge");
     let rig = dir_rig(&dir);

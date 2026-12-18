@@ -26,6 +26,26 @@ const TAIL_MOST: usize = 2048;
 // several times over and keeps a model that starts a job every call from filling the machine.
 pub(crate) const MOST_JOBS: usize = 8;
 
+// PIN(2026-12-18): design value. Ended jobs `/jobs` lists and reads the log of, once their end was told: as many as
+// may run at once, so a chat that looks after a burst of ends still finds each, and a long session does not grow.
+const MOST_ENDED: usize = 8;
+
+fn prune(table: &mut Vec<Job>, session: SessionId) {
+    let done = |job: &Job| job.session == session && job.view.end.is_some() && job.told;
+    let mut over = table
+        .iter()
+        .filter(|job| done(job))
+        .count()
+        .saturating_sub(MOST_ENDED);
+    table.retain(|job| {
+        if over > 0 && done(job) {
+            over -= 1;
+            return false;
+        }
+        true
+    });
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JobsLeft {
     pub stopped: Vec<String>,
@@ -166,6 +186,8 @@ impl Jobs {
             job.view.end = Some(end);
             job.tail = tail;
             job.task = None;
+            let session = job.session;
+            prune(&mut table, session);
         }
         drop(table);
         self.changed.notify_one();
@@ -195,7 +217,8 @@ impl Jobs {
     pub(crate) fn note(&self, session: SessionId) -> Option<String> {
         let mut text = NOTE_LEAD.to_owned();
         let mut told = false;
-        for job in self.lock().iter_mut() {
+        let mut table = self.lock();
+        for job in table.iter_mut() {
             let Some(end) = job.view.end else {
                 continue;
             };
@@ -228,6 +251,7 @@ impl Jobs {
                 text.push_str(&job.tail);
             }
         }
+        prune(&mut table, session);
         told.then_some(text)
     }
 
