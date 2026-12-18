@@ -3,6 +3,7 @@
 mod adddir;
 mod app;
 mod args;
+mod capped;
 mod chat;
 mod civil;
 mod completions;

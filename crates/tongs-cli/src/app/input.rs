@@ -1,6 +1,7 @@
 use std::fmt;
 use std::io::{self, IsTerminal, Read};
 
+use crate::capped;
 use crate::exit::Exit;
 
 // PIN(2026-12-10): design value [d]. 1 MiB is about 256k tokens at 4 bytes a token [u: the ratio varies], above the
@@ -56,14 +57,9 @@ impl Prompt {
 }
 
 fn read_text(stream: &mut dyn Read) -> Result<String, Error> {
-    let mut bytes = Vec::new();
-    stream
-        .take(STDIN_LIMIT.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(Error::Read)?;
-    if u64::try_from(bytes.len()).is_ok_and(|read| read > STDIN_LIMIT) {
+    let Some(bytes) = capped::read(stream, STDIN_LIMIT).map_err(Error::Read)? else {
         return Err(Error::TooLarge);
-    }
+    };
     String::from_utf8(bytes).map_err(|error| Error::NotUtf8 {
         valid_up_to: error.utf8_error().valid_up_to(),
     })

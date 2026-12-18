@@ -1,5 +1,5 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use tongs_core::hooks::sha256_hex;
@@ -8,6 +8,7 @@ use super::error::Error;
 use super::file::File;
 use super::path::{self, Place};
 use crate::app::Env;
+use crate::capped;
 use crate::state_dir::Os;
 
 pub(crate) const STARTER: &str = r#"{
@@ -125,18 +126,14 @@ fn read_folder(path: &Path) -> Option<Result<FolderRead, String>> {
         )));
     }
     let read = fs::File::open(path)
-        .and_then(|file| {
-            let mut bytes = Vec::new();
-            file.take(FOLDER_MAX_BYTES + 1).read_to_end(&mut bytes)?;
-            Ok(bytes)
-        })
+        .and_then(|mut file| capped::read(&mut file, FOLDER_MAX_BYTES))
         .map_err(|error| error.to_string())
         .and_then(|bytes| {
-            if bytes.len() as u64 > FOLDER_MAX_BYTES {
+            let Some(bytes) = bytes else {
                 return Err(format!(
                     "it is over the {FOLDER_MAX_BYTES} bytes a folder's config file may be"
                 ));
-            }
+            };
             String::from_utf8(bytes).map_err(|error| {
                 format!(
                     "it is not UTF-8 from byte {}",

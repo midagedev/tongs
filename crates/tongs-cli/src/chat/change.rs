@@ -1,9 +1,11 @@
-use std::io::{ErrorKind, Read as _};
+use std::io::ErrorKind;
 use std::time::Duration;
 
 use serde::Deserialize;
 use similar::{Algorithm, TextDiff};
 use tongs_core::workfolder::{Opened, Special, WorkPath};
+
+use crate::capped;
 
 pub(crate) const PREVIEW_BYTES: u64 = 1024 * 1024;
 
@@ -69,14 +71,11 @@ pub(crate) fn current(path: &WorkPath) -> Result<Option<String>, NoDiff> {
     if len > PREVIEW_BYTES {
         return Err(NoDiff::TooLarge);
     }
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(PREVIEW_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| NoDiff::Unreadable(error.kind()))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > PREVIEW_BYTES {
+    let Some(bytes) =
+        capped::read(&mut file, PREVIEW_BYTES).map_err(|error| NoDiff::Unreadable(error.kind()))?
+    else {
         return Err(NoDiff::TooLarge);
-    }
+    };
     let text = String::from_utf8(bytes).map_err(|_| NoDiff::NotText)?;
     if text.contains('\0') {
         return Err(NoDiff::NotText);

@@ -1,10 +1,11 @@
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::app::project::{Name, Project};
 use crate::args::ProjectFile;
+use crate::capped;
 use crate::exit::Exit;
 use crate::language::Language;
 
@@ -342,14 +343,12 @@ fn read_file(path: &Path) -> Result<Replacement, FileError> {
         }
         Err(error) => return Err(FileError::Unreadable { path: at(), error }),
     }
-    let file = File::open(path).map_err(|error| FileError::Unreadable { path: at(), error })?;
-    let mut bytes = Vec::new();
-    file.take(FILE_LIMIT.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| FileError::Unreadable { path: at(), error })?;
-    if u64::try_from(bytes.len()).is_ok_and(|read| read > FILE_LIMIT) {
+    let mut file = File::open(path).map_err(|error| FileError::Unreadable { path: at(), error })?;
+    let Some(bytes) = capped::read(&mut file, FILE_LIMIT)
+        .map_err(|error| FileError::Unreadable { path: at(), error })?
+    else {
         return Err(FileError::TooLarge { path: at() });
-    }
+    };
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Replacement { path: at(), text }),
         Err(error) => Err(FileError::NotUtf8 {

@@ -1,8 +1,9 @@
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::args::ProjectFile;
+use crate::capped;
 use crate::exit::Exit;
 
 pub(crate) const NAME: &str = "AGENTS.md";
@@ -179,7 +180,7 @@ fn dangling(path: PathBuf) -> Error {
     }
 }
 
-fn read(file: File, path: PathBuf, name: Name) -> Result<Instructions, Error> {
+fn read(mut file: File, path: PathBuf, name: Name) -> Result<Instructions, Error> {
     let is_file = file
         .metadata()
         .map_err(|error| Error::Unreadable {
@@ -190,16 +191,13 @@ fn read(file: File, path: PathBuf, name: Name) -> Result<Instructions, Error> {
     if !is_file {
         return Err(Error::NotAFile { path });
     }
-    let mut bytes = Vec::new();
-    file.take(LIMIT.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| Error::Unreadable {
-            path: path.clone(),
-            error,
-        })?;
-    if u64::try_from(bytes.len()).is_ok_and(|read| read > LIMIT) {
+    let read = capped::read(&mut file, LIMIT).map_err(|error| Error::Unreadable {
+        path: path.clone(),
+        error,
+    })?;
+    let Some(bytes) = read else {
         return Err(Error::TooLarge { path });
-    }
+    };
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Instructions {
             name,

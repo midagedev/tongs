@@ -4,7 +4,7 @@ mod tally;
 mod unattended;
 
 use std::future::Future;
-use std::io::{self, Read as _, Write};
+use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,6 +42,7 @@ use self::unattended::Unattended;
 use crate::app::input::{Input, Prompt};
 use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::{Agent, ArgError, JsonDeltas, Output, Said};
+use crate::capped;
 use crate::chat::{
     self, Basis, Context, Finish, Mapper, Mcp, Now, Placed, Running, Served, Start, Tools,
     Unworked, Window, unlisted_row,
@@ -308,27 +309,25 @@ fn load_output_schema(path: &Path, here: Here<'_>) -> Result<JsonSchema, Failure
             })?
             .join(path)
     };
-    let file = std::fs::File::open(&resolved).map_err(|error| Failure::OutputSchemaRead {
+    let mut file = std::fs::File::open(&resolved).map_err(|error| Failure::OutputSchemaRead {
         path: resolved.clone(),
         error,
     })?;
-    let cap = MAX_SCHEMA_BYTES.get().saturating_add(1);
-    let mut bytes = Vec::new();
-    file.take(cap)
-        .read_to_end(&mut bytes)
-        .map_err(|error| Failure::OutputSchemaRead {
+    let read = capped::read(&mut file, MAX_SCHEMA_BYTES.get()).map_err(|error| {
+        Failure::OutputSchemaRead {
             path: resolved.clone(),
             error,
-        })?;
-    if Bytes::of_len(bytes.len()) > MAX_SCHEMA_BYTES {
+        }
+    })?;
+    let Some(bytes) = read else {
         return Err(Failure::OutputSchema {
             path: resolved,
             error: SchemaError::TooLarge {
-                bytes: Bytes::of_len(bytes.len()),
+                bytes: Bytes::new(MAX_SCHEMA_BYTES.get().saturating_add(1)),
                 limit: MAX_SCHEMA_BYTES,
             },
         });
-    }
+    };
     let text = String::from_utf8(bytes).map_err(|_| Failure::OutputSchemaRead {
         path: resolved.clone(),
         error: io::Error::new(io::ErrorKind::InvalidData, "file is not valid UTF-8"),
