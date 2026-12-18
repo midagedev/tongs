@@ -2263,7 +2263,11 @@ impl State {
                 };
                 let now = self.now;
                 if let Some(Overlay::Jobs(view)) = self.mode.overlay_mut() {
-                    effects.extend(view.due(now));
+                    for due in view.due(now) {
+                        if !effects.contains(&due) {
+                            effects.push(due);
+                        }
+                    }
                 }
                 effects
             }

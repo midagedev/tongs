@@ -228,14 +228,26 @@ impl JobsView {
         }
     }
 
-    pub(crate) fn due(&mut self, now: Mono) -> Option<Effect> {
-        let follow = self.follow.as_mut()?;
-        (now.since(follow.asked) >= FOLLOW_MS).then(|| {
+    pub(crate) fn due(&mut self, now: Mono) -> Vec<Effect> {
+        let mut due = Vec::new();
+        if self
+            .armed
+            .is_some_and(|(_, since)| now.since(since) >= QUIT_WINDOW_MS)
+        {
+            self.armed = None;
+            due.push(Effect::Redraw);
+        }
+        if let Some(follow) = self
+            .follow
+            .as_mut()
+            .filter(|follow| now.since(follow.asked) >= FOLLOW_MS)
+        {
             follow.asked = now;
-            Effect::JobTail {
+            due.push(Effect::JobTail {
                 number: follow.number,
-            }
-        })
+            });
+        }
+        due
     }
 
     pub(crate) fn wait(&self, jobs: &JobsSeen, now: Mono) -> Option<u64> {
@@ -245,7 +257,8 @@ impl JobsView {
             .map(|follow| FOLLOW_MS.saturating_sub(now.since(follow.asked)).max(1));
         let armed = self
             .armed
-            .map(|(_, since)| QUIT_WINDOW_MS.saturating_sub(now.since(since)).max(1));
+            .map(|(_, since)| QUIT_WINDOW_MS.saturating_sub(now.since(since)))
+            .filter(|left| *left > 0);
         [follow, armed, jobs.to_next_second(now)]
             .into_iter()
             .flatten()

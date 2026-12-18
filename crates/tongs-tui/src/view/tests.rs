@@ -2478,3 +2478,40 @@ fn while_the_models_shell_call_runs_ctrl_b_asks_to_move_it_and_the_hint_row_says
         "a run being stopped moves nothing"
     );
 }
+
+#[test]
+fn an_x_whose_window_passed_is_taken_back_on_the_tick_and_wakes_the_loop_no_more() {
+    let mut s = two_jobs(COLS, 24);
+    open_jobs(&mut s);
+    press(&mut s, KeyCode::Down);
+    keys(&mut s, "x");
+    let armed = |s: &State| {
+        frame_rows(s)
+            .iter()
+            .any(|row| row.trim_end() == "x again to stop [3]")
+    };
+    assert!(armed(&s));
+    assert_eq!(
+        s.tick_interval(),
+        Some(1_000),
+        "the clock's next second and the window's end are both a second away"
+    );
+    at(&mut s, 100_999);
+    assert!(armed(&s), "within the window it still asks");
+    at(&mut s, 101_000);
+    assert!(
+        !armed(&s),
+        "the tick at the window's end takes the question back"
+    );
+    let wait = s.tick_interval();
+    assert!(
+        wait.is_some_and(|wait| wait >= 100),
+        "nothing left to wait for but the clock's next second: {wait:?}"
+    );
+    at(&mut s, 101_500);
+    assert_eq!(
+        keys(&mut s, "x"),
+        Vec::<crate::msg::Effect>::new(),
+        "an x after it arms again and stops nothing"
+    );
+}
