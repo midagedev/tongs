@@ -69,15 +69,46 @@ const RETRY_AFTER_CAP_MS: u64 = 60_000;
 const SPREAD_PERMILLE: u16 = 200;
 // PIN(2026-12-16): a 429 whose `error.code` or `error.type` is in this table says the quota or balance is spent, not a
 // rate: retrying cannot help, so it ends `quota_spent`. Any other 429 body counts as a request-rate limit.
-const SPENT: [&str; 2] = [
+const SPENT: [&str; 4] = [
     // PIN(2026-12-16): z.ai, `error.code`: observed in a coding-plan 429 with the plan expired and no `Retry-After`:
     // `{"error":{"code":"1309","message":"Your GLM Coding Plan package has expired and is ..."}}`; the same code is
     // listed with HTTP 429 at https://docs.z.ai/api-reference/api-code (read 2026-12-16).
     "1309",
+    // PIN(2026-12-19): z.ai, `error.code`, listed with HTTP 429: "Insufficient balance or no resource package. Please
+    // recharge." (https://docs.z.ai/api-reference/api-code, read 2026-12-19) [u: no body observed].
+    "1113",
+    // PIN(2026-12-19): z.ai, `error.code`, listed with HTTP 429: "Your enterprise package has expired. Please contact
+    // your enterprise administrator." (https://docs.z.ai/api-reference/api-code, read 2026-12-19) [u: no body
+    // observed].
+    "1314",
     // PIN(2026-12-16): OpenAI, `error.type`: "The broader `error.type` can still be `insufficient_quota`." (section
     // "API errors" of https://developers.openai.com/api/docs/guides/error-codes, read 2026-12-16). The same value is
     // matched in `error.code` too; the page does not say that field carries it.
     "insufficient_quota",
+];
+// PIN(2026-12-19): a 429 whose `error.code` is in this table says a usage limit of the plan is reached and resets at a
+// time the message names, hours or days away: 331 s of request-rate retries cannot reach it, so it ends `quota_spent`
+// at once, and the line says to run again after that time. The time is not read: no body with it was observed and the
+// page does not give its format, so the message quoted in the line is what carries it. Each row is listed with HTTP 429
+// at https://docs.z.ai/api-reference/api-code (read 2026-12-19) [u: no body observed].
+const RESETS: [&str; 8] = [
+    // PIN(2026-12-19): "Usage limit reached for `{number}` `{unit}`. Your limit will reset at `{next_flush_time}`". The
+    // window is a placeholder, so that it is long is not shown [u].
+    "1308",
+    // PIN(2026-12-19): "Weekly/Monthly Limit Exhausted. Your limit will reset at `{next_flush_time}`"
+    "1310",
+    // PIN(2026-12-19): "Usage limit reached for the past 5 hours. Insufficient balance for extra usage. Resets at
+    // `{next_flush_time}`."
+    "1316",
+    // PIN(2026-12-19): "Usage limit reached for the past 7 days. Insufficient balance for extra usage. Resets at
+    // `{next_flush_time}`."
+    "1317",
+    // PIN(2026-12-19): "Usage limit reached for the past 5 hours. Extra usage is not available due to monthly spend
+    // limit. Resets at `{next_flush_time}`." 1320 reads the same on the page.
+    "1318",
+    // PIN(2026-12-19): "Usage limit reached for the past 7 days. Extra usage is not available due to monthly spend
+    // limit. Resets at `{next_flush_time}`." 1321 reads the same on the page.
+    "1319", "1320", "1321",
 ];
 
 impl Default for Retries {
@@ -95,15 +126,24 @@ impl Default for Retries {
     }
 }
 
-fn quota_spent(error: &ServerError) -> bool {
+fn names(error: &ServerError, table: &[&str]) -> bool {
     [error.code.as_deref(), error.kind.as_deref()]
         .into_iter()
         .flatten()
-        .any(|said| SPENT.contains(&said))
+        .any(|said| table.contains(&said))
 }
 
+fn refused_with(error: &EngineError, table: &[&str]) -> bool {
+    matches!(error, EngineError::Http { status: 429, error, .. } if names(error, table))
+}
+
+// WHY: both tables end the request at once; `resets` only changes the next step the failure names.
 pub(crate) fn spent(error: &EngineError) -> bool {
-    matches!(error, EngineError::Http { status: 429, error, .. } if quota_spent(error))
+    refused_with(error, &SPENT) || resets(error)
+}
+
+pub(crate) fn resets(error: &EngineError) -> bool {
+    refused_with(error, &RESETS)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
