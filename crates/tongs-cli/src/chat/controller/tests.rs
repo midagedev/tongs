@@ -4501,6 +4501,7 @@ fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_ch
 }
 
 mod compacting;
+mod jobs;
 mod queued;
 
 mod composing;

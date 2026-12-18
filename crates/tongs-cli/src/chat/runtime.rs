@@ -830,10 +830,11 @@ async fn waited(wait: Option<Duration>, session: &Session) {
 }
 
 fn woke(controller: &mut Controller, session: &Session) {
-    if session
-        .jobs()
-        .is_some_and(|jobs| jobs.has_news(session.id()))
-    {
+    let Some(jobs) = session.jobs() else {
+        return;
+    };
+    controller.jobs_now(jobs.list(session.id()));
+    if jobs.has_news(session.id()) {
         controller.job_ended();
     }
 }
