@@ -6930,12 +6930,12 @@ async fn a_run_stops_its_background_job_at_its_end_and_lists_a_kept_one_that_out
                 .with_call(ToolCallReply::new(
                     "c1",
                     "shell",
-                    &json!({"command": "echo $$ > job.pid; exec /bin/sleep 300", "background": true}).to_string(),
+                    json!({"command": "echo $$ > job.pid; exec /bin/sleep 300", "background": true}).to_string(),
                 ))
                 .with_call(ToolCallReply::new(
                     "c2",
                     "shell",
-                    &json!({"command": "echo $$ > kept.pid; exec /bin/sleep 300", "background": true, "keep": true}).to_string(),
+                    json!({"command": "echo $$ > kept.pid; exec /bin/sleep 300", "background": true, "keep": true}).to_string(),
                 )),
         ),
         Reply::text("Started."),

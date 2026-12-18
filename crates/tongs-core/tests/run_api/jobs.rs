@@ -1,4 +1,8 @@
 #![cfg(unix)]
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "a test reads the one kind of entry or result it looks for"
+)]
 
 use std::path::PathBuf;
 use std::sync::Arc;

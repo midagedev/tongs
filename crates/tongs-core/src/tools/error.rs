@@ -306,7 +306,10 @@ impl ToolError {
             Self::Image { .. }
             | Self::CannotSee { .. }
             | Self::NoBlobStore
-            | Self::TooManyImages { .. } => self.to_string(),
+            | Self::TooManyImages { .. }
+            | Self::TooManyJobs { .. }
+            | Self::NoJobLog
+            | Self::JobOutsideRun => self.to_string(),
             Self::ContentTooLarge { bytes, limit } => format!(
                 "{name}: the content has {bytes} and the limit is {limit}; write less, or split it across files."
             ),
@@ -348,7 +351,6 @@ impl ToolError {
                 format!("{name}: {what} is not available on {platform}; use another tool.")
             }
             Self::WorkerLost => format!("{name}: the tool stopped before it finished; try again."),
-            Self::TooManyJobs { .. } | Self::NoJobLog | Self::JobOutsideRun => self.to_string(),
         }
     }
 }
