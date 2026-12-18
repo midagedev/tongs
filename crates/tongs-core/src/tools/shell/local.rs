@@ -284,6 +284,10 @@ mod unix {
             }
         }
 
+        fn has_a_live_member(&self) -> Result<bool, ExecError> {
+            Ok(self.signal(None)? && !self.pgid.is_some_and(only_zombies))
+        }
+
         fn kill_once(&mut self) -> Result<bool, ExecError> {
             let alive = self.signal(Some(Signal::SIGKILL))?;
             if !alive {
@@ -305,6 +309,35 @@ mod unix {
                 killpg(pgid, Signal::SIGKILL).ok();
             }
         }
+    }
+
+    // WHY: Linux keeps an exited member in its group until it is reaped, and an orphan under a PID 1 that never reaps
+    // (a container's `sleep infinity`) stays a zombie there for good: `tar xzf f | head` leaves tar's gzip so.
+    #[cfg(target_os = "linux")]
+    fn only_zombies(pgid: Pid) -> bool {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return false;
+        };
+        !entries.filter_map(Result::ok).any(|entry| {
+            std::fs::read_to_string(entry.path().join("stat"))
+                .is_ok_and(|stat| live_member(&stat, pgid.as_raw()))
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    const fn only_zombies(_pgid: Pid) -> bool {
+        false
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn live_member(stat: &str, pgid: i32) -> bool {
+        let Some((_, fields)) = stat.rsplit_once(") ") else {
+            return false;
+        };
+        let mut fields = fields.split(' ');
+        let state = fields.next();
+        let group = fields.nth(1).and_then(|group| group.parse::<i32>().ok());
+        group == Some(pgid) && !matches!(state, Some("Z" | "X"))
     }
 
     fn group_id(pid: u32) -> Option<Pid> {
@@ -488,7 +521,7 @@ mod unix {
             until: Instant,
             room: Room,
         ) -> Result<Phase, ExecError> {
-            let left = if self.process.group.signal(None)? {
+            let left = if self.process.group.has_a_live_member()? {
                 LeftBehind::Running
             } else {
                 LeftBehind::Nothing
@@ -983,6 +1016,23 @@ mod unix {
                 drain: Duration::ZERO,
                 room: DRAIN_ROOM,
             }
+        }
+
+        #[test]
+        fn a_member_of_the_group_is_live_unless_it_is_a_zombie() {
+            let line = |state: &str, group: i32| format!("42 (a (b) c) {state} 1 {group} 42 0 -1");
+            assert!(live_member(&line("S", 7), 7), "a sleeping member is live");
+            assert!(live_member(&line("R", 7), 7), "a running member is live");
+            assert!(!live_member(&line("Z", 7), 7), "a zombie has exited");
+            assert!(!live_member(&line("X", 7), 7), "a dead task has exited");
+            assert!(
+                !live_member(&line("S", 8), 7),
+                "a process of another group is not a member"
+            );
+            assert!(
+                !live_member("garbage", 7),
+                "a line that does not parse names no member"
+            );
         }
 
         #[test]

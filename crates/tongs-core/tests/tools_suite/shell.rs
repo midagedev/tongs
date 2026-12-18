@@ -785,6 +785,38 @@ async fn the_line_at_the_longest_limit_starts_a_job_that_outlives_the_call() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_member_that_exited_and_that_nobody_reaped_is_not_said_to_be_left_running() {
+    use std::os::unix::process::CommandExt as _;
+    let rig = Rig::new("zombie_member");
+    let plan = rig
+        .plan(&json!({"command": "echo $$ > group.pid; until [ -s zombie.pid ] && grep -q ') Z' /proc/$(cat zombie.pid)/stat; do sleep 0.01; done; echo over"}))
+        .expect("plans");
+    let cancel = CancellationToken::new();
+    let call = tokio::time::timeout(NEVER_ENDS, rig.tool.execute(&plan, &rig.cx, &cancel));
+    let joined = async {
+        let group = pid_in(&rig.dir.join("group.pid")).await;
+        let zombie = std::process::Command::new("true")
+            .process_group(group)
+            .spawn()
+            .expect("a process joins the command's group");
+        rig.dir.file("zombie.pid", &format!("{}\n", zombie.id()));
+        zombie
+    };
+    let (report, _unreaped) = tokio::join!(call, joined);
+    let report = report
+        .expect("the call ended by itself")
+        .expect("the command ran");
+    // WHY: the red line before the change: the zombie kept `killpg(pgid, 0)` answering, so the result ended with
+    // LEFT_RUNNING, as `tar xzf f | head` did under a PID 1 that never reaps.
+    assert_eq!(
+        report.render(),
+        "exit_code: 0\nover\n",
+        "a member that has exited is not a process left running, though nobody reaped it"
+    );
+}
+
 #[tokio::test]
 async fn nothing_a_command_leaves_behind_can_add_output_after_its_exit() {
     let rig = Rig::new("no_late_output");
