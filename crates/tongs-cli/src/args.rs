@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use tongs_core::entry::EnvName;
 use tongs_core::ids::{ParseIdError, SessionId};
+use tongs_core::text::cut_chars;
 use tongs_core::tools::{AllPermit, ApprovalMode, FrozenMode, Protected};
 
 use crate::adddir::{AddDir, Empty};
@@ -1342,11 +1343,7 @@ impl ArgError {
 const QUOTED: usize = 40;
 
 fn quoted(text: &str) -> String {
-    let mut shown: String = text.chars().take(QUOTED).collect();
-    if text.chars().count() > QUOTED {
-        shown.push('…');
-    }
-    shown
+    cut_chars(text, QUOTED)
 }
 
 fn unexpected_argument(verb: Verb, given: &str) -> String {

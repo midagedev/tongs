@@ -6,6 +6,8 @@ use super::answer::Answer;
 use super::pages::key;
 use super::units::{Millis, Tokens, UnixMillis};
 
+use crate::text::cut_chars;
+
 const CONTEXT_FULL_TYPE: &str = "exceed_context_size_error";
 
 const REQUEST_FIELD: &str = "n_prompt_tokens";
@@ -162,13 +164,7 @@ pub(super) fn text_of(value: &Value) -> String {
 }
 
 pub(super) fn snippet(bytes: &[u8], limit: usize) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let text = text.trim();
-    let mut kept: String = text.chars().take(limit).collect();
-    if text.chars().count() > limit {
-        kept.push('…');
-    }
-    kept
+    cut_chars(String::from_utf8_lossy(bytes).trim(), limit)
 }
 
 pub(super) fn chain(error: &dyn std::error::Error) -> String {

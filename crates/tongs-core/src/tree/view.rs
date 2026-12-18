@@ -9,6 +9,7 @@ use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
 use crate::outcome::{Reused, Verdict};
 use crate::store::Holding;
+use crate::text;
 use crate::units::{Bytes, Tokens, UnixMillis};
 
 // PIN(2026-12-09): 120 characters — design value: a label is one line of an overlay or a list; a terminal of 80 to 200
@@ -355,11 +356,8 @@ pub(crate) fn cap_first_line(text: &str) -> String {
     title_of(text)
 }
 
-fn first_line(text: &str) -> &str {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default()
+fn first_line(said: &str) -> &str {
+    text::first_line(said).unwrap_or_default()
 }
 
 fn trim_trailing_cut(text: &str) -> &str {
