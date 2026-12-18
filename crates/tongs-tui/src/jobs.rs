@@ -57,12 +57,7 @@ impl JobsSeen {
 
 pub(crate) fn count_badge(running: usize, palette: Palette) -> Option<Line> {
     let noun = if running == 1 { "job" } else { "jobs" };
-    (running > 0).then(|| {
-        let mut line = Line::styled(&running.to_string(), palette.style(Role::Text));
-        line.push_text(" ", palette.style(Role::Dim));
-        line.push_text(noun, palette.style(Role::Dim));
-        line
-    })
+    (running > 0).then(|| Line::styled(&format!("{running} {noun}"), palette.style(Role::Dim)))
 }
 
 pub(crate) fn wanted_rows(running: usize, rows: u16) -> usize {
@@ -73,6 +68,7 @@ pub(crate) fn wanted_rows(running: usize, rows: u16) -> usize {
     }
 }
 
+#[inline(never)]
 pub(crate) fn live_rows(
     jobs: &JobsSeen,
     budget: usize,
@@ -101,29 +97,48 @@ pub(crate) fn live_rows(
     rows
 }
 
-fn live_row(seen: &Seen, now: Mono, mark: (&str, Style), width: u16, palette: Palette) -> Line {
-    let (text, dim) = (palette.style(Role::Text), palette.style(Role::Dim));
-    let mut line = Line::styled(INDENT, text);
-    line.push_text(mark.0, mark.1);
-    line.push_text(&format!(" [{}] ", seen.line.number), text);
-    let time = elapsed(now.since(seen.since));
-    let command = clean(seen.line.command.lines().next().unwrap_or_default());
-    let room = width.saturating_sub(line.width() + 3 + display_width(&time));
-    if room < TEXT_MIN {
-        line.push_text(&time, dim);
-        return line.truncated(width);
-    }
-    let command = truncate_boundary(&command, room);
-    let left = room - display_width(&command);
-    line.push_text(&command, text);
-    line.push_text(" · ", palette.style(Role::Faint));
-    line.push_text(&time, dim);
-    let last = clean(seen.line.last.trim());
-    if !last.is_empty() && left >= TEXT_MIN + 3 {
-        line.push_text(" · ", palette.style(Role::Faint));
-        line.push_text(&truncate_boundary(&last, left - 3), dim);
+// WHY: one loop pushes every span, so a row's many pieces cost one copy of the span code and not one each.
+#[inline(never)]
+fn line_of(parts: &[(&str, Style)]) -> Line {
+    let mut line = Line::new();
+    for (text, style) in parts {
+        line.push_text(text, *style);
     }
     line
+}
+
+fn live_row(seen: &Seen, now: Mono, mark: (&str, Style), width: u16, palette: Palette) -> Line {
+    let [text, dim, faint] = [Role::Text, Role::Dim, Role::Faint].map(|role| palette.style(role));
+    let head = format!(" [{}] ", seen.line.number);
+    let time = elapsed(now.since(seen.since));
+    let used = display_width(INDENT) + display_width(mark.0) + display_width(&head);
+    let room = width.saturating_sub(used + 3 + display_width(&time));
+    if room < TEXT_MIN {
+        return line_of(&[(INDENT, text), mark, (&head, text), (&time, dim)]).truncated(width);
+    }
+    let command = truncate_boundary(&clean(first_line(&seen.line.command)), room);
+    let left = room - display_width(&command);
+    let last = clean(seen.line.last.trim());
+    let last = if left >= TEXT_MIN + 3 {
+        truncate_boundary(&last, left - 3)
+    } else {
+        String::new()
+    };
+    let gap = if last.is_empty() { "" } else { " · " };
+    line_of(&[
+        (INDENT, text),
+        mark,
+        (&head, text),
+        (&command, text),
+        (" · ", faint),
+        (&time, dim),
+        (gap, faint),
+        (&last, dim),
+    ])
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
 }
 
 #[derive(Debug, Default)]
@@ -237,6 +252,7 @@ impl JobsView {
             .min()
     }
 
+    #[inline(never)]
     pub(crate) fn draw(&self, jobs: &JobsSeen, now: Mono, buf: &mut Buffer, palette: Palette) {
         let (w, h) = (buf.width(), buf.height());
         if w == 0 || h == 0 {
@@ -248,8 +264,11 @@ impl JobsView {
                 .iter()
                 .find(|seen| seen.line.number == follow.number);
             let what = seen.map_or_else(String::new, |seen| {
-                let command = clean(seen.line.command.lines().next().unwrap_or_default());
-                format!("[{}] {command}", follow.number)
+                format!(
+                    "[{}] {}",
+                    follow.number,
+                    clean(first_line(&seen.line.command))
+                )
             });
             put_pair(
                 buf,
@@ -313,28 +332,23 @@ impl JobsView {
             .take(slice.end)
             .skip(slice.start)
         {
-            let on = |role: Role| {
-                if at == selected {
-                    palette.on(role, Tint::Selected)
-                } else {
-                    palette.style(role)
-                }
-            };
-            let mark = if at == selected { "› " } else { "  " };
-            let mut line = Line::styled(mark, on(Role::Accent));
-            line.push_text(&format!("[{}] ", seen.line.number), on(Role::Text));
+            let tint = (at == selected).then_some(Tint::Selected);
             let failed = seen.line.end.as_ref().is_some_and(|end| end.failed);
-            line.push_text(
-                &state_words(seen, now),
-                on(if failed { Role::Warn } else { Role::Dim }),
-            );
-            line.push_text(" · ", on(Role::Faint));
-            line.push_text(
-                &clean(seen.line.command.lines().next().unwrap_or_default()),
-                on(Role::Text),
-            );
-            line.push_text(" · ", on(Role::Faint));
-            line.push_text(&seen.line.log, on(Role::Dim));
+            let state = if failed { Role::Warn } else { Role::Dim };
+            let [accent, text, said, faint, dim] =
+                [Role::Accent, Role::Text, state, Role::Faint, Role::Dim].map(|role| {
+                    tint.map_or_else(|| palette.style(role), |tint| palette.on(role, tint))
+                });
+            let mark = if tint.is_some() { "› " } else { "  " };
+            let line = line_of(&[
+                (mark, accent),
+                (&format!("[{}] ", seen.line.number), text),
+                (&state_words(seen, now), said),
+                (" · ", faint),
+                (&clean(first_line(&seen.line.command)), text),
+                (" · ", faint),
+                (&seen.line.log, dim),
+            ]);
             buf.put_line(0, y, &line.truncated(w), w);
             y += 1;
         }
