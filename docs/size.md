@@ -818,3 +818,16 @@ a frame, and saves 1,052 on the seventh, whose take and limit check sat in two f
 clippy warned of it on macOS. The same helper for tongs-core's own capped reads (the two skill readers, and the file
 tools' and grep's, which read into a buffer sized ahead) was measured at +1,808 before the rebase and not taken: those
 copies stay, an R26 breach left open.
+
+**Linker folding, measured on the Linux targets and not taken.** The release workflow run by hand on main `4c57eae2`,
+Rust 1.93.1, with the linker flags added to the `RUSTFLAGS` of `tools/release/package.sh`; all four targets built and
+passed their smoke runs. Stripped files, bytes:
+
+| Target | Default | `lld`, `--icf=all` | `lld`, `--icf=safe` | `gold`, `--icf=safe` | `gold`, `--icf=all` |
+|---|---:|---:|---:|---:|---:|
+| x86_64 Linux | 9,860,520 | 9,803,368 (−57,152) | unchanged | 9,824,720 (−35,800) | |
+| aarch64 Linux | 8,525,784 | | | 8,395,128 (−130,656) | 8,395,128 (−130,656) |
+
+On aarch64 `gold` gives the same file with either folding, so the bytes come from `gold` itself, not from folding. Not
+taken: this branch makes more room than either, and the reason of the `lld` row in the levers of "The gate (2026-12-13)"
+holds (a linker change on a target where another linker is the default, and a flag per target).
