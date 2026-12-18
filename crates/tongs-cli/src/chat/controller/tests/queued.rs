@@ -481,3 +481,36 @@ fn a_turn_that_ends_in_a_refusal_gives_a_queued_shell_line_back_as_typed_and_run
         "and the message queued behind it is on the row below, unsent:\n{text}"
     );
 }
+
+fn woken(rig: &mut Rig) -> usize {
+    rig.asked_of_runtime()
+        .iter()
+        .filter(|action| matches!(action, Action::Resume { woken: true, .. }))
+        .count()
+}
+
+#[test]
+fn a_model_jobs_end_wakes_an_idle_chat_once_and_waits_behind_a_draft_or_a_turn() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.typed("half");
+    rig.chat.job_ended();
+    assert_eq!(
+        woken(&mut rig),
+        0,
+        "nothing starts under the person's typing"
+    );
+    rig.key(Key::ctrl('u'));
+    let run = rig.send("first");
+    rig.chat.job_ended();
+    assert_eq!(woken(&mut rig), 0, "and nothing starts under the turn");
+    drop(run);
+    rig.end(Stop::EndTurn);
+    rig.asked_of_runtime();
+    rig.chat.job_ended();
+    rig.chat.job_ended();
+    assert_eq!(
+        woken(&mut rig),
+        1,
+        "an idle chat with an empty composer wakes, once while the woken turn runs"
+    );
+}

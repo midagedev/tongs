@@ -2504,7 +2504,7 @@ fn r_in_the_tree_while_the_tree_is_read_retries_once_it_lands_and_the_retried_tu
         rig.chat.move_done(Ok(()));
         let actions = rig.chat.actions();
         assert!(
-            matches!(actions.as_slice(), [Action::Resume { cancel }] if !cancel.is_cancelled()),
+            matches!(actions.as_slice(), [Action::Resume { cancel, woken: false }] if !cancel.is_cancelled()),
             "the request is sent again: {actions:?}"
         );
     }

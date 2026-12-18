@@ -152,7 +152,7 @@ impl Jobs {
             told: job.person,
         });
         drop(table);
-        self.changed.notify_waiters();
+        self.changed.notify_one();
     }
 
     fn ended(&self, number: u64, end: JobEnd, tail: String) {
@@ -164,7 +164,7 @@ impl Jobs {
             job.task = None;
         }
         drop(table);
-        self.changed.notify_waiters();
+        self.changed.notify_one();
     }
 
     pub fn changed(&self) -> &Notify {

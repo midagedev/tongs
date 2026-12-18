@@ -816,6 +816,28 @@ impl State {
         }
     }
 
+    fn empty(&self) -> bool {
+        matches!(self.mode.overlay(), Some(Overlay::Closed))
+            && self.composer.is_empty()
+            && !self.composer.is_searching()
+    }
+
+    #[must_use]
+    pub fn untouched(&self) -> bool {
+        let idle = match self.mode {
+            Mode::Idle {
+                compose: Compose::Message { .. },
+                ..
+            } => true,
+            Mode::Idle {
+                compose: Compose::Branch(_),
+                ..
+            }
+            | Mode::Running(_) => false,
+        };
+        self.empty() && idle && self.menu.is_none()
+    }
+
     fn quit_pending(&self, at: Mono) -> bool {
         self.quit_armed
             .is_some_and(|armed| at.since(armed) < QUIT_WINDOW_MS)
@@ -830,25 +852,9 @@ impl State {
     // decides whether the first Ctrl-C still stands.
     #[must_use]
     pub fn quits_at(&self, key: Key, at: Mono) -> bool {
-        let empty = matches!(self.mode.overlay(), Some(Overlay::Closed))
-            && self.composer.is_empty()
-            && !self.composer.is_searching();
-        let idle = match self.mode {
-            Mode::Idle {
-                compose: Compose::Message { .. },
-                ..
-            } => true,
-            Mode::Idle {
-                compose: Compose::Branch(_),
-                ..
-            }
-            | Mode::Running(_) => false,
-        };
         match key.code {
-            KeyCode::Char('d') if key.mods.ctrl => empty,
-            KeyCode::Char('c') if key.mods.ctrl => {
-                empty && idle && self.menu.is_none() && self.quit_pending(at)
-            }
+            KeyCode::Char('d') if key.mods.ctrl => self.empty(),
+            KeyCode::Char('c') if key.mods.ctrl => self.untouched() && self.quit_pending(at),
             KeyCode::Char(_)
             | KeyCode::Enter
             | KeyCode::Esc

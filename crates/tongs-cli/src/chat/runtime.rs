@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::select;
 use tokio::sync::mpsc;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tongs_core::clock::{Clock as _, SystemClock};
 use tongs_core::engine::CancellationToken;
 use tongs_core::events::{EventStream, Refusal};
@@ -689,7 +689,7 @@ async fn chat(
                     break Err(error);
                 }
             },
-            () = sleep(wait.unwrap_or_default()), if wait.is_some() => controller.wake(Wake::Timer, clock.now()),
+            () = waited(wait, session) => controller.wake(Wake::Timer, clock.now()),
         }
     };
     let history = tasks.writes_done(HISTORY_FLUSH).await;
@@ -821,6 +821,34 @@ async fn ready(
     session.set_todo_nudge(nudge)
 }
 
+async fn waited(wait: Option<Duration>, session: &Session) {
+    let jobs = session.jobs().unwrap_or_default();
+    // WHY: no wait asked is no timer: only a job's change wakes the loop then.
+    timeout(wait.unwrap_or(Duration::MAX), jobs.changed().notified())
+        .await
+        .ok();
+}
+
+fn woke(controller: &mut Controller, session: &Session) {
+    if session
+        .jobs()
+        .is_some_and(|jobs| jobs.has_news(session.id()))
+    {
+        controller.job_ended();
+    }
+}
+
+async fn resumed(
+    session: &Session,
+    woken: bool,
+    cancel: CancellationToken,
+) -> Result<RunEnd, RunError> {
+    if woken && let Some(end) = session.wake(cancel.clone()).await {
+        return end;
+    }
+    session.resume_run(cancel).await
+}
+
 fn act(
     controller: &mut Controller,
     terminal: &mut Terminal,
@@ -831,6 +859,7 @@ fn act(
 ) -> Result<(), ChatError> {
     let context = controller.planned();
     let nudge = saved.fixed.todo_nudge.nudge();
+    woke(controller, session);
     for action in controller.actions() {
         match action {
             Action::Prompt { text, cancel } => {
@@ -847,12 +876,12 @@ fn act(
                     Done::Run(Box::pin(with_grace(run, cancel.clone())).await)
                 });
             }
-            Action::Resume { cancel } => {
+            Action::Resume { cancel, woken } => {
                 let (session, placed) = (session.clone(), saved.placed.clone());
                 tasks.spawn(async move {
                     let run = async {
                         ready(&placed, &session, context, nudge).await?;
-                        session.resume_run(cancel.clone()).await
+                        resumed(&session, woken, cancel.clone()).await
                     };
                     Done::Run(Box::pin(with_grace(run, cancel.clone())).await)
                 });

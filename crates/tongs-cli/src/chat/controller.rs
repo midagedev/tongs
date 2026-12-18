@@ -91,6 +91,7 @@ pub(crate) enum Action {
     },
     Resume {
         cancel: CancellationToken,
+        woken: bool,
     },
     Compact {
         cancel: CancellationToken,
@@ -197,6 +198,7 @@ enum Moving {
 enum Begin {
     Message(String),
     Again,
+    Woken,
     Compaction(By),
 }
 
@@ -1939,6 +1941,12 @@ impl Controller {
         self.settle();
     }
 
+    pub(crate) fn job_ended(&mut self) {
+        if self.free() && self.ui.state().untouched() {
+            self.begin(Begin::Woken);
+        }
+    }
+
     fn settle(&mut self) {
         self.start_owed();
         self.start_record();
@@ -2481,16 +2489,17 @@ impl Controller {
         };
         let cancel = CancellationToken::new();
         let doing = match &how {
-            Begin::Message(_) | Begin::Again => Doing::Turn,
+            Begin::Message(_) | Begin::Again | Begin::Woken => Doing::Turn,
             Begin::Compaction(by) => Doing::Compaction(*by),
         };
         lanes.job = Job::Run(Run::new(cancel.clone(), doing));
         self.sent = self.current;
         let action = match how {
             Begin::Message(text) => Action::Prompt { text, cancel },
-            Begin::Again => {
+            Begin::Again | Begin::Woken => {
                 self.show(UiEvent::TurnStarted);
-                Action::Resume { cancel }
+                let woken = matches!(how, Begin::Woken);
+                Action::Resume { cancel, woken }
             }
             Begin::Compaction(_) => Action::Compact {
                 cancel,
