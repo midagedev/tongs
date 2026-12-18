@@ -356,10 +356,10 @@ async fn the_timeout_is_never_above_the_hosts_limit() {
     // followed "before\n". Every line it had is still there, in its place.
     // RE-PIN(2026-12-17): the line at the longest limit also gives the way to leave the job running, which only a result
     // whose background job had been stopped gave. Red before the change: the line ended at "finish in time.".
-    // RE-PIN(2026-12-18): that way is `background: true`, no longer a `perl … setsid` line to copy.
+    // RE-PIN(2026-12-18): that way is `run_in_background`, no longer a `perl … setsid` line to copy.
     assert_eq!(
         report.render(),
-        "exit_code: none (timed_out after 1 s; the command and the processes it started were ended)\nnote: timeout_s 3600 s is above the limit; 1 s was used\nbefore\nnote: 1 s is the longest a command may run. Split the job into steps that each finish in time, or start it with background: true and look at its log in later calls.\n",
+        "exit_code: none (timed_out after 1 s; the command and the processes it started were ended)\nnote: timeout_s 3600 s is above the limit; 1 s was used\nbefore\nnote: 1 s is the longest a command may run. Split the job into steps that each finish in time, or start it with run_in_background and look at its log in later calls.\n",
         "the result says so, in bytes that do not change"
     );
     let default = rig.run(json!({"command": "true"})).await;
@@ -433,7 +433,7 @@ async fn a_default_that_is_the_longest_allowed_is_named_as_the_longest_and_a_sil
     assert_eq!(report.limit, Limit::Ceiling, "the default is the longest");
     assert_eq!(
         report.render(),
-        "exit_code: none (timed_out after 700 ms; the command and the processes it started were ended)\n(no output)\nnote: 700 ms is the longest a command may run. Split the job into steps that each finish in time, or start it with background: true and look at its log in later calls.\n",
+        "exit_code: none (timed_out after 700 ms; the command and the processes it started were ended)\n(no output)\nnote: 700 ms is the longest a command may run. Split the job into steps that each finish in time, or start it with run_in_background and look at its log in later calls.\n",
         "no output reads as (no output), and the note is a line of its own"
     );
     let above = rig
@@ -478,17 +478,19 @@ fn the_tools_description_names_the_limits_a_call_gets_by_default() {
     let (default, longest) = (config.default_timeout.words(), config.max_timeout.words());
     assert!(
         description.contains(&format!(
-            "A command with no timeout_s is ended after {default} and none runs longer than {longest}, "
+            "A command with no timeout_s is ended after {default} and none runs longer than {longest}. "
         )),
         "the default and the longest, in one sentence: {description}"
     );
     assert!(
-        description.contains("split a longer job into steps that each finish in time"),
+        description.contains(
+            "For a server or a longer job, end the command with & or set run_in_background"
+        ),
         "and what to do past it: {description}"
     );
     assert!(
         !description.contains("poll"),
-        "a process a command leaves running is ended with it, so the tool never tells a model to leave one to poll: {description}"
+        "a job's end is told, so the tool never tells a model to poll for it: {description}"
     );
 }
 
@@ -657,7 +659,7 @@ async fn a_command_that_ignores_terminate_is_killed_after_the_grace_period() {
     );
 }
 
-const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or start it with background: true to leave it running past the call.";
+const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or with run_in_background to leave it running past the call.";
 
 const DETACHED_JOB: &str = "perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' sh -c 'sleep 1; echo done > detached.done' > job.log 2>&1";
 

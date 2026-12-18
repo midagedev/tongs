@@ -188,7 +188,7 @@ pub enum ToolError {
     #[error("worker_lost: the tool's worker stopped before it finished — try again")]
     WorkerLost,
     #[error(
-        "too_many_jobs: {most} background jobs are running, the most at once; wait for one to end, or stop one with kill -- -PGID."
+        "too_many_jobs: {most} background jobs are running, the most at once; wait for one to end, or stop one with stop."
     )]
     TooManyJobs { most: usize },
     #[error(

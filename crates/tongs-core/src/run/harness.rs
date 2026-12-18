@@ -258,7 +258,7 @@ impl Toolset {
             .with_jobs(Arc::clone(&self.jobs))
     }
 
-    pub(crate) fn jobs(&self) -> &Jobs {
+    pub(crate) const fn jobs(&self) -> &Arc<Jobs> {
         &self.jobs
     }
 

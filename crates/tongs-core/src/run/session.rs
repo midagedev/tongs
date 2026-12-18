@@ -36,7 +36,7 @@ use crate::projection::{PathImages, Projection, ProjectionError};
 use crate::sight::Sight;
 use crate::store::{BlobStore, Durability, FactStore, Store};
 use crate::todo::{Nudge, TodoEdit, TodoList, TodoTracker};
-use crate::tools::{ApprovalMode, JobsLeft, Recorded, recorded_mode};
+use crate::tools::{ApprovalMode, Jobs, JobsLeft, Recorded, recorded_mode};
 use crate::tree::{
     ActiveWindow, FLAG_CHECK_RELEVANT, FLAG_POLICY_ALWAYS, FLAG_TODO_RELEVANT, SessionCard, Tree,
     TreeError, TreeView,
@@ -541,6 +541,15 @@ impl Session {
             },
         });
         result
+    }
+
+    #[must_use]
+    pub fn jobs(&self) -> Option<Arc<Jobs>> {
+        self.inner
+            .seats
+            .tools
+            .as_ref()
+            .map(|seat| Arc::clone(seat.set.jobs()))
     }
 
     pub async fn end_session(

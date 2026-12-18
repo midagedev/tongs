@@ -19,8 +19,7 @@ pub use executor::{
     EndOutcome, Event, ExecEnv, ExecError, ExecRequest, Executor, ExitReport, LeftBehind,
     NoExecutor, OutputEnd, RunningCommand,
 };
-pub(crate) use jobs::Jobs;
-pub use jobs::{JobsLeft, KeptJob};
+pub use jobs::{Jobs, JobsLeft, KeptJob};
 pub use local::LocalExecutor;
 pub use log::KeptLog;
 pub use oom::{MEMORY_KILL_NOTICE, MemoryKill};
@@ -30,6 +29,7 @@ pub use sandbox::{
 };
 
 pub(crate) use self::capture::Capture;
+pub use self::jobs::{JobEnd, JobView, Which};
 use self::jobs::{MOST_JOBS, Watched};
 use self::log::Spool;
 use self::oom::KillCount;
@@ -43,17 +43,18 @@ use super::seam::{BoxFuture, Millis};
 use super::spec::ToolSpec;
 use super::support::{blocking, parse_args, push_fmt};
 use crate::entry::CommandEnd;
+use crate::ids::SessionId;
 use crate::workfolder::WorkPath;
 
 fn description() -> String {
     format!(
-        "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. A command with no timeout_s is ended after {} and none runs longer than {}, and a process it leaves running is ended with it, so split a longer job into steps that each finish in time, or start it with background: true. Such a job returns at once with its process group and a log to read or grep, you are told when it ends, kill -- -PGID stops it, and it is stopped when the session ends unless keep is true. Output is cut in the middle if it is long, and the result says how much. Prefer the file tools for reading and changing files.",
+        "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. A command with no timeout_s is ended after {} and none runs longer than {}. For a server or a longer job, end the command with & or set run_in_background: it runs on as job [N] with its output in the log the result names, you are told when it ends, and stop: N stops it. Output is cut in the middle if it is long, and the result says how much. Prefer the file tools for reading and changing files.",
         DEFAULT_SHELL_TIMEOUT.words(),
         MAX_SHELL_TIMEOUT.words()
     )
 }
 
-const SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line, run with sh -c."},"cwd":{"type":"string","description":"The folder to run in. Default: the work folder."},"timeout_s":{"type":"integer","description":"Seconds before the command is ended. There is a default and a limit."},"background":{"type":"boolean","description":"Run the command as a job past the call: give the program itself, not with & or nohup."},"keep":{"type":"boolean","description":"With background, leave the job running after tongs ends."}},"required":["command"],"additionalProperties":false}"#;
+const SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line, run with sh -c."},"cwd":{"type":"string","description":"The folder to run in. Default: the work folder."},"timeout_s":{"type":"integer","description":"Seconds before the command is ended. There is a default and a limit."},"run_in_background":{"type":"boolean","description":"Return at once and keep the command running as a job."},"keep":{"type":"boolean","description":"With run_in_background, leave the job running after tongs ends."},"stop":{"type":"string","description":"A job number, or all: stop those jobs instead of running a command."}},"additionalProperties":false}"#;
 
 const NAME: &str = "shell";
 
@@ -62,19 +63,34 @@ const IDLE_COMMANDS: [&str; 3] = ["", "true", ":"];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
+    #[serde(default)]
     command: String,
     cwd: Option<String>,
     timeout_s: Option<u64>,
     #[serde(default)]
-    background: bool,
+    run_in_background: bool,
     #[serde(default)]
     keep: bool,
+    stop: Option<serde_json::Value>,
+}
+
+impl Args {
+    fn stop(&self) -> Option<Result<Which, ()>> {
+        let stop = self.stop.as_ref()?;
+        let word = stop.as_str().map(|word| word.trim_start_matches('%'));
+        Some(match (stop.as_u64(), word) {
+            (Some(number), _) => Ok(Which::One(number)),
+            (None, Some("all")) => Ok(Which::All),
+            (None, Some(word)) => word.parse().map(Which::One).map_err(|_| ()),
+            (None, None) => Err(()),
+        })
+    }
 }
 
 pub(crate) fn does_nothing(tool: &str, arguments: &str) -> bool {
     tool == NAME
         && serde_json::from_str::<Args>(arguments)
-            .is_ok_and(|args| IDLE_COMMANDS.contains(&args.command.trim()))
+            .is_ok_and(|args| args.stop.is_none() && IDLE_COMMANDS.contains(&args.command.trim()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +113,7 @@ impl From<ExitReport> for Ended {
 const OUTPUT_HELD_OPEN: &str =
     "[output may be incomplete: a process the command left behind still holds its output]";
 
-const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or start it with background: true to leave it running past the call.";
+const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or with run_in_background to leave it running past the call.";
 
 pub const STOPPED_BACKGROUND_NOTICE: &str =
     "a background process was still running when the command ended and was stopped";
@@ -136,7 +152,7 @@ impl Limit {
                 ceiling.words()
             ),
             Self::Ceiling => format!(
-                "note: {} is the longest a command may run. Split the job into steps that each finish in time, or start it with background: true and look at its log in later calls.",
+                "note: {} is the longest a command may run. Split the job into steps that each finish in time, or start it with run_in_background and look at its log in later calls.",
                 timeout.words()
             ),
         }
@@ -155,6 +171,7 @@ pub struct ShellReport {
     pub left: LeftBehind,
     pub memory_kill: Option<MemoryKill>,
     pub log: Option<KeptLog>,
+    pub job: Option<String>,
 }
 
 impl ShellReport {
@@ -216,6 +233,7 @@ impl ShellReport {
     pub const fn stopped_background(&self) -> bool {
         matches!(self.ended, Ended::Exited { .. } | Ended::Signaled { .. })
             && matches!(self.left, LeftBehind::Running)
+            && self.job.is_none()
     }
 
     #[must_use]
@@ -262,13 +280,16 @@ impl ShellReport {
     }
 
     fn push_left_running(&self, out: &mut String) {
-        if self.stopped_background() {
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str(LEFT_RUNNING);
+        let line = match &self.job {
+            Some(job) => job.as_str(),
+            None if self.stopped_background() => LEFT_RUNNING,
+            None => return,
+        };
+        if !out.ends_with('\n') {
             out.push('\n');
         }
+        out.push_str(line);
+        out.push('\n');
     }
 
     #[must_use]
@@ -439,7 +460,17 @@ pub(crate) async fn launch(
     timeout: Millis,
     output_cap: usize,
 ) -> Result<(Done, Captured), ToolError> {
-    launch_into(cx, request, cancel, timeout, output_cap, &mut Spool::off()).await
+    let (done, output, _) = launch_into(
+        cx,
+        request,
+        cancel,
+        timeout,
+        output_cap,
+        &mut Spool::off(),
+        false,
+    )
+    .await?;
+    Ok((done, output))
 }
 
 async fn launch_into(
@@ -449,12 +480,16 @@ async fn launch_into(
     timeout: Millis,
     output_cap: usize,
     spool: &mut Spool,
-) -> Result<(Done, Captured), ToolError> {
+    keep: bool,
+) -> Result<(Done, Captured, Box<dyn RunningCommand>), ToolError> {
     let mut running = cx.executor().spawn(request).await?;
+    if keep {
+        running.keep_left();
+    }
     let mut capture = Capture::new(output_cap);
     let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
     let done = drive(&mut *running, &mut capture, spool, cancel, deadline).await?;
-    Ok((done, capture.finish()))
+    Ok((done, capture.finish(), running))
 }
 
 pub struct ShellTool {
@@ -517,6 +552,21 @@ impl ShellTool {
         cancel: &CancellationToken,
     ) -> Result<Ran, ToolError> {
         let args: Args = parse_args(plan.tool(), plan.arguments())?;
+        if let Some(Ok(which)) = args.stop() {
+            let session = cx.site().ok_or(ToolError::JobOutsideRun)?.session;
+            let stopped = cx
+                .jobs()
+                .stop(session, which, self.whose == Whose::Person)
+                .await;
+            let mut text = String::from("no running job of yours to stop");
+            for (at, number) in stopped.iter().enumerate() {
+                if at == 0 {
+                    text = String::from("stopped");
+                }
+                push_fmt(&mut text, format_args!(" [{number}]"));
+            }
+            return Ok(Ran::Job(text));
+        }
         let [Effect::Process { command, cwd }] = plan.effects() else {
             return Err(plan.foreign());
         };
@@ -535,15 +585,46 @@ impl ShellTool {
             confine,
         };
         let mut spool = Spool::waiting(cx.work());
-        if args.background {
-            return start_job(cx, &request, args.keep, spool, cancel)
+        let home = job_home(cx);
+        let person = self.whose == Whose::Person;
+        if args.run_in_background {
+            let job = Job {
+                session: home?,
+                command,
+                kept: args.keep,
+                person,
+            };
+            return job
+                .start(cx, &request, spool, None, Vec::new(), cancel)
                 .await
                 .map(Ran::Job);
         }
         let cap = usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX);
         let kills = self.kill_count.so_far(cancel).await;
-        let (done, output) = launch_into(cx, &request, cancel, timeout, cap, &mut spool).await?;
-        let log = spool.finish();
+        let (done, output, running) =
+            launch_into(cx, &request, cancel, timeout, cap, &mut spool, home.is_ok()).await?;
+        let (job, log) = match home {
+            Ok(session) if done.left == LeftBehind::Running => {
+                let earlier = if output.dropped_bytes == 0 {
+                    output.head.clone().into_bytes()
+                } else {
+                    Vec::new()
+                };
+                let job = Job {
+                    session,
+                    command,
+                    kept: false,
+                    person,
+                };
+                // WHY: a job that cannot be kept (its log refused) is dropped, which kills its group as before.
+                let job = job.start(cx, &request, spool, Some(running), earlier, cancel);
+                (job.await.ok(), None)
+            }
+            Ok(_) | Err(_) => {
+                drop(running);
+                (None, spool.finish())
+            }
+        };
         let memory_kill = self.kill_count.since(kills, cancel).await;
         let denial_hint = denial_hint(command, request.confine.level(), done.ended, &output);
         Ok(Ran::Report(ShellReport {
@@ -557,6 +638,7 @@ impl ShellTool {
             left: done.left,
             memory_kill,
             log,
+            job,
         }))
     }
 
@@ -577,58 +659,80 @@ enum Ran {
     Job(String),
 }
 
-fn start_job<'a>(
-    cx: &'a ToolCx,
-    request: &'a ExecRequest,
-    kept: bool,
-    spool: Spool,
-    cancel: &'a CancellationToken,
-) -> BoxFuture<'a, Result<String, ToolError>> {
-    Box::pin(started(cx, request, kept, spool, cancel))
-}
-
-async fn started(
-    cx: &ToolCx,
-    request: &ExecRequest,
-    kept: bool,
-    mut spool: Spool,
-    cancel: &CancellationToken,
-) -> Result<String, ToolError> {
+fn job_home(cx: &ToolCx) -> Result<SessionId, ToolError> {
     let session = cx.site().ok_or(ToolError::JobOutsideRun)?.session;
+    if cx.work().logs().is_none() {
+        return Err(ToolError::NoJobLog);
+    }
     if !cx.jobs().has_room() {
         return Err(ToolError::TooManyJobs { most: MOST_JOBS });
     }
-    // WHY: an empty first push makes the log now, through the spool's own create, so the call can name it.
-    spool.push(Some(Vec::new()), Vec::new(), cancel).await;
-    let (log, shown, file) = spool.for_job(kept).ok_or(ToolError::NoJobLog)?;
-    let name = log
-        .file_stem()
-        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    let spawning = match file {
-        Some(file) => cx.executor().spawn_kept(request, file),
-        None => cx.executor().spawn(request),
-    };
-    let running = spawning.await?;
-    let pgid = running.group().ok_or(ExecError::Io {
-        op: "read the job's process group",
-        kind: std::io::ErrorKind::InvalidData,
-    })?;
-    let mut text = format!(
-        "{name} runs in the background as process group {pgid}, writing to {shown}. You will be told when it ends; kill -- -{pgid} stops it."
-    );
-    if kept {
-        text.push_str(" It is kept running after tongs ends.");
+    Ok(session)
+}
+
+struct Job<'a> {
+    session: SessionId,
+    command: &'a str,
+    kept: bool,
+    person: bool,
+}
+
+impl Job<'_> {
+    fn start<'a>(
+        self,
+        cx: &'a ToolCx,
+        request: &'a ExecRequest,
+        mut spool: Spool,
+        running: Option<Box<dyn RunningCommand>>,
+        earlier: Vec<u8>,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<String, ToolError>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            // WHY: the first push makes the log now, through the spool's own create, with what the call printed so far.
+            spool.push(Some(earlier), Vec::new(), cancel).await;
+            let (log, shown, file) = spool.for_job(self.kept).ok_or(ToolError::NoJobLog)?;
+            let adopted = running.is_some();
+            let mut running = if let Some(running) = running {
+                running
+            } else {
+                let spawning = match file {
+                    Some(file) => cx.executor().spawn_kept(request, file),
+                    None => cx.executor().spawn(request),
+                };
+                spawning.await?
+            };
+            running.keep_left();
+            let pgid = running.group().ok_or(ExecError::Io {
+                op: "read the job's process group",
+                kind: std::io::ErrorKind::InvalidData,
+            })?;
+            let number = log
+                .file_stem()
+                .and_then(|stem| stem.to_str()?.strip_prefix("shell-")?.parse().ok())
+                .unwrap_or_default();
+            let still = if adopted { "still " } else { "" };
+            let mut line =
+                format!("[{number}] {still}running in the background: pid {pgid}, log {shown}.");
+            if self.kept {
+                line.push_str(" It stays running after tongs ends.");
+            }
+            cx.jobs().adopt(Watched {
+                session: self.session,
+                number,
+                command: self.command.to_owned(),
+                pgid,
+                shown,
+                kept: self.kept,
+                person: self.person,
+                running,
+                spool,
+            });
+            Ok(line)
+        })
     }
-    cx.jobs().adopt(Watched {
-        session,
-        name,
-        pgid,
-        shown,
-        kept,
-        running,
-        spool,
-    });
-    Ok(text)
 }
 
 fn denial_hint(command: &str, level: Sandbox, ended: Ended, output: &Captured) -> Option<Sandbox> {
@@ -690,15 +794,22 @@ impl Tool for ShellTool {
             tool: self.spec.name().to_string(),
             detail: detail.to_owned(),
         };
+        match args.stop() {
+            Some(Ok(_)) if args.command.is_empty() => {
+                return Ok(Plan::new(self.spec.name().clone(), arguments, Vec::new()));
+            }
+            Some(_) => return Err(bad("stop takes a job number or all, and no command")),
+            None => {}
+        }
         if args.command.trim().is_empty() {
             return Err(bad("command is empty; send the command line to run"));
         }
         if args.timeout_s == Some(0) {
             return Err(bad("timeout_s must be at least 1"));
         }
-        if args.keep && !args.background {
+        if args.keep && !args.run_in_background {
             return Err(bad(
-                "keep applies only to a job started with background: true",
+                "keep applies only to a job started with run_in_background",
             ));
         }
         let cwd = cx.work().resolve(args.cwd.as_deref().unwrap_or("."))?;
@@ -1397,6 +1508,7 @@ mod tests {
             left: LeftBehind::Nothing,
             memory_kill: None,
             log: None,
+            job: None,
         }
     }
 
@@ -1498,10 +1610,7 @@ mod tests {
                     };
                     let at_the_longest = ended == Ended::TimedOut && limit == Limit::Ceiling;
                     assert_eq!(
-                        report
-                            .render()
-                            .matches("start it with background: true")
-                            .count(),
+                        report.render().matches("run_in_background").count(),
                         usize::from(at_the_longest || report.stopped_background()),
                         "{ended:?}, {left:?}, {limit:?}: where a larger timeout_s is possible that stays the advice"
                     );

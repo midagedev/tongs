@@ -198,6 +198,18 @@ mod unix {
 
     const POLL: Duration = Duration::from_millis(10);
 
+    // PIN(2026-12-18): design value. A pipeline's member that the closed pipe ends exits within milliseconds of the
+    // shell; one still there after this wait is a process the command left running on purpose, kept as a job.
+    const SETTLE: Duration = Duration::from_millis(50);
+
+    // PIN(2026-12-18): design value. How often a kept group is looked at for its end: a job's end is told at the next
+    // request, which is seconds away, and a look is one system call.
+    const KEPT_POLL: Duration = Duration::from_millis(250);
+
+    // PIN(2026-12-18): design value. What the call itself shows of a kept group's output before it returns: the lines
+    // a server prints as it starts; a group that writes on without a pause has the rest in its job's log.
+    const KEPT_ROOM: usize = 64 * 1024;
+
     pub(super) fn start(
         request: &ExecRequest,
         grace: Millis,
@@ -276,6 +288,7 @@ mod unix {
             grace: Duration::from_millis(grace.get()),
             drain: DRAIN_WAIT,
             room: DRAIN_ROOM,
+            keep: false,
         }))
     }
 
@@ -342,6 +355,18 @@ mod unix {
 
         fn take(&mut self) -> Option<Self> {
             self.pgid.take().map(|pgid| Self { pgid: Some(pgid) })
+        }
+
+        async fn terminate(&mut self, grace: Duration) -> Result<(), ExecError> {
+            self.signal(Some(Signal::SIGTERM))?;
+            let deadline = Instant::now() + grace;
+            while Instant::now() < deadline && self.has_a_live_member()? {
+                sleep(POLL).await;
+            }
+            while self.kill_once()? {
+                sleep(POLL).await;
+            }
+            Ok(())
         }
     }
 
@@ -471,7 +496,17 @@ mod unix {
             output: OutputEnd,
             left: LeftBehind,
         },
+        Settling(Kept),
+        Kept(Kept),
         Delivered,
+    }
+
+    struct Kept {
+        exit: ExitReport,
+        reader: Option<Receiver>,
+        group: Group,
+        told: bool,
+        room: usize,
     }
 
     struct Alive {
@@ -564,12 +599,28 @@ mod unix {
             exit: ExitReport,
             until: Instant,
             room: Room,
+            keep: bool,
         ) -> Result<Phase, ExecError> {
             let left = if self.process.group.has_a_live_member()? {
                 LeftBehind::Running
             } else {
                 LeftBehind::Nothing
             };
+            if keep && left == LeftBehind::Running {
+                let reader = match self.pipe.hand_over() {
+                    Pipe::Open(reader) => Some(reader),
+                    Pipe::Closed => None,
+                };
+                return Ok(Phase::Settling(Kept {
+                    exit,
+                    reader,
+                    group: Group {
+                        pgid: self.process.group.pgid.take(),
+                    },
+                    told: false,
+                    room: KEPT_ROOM,
+                }));
+            }
             // WHY: the group stays armed after the first SIGKILL and is re-killed on POLL until ESRCH/EPERM disarms it:
             // on macOS a grandchild mid-fork in a background subshell can join the group just after one signal.
             let group = if left == LeftBehind::Running && self.process.group.kill_once()? {
@@ -612,6 +663,52 @@ mod unix {
             match nix::unistd::read(reader, buffer) {
                 Err(Errno::EINTR) => {}
                 result => return result.map_err(io::Error::from),
+            }
+        }
+    }
+
+    impl Kept {
+        async fn next(&mut self, chunk: &mut [u8]) -> Result<Option<Event>, ExecError> {
+            loop {
+                if let Some(reader) = self.reader.as_ref().filter(|_| self.told || self.room > 0) {
+                    match read_now(reader, chunk) {
+                        Ok(0) => self.reader = None,
+                        Ok(count) => {
+                            self.room = self.room.saturating_sub(count);
+                            return output(chunk, count).map(Some);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(error) => return Err(unreadable(error.kind())),
+                    }
+                }
+                if !self.told {
+                    self.told = true;
+                    return Ok(Some(Event::Exited {
+                        exit: self.exit,
+                        output: if self.reader.is_some() {
+                            OutputEnd::HeldOpen
+                        } else {
+                            OutputEnd::Closed
+                        },
+                        left: LeftBehind::Running,
+                    }));
+                }
+                if !self.group.has_a_live_member()? {
+                    self.group.pgid = None;
+                    return Ok(None);
+                }
+                match &self.reader {
+                    Some(reader) => {
+                        let readable = reader.readable();
+                        // WHY: the tick bounds the wait, so a group that ended with its output held open elsewhere is seen.
+                        if timeout(KEPT_POLL, readable).await.is_ok() {
+                            reader
+                                .try_io(|| Err::<(), io::Error>(io::ErrorKind::WouldBlock.into()))
+                                .ok();
+                        }
+                    }
+                    None => sleep(KEPT_POLL).await,
+                }
             }
         }
     }
@@ -718,6 +815,7 @@ mod unix {
         grace: Duration,
         drain: Duration,
         room: Room,
+        keep: bool,
     }
 
     fn unreadable(kind: io::ErrorKind) -> ExecError {
@@ -748,8 +846,12 @@ mod unix {
                         Seen::Read(Read::Failed(kind)) => return Err(unreadable(kind)),
                         Seen::Read(Read::Closed) => alive.pipe.close(),
                         Seen::Reaped(status) => {
-                            self.phase =
-                                alive.reaped(exit_of(status)?, until(self.drain), self.room)?;
+                            self.phase = alive.reaped(
+                                exit_of(status)?,
+                                until(self.drain),
+                                self.room,
+                                self.keep,
+                            )?;
                         }
                     },
                     Phase::Draining(draining) => match draining.read(&mut chunk).await? {
@@ -795,6 +897,44 @@ mod unix {
                         self.phase = Phase::Delivered;
                         return Ok(event);
                     }
+                    Phase::Settling(_) => {
+                        sleep(SETTLE).await;
+                        let Phase::Settling(mut kept) =
+                            mem::replace(&mut self.phase, Phase::Delivered)
+                        else {
+                            continue;
+                        };
+                        self.phase = if kept.group.has_a_live_member()? {
+                            Phase::Kept(kept)
+                        } else {
+                            kept.group.pgid = None;
+                            match kept.reader {
+                                Some(reader) => Phase::Draining(Draining {
+                                    exit: kept.exit,
+                                    left: LeftBehind::Nothing,
+                                    reader,
+                                    group: None,
+                                    until: until(self.drain),
+                                    room: self.room,
+                                }),
+                                None => Phase::Exited {
+                                    exit: kept.exit,
+                                    output: OutputEnd::Closed,
+                                    left: LeftBehind::Nothing,
+                                },
+                            }
+                        };
+                    }
+                    Phase::Kept(kept) => {
+                        if let Some(event) = kept.next(&mut chunk).await? {
+                            return Ok(event);
+                        }
+                        self.phase = Phase::Exited {
+                            exit: kept.exit,
+                            output: OutputEnd::Closed,
+                            left: LeftBehind::Nothing,
+                        };
+                    }
                     Phase::Delivered => return Err(ExecError::Finished),
                 }
             }
@@ -804,11 +944,15 @@ mod unix {
             match &mut self.phase {
                 Phase::Alive(alive) => {
                     if let Some(exit) = alive.process.exit_so_far()? {
-                        self.phase = alive.reaped(exit, until(self.drain), self.room)?;
+                        self.phase = alive.reaped(exit, until(self.drain), self.room, false)?;
                         return Ok(EndOutcome::AlreadyExited);
                     }
                     let exit = alive.process.terminate(self.grace).await?;
-                    self.phase = alive.reaped(exit, until(self.drain), self.room)?;
+                    self.phase = alive.reaped(exit, until(self.drain), self.room, false)?;
+                    Ok(EndOutcome::Signalled)
+                }
+                Phase::Settling(kept) | Phase::Kept(kept) => {
+                    kept.group.terminate(self.grace).await?;
                     Ok(EndOutcome::Signalled)
                 }
                 Phase::Draining(_)
@@ -828,9 +972,17 @@ mod unix {
             Box::pin(self.end_group())
         }
 
+        fn keep_left(&mut self) {
+            self.keep = true;
+        }
+
         fn group(&self) -> Option<u32> {
             match &self.phase {
                 Phase::Alive(alive) => alive.process.child.id(),
+                Phase::Settling(kept) | Phase::Kept(kept) => kept
+                    .group
+                    .pgid
+                    .and_then(|pgid| u32::try_from(pgid.as_raw()).ok()),
                 Phase::Draining(_)
                 | Phase::Clearing { .. }
                 | Phase::Exited { .. }
@@ -962,6 +1114,7 @@ mod unix {
                         grace: Duration::from_secs(30),
                         drain: Duration::from_secs(3600),
                         room: DRAIN_ROOM,
+                        keep: false,
                     },
                     writer: Some(writer),
                     input,
@@ -974,6 +1127,8 @@ mod unix {
                     Phase::Draining(_)
                     | Phase::Clearing { .. }
                     | Phase::Exited { .. }
+                    | Phase::Settling(_)
+                    | Phase::Kept(_)
                     | Phase::Delivered => {
                         panic!("the command is no longer alive")
                     }
@@ -1029,7 +1184,7 @@ mod unix {
                 let room = self.command.room;
                 let alive = self.alive();
                 self.command.phase = alive
-                    .reaped(exit, until, room)
+                    .reaped(exit, until, room, false)
                     .expect("one look at the group cannot fail here");
             }
         }
@@ -1056,6 +1211,7 @@ mod unix {
                 grace: Duration::ZERO,
                 drain: Duration::ZERO,
                 room,
+                keep: false,
             }
         }
 
@@ -1069,6 +1225,7 @@ mod unix {
                 grace: Duration::ZERO,
                 drain: Duration::ZERO,
                 room: DRAIN_ROOM,
+                keep: false,
             }
         }
 

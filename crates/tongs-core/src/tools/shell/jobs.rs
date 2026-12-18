@@ -1,23 +1,26 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::capture::{Capture, Captured};
+use super::capture::Capture;
 use super::executor::{LeftBehind, RunningCommand};
-use super::log::Spool;
-use super::{Done, Ended, drive};
+use super::log::{Seen, Spool};
+use super::{Ended, drive};
 use crate::BoxFuture;
 use crate::entry::NOTE_LEAD;
 use crate::ids::SessionId;
 use crate::tools::support::push_fmt;
 
-// PIN(2026-12-18): design value. The end of a job's output its note carries: enough for the last error or the line
-// a server printed when it stopped, and small beside the 30 KB a result may hold.
-const TAIL_BYTES: usize = 1200;
-const TAIL_LINES: usize = 5;
+// PIN(2026-12-18): design value. The end of a job's output its note carries: the last 3 lines of one that exited 0,
+// the last 20 of one that failed, so the error is there, within 2 KB, small beside the 30 KB a result may hold.
+const TAIL_BYTES: usize = 4096;
+const TAIL_LINES_OK: usize = 3;
+const TAIL_LINES_FAILED: usize = 20;
+const TAIL_MOST: usize = 2048;
 
 // PIN(2026-12-18): design value. A task asks for one or two servers and a watcher at most; eight is room for that
 // several times over and keeps a model that starts a job every call from filling the machine.
@@ -36,49 +39,49 @@ pub struct KeptJob {
     pub log: String,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct Jobs {
-    table: Mutex<Table>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobEnd {
+    Exited(i32),
+    Signaled(i32),
+    Stopped,
+    Left,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobView {
+    pub number: u64,
+    pub command: String,
+    pub pgid: u32,
+    pub log: String,
+    pub kept: bool,
+    pub person: bool,
+    pub ran: Duration,
+    pub last: String,
+    pub end: Option<JobEnd>,
 }
 
 #[derive(Debug, Default)]
-struct Table {
-    next: u64,
-    jobs: Vec<Job>,
+pub struct Jobs {
+    table: Mutex<Vec<Job>>,
+    changed: Notify,
 }
 
 #[derive(Debug)]
 struct Job {
-    id: u64,
+    view: JobView,
     session: SessionId,
-    name: String,
-    pgid: u32,
-    shown: String,
-    kept: bool,
+    started: Instant,
+    seen: Arc<Mutex<Seen>>,
     stop: CancellationToken,
-    state: State,
-}
-
-#[derive(Debug)]
-enum State {
-    Running(JoinHandle<()>),
-    Stopping,
-    Ended(End),
-}
-
-#[derive(Clone, Debug)]
-enum End {
-    Done {
-        done: Done,
-        after: Duration,
-        tail: String,
-    },
-    Failed(String),
+    task: Option<JoinHandle<()>>,
+    tail: String,
+    told: bool,
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
-        if let State::Running(task) = &self.state {
+        if let Some(task) = &self.task {
             task.abort();
         }
     }
@@ -86,193 +89,266 @@ impl Drop for Job {
 
 pub(crate) struct Watched {
     pub(crate) session: SessionId,
-    pub(crate) name: String,
+    pub(crate) number: u64,
+    pub(crate) command: String,
     pub(crate) pgid: u32,
     pub(crate) shown: String,
     pub(crate) kept: bool,
+    pub(crate) person: bool,
     pub(crate) running: Box<dyn RunningCommand>,
     pub(crate) spool: Spool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    One(u64),
+    All,
+}
+
 impl Jobs {
-    fn lock(&self) -> MutexGuard<'_, Table> {
+    fn lock(&self) -> MutexGuard<'_, Vec<Job>> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn has_room(&self) -> bool {
-        let table = self.lock();
-        let running = table.jobs.iter().filter(|job| job.is_running()).count();
-        running < MOST_JOBS
+        self.lock()
+            .iter()
+            .filter(|job| job.view.end.is_none())
+            .count()
+            < MOST_JOBS
     }
 
-    pub(crate) fn adopt(self: &Arc<Self>, job: Watched) {
+    pub(crate) fn adopt(self: &Arc<Self>, mut job: Watched) {
         let stop = CancellationToken::new();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        job.spool.watched(Arc::clone(&seen));
+        let number = job.number;
         let mut table = self.lock();
-        let id = table.next;
-        table.next = id.saturating_add(1);
         let work: BoxFuture<'static, ()> = Box::pin(watch(
             Arc::downgrade(self),
-            id,
+            number,
             job.running,
             job.spool,
             stop.clone(),
         ));
-        let task = tokio::spawn(work);
-        table.jobs.push(Job {
-            id,
+        table.push(Job {
+            view: JobView {
+                number,
+                command: job.command,
+                pgid: job.pgid,
+                log: job.shown,
+                kept: job.kept,
+                person: job.person,
+                ran: Duration::ZERO,
+                last: String::new(),
+                end: None,
+            },
             session: job.session,
-            name: job.name,
-            pgid: job.pgid,
-            shown: job.shown,
-            kept: job.kept,
+            started: Instant::now(),
+            seen,
             stop,
-            state: State::Running(task),
+            task: Some(tokio::spawn(work)),
+            tail: String::new(),
+            told: job.person,
         });
+        drop(table);
+        self.changed.notify_waiters();
     }
 
-    fn ended(&self, id: u64, end: End) {
-        if let Some(job) = self.lock().jobs.iter_mut().find(|job| job.id == id) {
-            job.state = State::Ended(end);
+    fn ended(&self, number: u64, end: JobEnd, tail: String) {
+        let mut table = self.lock();
+        if let Some(job) = table.iter_mut().find(|job| job.view.number == number) {
+            job.view.ran = job.started.elapsed();
+            job.view.end = Some(end);
+            job.tail = tail;
+            job.task = None;
         }
+        drop(table);
+        self.changed.notify_waiters();
+    }
+
+    pub fn changed(&self) -> &Notify {
+        &self.changed
+    }
+
+    #[must_use]
+    pub fn list(&self, session: SessionId) -> Vec<JobView> {
+        self.lock()
+            .iter()
+            .filter(|job| job.session == session)
+            .map(|job| {
+                let mut view = job.view.clone();
+                if view.end.is_none() {
+                    view.ran = job.started.elapsed();
+                }
+                let seen = job.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                view.last.clone_from(&seen.last);
+                view
+            })
+            .collect()
     }
 
     pub(crate) fn note(&self, session: SessionId) -> Option<String> {
         let mut text = NOTE_LEAD.to_owned();
         let mut told = false;
-        self.lock().jobs.retain(|job| {
-            let State::Ended(end) = &job.state else {
-                return true;
+        for job in self.lock().iter_mut() {
+            let Some(end) = job.view.end else {
+                continue;
             };
-            if job.session != session {
-                return true;
+            if job.told || job.session != session {
+                continue;
             }
+            job.told = true;
             if told {
                 text.push('\n');
             }
             told = true;
-            said_end(&mut text, &job.name, end);
-            let shown = &job.shown;
-            match end {
-                End::Done { tail, .. } if !tail.is_empty() => push_fmt(
-                    &mut text,
-                    format_args!(" The end of its output, in {shown}:\n{tail}"),
-                ),
-                End::Done { .. } | End::Failed(_) => {
-                    push_fmt(&mut text, format_args!(" Its log is {shown}."));
-                }
+            let view = &job.view;
+            push_fmt(&mut text, format_args!("[{}] ", view.number));
+            said_end(&mut text, end, view.ran);
+            let lines = job
+                .seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .lines;
+            let command = view.command.lines().next().unwrap_or_default();
+            let command = command
+                .get(..command.floor_char_boundary(80))
+                .unwrap_or_default();
+            push_fmt(
+                &mut text,
+                format_args!(": {command} (log: {}, {lines} lines)", view.log),
+            );
+            if !job.tail.is_empty() {
+                text.push('\n');
+                text.push_str(&job.tail);
             }
-            false
-        });
+        }
         told.then_some(text)
     }
 
-    pub(crate) fn end(&self, session: SessionId) -> BoxFuture<'_, JobsLeft> {
-        Box::pin(self.stop(session))
+    pub fn stop(&self, session: SessionId, which: Which, person: bool) -> BoxFuture<'_, Vec<u64>> {
+        Box::pin(self.stopping(session, which, person))
     }
 
-    async fn stop(&self, session: SessionId) -> JobsLeft {
-        let mut left = JobsLeft::default();
+    async fn stopping(&self, session: SessionId, which: Which, person: bool) -> Vec<u64> {
+        let mut stopped = Vec::new();
         let mut tasks = Vec::new();
-        self.lock().jobs.retain_mut(|job| {
-            if job.session != session {
-                return true;
+        for job in self.lock().iter_mut() {
+            let picked = match which {
+                Which::One(number) => job.view.number == number,
+                Which::All => person || !job.view.person,
+            };
+            if !picked || job.session != session || job.view.kept {
+                continue;
             }
-            if let State::Running(task) = std::mem::replace(&mut job.state, State::Stopping) {
-                if job.kept {
-                    task.abort();
-                    left.kept.push(KeptJob {
-                        name: job.name.clone(),
-                        pgid: job.pgid,
-                        log: job.shown.clone(),
-                    });
-                } else {
-                    job.stop.cancel();
-                    left.stopped.push(job.name.clone());
-                    tasks.push(task);
-                }
+            if let Some(task) = job.task.take() {
+                job.stop.cancel();
+                stopped.push(job.view.number);
+                tasks.push(task);
             }
-            false
-        });
+        }
         for task in tasks {
             // WHY: a task that panicked recorded no end and has nothing more to give; the job is stopped either way.
             task.await.ok();
         }
-        left
+        stopped
     }
-}
 
-impl Job {
-    const fn is_running(&self) -> bool {
-        match self.state {
-            State::Running(_) | State::Stopping => true,
-            State::Ended(_) => false,
-        }
+    pub(crate) fn end(&self, session: SessionId) -> BoxFuture<'_, JobsLeft> {
+        Box::pin(async move {
+            let stopped = self.stopping(session, Which::All, true).await;
+            let mut left = JobsLeft::default();
+            self.lock().retain(|job| {
+                if job.session != session {
+                    return true;
+                }
+                let name = format!("shell-{}", job.view.number);
+                if stopped.contains(&job.view.number) {
+                    left.stopped.push(name);
+                } else if job.view.kept && job.task.is_some() {
+                    left.kept.push(KeptJob {
+                        name,
+                        pgid: job.view.pgid,
+                        log: job.view.log.clone(),
+                    });
+                }
+                false
+            });
+            left
+        })
     }
 }
 
 async fn watch(
     jobs: Weak<Jobs>,
-    id: u64,
+    number: u64,
     mut running: Box<dyn RunningCommand>,
     mut spool: Spool,
     stop: CancellationToken,
 ) {
-    let started = Instant::now();
-    let never = tokio::time::sleep(Duration::MAX);
     let mut capture = Capture::new(TAIL_BYTES);
-    let done = drive(&mut *running, &mut capture, &mut spool, &stop, never).await;
-    let end = match done {
-        Ok(done) => End::Done {
-            done,
-            after: started.elapsed(),
-            tail: last_lines(capture.finish()),
-        },
-        Err(error) => End::Failed(error.for_model()),
+    let mut left = false;
+    let end = loop {
+        let done = drive(
+            &mut *running,
+            &mut capture,
+            &mut spool,
+            &stop,
+            tokio::time::sleep(Duration::MAX),
+        )
+        .await;
+        let Ok(done) = done else {
+            break JobEnd::Failed;
+        };
+        if done.left == LeftBehind::Running && done.ended != Ended::Cancelled {
+            left = true;
+            continue;
+        }
+        break match done.ended {
+            Ended::TimedOut | Ended::Cancelled => JobEnd::Stopped,
+            _ if left => JobEnd::Left,
+            Ended::Exited { code } => JobEnd::Exited(code),
+            Ended::Signaled { signal } => JobEnd::Signaled(signal),
+        };
     };
-    if let Some(jobs) = jobs.upgrade() {
-        jobs.ended(id, end);
-    }
-}
-
-fn last_lines(seen: Captured) -> String {
+    let seen = capture.finish();
     let text = if seen.tail.is_empty() {
         seen.head
     } else {
         seen.tail
     };
     let lines: Vec<&str> = text.trim_end().lines().collect();
-    let from = lines.len().saturating_sub(TAIL_LINES);
-    lines.get(from..).unwrap_or_default().join("\n")
+    let most = if end == JobEnd::Exited(0) {
+        TAIL_LINES_OK
+    } else {
+        TAIL_LINES_FAILED
+    };
+    let tail = lines
+        .get(lines.len().saturating_sub(most)..)
+        .unwrap_or_default()
+        .join("\n");
+    let tail = tail.get(tail.ceil_char_boundary(tail.len().saturating_sub(TAIL_MOST))..);
+    if let Some(jobs) = jobs.upgrade() {
+        jobs.ended(number, end, tail.unwrap_or_default().to_owned());
+    }
 }
 
-fn said_end(text: &mut String, name: &str, end: &End) {
-    let (done, after) = match end {
-        End::Done { done, after, .. } => (done, after),
-        End::Failed(error) => {
-            push_fmt(text, format_args!("{name} ended: {error}"));
-            return;
-        }
-    };
-    match done.ended {
-        Ended::Exited { code } => push_fmt(text, format_args!("{name} ended: exit {code}")),
-        Ended::Signaled { signal } => {
-            push_fmt(
-                text,
-                format_args!("{name} ended: killed by signal {signal}"),
-            );
-        }
-        Ended::TimedOut | Ended::Cancelled => push_fmt(text, format_args!("{name} was stopped")),
+fn said_end(text: &mut String, end: JobEnd, ran: Duration) {
+    match end {
+        JobEnd::Exited(code) => push_fmt(text, format_args!("exited {code}")),
+        JobEnd::Signaled(signal) => push_fmt(text, format_args!("killed by signal {signal}")),
+        JobEnd::Stopped => text.push_str("was stopped"),
+        JobEnd::Left => text.push_str("ended"),
+        JobEnd::Failed => text.push_str("could not be read to its end"),
     }
-    let tenths = after.as_millis() / 100;
-    if tenths < 100 {
+    let seconds = ran.as_secs();
+    if seconds < 60 {
+        push_fmt(text, format_args!(" after {seconds}s"));
+    } else {
         push_fmt(
             text,
-            format_args!(" after {}.{} s.", tenths / 10, tenths % 10),
+            format_args!(" after {}m {}s", seconds / 60, seconds % 60),
         );
-    } else {
-        push_fmt(text, format_args!(" after {} s.", tenths / 10));
-    }
-    if done.left == LeftBehind::Running {
-        text.push_str(" Processes it left running were stopped with it.");
     }
 }

@@ -68,6 +68,8 @@ pub trait RunningCommand: Send {
 
     fn end(&mut self) -> BoxFuture<'_, Result<EndOutcome, ExecError>>;
 
+    fn keep_left(&mut self) {}
+
     fn group(&self) -> Option<u32> {
         None
     }
