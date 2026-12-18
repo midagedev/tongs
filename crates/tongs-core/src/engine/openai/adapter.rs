@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 
-use super::answer::{Completion as Sampled, Delta, Sink as WireSink};
+use super::answer::Completion as Sampled;
 use super::convert;
 use super::endpoint::{Bearer, Endpoint, SetupError};
 use super::error::{LoadProgress, OpenAiError, RetryAfter, ServerError, ServerState, refusal_step};
@@ -18,8 +18,8 @@ use super::units::Millis;
 use super::window::{self, Loaded, WindowRoute};
 use crate::BoxFuture;
 use crate::engine::{
-    CancellationToken, Completion, CountRefusal, Counted, Engine, EngineError, EngineId, ModelName,
-    Sink,
+    CancellationToken, Completion, CountRefusal, Counted, Delta, Engine, EngineError, EngineId,
+    ModelName, Sink,
 };
 use crate::sight::Declared;
 use crate::units::Tokens;
@@ -333,7 +333,13 @@ pub struct OpenAi {
 }
 
 impl OpenAi {
-    pub async fn connect(config: OpenAiConfig) -> Result<Self, ConnectError> {
+    // WHY: boxed and never inlined, so its future is built once, here, and not again in each crate that awaits it.
+    #[inline(never)]
+    pub fn connect(config: OpenAiConfig) -> BoxFuture<'static, Result<Self, ConnectError>> {
+        Box::pin(Self::connect_now(config))
+    }
+
+    async fn connect_now(config: OpenAiConfig) -> Result<Self, ConnectError> {
         let OpenAiConfig {
             endpoint,
             bearer,
@@ -462,13 +468,24 @@ impl OpenAi {
         self.declared.as_ref()
     }
 
-    pub async fn sample(&self, request: &ChatRequest) -> Result<Sampled, OpenAiError> {
+    // WHY: boxed and never inlined, so its future is built once, here, and not again in each crate that awaits it.
+    #[inline(never)]
+    pub fn sample<'a>(
+        &'a self,
+        request: &'a ChatRequest,
+    ) -> BoxFuture<'a, Result<Sampled, OpenAiError>> {
+        Box::pin(self.sample_now(request))
+    }
+
+    async fn sample_now(&self, request: &ChatRequest) -> Result<Sampled, OpenAiError> {
         struct Unheard;
-        impl WireSink for Unheard {
+        impl Sink for Unheard {
             fn delta(&mut self, _delta: Delta<'_>) {}
         }
         let mut stream = self.transport.chat(Bytes::from(request.body())).await?;
-        stream.read(&mut Unheard).await
+        stream
+            .read(&mut convert::Relay { sink: &mut Unheard })
+            .await
     }
 
     // WHY: window probes are optional and never fail connect; LM Studio is only asked when Ollama's /api/ps is not offered.

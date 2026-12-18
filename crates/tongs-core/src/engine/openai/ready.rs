@@ -33,7 +33,7 @@ impl OpenAi {
     pub async fn connect_ready(
         config: OpenAiConfig,
         wait: &Wait<'_>,
-        notice: &mut impl FnMut(Loading),
+        notice: &mut dyn FnMut(Loading),
     ) -> Result<Self, ConnectError> {
         let started = wait.clock.now();
         loop {
