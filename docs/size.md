@@ -831,3 +831,94 @@ passed their smoke runs. Stripped files, bytes:
 On aarch64 `gold` gives the same file with either folding, so the bytes come from `gold` itself, not from folding. Not
 taken: this branch makes more room than either, and the reason of the `lld` row in the levers of "The gate (2026-12-13)"
 holds (a linker change on a target where another linker is the default, and a flag per target).
+
+## 2026-12-18 — The blocking helpers' result type erased
+
+Conditions: those of the section above (`aarch64-apple-darwin`, rustc 1.93.1, `cargo build --release --locked -p
+tongs-cli` with `CARGO_INCREMENTAL=0`, one build per row; "file" is the stripped binary, "sections" the sum of the section
+sizes `llvm-size -m` prints). Main at `d12ebff6` built here to the file of that section's last row and to 28 section bytes
+fewer than it, in another target directory; where the 28 bytes come from was not looked into. The x86_64 Linux file, which
+the gate measures, was not built, and the duplicate budget of `aarch64-unknown-linux-gnu` (its listing needs GNU `nm`) was
+not measured again.
+
+| Commit | File | Sections | Change (sections) |
+|---|---:|---:|---:|
+| `d12ebff6` (main) | 7,733,248 | 7,593,886 | — |
+| `DirStore::blocking` waits in one non-generic `blocking_erased` | 7,683,664 | 7,556,030 | −37,856 |
+| `tools::support::blocking` the same | 7,650,528 | 7,523,134 | −32,896 |
+| total | −82,720 | −70,752 | |
+
+**What changed.** Both helpers were `async fn`s generic over the result `T` of the work they hand to the blocking pool. The
+work now returns a `Box<dyn Any + Send>`, the wait (the session gate or the child cancellation token, the `oneshot` channel,
+its receiver) is one `async fn` with no type parameter, and the generic shell left per `T` boxes the closure, awaits that
+function and downcasts the answer. The downcast cannot fail, since the box holds the `T` the shell's own closure made; if it
+did, it would read as the helper's existing error (`StoreError::ShutDown`, `ToolError::WorkerLost`), and no panic path was
+added. A call pays two more allocations (the work's box and the result's box) and a type-id comparison.
+
+**Where the bytes went.** Unstripped builds of `d12ebff6` and of this branch (`-C strip=none` on the `tongs` crate, legacy
+names, a symbol's size read as the gap to the next one in `llvm-nm -n`): the 16 per-type futures of `DirStore::blocking` are
+21,720 bytes before and 10,784 after, beside one 2,268-byte `blocking_erased`; the symbols with `oneshot` in their names
+(drop glue included) go from 155 and 27,084 bytes to 83 and 11,316. `tools::support::blocking` has no symbol of its own in the first build: its
+future was inlined into the futures of its 19 callers (the file, memory, skill, tell and check tools, three in the shell
+tool: its directory recheck, its log and its memory-kill reader, and two in `run::turn`), so what it saves is spread over them (the `tongs_core::tools` symbols,
+309,848 → 305,348 bytes) and over the unwinding tables (`__eh_frame` −8,800, `__gcc_except_tab` −8,968 over both steps).
+After it, the wait is two functions of 976 and 1,492 bytes. The shell files were not edited: the callers' code is the same.
+
+**Why the 2026-12-14 attempt saved so little.** That one moved the generic shell of `DirStore::blocking` into a
+non-generic `launch` and kept the result type (its code was reverted and is not in the history), so the `oneshot` channel
+of `Result<T, StoreError>`, the wait on it and their drop glue were still compiled once per `T`: 21,672 → 19,120 bytes for
+the 16 futures on `aarch64-unknown-linux-gnu`, and 340 bytes for the same split of `tools::support::blocking`. Erasing `T`
+across the await is what makes the wait one function. The work bodies (the `FnOnce` shims) are
+still one per operation, as that section says.
+
+**Timed.** `B` is `d12ebff6`, `N` this branch at its second commit, and the ruler is the same with a byte-identical copy of
+`B`'s files at another path as `N`. A run executes, on one thread, the ignored tests of the three budget test files and a
+store test written for this measurement and not committed, on a `DirStore` in a temporary folder: a session of 10,000
+entries made by `Journal::append` with `Durability::Written`, then "append" (the p50 of the last 2,000 of those appends),
+"open" (the p50 of 30 `Journal::open` of that session: the lock, a read of the 10,000 lines and the tree) and "list" (the
+p50 of 30 rounds of `Store::list` over 301 sessions and `read_first_line` of each: one store call a session, the shape of
+a listing, where `tongs sessions` reads each whole journal). Blocks of
+`B N N B` and `N B B N` alternating, 24 blocks (48 runs an arm); a block's ratio is the sum of its two `N` readings over the
+sum of its two `B` readings, and the table gives the median and the 10th to 90th percentiles of the 24 ratios. The load
+average was 7.4 to 49.4 (other builds on this 14-core machine), so the spread is wide:
+
+| Metric (p50, ms) | `B` | `N` | `N / B`, paired | ruler, paired |
+|---|---:|---:|---:|---:|
+| `DirStore` append, 10,000-entry session | 0.0375 | 0.0364 | 0.936 (0.576–1.151) | 0.976 (0.755–1.272) |
+| `DirStore` open, the same session | 12.91 | 13.02 | 1.003 (0.782–1.060) | 1.001 (0.810–1.092) |
+| `DirStore` list and first lines, 301 sessions | 8.727 | 8.266 | 0.894 (0.668–1.470) | 0.997 (0.592–1.299) |
+| `overhead` `DirStore` synced append | 4.045 | 4.072 | 1.007 (0.669–1.164) | 1.001 (0.897–1.330) |
+| `overhead` request / whole turn / run-API turn | 0.012 / 0.016 / 0.021 | 0.012 / 0.016 / 0.021 | 1.000 / 1.000 / 0.988 | 1.000 / 1.000 / 1.000 |
+| `loop_overhead` per run | 0.356 | 0.280 | 0.874 (0.590–1.241) | 1.081 (0.517–1.581) |
+| `loop_overhead` tool plan+run | 9.762 | 9.766 | 0.974 (0.732–1.080) | 1.001 (0.807–1.206) |
+| `tree_overhead` `open_session` / `view_session` / `switch` | 21.66 / 12.90 / 6.953 | 21.83 / 12.89 / 7.041 | 0.998 / 0.993 / 0.989 | 1.018 / 1.005 / 1.013 |
+| `tree_overhead` `Session::tree` / `Session::prices` | 2.876 / 9.222 | 2.878 / 9.136 | 0.999 / 0.990 | 1.012 / 1.032 |
+
+No paired median of `N` is above its ruler's by more than 0.6 % (the synced append, an `fsync`), and none is above 1.007.
+That is the reading, not a bound: the block ratios spread over ±15 % to ±45 %, and the ruler's own medians, which should
+read 1.000, read 0.976 to 1.032 and 1.081 for the loop's per run, so a slowdown of 2 % on the store and loop rows could
+not have been told from the load, and was not seen. The first commit alone, in the same
+blocks: the `turn` rows at 1.000, 1.000 and 1.024 (the run-API turn steps between 1 µs readings), where an earlier pass on
+`af46b86d` had read them at 1.5 (they run on `MemStore` and reach neither helper), and the loop's per run 1.196 against its
+ruler's 1.081 (0.728 to 1.488 between blocks); its store rows were append 0.930 (0.773–1.182), open 0.995
+(0.931–1.124) and list 1.036 (0.795–1.340). The first commit alone and both commits have the same `store/dir.rs`, so the
+gap between their list readings, 1.036 and 0.894, is a second ruler: at this load the list row cannot tell 2 %.
+
+A second pass of the store test alone, at a load average of 5.7 to 15.1, 40 blocks (80 runs an arm), `B` against `N` and
+against the copy in each block:
+
+| Metric (p50, ms) | `B` | `N` | `N / B`, paired | ruler, paired | `N` over the ruler, block by block | blocks where `N` read slower than the ruler |
+|---|---:|---:|---:|---:|---:|---:|
+| `DirStore` append | 0.0364 | 0.0351 | 0.983 (0.883–1.153) | 0.950 (0.850–1.090) | 1.015 (0.844–1.228) | 21 of 40 |
+| `DirStore` open | 12.69 | 12.68 | 0.999 (0.985–1.032) | 0.999 (0.961–1.009) | 1.000 (0.979–1.066) | 20 of 40 |
+| `DirStore` list and first lines | 7.684 | 7.537 | 0.991 (0.676–1.189) | 0.978 (0.747–1.162) | 1.013 (0.743–1.451) | 21 of 40 |
+
+Open is resolved and unchanged. Append and list read 1 % to 1.5 % over the ruler in the median, with `N` the slower of the
+two in 21 of 40 blocks, a coin's count; in the first pass the same comparison read 0.972 and 1.026. A slowdown under about
+3 % on those two rows is neither shown nor ruled out. What the code adds to a call is two small allocations and a type-id
+comparison, against a call of 36 µs that crosses to the blocking pool and back. `tools/bench/ab.py`, which passed a flag tongs no longer has and is fixed on
+this branch, `B` against `N`, 20 rounds, load average 53 to 56: the cpu's `alt / base` was 0.973 (`version`), 1.001
+(`help`), 1.003 (`grep`), 0.985 (`read8`) and 0.969 (`edit8`), against copy-to-base ratios of 0.994 to 1.007; the wall's
+was 0.932, 0.996, 1.015, 0.952 and 1.030, against 1.001, 0.972, 1.003, 0.975 and 1.039 (single wall times reached 5.1 s
+for `grep` under that load); its `https`
+scenario did not start on macOS (the platform verifier refused the certificate the script makes), so it was not timed.

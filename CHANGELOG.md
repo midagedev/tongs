@@ -66,6 +66,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `async fn`s; a caller that awaits them is unchanged. `OpenAi::connect_ready` takes its notice as
   `&mut dyn FnMut(Loading)`, so its future is not `Send`, even for a `Send` closure. New: `text::{cut_chars, fit_chars,
   first_line}` and `BudgetField::name_or_default`.
+- **The blocking helpers wait in one function each (−82,720 bytes of the file, −70,752 bytes of sections on
+  `aarch64-apple-darwin`; the x86_64 Linux file was not built; no output change, the store and tool paths timed and
+  not seen slower):** `DirStore::blocking` and `tools::support::blocking` were generic over their result, so the wait for
+  the blocking pool was compiled once per store operation and per tool call site; the result is now handed back boxed and
+  the wait is one non-generic function `[m: docs/size.md, "The blocking helpers' result type erased"]`.
 
 ## 0.1.6 — 2026-12-17
 
