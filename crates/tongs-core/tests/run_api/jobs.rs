@@ -166,7 +166,7 @@ async fn a_running_job_is_stopped_at_the_end_of_the_session_and_its_log_stays() 
         &rig,
         &session,
         vec![
-            Step::reply(&[]).call("c1", "shell", &job("echo up; sleep 300")),
+            Step::reply(&[]).call("c1", "shell", &job("echo up; exec sleep 300")),
             Step::reply(&["Started."]),
         ],
     )
@@ -201,7 +201,7 @@ async fn a_job_kept_outlives_the_session_and_the_harness_and_is_listed_with_its_
             Step::reply(&[]).call(
                 "c1",
                 "shell",
-                &json!({ "command": "echo up; sleep 300", "background": true, "keep": true }),
+                &json!({ "command": "echo up; exec sleep 300", "background": true, "keep": true }),
             ),
             Step::reply(&["Started."]),
         ],
@@ -253,7 +253,7 @@ async fn a_job_not_kept_ends_with_the_harness_that_started_it() {
         &rig,
         &session,
         vec![
-            Step::reply(&[]).call("c1", "shell", &job("sleep 300")),
+            Step::reply(&[]).call("c1", "shell", &job("exec sleep 300")),
             Step::reply(&["Started."]),
         ],
     )
@@ -275,7 +275,7 @@ async fn a_ninth_job_at_once_is_refused_by_name() {
     let mut answer = Step::reply(&[]);
     let calls: Vec<String> = (1..=9).map(|n| format!("c{n}")).collect();
     for call in &calls {
-        answer = answer.call(call.clone().leak(), "shell", &job("sleep 300"));
+        answer = answer.call(call.clone().leak(), "shell", &job("exec sleep 300"));
     }
     prompt(&rig, &session, vec![answer, Step::reply(&["Started."])]).await;
     let entries = rig.entries(session.id()).await;
@@ -352,5 +352,40 @@ async fn a_job_that_ends_while_the_run_goes_on_is_told_in_the_same_run() {
         told.is_some(),
         "the end is told in the one run, at a request after it: {:?}",
         super::support::kinds(&entries)
+    );
+}
+
+#[tokio::test]
+async fn a_background_job_is_held_by_the_sandbox_a_foreground_call_is_held_by() {
+    let (dir, work) = two("jobs-sandbox");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let (fore, back) = (dir.join("fore.txt"), dir.join("back.txt"));
+    let log = log_of(&dir, &session, 1);
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call(
+                "c1",
+                "shell",
+                &job(&format!("echo out > '{}'; echo done", back.display())),
+            ),
+            Step::reply(&[]).call(
+                "c2",
+                "shell",
+                &json!({ "command": format!("echo out > '{}'; until grep -q done '{}'; do sleep 0.01; done", fore.display(), log.display()) }),
+            ),
+            Step::reply(&["Tried."]),
+        ],
+    )
+    .await;
+    if fore.exists() {
+        println!("SKIP: no sandbox on this machine, so the foreground call wrote outside too");
+        return;
+    }
+    assert!(
+        !back.exists(),
+        "a job writes outside the work folder no more than a foreground call does"
     );
 }
