@@ -82,6 +82,7 @@ pub(crate) struct State {
     pub(crate) countings: Countings,
     pub(crate) timing: Timing,
     pub(crate) nudge: Nudge,
+    pub(crate) jobs_nudge: bool,
     pub(crate) todo: TodoTracker,
     pub(crate) checks: check::Record,
     pub(crate) start_hook: Option<SessionStartSource>,
@@ -126,6 +127,7 @@ impl State {
             countings: Countings::default(),
             timing: Timing::Open,
             nudge: Nudge::Off,
+            jobs_nudge: false,
             todo,
             checks,
             start_hook: Some(start_hook),
@@ -489,6 +491,16 @@ impl Session {
         cancel: CancellationToken,
     ) -> Result<RunEnd, RunError> {
         self.run(RunStart::Prompt, Some(input), &cancel).await
+    }
+
+    pub async fn wake(&self, cancel: CancellationToken) -> Option<Result<RunEnd, RunError>> {
+        if !self.jobs()?.has_news(self.inner.id) {
+            return None;
+        }
+        Some(
+            self.run(RunStart::Prompt, Some(UserInput::woken()), &cancel)
+                .await,
+        )
     }
 
     pub async fn resume_run(&self, cancel: CancellationToken) -> Result<RunEnd, RunError> {
@@ -856,6 +868,17 @@ impl Session {
             .hold()
             .map_err(|Busy| RunError::Busy { session })?;
         state.nudge = nudge;
+        Ok(())
+    }
+
+    pub fn nudge_jobs(&self) -> Result<(), RunError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| RunError::Busy { session })?;
+        state.jobs_nudge = true;
         Ok(())
     }
 

@@ -6939,6 +6939,7 @@ async fn a_run_stops_its_background_job_at_its_end_and_lists_a_kept_one_that_out
                 )),
         ),
         Reply::text("Started."),
+        Reply::text("Left to be stopped."),
     ])
     .await?;
     let ran = rig

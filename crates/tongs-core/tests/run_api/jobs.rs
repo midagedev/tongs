@@ -543,3 +543,108 @@ async fn the_model_stops_its_job_by_number_or_all_and_the_end_is_told() {
         "the stop is told as an end: {notes:?}"
     );
 }
+
+async fn ended_by_now(session: &Session) {
+    let jobs = session.jobs().unwrap();
+    within(async {
+        while jobs.list(session.id()).iter().any(|job| job.end.is_none()) {
+            jobs.changed().notified().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_model_jobs_end_after_the_turn_wakes_the_model_once_with_its_note() {
+    let (dir, work) = two("jobs-wake");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    assert!(
+        session.wake(CancellationToken::new()).await.is_none(),
+        "nothing to wake for"
+    );
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call(
+                "c1",
+                "shell",
+                &job("until [ -e go ]; do sleep 0.01; done; echo built"),
+            ),
+            Step::reply(&["Started."]),
+        ],
+    )
+    .await;
+    assert!(
+        session.wake(CancellationToken::new()).await.is_none(),
+        "a job that runs wakes nothing"
+    );
+    let changed = session.jobs().unwrap();
+    let ended = changed.changed().notified();
+    work.file("go", "");
+    within(ended).await;
+    ended_by_now(&session).await;
+    rig.engine.push(vec![Step::reply(&["It built."])]);
+    let end = session.wake(CancellationToken::new()).await;
+    assert_eq!(
+        end.map(|end| end.unwrap().stop),
+        Some(tongs_core::run::Stop::EndTurn),
+        "the end wakes a turn"
+    );
+    let entries = rig.entries(session.id()).await;
+    let kinds = super::support::kinds(&entries);
+    assert_eq!(
+        kinds.get(kinds.len() - 2..),
+        Some(&["note", "assistant"][..]),
+        "the woken turn starts at the job's note, with no user entry: {kinds:?}"
+    );
+    assert!(
+        job_notes(&rig, &session)
+            .await
+            .first()
+            .is_some_and(|note| note.contains("[1] exited 0 after ")),
+        "the note is the job's end"
+    );
+    assert!(
+        session.wake(CancellationToken::new()).await.is_none(),
+        "it wakes once"
+    );
+}
+
+#[tokio::test]
+async fn an_unattended_run_that_answers_with_a_job_running_is_told_once_and_goes_on() {
+    let (dir, work) = two("jobs-nudge");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    session.nudge_jobs().unwrap();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call("c1", "shell", &job("exec sleep 300")),
+            Step::reply(&["Started."]),
+            Step::reply(&["Left on purpose."]),
+        ],
+    )
+    .await;
+    let notes = job_notes(&rig, &session).await;
+    assert_eq!(
+        notes,
+        vec!["Context from tongs, not from the user: [1] still running: wait for it, stop it with stop, or start it again with keep to leave it running on purpose; what still runs when the run ends is stopped.".to_owned()],
+        "the first answer is told once, and the second ends the run"
+    );
+    assert_eq!(
+        super::support::verdicts(&rig.entries(session.id()).await).len(),
+        3,
+        "the run went on past its first answer"
+    );
+    let (left, hooked) =
+        within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
+    hooked.unwrap();
+    assert_eq!(
+        left.stopped,
+        vec!["shell-1".to_owned()],
+        "and the job is stopped"
+    );
+}

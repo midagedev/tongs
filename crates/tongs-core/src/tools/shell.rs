@@ -75,12 +75,11 @@ struct Args {
 }
 
 impl Args {
-    fn stop(&self) -> Option<Option<Which>> {
-        let word = self.stop.as_deref()?.trim_start_matches('%');
-        Some(match word {
+    fn stop(&self) -> Option<Which> {
+        match self.stop.as_deref()?.trim_start_matches('%') {
             "all" => Some(Which::All),
             word => word.parse().ok().map(Which::One),
-        })
+        }
     }
 }
 
@@ -549,7 +548,7 @@ impl ShellTool {
         cancel: &CancellationToken,
     ) -> Result<Ran, ToolError> {
         let args: Args = parse_args(plan.tool(), plan.arguments())?;
-        if let Some(Some(which)) = args.stop() {
+        if let Some(which) = args.stop() {
             let session = cx.site().ok_or(ToolError::JobOutsideRun)?.session;
             let stopped = cx
                 .jobs()
@@ -791,12 +790,11 @@ impl Tool for ShellTool {
             tool: self.spec.name().to_string(),
             detail: detail.to_owned(),
         };
-        match args.stop() {
-            Some(Some(_)) if args.command.is_empty() => {
+        if args.stop.is_some() {
+            if args.stop().is_some() && args.command.is_empty() {
                 return Ok(Plan::new(self.spec.name().clone(), arguments, Vec::new()));
             }
-            Some(_) => return Err(bad("stop takes a job number or all, and no command")),
-            None => {}
+            return Err(bad("stop takes a job number or all, and no command"));
         }
         if args.command.trim().is_empty() {
             return Err(bad("command is empty; send the command line to run"));

@@ -227,6 +227,31 @@ impl Jobs {
         told.then_some(text)
     }
 
+    #[must_use]
+    pub fn has_news(&self, session: SessionId) -> bool {
+        self.lock()
+            .iter()
+            .any(|job| job.session == session && job.view.end.is_some() && !job.told)
+    }
+
+    pub(crate) fn running(&self, session: SessionId) -> Option<String> {
+        let mut text = NOTE_LEAD.to_owned();
+        let mut told = false;
+        for job in self.lock().iter() {
+            let view = &job.view;
+            if job.session != session || view.end.is_some() || view.kept || view.person {
+                continue;
+            }
+            if told {
+                text.push_str(", ");
+            }
+            told = true;
+            push_fmt(&mut text, format_args!("[{}]", view.number));
+        }
+        text.push_str(" still running: wait for it, stop it with stop, or start it again with keep to leave it running on purpose; what still runs when the run ends is stopped.");
+        told.then_some(text)
+    }
+
     pub fn stop(&self, session: SessionId, which: Which, person: bool) -> BoxFuture<'_, Vec<u64>> {
         Box::pin(self.stopping(session, which, person))
     }

@@ -850,6 +850,7 @@ impl<'s, 'c> Run<'s, 'c> {
         let prompt_additions = match &input {
             Some(user_input)
                 if user_input.mode() == TurnMode::Normal
+                    && !user_input.parts().is_empty()
                     && self.ctx.seats.hooks.has_hooks(HookEvent::UserPrompt) =>
             {
                 let additions = self.run_user_prompt_hooks(user_input, cancel).await?;
@@ -892,7 +893,7 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Arc<Entry>, RunError> {
         if ask == Ask::Fresh {
             last = self.receive(last).await?.0;
-            let ended = self.jobs_ended();
+            let ended = self.jobs_note(true);
             last = self.tell_time(last, ended).await?;
         }
         if ask == Ask::Limit {
@@ -1449,9 +1450,15 @@ impl<'s, 'c> Run<'s, 'c> {
         self.todo_note(last).await
     }
 
-    fn jobs_ended(&self) -> Option<NoteEntry> {
+    pub(super) fn jobs_note(&self, ended: bool) -> Option<NoteEntry> {
         let seat = self.ctx.seats.tools.as_ref()?;
-        let text = seat.set.jobs().note(self.state.journal.session())?;
+        let session = self.state.journal.session();
+        let jobs = seat.set.jobs();
+        let text = if ended {
+            jobs.note(session)?
+        } else {
+            jobs.running(session)?
+        };
         Some(NoteEntry::of(NoteKind::Job, text))
     }
 

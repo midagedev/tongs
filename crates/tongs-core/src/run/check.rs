@@ -475,20 +475,24 @@ impl Run<'_, '_> {
     }
 
     async fn nudge(&mut self) -> Result<Option<Arc<Entry>>, RunError> {
-        let due = match (self.state.nudge, self.nudged) {
-            (Nudge::Once, Nudged::NotNudged) => self.state.tools.has(todo::TOOL),
-            (Nudge::Off, _) | (Nudge::Once, Nudged::Nudged) => false,
+        if self.nudged == Nudged::Nudged {
+            return Ok(None);
+        }
+        let mut note = None;
+        if self.state.nudge == Nudge::Once && self.state.tools.has(todo::TOOL) {
+            let standing = self.state.todo.standing();
+            if standing.list().counts().left() > 0 {
+                note = Some(todo::nudge_note(standing.list()));
+            }
+        }
+        if note.is_none() && self.state.jobs_nudge {
+            note = self.jobs_note(false);
+        }
+        let Some(note) = note else {
+            return Ok(None);
         };
-        if !due {
-            return Ok(None);
-        }
-        let standing = self.state.todo.standing();
-        if standing.list().counts().left() == 0 {
-            return Ok(None);
-        }
         self.nudged = Nudged::Nudged;
-        let note = self.append_note(todo::nudge_note(standing.list())).await?;
-        Ok(Some(note))
+        Ok(Some(self.append_note(note).await?))
     }
 
     async fn stop_check(

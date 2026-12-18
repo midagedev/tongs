@@ -777,6 +777,7 @@ fn bound(
 ) -> Result<(), RunError> {
     context.bound(session)?;
     session.set_todo_nudge(nudge)?;
+    session.nudge_jobs()?;
     session.set_deadline(timed.map(|timed| timed.deadline))
 }
 
