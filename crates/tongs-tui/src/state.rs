@@ -130,6 +130,8 @@ impl SlashPick {
 const COUNTER_MS: u64 = 1_000;
 // PIN(2026-12-16): design value, not a timing, from the screen audit of 0.1.5 [r: audit]: a second Ctrl-C within one second quits.
 pub(crate) const QUIT_WINDOW_MS: u64 = 1_000;
+// WHY: Ctrl-B moves only the model's shell call, the one tool whose running command the core can hand to its job table.
+const SHELL_TOOL: &str = "shell";
 
 pub(crate) const CRUMB_GLOW_TICKS: u64 = 12;
 
@@ -910,6 +912,16 @@ impl State {
             && matches!(self.mode.overlay(), Some(Overlay::Closed))
             && !self.composer.is_empty()
             && !self.composer.is_searching()
+    }
+
+    #[must_use]
+    pub(crate) fn shell_running(&self) -> bool {
+        match &self.mode {
+            Mode::Running(run) => {
+                !run.activity.stopping() && run.tools.iter().any(|tool| tool.name == SHELL_TOOL)
+            }
+            Mode::Idle { .. } => false,
+        }
     }
 
     #[must_use]
@@ -2022,6 +2034,9 @@ impl State {
             }
             KeyCode::Char('e') if ctrl && !key.mods.alt && self.composer.is_empty() => {
                 return self.thought_all();
+            }
+            KeyCode::Char('b') if ctrl && !key.mods.alt && self.shell_running() => {
+                return vec![Effect::Background];
             }
             KeyCode::Char('t') if ctrl => {
                 return match self.open_tree() {

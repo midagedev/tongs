@@ -2394,3 +2394,81 @@ fn the_job_list_fits_a_narrow_short_screen_and_slash_jobs_with_none_asks_the_cha
         "with no job to list the chat answers"
     );
 }
+
+#[test]
+fn while_the_models_shell_call_runs_ctrl_b_asks_to_move_it_and_the_hint_row_says_so() {
+    let ctrl_b = |s: &mut State| reduce(s, Msg::Key(Key::ctrl('b')));
+    let mut s = working_at(0, Motion::Full);
+    assert!(
+        ctrl_b(&mut s).is_empty(),
+        "no call runs: the key does nothing"
+    );
+    event(
+        &mut s,
+        UiEvent::ToolStarted {
+            id: 1,
+            name: "read".to_owned(),
+            command: None,
+        },
+    );
+    assert!(
+        ctrl_b(&mut s).is_empty(),
+        "a call that is not a command is not moved"
+    );
+    assert!(
+        hint_row(&s, COLS, None)
+            .trim_start()
+            .starts_with("esc stop  ^T tree"),
+        "{:?}",
+        hint_row(&s, COLS, None)
+    );
+    event(
+        &mut s,
+        UiEvent::ToolStarted {
+            id: 2,
+            name: "shell".to_owned(),
+            command: Some("cargo test".to_owned()),
+        },
+    );
+    assert!(
+        hint_row(&s, COLS, None)
+            .trim_start()
+            .starts_with("esc stop  ctrl-b background"),
+        "{:?}",
+        hint_row(&s, COLS, None)
+    );
+    assert_eq!(ctrl_b(&mut s), [crate::msg::Effect::Background]);
+    event(
+        &mut s,
+        UiEvent::ToolFinished {
+            id: 2,
+            outcome: crate::event::ToolOutcome::Done { exit: None },
+            took_ms: None,
+            images: Vec::new(),
+            reason: crate::event::Reason::Unsaid,
+            change: None,
+            read: None,
+        },
+    );
+    assert!(ctrl_b(&mut s).is_empty(), "the call has returned");
+    assert!(
+        hint_row(&s, COLS, None)
+            .trim_start()
+            .starts_with("esc stop  ^T tree"),
+        "{:?}",
+        hint_row(&s, COLS, None)
+    );
+    event(
+        &mut s,
+        UiEvent::ToolStarted {
+            id: 3,
+            name: "shell".to_owned(),
+            command: Some("sleep 9".to_owned()),
+        },
+    );
+    reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+    assert!(
+        ctrl_b(&mut s).is_empty(),
+        "a run being stopped moves nothing"
+    );
+}

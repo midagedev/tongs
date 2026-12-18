@@ -1157,7 +1157,11 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   (up to 64 KiB of what the pipe already held, `KEPT_ROOM`) and one line, `[N] still running in the background: pid
   PGID, log PATH.`; the rest of the group's output drains into `logs/shell-N.log`, which starts with what the call
   printed. So `npm run dev &`, `nohup … &` and a daemon that holds the pipe no longer hang or die. Only a command that
-  ended on its own hands over: a timeout or a cancel ends the group, and a cut result keeps naming its log. A call with no session
+  ended on its own hands over: a timeout or a cancel ends the group, and a cut result keeps naming its log. The one
+  other handover is the person's: in a chat, Ctrl-B while the model's `shell` call runs (`Jobs::move_running`) hands
+  the running group over as it is, its shell still the leader, so the job's end is that shell's own exit; the call
+  returns the same `still running` line, its output so far at the head of the log, and its timeout no longer applies.
+  A person's `!` line is not moved: its journal record (`CommandEnd`) has no value for a command still running. A call with no session
   (a stop check, a hook), no logs folder (`MemStore`) or a full table still stops what it left, with the old line that
   names `run_in_background`; `STOPPED_BACKGROUND_NOTICE` is kept for the `!` line of such a chat. **`run_in_background: true`**
   starts the command as a job at once: `[N] running in the background: pid PGID, log PATH.` (and `It stays running

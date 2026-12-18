@@ -88,6 +88,7 @@ pub(crate) enum JobsAsk {
     Stop(Which),
     Log(String),
     Tail { number: u64, log: String },
+    Move,
 }
 
 #[derive(Debug)]
@@ -2567,6 +2568,7 @@ impl Controller {
                     card: speed::card(&self.here.speeds),
                 }),
                 Effect::Jobs { words } => self.jobs_command(&words),
+                Effect::Background => self.actions.push(Action::Jobs(JobsAsk::Move)),
                 Effect::JobTail { number } => {
                     if let Some(job) = self.jobs.iter().find(|job| job.number == number) {
                         let log = job.log.clone();

@@ -5731,6 +5731,44 @@ fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
     Ok(())
 }
 
+#[test]
+fn ctrl_b_moves_the_models_running_shell_call_to_the_background_and_the_call_returns_at_once()
+-> Res<()> {
+    let dir = Tmp::new("ctrl-b")?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "shell",
+            r#"{"command":"echo begun; sleep 30"}"#,
+        )),
+        Reply::text("Moved."),
+    ])?;
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &WITH_PATH)?;
+    chat.expect("send")?;
+    chat.keys(b"go\r")?;
+    chat.until("the approval armed", armed)?;
+    chat.keys(b"y")?;
+    chat.expect("ctrl-b background")?;
+    chat.keys(b"\x02")?;
+    chat.expect("[1] running · pid ")?;
+    chat.expect("Moved.")?;
+    let requests = chat_requests(&server);
+    let second = requests.get(1).ok_or("the call's result was sent")?;
+    assert!(
+        second
+            .body
+            .contains("[1] still running in the background: pid "),
+        "the model reads the job's line as its call's result: {}",
+        second.body
+    );
+    chat.expect("1 job")?;
+    chat.keys(b"\x04")?;
+    chat.expect("there are running jobs: [1]")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn a_chat_that_panics_while_a_job_runs_leaves_no_process_of_the_job_behind() -> Res<()> {

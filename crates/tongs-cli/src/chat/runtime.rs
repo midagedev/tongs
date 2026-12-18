@@ -846,6 +846,19 @@ fn jobs_asked(tasks: &mut Tasks, session: &Session, ask: JobsAsk) {
             tasks.spawn_blocking(move || Done::Tail(number, log_tail(&log).unwrap_or_default()));
             return;
         }
+        JobsAsk::Move => {
+            let moved = session
+                .jobs()
+                .is_some_and(|jobs| jobs.move_running(session.id()));
+            if !moved {
+                tasks.spawn(async {
+                    Done::Said(String::from(
+                        "no room for another job: at most 8 run at once (too_many_jobs)",
+                    ))
+                });
+            }
+            return;
+        }
     };
     let (jobs, id) = (session.jobs().unwrap_or_default(), session.id());
     tasks.spawn(async move {

@@ -82,6 +82,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   [3]` and a second `x` within a second stops it, as Ctrl-C's quit does. `/jobs 3` and `/jobs kill 3` work as
   before. A job's start is a dim row: under the call's card (`[3] running · pid 4242 · logs/shell-3.log`), and for a
   `!` line in the transcript. What the model reads does not change.
+- **Chat: Ctrl-B moves the model's running `shell` call to the background.** The hint row says `esc stop  ctrl-b
+  background` while one runs; the call returns at once with `[N] still running in the background: pid PGID, log
+  PATH.`, the line a command that left a process gets, and the command runs on as job [N] with what it printed so far
+  at the head of its log and its own exit as the job's end. The timeout no longer applies to it. A `!` line is not
+  moved. Under tmux, whose prefix is Ctrl-B, press it twice. `tongs-core`: `Jobs::move_running` is new.
 - **The tool definitions of a new session change: the `shell` description's sentence on longer jobs is rewritten and
   its schema gains `run_in_background`, `keep` and `stop`, with `command` no longer required** (391 bytes;
   `tests/golden/tools/01.request.json` re-recorded, the one difference). A session made earlier keeps the definitions

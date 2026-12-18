@@ -650,6 +650,8 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
                     Cow::Borrowed(&[("⏎", "queue"), ("esc", "stop")])
                 } else if !run.queued.is_empty() {
                     Cow::Borrowed(&[("↑", "edit queued"), ("esc", "stop")])
+                } else if state.shell_running() {
+                    Cow::Borrowed(&[("esc", "stop"), ("ctrl-b", "background")])
                 } else if let Some(offer) = state.thought_hint() {
                     Cow::Owned(vec![("esc", "stop"), ("^T", "tree"), ("^E", offer)])
                 } else {

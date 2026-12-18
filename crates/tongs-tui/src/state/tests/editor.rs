@@ -371,6 +371,7 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             | Effect::ListServer
             | Effect::Jobs { .. }
             | Effect::JobTail { .. }
+            | Effect::Background
             | Effect::ListConfig
             | Effect::Set { .. }
             | Effect::ListFiles

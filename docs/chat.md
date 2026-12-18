@@ -324,7 +324,11 @@ is built.
   `show.jobs: false` hides the rows and keeps the count. `/jobs` opens a list of the session's jobs (`↑↓ move  ⏎ follow
   x stop  esc close`): Enter follows a job's log, its last 16 KiB read again once a second (`esc back`); `x` says `x
   again to stop [3]` and a second `x` within a second stops it, as Ctrl-C's quit asks twice. `/jobs 3` shows the end of
-  a log, `/jobs kill 3` or `/jobs kill all` stops jobs, during a turn too. The
+  a log, `/jobs kill 3` or `/jobs kill all` stops jobs, during a turn too. While the model's `shell` call runs, the
+  hint row says `esc stop  ctrl-b background`, and Ctrl-B moves the call to the background: the call returns at once
+  with the job's line, `[1] still running in the background: pid …, log ….`, and the command runs on as a job, its
+  output so far at the head of its log and its own exit the job's end. Under tmux, whose prefix is Ctrl-B, press it
+  twice. A `!` line is not moved; `!cmd &` keeps what it starts. The
   session's jobs stop when the chat quits or moves to another session, except those the model started with `keep`;
   the first `/new` or opening of another session with jobs running names them (`— ask again to stop them and leave
   this session`), as the first quit does.
