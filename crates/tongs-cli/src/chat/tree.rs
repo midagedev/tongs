@@ -7,6 +7,7 @@ use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Reused;
 use tongs_core::run::{Price, Session, SessionError, Snapshot};
 use tongs_core::speed::Ledger;
+use tongs_core::text::{first_line, fit_chars};
 use tongs_core::tree::{Node, Tree, TreeView};
 use tongs_core::units::{Millis, Tokens as CoreTokens};
 use tongs_tui::{Held, NodeId, Price as TreePrice, Tokens, TreeNode, TreeSnapshot, UiEvent};
@@ -629,20 +630,7 @@ fn live_tokens(entry: &Entry) -> Option<Tokens> {
 }
 
 fn short_line(text: &str) -> String {
-    let first = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default();
-    match first.char_indices().nth(120) {
-        None => first.to_owned(),
-        Some((end, _)) => {
-            let mut out = first.get(..end).unwrap_or_default().to_owned();
-            out.pop();
-            out.push('…');
-            out
-        }
-    }
+    fit_chars(first_line(text).unwrap_or_default(), 120)
 }
 
 fn live_label(entry: &Entry) -> String {

@@ -9,7 +9,7 @@ use crate::sessions::{hints, put_pair};
 use crate::status::elapsed;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
-use crate::width::{clean, wrap_words};
+use crate::width::{clean, first_line, wrap_words};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_BYTES: usize = 64 * 1024;
@@ -126,11 +126,10 @@ fn cap_utf8(text: &str, cap: usize) -> String {
     if text.len() <= cap {
         return text.to_owned();
     }
-    let mut end = cap;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = text.get(..end).unwrap_or("").to_owned();
+    let mut out = text
+        .get(..text.floor_char_boundary(cap))
+        .unwrap_or("")
+        .to_owned();
     out.push_str("\n[truncated]");
     out
 }
@@ -146,11 +145,7 @@ impl InspectLog {
         if trimmed.is_empty() {
             return;
         }
-        let first = trimmed
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("thought");
+        let first = first_line(trimmed).unwrap_or("thought");
         let title = if lines > 1 {
             format!("{first} ({lines} lines)")
         } else {

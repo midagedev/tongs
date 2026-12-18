@@ -419,9 +419,7 @@ impl Settled {
     }
 
     pub(crate) fn budget_field_name(&self) -> &str {
-        self.budget_field
-            .as_ref()
-            .map_or(BudgetField::DEFAULT, BudgetField::as_str)
+        BudgetField::name_or_default(self.budget_field.as_ref())
     }
 }
 

@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::future::Future;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc;
@@ -12,6 +12,7 @@ use tongs_core::tools::HeldEnv;
 use tongs_tui::Edited;
 
 use super::map::named_last;
+use crate::capped;
 use crate::exit::Exit;
 use crate::launch::person_command;
 
@@ -641,12 +642,8 @@ impl Scratch {
         &self.path
     }
 
-    fn read(&self) -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        File::open(&self.path)?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        capped::read(&mut File::open(&self.path)?, MAX_BYTES)
     }
 }
 
@@ -703,7 +700,12 @@ fn without_newline(text: &str) -> &str {
 
 fn read_back(scratch: &Scratch, given: &str) -> Outcome {
     let bytes = match scratch.read() {
-        Ok(bytes) => bytes,
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            return Outcome::TooLarge {
+                bytes: MAX_BYTES + 1,
+            };
+        }
         Err(error) => {
             return Outcome::File {
                 what: "reading the file the editor saved",
@@ -711,11 +713,6 @@ fn read_back(scratch: &Scratch, given: &str) -> Outcome {
             };
         }
     };
-    if u64::try_from(bytes.len()).is_ok_and(|len| len > MAX_BYTES) {
-        return Outcome::TooLarge {
-            bytes: MAX_BYTES + 1,
-        };
-    }
     let Ok(text) = String::from_utf8(bytes) else {
         return Outcome::NotText;
     };

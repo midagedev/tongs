@@ -84,6 +84,10 @@ pub(crate) fn clean_cow(text: &str) -> Cow<'_, str> {
     }
 }
 
+pub(crate) fn first_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
+}
+
 pub(crate) fn clean(text: &str) -> String {
     clean_cow(text).into_owned()
 }

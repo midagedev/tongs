@@ -743,3 +743,91 @@ Decision: the toolchain stays at 1.93.1 (`rust-toolchain.toml`). Nothing in the 
 `setsid` that background jobs would use is still unstable in 1.100.1 (`process_setsid`, rust-lang/rust#105376), and
 `CommandExt::process_group`, stable since 1.64, does the job. The bump waits for a dependency that needs it, a fix the
 tree needs, or a feature it uses, and is measured again then.
+
+## 2026-12-18 — The engine's futures built once, and helpers written many times
+
+Conditions: `aarch64-apple-darwin` (an Apple-silicon Mac), rustc 1.93.1, `cargo build --release --locked -p tongs-cli`
+with the release profile of `Cargo.toml` and `CARGO_INCREMENTAL=0`, one build per row. "File" is the stripped
+`target/release/tongs`; its `__TEXT` segment moves in 16 KiB pages, so "sections" (the sum of the section sizes `llvm-size -m`
+prints) is the finer measure, and the one the 1,000-byte floor for a step was judged by. The x86_64 Linux file, which the
+gate measures, was not built.
+
+| Commit | File | Sections | Change (sections) |
+|---|---:|---:|---:|
+| `af46b86d` (main when the work began) | 7,883,264 | 7,754,460 | — |
+| `connect`, `status` and `sample` return boxed futures; the stop check's shell call is boxed | 7,733,328 | 7,606,500 | −147,960 |
+| `system/core.md` embedded once | 7,733,328 | 7,602,560 | −3,940 |
+| `tongs_core::text::{cut_chars, fit_chars, first_line}` for six character cuts and three first lines | 7,733,328 | 7,600,982 | −1,578 |
+| `str::floor_char_boundary` for seven hand loops | 7,733,328 | 7,600,850 | −132 |
+| one `first_line` in the TUI for its three copies | 7,733,328 | 7,600,454 | −396 |
+| `BudgetField::name_or_default` for four getters | 7,733,328 | 7,600,454 | 0 |
+| the `!` command's `run_line` call is boxed | 7,716,704 | 7,579,402 | −21,052 |
+| total on `af46b86d` | −166,560 | −175,058 | |
+| `1e88452f` (main after #72 and #73) | 7,916,400 | 7,776,640 | — |
+| the commits above, rebased onto it | 7,733,280 | 7,599,858 | −176,782 |
+| `grant::<StdProbe>` reached through a non-generic `grant_here` | 7,733,248 | 7,594,618 | −5,240 |
+| one `capped::read` in the cli for six capped reads | 7,733,248 | 7,595,206 | +588 |
+| `LaunchError::Hardening` on Linux only | 7,733,248 | 7,594,966 | −240 |
+| the editor's read-back, a seventh capped read, through `capped::read` | 7,733,248 | 7,593,914 | −1,052 |
+| total on `1e88452f` | −183,152 | −182,726 | |
+
+**Why the cli built the engine twice.** `Transport::status` (the server line), `OpenAi::connect` (every start) and
+`OpenAi::sample` (the effort probe, through `probe::ask_budget`) were `pub async fn`s that the `tongs` crate awaited, so it
+built their futures, and the hyper client, page readers and chunk readers under them, a second time at `"z"`. The same held
+for `ShellTool::execute`, reached from the stop check through `Run::turns` and from the `!` command through
+`Session::run_command_outcome`. An unstripped v0 build of each tree, listed with `llvm-nm`, put the `tongs`-crate copies of
+names `tongs-core` also builds at 57,804 bytes before and 12,404 after (what is left is `serde_json` and `BTreeMap` glue that
+both crates use; `workfolder::folder::grant::<StdProbe>`, 3,288 bytes reached through the generic `WorkFolder::new`, was the
+last tongs function among them and is now built once).
+The three engine boxes are needed together: with any one of them left an `async fn`, the cli's copy of the hyper stack comes
+back (+108,882 to +154,340 section bytes, one build each). `connect_ready` takes `&mut dyn FnMut(Loading)` (−2,232 against
+`impl FnMut`). `#[inline(never)]` on an `async fn`, as `Transport::fetch_page` has, does not stop this: it keeps the
+call that makes the future out of line, not the future's body. `sample` now reads through the same `Relay` sink as
+`Engine::stream`, with a sink that drops every delta, so `Receiver::event::<Relay>` is still the one per-chunk instance and
+keeps the chunk reader inlined (10,828 bytes in both builds); LLVM now keeps `ChatStream::read`'s poll as a function of its
+own and inlines `SseDecoder::feed` into `Machine::step`, and no allocation or `dyn` call is added per chunk.
+Boxing the whole of `Session::run_command_outcome` was measured at +6,436 section bytes (its own body moves from the cli at
+`"z"` into tongs-core at `3`, with nothing to share), so only its `run_line` call is boxed.
+
+**The streamed reply, timed.** `tongs run -p` of `1e88452f` (B) and of this branch at its last code commit (N),
+stripped release files, against a loopback server (Python, standard library) that streams one reply of 3,000 content
+chunks (465,478 bytes; at 20,000 the printer falls behind and the run ends `events_lagged`), either in one write or with
+each event in a write of its own, so that the reader wakes more often (about 1 ms more cpu a run; how many reads the
+client made was not counted, and sends on loopback can coalesce). Blocks of B N N B and N B B N alternating, 40 blocks (80 runs an arm) a pass. The ruler is
+the same pass with two builds of `1e88452f`, byte-identical files at two paths, as B and N. The machine's load average
+was 8.7 to 10.3 from other builds. Child cpu (user + system), medians and range, ms:
+
+| Pass | Writes | B cpu | N cpu | N / B | paired N / B | ruler N / B, paired |
+|---|---|---:|---:|---:|---:|---|
+| 1 | each event | 15.6 (13.1–23.5) | 15.4 (12.8–26.6) | 0.983 | 1.001 | 0.989, 0.998 |
+| 1 | one | 14.4 (12.6–22.4) | 14.1 (12.9–16.7) | 0.980 | 0.992 | 0.992, 0.998 |
+| 2 | each event | 14.6 (12.9–17.2) | 14.1 (12.9–19.0) | 0.966 | 0.992 | 1.001, 0.996 |
+| 2 | one | 14.2 (12.9–20.2) | 13.9 (12.8–19.2) | 0.984 | 0.988 | 1.006, 1.001 |
+| 3 | each event | 15.2 (13.9–18.3) | 15.0 (13.8–18.8) | 0.986 | 0.989 | 1.001, 0.999 |
+| 3 | one | 13.6 (12.4–20.9) | 13.5 (12.4–16.9) | 0.990 | 0.996 | 0.995, 0.994 |
+
+N is not slower: its paired cpu ratio is 0.988 to 1.001 where two copies of one file give 0.994 to 1.001, and the wall
+time's N / B is 0.998 to 1.004 against a ruler of 0.978 to 1.002 (single wall times reached 213.8 ms under the load). The
+process start is most of a run (a 1,500-chunk reply took 10.8 ms of cpu against 12.8 ms at 3,000 in an earlier pass),
+so the per-chunk part is about a third of a run, and a change in it of more than about 5 % would show above the ruler.
+
+**Taken under the floor, and not taken.** `capped::read(&mut dyn Read, limit)`, in the cli for its seven capped reads,
+costs +588 for the first six, since each was one call into a shared `Take::read_to_end` instance and the helper only adds
+a frame, and saves 1,052 on the seventh, whose take and limit check sat in two functions; it was taken for R26.
+`LaunchError::Hardening` behind `cfg(target_os = "linux")`, −240, was taken because only Linux builds the variant and
+clippy warned of it on macOS. The same helper for tongs-core's own capped reads (the two skill readers, and the file
+tools' and grep's, which read into a buffer sized ahead) was measured at +1,808 before the rebase and not taken: those
+copies stay, an R26 breach left open.
+
+**Linker folding, measured on the Linux targets and not taken.** The release workflow run by hand on main `4c57eae2`,
+Rust 1.93.1, with the linker flags added to the `RUSTFLAGS` of `tools/release/package.sh`; all four targets built and
+passed their smoke runs. Stripped files, bytes:
+
+| Target | Default | `lld`, `--icf=all` | `lld`, `--icf=safe` | `gold`, `--icf=safe` | `gold`, `--icf=all` |
+|---|---:|---:|---:|---:|---:|
+| x86_64 Linux | 9,860,520 | 9,803,368 (−57,152) | unchanged | 9,824,720 (−35,800) | |
+| aarch64 Linux | 8,525,784 | | | 8,395,128 (−130,656) | 8,395,128 (−130,656) |
+
+On aarch64 `gold` gives the same file with either folding, so the bytes come from `gold` itself, not from folding. Not
+taken: this branch makes more room than either, and the reason of the `lld` row in the levers of "The gate (2026-12-13)"
+holds (a linker change on a target where another linker is the default, and a flag per target).

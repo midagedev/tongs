@@ -8,6 +8,7 @@ use crate::inbox::InboxError;
 use crate::journal::JournalError;
 use crate::memory::MemoryError;
 use crate::sight::Sight;
+use crate::text::cut_chars;
 use crate::todo::TodoError;
 use crate::tools::{FrozenRestoreError, FrozenWatchError, ToolError};
 use crate::units::Tokens;
@@ -288,12 +289,7 @@ enum Trouble {
 }
 
 fn quoted(text: &str) -> String {
-    let text = text.trim();
-    let mut kept: String = text.chars().take(QUOTED_CHARS).collect();
-    if text.chars().count() > QUOTED_CHARS {
-        kept.push('…');
-    }
-    format!("\"{kept}\"")
+    format!("\"{}\"", cut_chars(text.trim(), QUOTED_CHARS))
 }
 
 fn retries_words(retries: u32) -> String {

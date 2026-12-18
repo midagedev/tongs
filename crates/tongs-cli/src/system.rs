@@ -1,10 +1,11 @@
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::app::project::{Name, Project};
 use crate::args::ProjectFile;
+use crate::capped;
 use crate::exit::Exit;
 use crate::language::Language;
 
@@ -12,13 +13,6 @@ pub(crate) const DEFAULT_SENTENCE: &str = "Answer in the user's language.";
 
 pub(crate) const CORE: &str = include_str!("system/core.md");
 
-pub(crate) const CORE_TELLING: &str = concat!(
-    include_str!("system/core.md"),
-    "\n",
-    include_str!("system/outbox.md")
-);
-
-#[cfg(test)]
 pub(crate) const OUTBOX: &str = include_str!("system/outbox.md");
 
 pub(crate) const NO_TOOLS: &str = include_str!("system/no_tools.md");
@@ -134,10 +128,14 @@ impl Base {
     }
 
     fn chosen(&self, tools: Listing, language: Option<&Language>) -> Option<String> {
+        let joined;
         let text = match self {
             Self::Default => match tools {
                 Listing::Tools => CORE,
-                Listing::Telling => CORE_TELLING,
+                Listing::Telling => {
+                    joined = format!("{CORE}\n{OUTBOX}");
+                    joined.as_str()
+                }
                 Listing::NoTools => NO_TOOLS,
             },
             Self::Nothing => return None,
@@ -345,14 +343,12 @@ fn read_file(path: &Path) -> Result<Replacement, FileError> {
         }
         Err(error) => return Err(FileError::Unreadable { path: at(), error }),
     }
-    let file = File::open(path).map_err(|error| FileError::Unreadable { path: at(), error })?;
-    let mut bytes = Vec::new();
-    file.take(FILE_LIMIT.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| FileError::Unreadable { path: at(), error })?;
-    if u64::try_from(bytes.len()).is_ok_and(|read| read > FILE_LIMIT) {
+    let mut file = File::open(path).map_err(|error| FileError::Unreadable { path: at(), error })?;
+    let Some(bytes) = capped::read(&mut file, FILE_LIMIT)
+        .map_err(|error| FileError::Unreadable { path: at(), error })?
+    else {
         return Err(FileError::TooLarge { path: at() });
-    }
+    };
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Replacement { path: at(), text }),
         Err(error) => Err(FileError::NotUtf8 {

@@ -32,6 +32,7 @@ use super::status::{Bound, MAX_PAGE_BODY, Remembered, Route, ServerStatus, Urls}
 use super::stream::ChatStream;
 use super::tls;
 use super::units::Millis;
+use crate::BoxFuture;
 
 const CHAT_ROUTE: &str = "/chat/completions";
 
@@ -290,8 +291,10 @@ impl Transport {
         self.timeouts.short
     }
 
-    pub async fn status(&self, remembered: &mut Remembered) -> ServerStatus {
-        super::status::read(self, remembered).await
+    // WHY: boxed and never inlined, so its future is built once, here, and not again in each crate that awaits it.
+    #[inline(never)]
+    pub fn status<'a>(&'a self, remembered: &'a mut Remembered) -> BoxFuture<'a, ServerStatus> {
+        Box::pin(super::status::read(self, remembered))
     }
 
     pub(crate) fn path(&self, route: Route) -> &str {

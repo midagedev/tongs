@@ -51,7 +51,11 @@ const DOCS: [(&str, &str, bool); 21] = [
     ("docs/install.md", INSTALL, true),
 ];
 
-const FOREIGN: [(&str, &str); 19] = [
+const FOREIGN: [(&str, &str); 20] = [
+    (
+        "--icf",
+        "the linkers' (lld, gold) identical-code folding, in `docs/size.md`'s measurements",
+    ),
     (
         "--no-page-check",
         "tongs's own up to 0.1.4, gone with the page check: `CHANGELOG.md`'s earlier sections name it",

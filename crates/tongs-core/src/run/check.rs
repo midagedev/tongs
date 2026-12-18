@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::error::RunError;
 use super::input::Stop;
 use super::turn::Run;
+use crate::BoxFuture;
 use crate::engine::CancellationToken;
 use crate::entry::{
     Entry, EntryBody, HookEntry, NOTE_LEAD, NoteEntry, NoteKind, Origin, StopReturn, ToolResult,
@@ -20,8 +21,8 @@ use crate::hooks::{
 use crate::store::Durability;
 use crate::todo::{self, Nudge, Nudged};
 use crate::tools::{
-    CheckRecord, Ended, FrozenVerdict, ShellTool, StopCheckSpec, StopChecks, ToolError, Toolbox,
-    push_fmt,
+    CheckRecord, Ended, FrozenVerdict, Plan, ShellReport, ShellTool, StopCheckSpec, StopChecks,
+    ToolCx, ToolError, Toolbox, push_fmt,
 };
 use crate::tree::{FLAG_CHECK_RELEVANT, Tree};
 use crate::workfolder::{WorkFolder, WorkPath};
@@ -568,7 +569,7 @@ impl Run<'_, '_> {
         };
         for (spec, plan) in &plans {
             let started = self.ctx.seats.clock.now();
-            let exec = shell.execute(plan.plan(), toolbox.cx(), cancel).await;
+            let exec = execute(shell, plan.plan(), toolbox.cx(), cancel).await;
             let frozen = match self.verify_frozen(None).await {
                 Ok(verdict) => verdict,
                 Err(verify_err) => {
@@ -764,6 +765,17 @@ fn joined(names: &[&str]) -> String {
 
 fn plural(names: &[&str], one: &'static str, many: &'static str) -> String {
     if names.len() == 1 { one } else { many }.to_owned()
+}
+
+// WHY: boxed and never inlined, so the shell future is built once, here, and not again in each crate that awaits a run.
+#[inline(never)]
+fn execute<'a>(
+    shell: &'a ShellTool,
+    plan: &'a Plan,
+    cx: &'a ToolCx,
+    cancel: &'a CancellationToken,
+) -> BoxFuture<'a, Result<ShellReport, ToolError>> {
+    Box::pin(shell.execute(plan, cx, cancel))
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::engine::{CallId, ToolName};
 use crate::ids::SessionId;
+use crate::text::{first_line, fit_chars};
 use crate::tools::{Plan, ToolMatcher};
 use crate::units::Millis;
 
@@ -802,11 +803,9 @@ pub fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {
     if text.len() <= max_bytes {
         return (text.to_owned(), false);
     }
-    let mut cut = max_bytes;
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    let prefix = text.get(..cut).unwrap_or("");
+    let prefix = text
+        .get(..text.floor_char_boundary(max_bytes))
+        .unwrap_or("");
     (prefix.to_owned(), true)
 }
 
@@ -818,23 +817,10 @@ pub fn clean_instruction_line(text: &str) -> String {
 
 #[must_use]
 pub fn head_line(text: &str) -> String {
-    let first = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
-    let cleaned: String = first
+    let cleaned: String = first_line(text)
+        .unwrap_or_default()
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.chars().count() <= HEAD_MAX_CHARS {
-        return trimmed.to_owned();
-    }
-    let mut out: String = trimmed
-        .chars()
-        .take(HEAD_MAX_CHARS.saturating_sub(1))
-        .collect();
-    out.push('…');
-    out
+    fit_chars(cleaned.trim(), HEAD_MAX_CHARS)
 }

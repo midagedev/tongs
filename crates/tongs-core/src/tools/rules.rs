@@ -3,6 +3,7 @@ use std::fmt;
 use super::name::ToolName;
 use super::plan::{Effect, Plan};
 use crate::mcp::{PREFIX as MCP_PREFIX, ServerName, hidden, is_mcp_tool};
+use crate::text::cut_chars;
 
 pub const BUILTIN: [&str; 6] = ["read", "list", "grep", "write", "edit", "shell"];
 
@@ -232,13 +233,7 @@ impl RuleError {
 }
 
 fn shown(text: &str) -> String {
-    let escaped = format!("{text:?}");
-    if escaped.chars().count() <= SHOWN_CHARS {
-        return escaped;
-    }
-    let mut cut: String = escaped.chars().take(SHOWN_CHARS).collect();
-    cut.push('…');
-    cut
+    cut_chars(&format!("{text:?}"), SHOWN_CHARS)
 }
 
 fn first_bad_char(text: &str) -> usize {

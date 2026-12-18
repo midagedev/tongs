@@ -33,6 +33,7 @@ pub mod skills;
 pub mod sort;
 pub mod speed;
 pub mod store;
+pub mod text;
 pub mod todo;
 pub mod tools;
 pub mod tree;

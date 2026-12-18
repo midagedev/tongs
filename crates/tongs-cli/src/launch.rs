@@ -106,12 +106,27 @@ pub(crate) fn enter(
 
 #[derive(Debug)]
 pub(crate) enum LaunchError {
-    Exec { program: PathBuf, error: io::Error },
-    Handover { op: &'static str, error: io::Error },
-    TooLarge { bytes: usize, room: usize },
-    Marker { value: String },
-    Receive { op: &'static str, error: io::Error },
+    Exec {
+        program: PathBuf,
+        error: io::Error,
+    },
+    Handover {
+        op: &'static str,
+        error: io::Error,
+    },
+    TooLarge {
+        bytes: usize,
+        room: usize,
+    },
+    Marker {
+        value: String,
+    },
+    Receive {
+        op: &'static str,
+        error: io::Error,
+    },
     Handoff(HandoffError),
+    #[cfg(target_os = "linux")]
     Hardening(io::Error),
 }
 
@@ -151,6 +166,7 @@ impl fmt::Display for LaunchError {
                 "launch_handoff_bad: {} — if {MARKER} was set by hand, unset it",
                 handoff_text(*error)
             ),
+            #[cfg(target_os = "linux")]
             Self::Hardening(error) => write!(
                 f,
                 "launch_not_hardened: the system refused to make this process undumpable ({error}) — without it a \
