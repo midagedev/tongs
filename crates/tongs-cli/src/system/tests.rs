@@ -8,6 +8,8 @@ use crate::app::project::{Name, Presence, Project};
 use crate::args::ProjectFile;
 use crate::language::{self, Language};
 
+const CORE_TELLING: &str = concat!(include_str!("core.md"), "\n", include_str!("outbox.md"));
+
 fn digest(text: &str) -> String {
     PrefixDigest::root(WireVersion::V1, text.as_bytes()).to_string()
 }

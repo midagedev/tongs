@@ -12,13 +12,6 @@ pub(crate) const DEFAULT_SENTENCE: &str = "Answer in the user's language.";
 
 pub(crate) const CORE: &str = include_str!("system/core.md");
 
-pub(crate) const CORE_TELLING: &str = concat!(
-    include_str!("system/core.md"),
-    "\n",
-    include_str!("system/outbox.md")
-);
-
-#[cfg(test)]
 pub(crate) const OUTBOX: &str = include_str!("system/outbox.md");
 
 pub(crate) const NO_TOOLS: &str = include_str!("system/no_tools.md");
@@ -134,10 +127,14 @@ impl Base {
     }
 
     fn chosen(&self, tools: Listing, language: Option<&Language>) -> Option<String> {
+        let joined;
         let text = match self {
             Self::Default => match tools {
                 Listing::Tools => CORE,
-                Listing::Telling => CORE_TELLING,
+                Listing::Telling => {
+                    joined = format!("{CORE}\n{OUTBOX}");
+                    joined.as_str()
+                }
                 Listing::NoTools => NO_TOOLS,
             },
             Self::Nothing => return None,
