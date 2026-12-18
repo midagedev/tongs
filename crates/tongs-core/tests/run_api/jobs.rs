@@ -494,13 +494,14 @@ async fn a_kept_groups_end_is_said_as_ended_not_with_the_exit_of_the_shell_that_
     let (text, _) = within(ended_alone(
         &rig,
         &session,
-        "(sleep 0.3; echo bye) & exit 7",
+        "(until [ -e go ]; do sleep 0.01; done; echo bye) & exit 7",
     ))
     .await;
     assert!(
         text.contains("[1] still running in the background"),
         "{text}"
     );
+    work.file("go", "");
     ended_by_now(&session).await;
     let jobs = session.jobs().unwrap().list(session.id());
     assert_eq!(
@@ -711,15 +712,17 @@ async fn only_the_last_eight_ended_jobs_that_were_told_are_kept_in_the_table() {
     let (dir, work) = two("jobs-pruned");
     let rig = dir_rig(&dir);
     let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
-    for round in [
-        ["c0", "c1", "c2", "c3", "c4"],
-        ["c5", "c6", "c7", "c8", "c9"],
+    for (round, go) in [
+        (["c0", "c1", "c2", "c3", "c4"], "go1"),
+        (["c5", "c6", "c7", "c8", "c9"], "go2"),
     ] {
         let mut step = Step::reply(&[]);
+        let wait = format!("until [ -e {go} ]; do sleep 0.01; done");
         for id in round {
-            step = step.call(id, "shell", &job("sleep 0.5"));
+            step = step.call(id, "shell", &job(&wait));
         }
         prompt(&rig, &session, vec![step, Step::reply(&["Started."])]).await;
+        work.file(go, "");
         ended_by_now(&session).await;
     }
     let jobs = session.jobs().unwrap();
