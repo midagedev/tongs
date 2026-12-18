@@ -899,12 +899,6 @@ What is not built, and what no test covers. Each is a fact about today's program
   reaches it.
 - **A long tool loop is not compacted while its turn runs.** Compaction by itself runs between turns (`compact_at`), so
   one turn that goes on through many tool calls is compacted only after it ends.
-- **A chat says nothing of its background jobs when it quits.** A model's `shell` call with `background: true`
-  starts a job (design §7.5, "A job runs past its call"); quitting or moving to another session stops the session's
-  jobs, and a job started with `keep: true` goes on, named only by the call's own result row (its process group and
-  log). A `!` line cannot start one: it is not a model's call. On macOS under the sandbox a later call's
-  `kill -- -PGID` is refused (seatbelt lets a confined process signal only its own sandbox), so such a job runs until
-  it ends or the session does.
 - **A `!` line keeps the chat's controlling terminal, and no test covers it.** The command runs in its own process
   group, not its own session, so a program that opens `/dev/tty` itself can read the terminal while the chat holds it.
   A session leader (`CommandExt::setsid`) would prevent it, but that call is unstable on the pinned toolchain (1.93.1,

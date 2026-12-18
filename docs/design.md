@@ -1106,7 +1106,7 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   limits (2026-12-13: the default, 120 s, and the longest, 600 s, written once as the constants `ShellConfig` starts
   from, so the words cannot drift; a host that sets others still gets results that name the real ones) and that a process
   a command leaves running is ended with it, so a longer job is split into steps that each finish in time or is started
-  with `background: true` (below, "A job runs past its call"). **Accepted risk, a group id that names another group**: `killpg` names a group by number, and a
+  with `run_in_background` (below, "A job runs past its call"); in a session's run what it leaves is kept as a job. **Accepted risk, a group id that names another group**: `killpg` names a group by number, and a
   number is safe while one member of the group lives (POSIX forbids giving a new process an id that is still a live
   group's); once the last member is gone, a late signal reaches a stranger only if the number was handed out again,
   the stranger leads a group of its own, and the signal is sent
@@ -1116,7 +1116,7 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   (`waitid` with `WNOWAIT`) or a pidfd, and std and tokio offer neither without `unsafe`. **What the command left is said**
   (2026-12-13, issue #19): a command that ended on its own with a process it started still in its group ends its result
   with one line that says it was stopped, with no pid, and names the two ways to get the job done: the foreground, or
-  `background: true` (until 2026-12-18 it gave a `perl … setsid` line that started the job in a session of its own,
+  `run_in_background` (until 2026-12-18 it gave a `perl … setsid` line that started the job in a session of its own,
   which 45 calls of 157 Terminal-Bench runs of 0.1.6 copied, each with idle waits after it). Until then the result was
   the exit code and the output, and a model took `exit_code: 0` for a background job having started. The executor takes
   one look at the group at the reap, before the kill, and its exit says whether anything was there (`Event::Exited`'s
@@ -1135,48 +1135,49 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   names which limit it was and what to do: `Default` (the call named no `timeout_s`: "no timeout_s was given, so the
   default of 120 s ended it", then that `timeout_s` takes up to the longest and a longer job is split), `Asked` (the
   call's own, below the longest) or `Ceiling` (the longest, asked, cut to or the default: "600 s is the longest a
-  command may run. Split the job into steps that each finish in time, or start it with background: true and look at
-  its log in later calls."; a result ends in one of the two ways, so `background: true` is never named twice, and
+  command may run. Split the job into steps that each finish in time, or start it with run_in_background and look at
+  its log in later calls."; a result ends in one of the two ways, so `run_in_background` is never named twice, and
   where a larger `timeout_s` is possible that stays the advice). The line is the model's result only: a person's `!`
   line is journaled as `timed_out` with its output, as before.
 - **A job runs past its call** (2026-12-18). In 21 of 157 Terminal-Bench runs of 0.1.6 (14 tasks) a server or a long
   job the model started with `&` or `nohup` died when its call ended, and one run hung on a daemon that held the output
-  pipe. `shell { …, background: true, keep? }` starts the command through the same executor, sandbox and environment as
-  a foreground call (`Executor::spawn`; Linux confines the starting thread the same way), in its own process group with
-  no input, and returns at once: `shell-N runs in the background as process group PGID, writing to PATH. You will be
-  told when it ends; kill -- -PGID stops it.` The log is the PR #72 file (`logs/shell-N.log`, its numbering and modes),
-  made at the call and kept whatever happens; a job's output reaches it from the first byte through the same pipe,
-  `drive` loop and spool as a foreground call's, so `LOG_CAP` holds it. `timeout_s` does not apply to a job. The job is
-  watched by one task that the session's harness owns (`tools::shell::jobs`, held by the `Toolset`, so a rebuilt
-  toolbox or a `/model` move keeps it); when the leader exits, the group is cleared as a foreground command's is
-  (what it left is stopped, so a daemonizing program is run in the job's foreground: the schema says to give the
-  program itself, not `&` or `nohup`), and the next fresh request of that session (every request after a readable
-  answer, so mid-run too) carries one `job` note, once: `shell-N ended: exit C after T.` (or `killed by signal S`), a
-  sentence when it left processes that were stopped, and the last lines of its output, `The end of its output, in
-  PATH:` (at most 5 lines of a 1,200-byte head-and-tail capture the watcher keeps, `TAIL_LINES`, `TAIL_BYTES`, so no
-  second read of the file). The note rides the time note's append (`tell_time`, one await site for both), and the
-  job leaves the table when the note is made: a journal that fails to take it ends the run anyway. At most 8 jobs run
-  at once (`MOST_JOBS`), counted over the harness; a ninth call is `too_many_jobs`, and a job that ended and was not
-  yet told does not count. The count is read before the start and the job is added after it, which holds because a
-  turn's calls run one at a time. A session kept in memory (`MemStore`) has no logs folder, so a job there is
-  `no_job_log`; a call outside a run (a stop check, a `!` line) is `job_outside_run`. **The end of a session**
-  (`Session::end_session`, which `tongs run` calls at its end and the chat calls when it quits or moves to another
-  session) stops its jobs: `SIGTERM` to the group, `SIGKILL` after the executor's grace, all at once, and returns
-  `JobsLeft { stopped, kept }` beside the end hooks' result, so a failing hook cannot hide a kept job; `tongs run`'s
-  result has them as `jobs`, and its summary line names them. A first signal or `--timeout` ends the run through the
-  same end; a second signal, or any other way out, drops the harness, which kills them. A harness
-  dropped without it (a run that failed on the way) kills them, as a dropped foreground command is. **`keep: true`** is
-  a job that outlives tongs (a service the task says to leave running): its output is the log file's own descriptor,
-  not a pipe tongs reads, so it keeps writing after tongs is gone, and tongs never signals its group, at its exit, at
-  the end or on a drop; so `LOG_CAP` does not hold it, and its leftovers are not cleared. It is still told when it ends
-  while tongs runs, with no last lines (its output never passes through tongs), and the end lists it with its group
-  and log; the chat says nothing of it at quit beyond the call's own result row, which named its group and log. **A resumed session knows nothing of an earlier process's jobs** beyond the results in its
-  history: a process cannot wait for a job it did not start, and a group number from an earlier process may name a
-  stranger's group by now, so tongs neither watches nor signals one, and says nothing of it; the model reads the old
-  result and the log. **Open**: on macOS under the sandbox a later call cannot signal a job, since seatbelt lets a
-  confined process signal only its own sandbox (`(allow signal (target same-sandbox))`) and each call is a sandbox of
-  its own, so `kill -- -PGID` fails with `Operation not permitted` there and the job ends with the session; Linux's
-  Landlock does not scope signals. Tests: `run_api/jobs.rs`.
+  pipe. Two roads make a job, both through the same executor, sandbox and environment as a foreground call, in its own
+  process group with no input. **What a command leaves running is kept** (`Alive::reaped` with `keep_left`): when a
+  call in a session's run (or a person's `!` line) ends with live, non-zombie members in its group, the executor looks
+  again after `SETTLE` (50 ms, so a pipeline member the closed pipe is ending is not taken, as `tar | head` on macOS
+  showed), and if members still live it hands the group over instead of killing it: the call returns its output so far
+  (up to 64 KiB of what the pipe already held, `KEPT_ROOM`) and one line, `[N] still running in the background: pid
+  PGID, log PATH.`; the rest of the group's output drains into `logs/shell-N.log`, which starts with what the call
+  printed. So `npm run dev &`, `nohup … &` and a daemon that holds the pipe no longer hang or die. A call with no session
+  (a stop check, a hook), no logs folder (`MemStore`) or a full table still stops what it left, with the old line that
+  names `run_in_background`; `STOPPED_BACKGROUND_NOTICE` is kept for the `!` line of such a chat. A cancel or a
+  timeout ends the group as before: only a command that ended on its own hands over. **`run_in_background: true`**
+  starts the command as a job at once: `[N] running in the background: pid PGID, log PATH.` (and `It stays running
+  after tongs ends.` with `keep`). The job is watched by one task that the session's harness owns (`tools::shell::jobs`,
+  held by the `Toolset`, so a rebuilt toolbox or a `/model` move keeps it); a job's group is looked at every 250 ms
+  (`KEPT_POLL`) once its leader is gone, and it ends when no member lives. **Its end is told once**: the next fresh
+  request of the session (every request after a readable answer, so mid-run too) carries one `job` note, `[N] exited C
+  after T: COMMAND (log: PATH, L lines)` (`killed by signal S`, `was stopped`, or `ended` for a kept group whose
+  leader's exit is not the job's), then the last 3 lines of its output on exit 0 and the last 20 on failure, at most 2
+  KB (`TAIL_LINES_OK`, `TAIL_LINES_FAILED`, `TAIL_MOST`, from a 4 KiB capture the watcher keeps, so no second read of
+  the file). The note rides the time note's append (`tell_time`). A chat whose turn has ended starts a turn for it
+  (`Session::wake`: no user entry, the note is the request's last entry) once the chat is free and its composer empty,
+  so a draft or a card holds it back; a person's job (`!cmd &`) gets its transcript row only and never wakes the model.
+  An unattended run (`tongs run`, `Session::nudge_jobs`) that answers while jobs it started still run is told once,
+  `[N] still running: wait for it, stop it with stop, or start it again with keep …`, through the todo nudge's
+  once-a-run slot, and its next answer ends the run, which stops them. **`stop: N`, `%N` or `all`** stops jobs of the
+  session (the model's own; a person's `/jobs kill` takes any): `SIGTERM` to the group, `SIGKILL` after the executor's
+  grace, from tongs itself, so the macOS sandbox, which lets a confined process signal only its own sandbox, no longer
+  stands in the way. At most 8 jobs run at once (`MOST_JOBS`); a ninth `run_in_background` is `too_many_jobs`, and a
+  foreground call past the eighth stops what it leaves, as before. **The end of a session** (`Session::end_session`,
+  which `tongs run` calls at its end and the chat calls when it quits or moves to another session) stops its jobs and
+  returns `JobsLeft { stopped, kept }` beside the end hooks' result; `tongs run`'s result has them as `jobs`. A harness
+  dropped without it (a panic, a second signal) kills them, as a dropped foreground command is. **`keep: true`** (with
+  `run_in_background`) is a job that outlives tongs: its output is the log file's own descriptor, tongs never signals
+  its group, and it is still told when it ends while tongs runs, with no last lines. **A resumed session knows nothing of
+  an earlier process's jobs** beyond the results in its history: a group number from an earlier process may name a
+  stranger's group by now, so tongs neither watches nor signals one. Tests: `run_api/jobs.rs`, the chat's
+  `controller/tests/jobs.rs`.
 - **A kill for memory is said** (2026-12-17). In a container the kernel's kill reaches the model as `Killed`, a 137 or
   nothing at all, and `free` shows the host's memory, so a model rules memory out. When the cgroup's count of such kills
   rose while the command ran, the result has one line after the output: `note: the kernel killed a process for memory
