@@ -12,7 +12,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## 0.1.7 — unreleased
+## 0.1.7 — 2026-12-19
 
 ### Retries
 
@@ -76,16 +76,16 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   in its result as `jobs`; a run that answers while its jobs still run is told so once and goes on. A call with no
   session (a stop check, a hook) still stops what it left. A reopened session knows an earlier process's jobs only by
   the results in its history.
-- **Chat: `/jobs`, `!cmd &`, end rows and a quit that names running jobs.** `/jobs` lists each job with its number,
-  state, time, command and log; `/jobs 3` shows the end of its log; `/jobs kill 3`, `%3` or `all` stops jobs, during a
+- **Chat: `/jobs`, `!cmd &`, end rows and a quit that names running jobs.** `/jobs` with no job says so (with jobs
+  it opens the list below); `/jobs 3` shows the end of its log; `/jobs kill 3`, `%3` or `all` stops jobs, during a
   turn too. A `!` line that leaves a process running (`!npm run dev &`) keeps it as a job that never wakes the model.
   A job's end is a transcript row, between turns too: `[3] done · exit 0 after 2m 3s (job_ended)`, or `[3] ended …` for one kept from what a line left running, whose exit is not its own. The first quit with
   jobs running names them (`there are running jobs: [3] npm run dev — quit again to stop them and leave
   (jobs_running)`), kept ones as staying, and so does the first `/new` or opening of another session; a signal is
   never held. The approval card says when a call runs on as a job.
-- **Chat: running jobs are on the screen.** The status rule counts them (`2 jobs`, only while one runs), and a row
-  above the rule names each, at most three, with its time and its log's last line (`● [3] npm run dev · 1m12s ·
-  Listening on :3000`), then `… N more · /jobs`; a narrow screen drops the last line and then the command, and a
+- **Chat: running jobs are on the screen.** The status rule counts them (`2 jobs`, only while one runs), and rows
+  above the rule, at most three, name each with its time and its log's last line (`● [3] npm run dev · 1m12s ·
+  Listening on :3000`), the third `… N more · /jobs` when more run; a narrow screen drops the last line and then the command, and a
   screen of 6 rows or fewer draws none. The mark is still `●` between turns, so an idle chat redraws once a second
   for the time only. `show.jobs: false` hides the rows; the count stays. `/jobs` opens a list (`↑↓ move  ⏎ follow  x
   stop  esc close`): Enter follows a job's log, its last 16 KiB read again once a second, `x` asks `x again to stop
@@ -104,8 +104,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   its schema gains `run_in_background`, `keep` and `stop`, with `command` no longer required** (391 bytes;
   `tests/golden/tools/01.request.json` re-recorded, the one difference). A session made earlier keeps the definitions
   in its header, so its prefix does not move; what its calls leave running is kept all the same. The wire function
-  writes nothing new, so there is no `PREFIX_MOVES` entry; adding to the schema of a built-in tool follows the
-  precedent of 362e08d0.
+  writes nothing new, so there is no `PREFIX_MOVES` entry, as for the change to `grep`'s description in
+  362e08d0.
 - **A pipeline's exited member is not a process left running (Linux).** `tar xzvf f | head` was told as having left a
   process running (3 calls of the same runs): the closed pipe ends gzip after tar, and under a PID 1 that never reaps
   it stays a zombie in the group. A member that has exited no longer counts.
