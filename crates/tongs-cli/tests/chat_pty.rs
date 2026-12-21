@@ -1430,6 +1430,7 @@ fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card
                 }),
                 thinking_off: None,
                 reasoning_budget: None,
+                cache_release: None,
             })
             .prompt_rate(909)
             .replies([
@@ -6486,6 +6487,7 @@ fn pair_replying(name: &str, word: Option<&str>, replies: Vec<Reply>) -> Res<Pai
                 }),
                 thinking_off: None,
                 reasoning_budget: word.map(str::to_owned),
+                cache_release: None,
             })
             .replies(replies)
     })?;
@@ -6656,6 +6658,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
                 }),
                 thinking_off: None,
                 reasoning_budget: Some("request".to_owned()),
+                cache_release: None,
             })
             .prompt_rate(909)
             .replies([

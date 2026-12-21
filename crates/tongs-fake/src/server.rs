@@ -146,6 +146,19 @@ impl FakeBuilder {
         self
     }
 
+    pub fn cache_release(mut self, version: u64) -> Self {
+        self.config.declares.cache_release = Some(version);
+        if self.config.props == PropsRoute::Absent {
+            self.config.props = PropsRoute::Silent;
+        }
+        self
+    }
+
+    pub fn release_answer(mut self, page: Page) -> Self {
+        self.config.release = Some(page);
+        self
+    }
+
     pub fn page(mut self, path: &str, page: Page) -> Self {
         self.config.pages.insert(path.to_owned(), page);
         self
@@ -435,6 +448,17 @@ fn serve_request(
             CountRoute::Stall => Served::of(delivery::scripted_page(&Page::Hold, dialect, tap)),
             CountRoute::Page(page) => Served::of(delivery::scripted_page(page, dialect, tap)),
         },
+        read_routes::RELEASE_PATH if method == Method::POST => {
+            match (&config.release, config.declares.cache_release) {
+                (Some(page), _) => Served::of(delivery::scripted_page(page, dialect, tap)),
+                (None, Some(_)) => Served::of(delivery::json_ok(
+                    read_routes::released_json(),
+                    dialect,
+                    tap,
+                )),
+                (None, None) => refuse(&ApiError::not_found(path), dialect, tap),
+            }
+        }
         HEALTH_PATH if method == Method::GET => match read_routes::health_json(dialect) {
             Some(health) => Served::of(delivery::json_ok(health, dialect, tap)),
             None => refuse(&ApiError::not_found(path), dialect, tap),

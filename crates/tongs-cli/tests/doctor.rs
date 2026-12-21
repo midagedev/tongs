@@ -51,6 +51,7 @@ fn declares(parallel: bool) -> Declares {
         }),
         thinking_off: None,
         reasoning_budget: None,
+        cache_release: None,
     }
 }
 
@@ -695,6 +696,7 @@ async fn timings_only(replies: Vec<Reply>) -> Res<FakeServer> {
             caps: None,
             thinking_off: None,
             reasoning_budget: None,
+            cache_release: None,
         })
         .prompt_rate(120)
         .replies(replies)

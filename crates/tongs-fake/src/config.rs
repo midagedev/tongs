@@ -134,6 +134,7 @@ pub struct Declares {
     pub caps: Option<Caps>,
     pub thinking_off: Option<String>,
     pub reasoning_budget: Option<String>,
+    pub cache_release: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +224,7 @@ pub(crate) struct Config {
     pub(crate) pages: BTreeMap<String, Page>,
     pub(crate) mount: String,
     pub(crate) read_delay: Option<std::time::Duration>,
+    pub(crate) release: Option<Page>,
 }
 
 pub(crate) const DEFAULT_MODEL: &str = "tongs-fake";
@@ -280,6 +282,7 @@ impl Config {
             pages: BTreeMap::new(),
             mount: String::new(),
             read_delay: None,
+            release: None,
         }
     }
 }
