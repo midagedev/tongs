@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use tongs_core::engine::{CancellationToken, ReleaseError};
+use tongs_core::entry::{EntryBody, HeadName};
 use tongs_core::run::{SessionSpec, UserInput};
 
 use super::support::{Step, rig};
@@ -20,7 +21,8 @@ fn keys_in(bodies: &[Vec<u8>]) -> Vec<Option<String>> {
 }
 
 #[tokio::test]
-async fn every_request_to_an_engine_that_releases_carries_one_key_and_a_reopen_sends_the_same() {
+async fn every_request_to_an_engine_that_releases_carries_one_key_and_a_reopen_or_a_branch_sends_the_same()
+ {
     let rig = rig().build(vec![Step::reply(&["One."]), Step::reply(&["Two."])]);
     rig.engine.release_on();
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
@@ -49,6 +51,19 @@ async fn every_request_to_an_engine_that_releases_carries_one_key_and_a_reopen_s
         )
         .await
         .unwrap();
+    let first_question = rig
+        .entries(id)
+        .await
+        .iter()
+        .find(|entry| matches!(entry.body, EntryBody::User(_)))
+        .unwrap()
+        .id;
+    session
+        .branch(first_question, HeadName::new("other").unwrap())
+        .await
+        .unwrap();
+    rig.engine.push(vec![Step::reply(&["Again."])]);
+    session.resume_run(CancellationToken::new()).await.unwrap();
     let bodies: Vec<_> = rig
         .engine
         .seen()
@@ -56,13 +71,17 @@ async fn every_request_to_an_engine_that_releases_carries_one_key_and_a_reopen_s
         .map(|seen| seen.body)
         .collect();
     let keys = keys_in(&bodies);
-    assert_eq!(keys.len(), 3);
+    assert_eq!(
+        keys.len(),
+        4,
+        "two, one after the reopen, one on the other branch"
+    );
     let key = keys[0].clone().expect("the first request carries a key");
     assert_eq!(key.len(), 32, "{key}");
     assert!(
         keys.iter()
             .all(|each| each.as_deref() == Some(key.as_str())),
-        "one key for the session, across the reopen: {keys:?}"
+        "one key for the session, across the reopen and the branch: {keys:?}"
     );
     assert_ne!(key, id.to_string(), "the key is not the session id");
 

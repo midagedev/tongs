@@ -770,5 +770,26 @@ async fn a_release_the_server_holds_ends_at_its_bound_and_a_refusal_is_named_by_
         .await;
     assert_eq!(answer, Err(ReleaseError::Status(400)));
     refused.shutdown().await?;
+
+    let busy = FakeServer::builder(Profile::Bloomery)
+        .cache_release(1)
+        .release_answer(Page::status(
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":{"message":"busy"}}"#,
+        ))
+        .start()
+        .await?;
+    let engine = attach(&busy).await?;
+    let answer = engine
+        .release_cache(CacheKey::from_bytes([4; 16]), Duration::from_secs(2))
+        .await;
+    assert_eq!(answer, Err(ReleaseError::Status(503)));
+    let asked = busy
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/cache/release")
+        .count();
+    assert_eq!(asked, 1, "a 503 is not asked again");
+    busy.shutdown().await?;
     Ok(())
 }

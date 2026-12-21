@@ -9702,3 +9702,44 @@ fn a_release_the_server_refuses_is_one_row_and_the_chat_goes_on() -> Res<()> {
     quit(&mut chat)?;
     Ok(())
 }
+
+#[test]
+fn a_chat_quit_while_its_turn_streams_releases_the_session_once_the_turn_is_cut() -> Res<()> {
+    let dir = Tmp::new("release-mid-turn")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Bloomery)
+            .cache_release(1)
+            .replies([Reply::stall(Answer::text("a long answer"))])
+            .start(),
+    )?;
+    let config = dir.0.join("config.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"default":"fake","engines":{{"fake":{{"endpoint":"{}","cache_release":"end"}}}}}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let how = Start {
+        more: &["--config", &config],
+        addressed: false,
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("a long")?;
+    let text = quit(&mut chat)?;
+    assert_eq!(
+        release_keys(&server)?,
+        [chat_key(&server)?],
+        "released after the turn was cut, not refused as busy:\n{text}"
+    );
+    assert!(!one_line(&text).contains("cache_release_failed"), "{text}");
+    Ok(())
+}
