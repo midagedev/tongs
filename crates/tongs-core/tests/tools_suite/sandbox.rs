@@ -1147,6 +1147,7 @@ async fn the_config_file_and_the_state_directory_in_the_work_folder_are_read_onl
                 Kept::State(rig.work().join("state")),
             ],
             frozen: FrozenRules::default(),
+            devices: Vec::new(),
         },
         "the sandbox stays on and keeps the places"
     );
@@ -1585,4 +1586,73 @@ async fn a_confined_command_reads_a_session_log_outside_the_work_folder_and_cann
         "the logs folder is not a place a confined command writes: {}",
         write.render()
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_sandbox_grants_configured_device_nodes_without_opening_their_parent_folder() {
+    let probe = Probe::detect();
+    let Ok(engine) = probe.answer().clone() else {
+        return;
+    };
+    let rig = Rig::placed(
+        "sandbox_device_node",
+        |_| Vec::new(),
+        |temp, kept| SandboxState::resolve(SandboxChoice::Default, &probe, Some(temp), kept),
+    );
+    let allowed_node = rig.outside().join("allowed.node");
+    let denied_sibling = rig.outside().join("denied.node");
+    fs::write(&allowed_node, "").expect("seed synthetic device file");
+
+    let custom_probe = Probe::ready(engine).with_devices(vec![allowed_node.clone()]);
+    let state = SandboxState::resolve(
+        SandboxChoice::Named(Sandbox::WorkFolder),
+        &custom_probe,
+        Some(rig.temp()),
+        &[],
+    );
+    let cx = rig.cx_under(state);
+
+    let ok = rig
+        .run_in(&cx, &format!("echo gpu-ok > {}", word(&allowed_node)))
+        .await;
+    assert_eq!(
+        exit_code(&ok),
+        0,
+        "writing to a granted WritePlace::Node succeeds under Landlock: {}",
+        ok.render()
+    );
+    assert_eq!(
+        fs::read_to_string(&allowed_node).expect("read node"),
+        "gpu-ok\n",
+        "the granted node received the write"
+    );
+
+    let denied = rig
+        .run_in(&cx, &format!("echo no > {}", word(&denied_sibling)))
+        .await;
+    assert!(
+        exit_code(&denied) != 0 && !denied_sibling.exists(),
+        "a sibling in the same outside folder stays denied by Landlock: {}",
+        denied.render()
+    );
+
+    if let Some(gpu_node) = probe.devices().iter().find(|node| {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(node)
+            .is_ok()
+    }) {
+        let open_gpu = rig
+            .run(&format!("exec 3<> {} && echo opened", word(gpu_node)))
+            .await;
+        assert_eq!(
+            (exit_code(&open_gpu), open_gpu.output.head.as_str()),
+            (0, "opened\n"),
+            "confined shell can open detected GPU node {} read-write: {}",
+            gpu_node.display(),
+            open_gpu.render()
+        );
+    }
 }

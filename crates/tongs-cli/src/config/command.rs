@@ -216,6 +216,10 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "what this machine can enforce for the sandbox: the engine, or unavailable and the named reason in full",
     ),
     (
+        "sandbox_devices",
+        "the GPU device nodes this machine holds that the Linux sandbox lets a shell command open for writing (`/dev/nvidia*`, `/dev/dri/renderD*`, beside `/dev/null`), comma-separated; - when none are found or the sandbox is not Landlock",
+    ),
+    (
         "max_turns",
         "the most model turns `tongs run PROMPT` takes (--max-turns, else the file's `max_turns`, else the harness's own limit); the chat has no such bound",
     ),
@@ -919,6 +923,15 @@ fn sandbox_lines(out: &mut String, resolved: &Resolved, probe: &Probe, kept: &Ke
         Err(why) => format!("unavailable, {why}"),
     };
     line(out, "sandbox_machine", &machine);
+    let devices = probe.devices();
+    let shown_devices = (!devices.is_empty()).then(|| {
+        devices
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    optional(out, "sandbox_devices", shown_devices.as_deref());
 }
 
 fn look_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {

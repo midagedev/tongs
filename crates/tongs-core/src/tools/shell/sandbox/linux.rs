@@ -114,7 +114,7 @@ pub(crate) fn landlock_this_thread(work: &WorkConfinement) -> Result<(), Sandbox
             WritePlace::Folder => writes,
             WritePlace::Node => AccessFs::from_file(ABI_THAT_CONFINES_TRUNCATE) & writes,
         };
-        ruleset = grant(ruleset, &place, access)?;
+        ruleset = grant(ruleset, &place, access, what)?;
     }
     let status = ruleset
         .restrict_self()
@@ -141,11 +141,16 @@ fn grant(
     ruleset: RulesetCreated,
     path: &Path,
     access: BitFlags<AccessFs>,
+    what: WritePlace,
 ) -> Result<RulesetCreated, SandboxError> {
+    let op = match what {
+        WritePlace::Folder => "open a writable folder",
+        WritePlace::Node => "open a writable device",
+    };
     // WHY: a path that cannot be opened is an error, never a rule left out: landlock's own `path_beneath_rules` drops such
     // a path in silence.
     let fd = PathFd::new(path).map_err(|error| SandboxError::Apply {
-        op: "open a writable folder",
+        op,
         kind: kind_of(&error),
     })?;
     ruleset

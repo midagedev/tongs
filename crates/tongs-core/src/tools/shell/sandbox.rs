@@ -412,6 +412,7 @@ pub enum SandboxState {
         temp: Option<PathBuf>,
         kept: Vec<Kept>,
         frozen: FrozenRules,
+        devices: Vec<PathBuf>,
     },
     NoSandbox(Unavailable),
     Refused(Unavailable),
@@ -431,7 +432,7 @@ impl SandboxState {
         temp: Option<PathBuf>,
         kept: &[Kept],
     ) -> Self {
-        Self::settle(choice, answer_for(probe, kept), temp, kept)
+        Self::settle(choice, answer_for(probe, kept), temp, kept, probe.devices())
     }
 
     fn settle(
@@ -439,6 +440,7 @@ impl SandboxState {
         answer: Result<Engine, Unavailable>,
         temp: Option<PathBuf>,
         kept: &[Kept],
+        devices: &[PathBuf],
     ) -> Self {
         match (choice, answer) {
             (SandboxChoice::Named(Sandbox::Off), Ok(_) | Err(_)) => Self::Off,
@@ -448,6 +450,7 @@ impl SandboxState {
                     temp,
                     kept: kept.to_vec(),
                     frozen: FrozenRules::default(),
+                    devices: devices.to_vec(),
                 }
             }
             (SandboxChoice::Default, Err(why)) => Self::NoSandbox(why),
@@ -459,12 +462,17 @@ impl SandboxState {
     pub fn with_frozen(self, frozen: FrozenRules) -> Self {
         match self {
             Self::Enforced {
-                engine, temp, kept, ..
+                engine,
+                temp,
+                kept,
+                devices,
+                ..
             } => Self::Enforced {
                 engine,
                 temp,
                 kept,
                 frozen,
+                devices,
             },
             other @ (Self::Off | Self::NoSandbox(_) | Self::Refused(_)) => other,
         }
@@ -477,15 +485,24 @@ impl SandboxState {
                 temp,
                 kept,
                 frozen,
+                devices,
             } => Ok(Confine::Work(Arc::new(WorkConfinement {
                 engine: engine.clone(),
                 roots: roots.iter().map(PathBuf::from).collect(),
                 temp: temp.clone(),
                 kept: kept.clone(),
                 frozen: frozen.clone(),
-                devices: Vec::new(),
+                devices: devices.clone(),
             }))),
             Self::Refused(why) => Err(SandboxError::Refused(why.clone())),
+        }
+    }
+
+    #[must_use]
+    pub fn devices(&self) -> &[PathBuf] {
+        match self {
+            Self::Enforced { devices, .. } => devices,
+            Self::Off | Self::NoSandbox(_) | Self::Refused(_) => &[],
         }
     }
 

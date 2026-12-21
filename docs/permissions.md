@@ -430,13 +430,17 @@ machine cannot", below). A run has nobody to ask and no screen, so it says a sta
 config file or state directory (`sandbox_protected_inside_write_root: … the run does not start; …`), by the rule a chat
 settles its sandbox with. `tongs config` prints `sandbox` and `sandbox_source` (what was set, and where), `sandbox_state`
 (what a chat started in the current directory would run its commands under, the places of tongs's own in that folder
-included) and `sandbox_machine` (what this machine can enforce).
+included), `sandbox_machine` (what this machine can enforce) and `sandbox_devices` (the GPU device nodes granted on Linux,
+or `-` when none).
 
 **How it is enforced.**
 
 - **Linux:** Landlock, from Linux 6.2 (Landlock ABI 3, the first that confines truncate: before it, a command could
   empty any file it can read), and a seccomp filter that refuses the terminal ioctls `TIOCSTI` and `TIOCLINUX`, so a
-  command cannot type into your terminal and press `y` on an approval card. The restriction is put on a thread made for
+  command cannot type into your terminal and press `y` on an approval card. Besides the work folder, the session temp
+  folder and `/dev/null`, Landlock grants write/truncate access to any GPU character device nodes present on the machine
+  under `/dev/nvidia*` and `/dev/dri/renderD*` (listed by `tongs config` as `sandbox_devices`) so GPU tools and headless
+  browsers can render on the GPU without widening `/dev`. The restriction is put on a thread made for
   the one command, which starts it; tongs itself is never restricted.
 - **macOS:** `/usr/bin/sandbox-exec` with a profile that denies everything and then allows what a command needs to run,
   reads, and writes below the two folders (and `/dev/null`). The same profile refuses `TIOCSTI` too. The macOS sandbox

@@ -43,6 +43,7 @@ fn nothing_asked_and_an_engine_confines() {
             temp: Some(session_temp()),
             kept: Vec::new(),
             frozen: FrozenRules::default(),
+            devices: Vec::new(),
         }
     );
 }
@@ -366,7 +367,8 @@ fn remote_commands_without_local_write_redirects_do_not_get_the_local_sandbox_hi
 #[test]
 fn the_default_state_is_whatever_the_machine_probe_says() {
     let state = SandboxState::default();
-    match Probe::detect().answer() {
+    let probe = Probe::detect();
+    match probe.answer() {
         Ok(engine) => assert_eq!(
             state,
             SandboxState::Enforced {
@@ -374,10 +376,95 @@ fn the_default_state_is_whatever_the_machine_probe_says() {
                 temp: None,
                 kept: Vec::new(),
                 frozen: FrozenRules::default(),
+                devices: probe.devices().to_vec(),
             }
         ),
         Err(why) => assert_eq!(state, SandboxState::NoSandbox(why.clone())),
     }
+}
+
+#[test]
+fn gpu_nodes_selects_only_nvidia_and_dri_render_char_devices_in_sorted_order() {
+    let found = [
+        ("null", true),
+        ("tty", true),
+        ("dri", false),
+        ("dri/card0", true),
+        ("dri/renderD128", true),
+        ("dri/renderD129", true),
+        ("dri/by-path", false),
+        ("dri/by-path/pci-0000:01:00.0-render", false),
+        ("dri/renderD130", false),
+        ("nvidiactl", true),
+        ("nvidia0", true),
+        ("nvidia-modeset", true),
+        ("nvidia-uvm", true),
+        ("nvidia-uvm-tools", true),
+        ("nvidia-caps", false),
+        ("nvidia-caps/nvidia-cap1", true),
+        ("nvidia-link", false),
+        ("fb0", true),
+        ("sda", true),
+    ]
+    .map(|(path, is_node)| (PathBuf::from(path), is_node));
+    assert_eq!(
+        probe::gpu_nodes(Path::new("/dev/"), found),
+        [
+            "/dev/dri/renderD128",
+            "/dev/dri/renderD129",
+            "/dev/nvidia-modeset",
+            "/dev/nvidia-uvm",
+            "/dev/nvidia-uvm-tools",
+            "/dev/nvidia0",
+            "/dev/nvidiactl",
+        ]
+        .map(PathBuf::from),
+        "only /dev/nvidia* and /dev/dri/renderD* char devices in sorted order, never directories, symlinks, card*, disks or tty"
+    );
+    assert!(
+        probe::gpu_nodes(Path::new("/dev/"), [(PathBuf::from("null"), true)]).is_empty(),
+        "non-GPU nodes are excluded"
+    );
+}
+
+#[test]
+fn probe_devices_flow_through_sandbox_state_to_work_confinement_write_rules() {
+    let devices = vec![
+        PathBuf::from("/dev/dri/renderD128"),
+        PathBuf::from("/dev/nvidia0"),
+        PathBuf::from("/dev/nvidiactl"),
+    ];
+    let probe = landlock().with_devices(devices.clone());
+    let state = SandboxState::resolve(SandboxChoice::Default, &probe, Some(session_temp()), &[]);
+    assert_eq!(
+        state.devices(),
+        devices.as_slice(),
+        "enforced state carries the probe's GPU nodes"
+    );
+    let Ok(Confine::Work(work)) = state.confine(&["/work".to_owned()]) else {
+        panic!("expected enforced confinement");
+    };
+    assert_eq!(
+        work.devices(),
+        devices.as_slice(),
+        "work confinement receives the GPU nodes"
+    );
+    assert_eq!(
+        work.write_rules(),
+        vec![
+            (PathBuf::from("/work"), WritePlace::Folder),
+            (session_temp(), WritePlace::Folder),
+            (PathBuf::from("/dev/null"), WritePlace::Node),
+            (PathBuf::from("/dev/dri/renderD128"), WritePlace::Node),
+            (PathBuf::from("/dev/nvidia0"), WritePlace::Node),
+            (PathBuf::from("/dev/nvidiactl"), WritePlace::Node),
+        ],
+        "each GPU device is mapped to WritePlace::Node beside /dev/null"
+    );
+    assert!(
+        SandboxState::Off.devices().is_empty(),
+        "off state exposes no sandbox devices"
+    );
 }
 
 struct Placed {
@@ -489,6 +576,7 @@ fn a_state_that_confines_hands_its_kept_places_to_the_confinement_and_says_them_
         Ok(Engine::Seatbelt),
         Some(session_temp()),
         &kept,
+        &[],
     );
     assert_eq!(
         state,
@@ -497,6 +585,7 @@ fn a_state_that_confines_hands_its_kept_places_to_the_confinement_and_says_them_
             temp: Some(session_temp()),
             kept: kept.clone(),
             frozen: FrozenRules::default(),
+            devices: Vec::new(),
         }
     );
     let Ok(Confine::Work(work)) = state.confine(&["/work".to_owned()]) else {
@@ -519,6 +608,7 @@ fn a_state_that_confines_hands_its_kept_places_to_the_confinement_and_says_them_
         Ok(Engine::Seatbelt),
         None,
         &[Kept::Config(PathBuf::from("/work/tongs.json"))],
+        &[],
     );
     assert_eq!(
         config_only.words(),
@@ -529,6 +619,7 @@ fn a_state_that_confines_hands_its_kept_places_to_the_confinement_and_says_them_
         Ok(Engine::Seatbelt),
         None,
         &[Kept::State(PathBuf::from("/work/state"))],
+        &[],
     );
     assert_eq!(
         state_only.words(),
@@ -548,13 +639,15 @@ fn a_state_that_confines_nothing_carries_no_place() {
             Ok(Engine::Seatbelt),
             None,
             &kept,
+            &[],
         ),
-        SandboxState::settle(SandboxChoice::Default, Err(why.clone()), None, &kept),
+        SandboxState::settle(SandboxChoice::Default, Err(why.clone()), None, &kept, &[]),
         SandboxState::settle(
             SandboxChoice::Named(Sandbox::WorkFolder),
             Err(why.clone()),
             Some(session_temp()),
             &kept,
+            &[],
         ),
     ];
     assert_eq!(
@@ -699,6 +792,7 @@ fn a_kept_place_is_carved_out_and_the_sandbox_stays_enforced() {
             temp: Some(session_temp()),
             kept: kept.clone(),
             frozen: FrozenRules::default(),
+            devices: Vec::new(),
         }
     );
     let Ok(Confine::Work(work)) = state.confine(&[placed.work().display().to_string()]) else {
@@ -740,6 +834,7 @@ fn the_parts_of_the_cost_of_confinement() {
         temp: Some(temp),
         kept: Vec::new(),
         frozen: FrozenRules::default(),
+        devices: Vec::new(),
     }
     .confine(&[work.display().to_string()])
     .expect("confines");

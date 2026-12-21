@@ -1002,8 +1002,8 @@ with the string path in place of the held descriptor the same test finds 25 outs
 `SandboxState` values, a pure function of how the level was asked for (`SandboxChoice`: unset, or named), what the
 machine can enforce (`Probe`, found once and handed in as a value so a test hands any answer), the session's temp folder
 and the places of tongs's own in the work folder (`Kept`, taken from `Protected`, the one owner that places them): `Off`;
-`Enforced` (writes only in the work folder's roots, the temp folder exported as `TMPDIR`, and `/dev/null`; it carries the
-kept places); `NoSandbox(reason)` (unset, the machine cannot: commands run unconfined and the start line says so by name);
+`Enforced` (writes only in the work folder's roots, the temp folder exported as `TMPDIR`, `/dev/null`, and on Linux any
+GPU character device nodes present under `/dev/nvidia*` and `/dev/dri/renderD*`; it carries the kept places); `NoSandbox(reason)` (unset, the machine cannot: commands run unconfined and the start line says so by name);
 `Refused(reason)` (`work-folder` named, the machine cannot: no command runs and each `shell` call returns the named error). The
 two unconfined cases are different values, never a flag, and there is no quiet downgrade of either.
 

@@ -87,6 +87,7 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // RE-PIN(2026-12-12): and one line, `effort_field`, after `effort_source`, beside `effort`, `effort_levels` and `add_dirs`: the
 // keys they show are new, none moved. Pre-edited with the keys, no red run of the old goldens.
 // RE-PIN(2026-12-12): and one line, `effort_budgets`, after `effort_levels`: `-` where the engine takes no budget. No line moved.
+// RE-PIN(2026-12-21): and one line, `sandbox_devices`, after `sandbox_machine`: GPU device nodes granted under Landlock, `-` when none. No line moved.
 // FAIL-first: `every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help` read `the engine key
 // `effort_budgets` has no line in `tongs config`` before the line was written.
 // RE-PIN(2026-12-13): and two lines, `stop_checks` and `stop_checks_source`, after `checks`: the checks the file's `stop_checks`
@@ -183,6 +184,7 @@ sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3
 sandbox_machine landlock ABI 3
+sandbox_devices -
 max_turns {turns}
 max_turns_source -
 timeout -
@@ -530,6 +532,7 @@ sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3
 sandbox_machine landlock ABI 3
+sandbox_devices -
 max_turns {turns}
 max_turns_source -
 timeout -
@@ -651,7 +654,8 @@ fn the_sandbox_key_shows_its_word_its_source_and_what_a_chat_would_run_under() {
             "sandbox off",
             "sandbox_source sandbox",
             "sandbox_state off",
-            "sandbox_machine landlock ABI 3"
+            "sandbox_machine landlock ABI 3",
+            "sandbox_devices -"
         ]
     );
     let flagged = Flags {
@@ -665,9 +669,39 @@ fn the_sandbox_key_shows_its_word_its_source_and_what_a_chat_would_run_under() {
             "sandbox work-folder",
             "sandbox_source flag",
             "sandbox_state work-folder, enforced by landlock ABI 3",
-            "sandbox_machine landlock ABI 3"
+            "sandbox_machine landlock ABI 3",
+            "sandbox_devices -"
         ],
         "the flag wins over the file"
+    );
+}
+
+#[test]
+fn sandbox_devices_lists_gpu_nodes_when_present_and_dash_when_none() {
+    let gpu = landlock().with_devices(vec![
+        PathBuf::from("/dev/dri/renderD128"),
+        PathBuf::from("/dev/nvidia0"),
+        PathBuf::from("/dev/nvidiactl"),
+    ]);
+    let text = shown_on(&gpu, EXAMPLE, &Flags::default(), &[]);
+    assert_eq!(
+        sandbox_lines(&text)[4],
+        "sandbox_devices /dev/dri/renderD128, /dev/nvidia0, /dev/nvidiactl",
+        "detected GPU nodes are listed comma-separated under sandbox_devices"
+    );
+    let unavailable = too_old().with_devices(vec![PathBuf::from("/dev/nvidia0")]);
+    let text = shown_on(&unavailable, EXAMPLE, &Flags::default(), &[]);
+    assert_eq!(
+        sandbox_lines(&text)[4],
+        "sandbox_devices -",
+        "an unavailable sandbox probe carries no device nodes"
+    );
+    let seatbelt = Probe::ready(Engine::Seatbelt).with_devices(vec![PathBuf::from("/dev/nvidia0")]);
+    let text = shown_on(&seatbelt, EXAMPLE, &Flags::default(), &[]);
+    assert_eq!(
+        sandbox_lines(&text)[4],
+        "sandbox_devices -",
+        "a non-Landlock sandbox probe carries no Linux GPU device nodes"
     );
 }
 

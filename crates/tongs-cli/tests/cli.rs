@@ -1316,7 +1316,8 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
     // observed: red with the line written and the golden not yet edited.
     // RE-PIN(2026-12-16): the `browser*` lines left the report with the page tool. FAIL-first, observed: red on the
     // missing `browser_found` line before this edit.
-    let machine = ["sandbox_state ", "sandbox_machine "];
+    // RE-PIN(2026-12-21): `sandbox_devices` joins the machine-dependent sandbox lines right after `sandbox_machine`.
+    let machine = ["sandbox_state ", "sandbox_machine ", "sandbox_devices "];
     for key in machine {
         assert_eq!(
             ran.stdout
