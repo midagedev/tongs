@@ -571,15 +571,21 @@ pub(crate) fn hook_note_row(text: &str, width: u16, palette: Palette) -> Line {
     line.truncated(width)
 }
 
-pub(crate) fn hook_action_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+fn prefixed_rows(
+    lead: &str,
+    lead_style: Style,
+    text: &str,
+    text_style: Style,
+    width: u16,
+) -> Vec<Line> {
     let room = width.saturating_sub(2).max(1);
-    let pieces = wrap_pieces(&[(clean(text), palette.style(Role::Text))], room);
+    let pieces = wrap_pieces(&[(clean(text), text_style)], room);
     pieces
         .into_iter()
         .enumerate()
         .map(|(at, piece)| {
             let mut line = if at == 0 {
-                Line::styled("· ", palette.style(Role::Accent))
+                Line::styled(lead, lead_style)
             } else {
                 Line::styled("  ", Style::DEFAULT)
             };
@@ -589,22 +595,34 @@ pub(crate) fn hook_action_rows(text: &str, width: u16, palette: Palette) -> Vec<
         .collect()
 }
 
+pub(crate) fn dim_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    prefixed_rows(
+        "· ",
+        palette.style(Role::Faint),
+        text,
+        palette.style(Role::Dim),
+        width,
+    )
+}
+
+pub(crate) fn hook_action_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    prefixed_rows(
+        "· ",
+        palette.style(Role::Accent),
+        text,
+        palette.style(Role::Text),
+        width,
+    )
+}
+
 pub(crate) fn hook_failed_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
-    let room = width.saturating_sub(2).max(1);
-    let pieces = wrap_pieces(&[(clean(text), palette.style(Role::Error))], room);
-    pieces
-        .into_iter()
-        .enumerate()
-        .map(|(at, piece)| {
-            let mut line = if at == 0 {
-                Line::styled("! ", palette.style(Role::Error).bold())
-            } else {
-                Line::styled("  ", Style::DEFAULT)
-            };
-            line.append(&piece);
-            line.truncated(width)
-        })
-        .collect()
+    prefixed_rows(
+        "! ",
+        palette.style(Role::Error).bold(),
+        text,
+        palette.style(Role::Error),
+        width,
+    )
 }
 
 // PIN(2026-12-13): design value. Three rows hold the longest line a check writes in the usual case (a page, the browser

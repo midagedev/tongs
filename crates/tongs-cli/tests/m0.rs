@@ -189,7 +189,20 @@ async fn the_resume_below_its_floor_is_missed_when_tongs_is_alone_and_unknown_wh
         (&["--reuse", "live-append:1"][..], "unknown"),
     ] {
         let played = play(ReuseModel::Whole, args).await?;
-        assert_clean(&played, name);
+        assert_eq!(
+            played.ran.code,
+            Some(0),
+            "{name}: exit code; stderr: {}",
+            played.ran.stderr
+        );
+        // RE-PIN(2026-12-21): turn 4 falls below its reuse floor (`missed`/`unknown`) while sending the exact same
+        // 6-message prefix as turn 3, so `tongs run` now writes one `prefix_break:` line to stderr naming the server-side
+        // reread instead of leaving stderr empty.
+        assert_eq!(
+            played.ran.stderr,
+            "prefix_break: request prefix identical through 6 messages (341 B); reread happened on the server\n",
+            "{name}: one prefix_break line on stderr"
+        );
         assert_eq!(
             played.ran.lines(),
             [

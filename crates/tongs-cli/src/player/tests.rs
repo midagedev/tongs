@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tongs_core::engine::CancellationToken;
 use tongs_core::events::{Event, TurnEnd};
 use tongs_core::ids::EntryId;
-use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::outcome::{CacheBreak, FieldDiff, PrefixDiff, Reused, Usage, Verdict};
 use tongs_core::units::Tokens;
 
 use super::{Lines, PlayError, Printer, Tally};
@@ -35,6 +35,7 @@ fn turn_ended() -> Event {
         },
         reread: Some(Tokens::new(10)),
         verdict: Verdict::NoFloor,
+        cache_break: None,
         model: None,
     }
 }
@@ -227,5 +228,33 @@ fn the_events_and_a_prompts_outcome_line_share_stderr_in_the_order_they_came() {
     assert_eq!(
         lines[2], "1 10 0 10 - no_floor stop",
         "the outcome line last"
+    );
+}
+
+#[test]
+fn a_cache_break_writes_one_line_to_stderr_without_touching_stdout() {
+    let mut broken = turn_ended();
+    if let Event::TurnEnded { cache_break, .. } = &mut broken {
+        *cache_break = Some(Box::new(CacheBreak::ClientMoved {
+            diff: PrefixDiff::TopFieldChanged {
+                field: FieldDiff::ReasoningEffort,
+            },
+        }));
+    }
+    let (result, out, err) = print(false, false, &[broken.clone()]);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        out, "1 10 0 10 - no_floor stop\n",
+        "stdout keeps only the outcome line"
+    );
+    assert_eq!(
+        err, "prefix_break: request field reasoning_effort changed\n",
+        "stderr gets the one concise break line"
+    );
+    let (_, _, err_events) = print(false, true, &[broken]);
+    assert_eq!(
+        err_events.lines().count(),
+        1,
+        "in --events mode stderr stays pure JSONL with cache_break inside turn_ended: {err_events}"
     );
 }

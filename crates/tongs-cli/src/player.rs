@@ -136,6 +136,7 @@ impl<'a> Printer<'a> {
                 usage,
                 reread,
                 verdict,
+                cache_break,
                 end,
                 ..
             } => {
@@ -152,6 +153,13 @@ impl<'a> Printer<'a> {
                 writeln!(stream, "{line}")
                     .and_then(|()| stream.flush())
                     .map_err(PlayError::Output)?;
+                if !self.events
+                    && let Some(cache_break) = cache_break
+                {
+                    writeln!(self.err, "{}", printed::inert(&cache_break.line(verdict)))
+                        .and_then(|()| self.err.flush())
+                        .map_err(PlayError::Output)?;
+                }
             }
             Event::Lagged { dropped } => return Err(PlayError::Lagged { dropped: *dropped }),
             Event::RunStarted { .. }

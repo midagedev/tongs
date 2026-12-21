@@ -159,6 +159,23 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **Size:** +33,104 bytes of the file (one more 16 KiB page), +18,655 bytes of sections on `aarch64-apple-darwin`; the
   x86_64 Linux file was not built.
 
+### Cache reuse
+
+- **A broken prefix cache now names where it broke.** When a turn falls below its reuse floor or changes the prefix
+  against the previous request on the same engine, tongs diffs the two sent request shapes (header, top-level fields and
+  per-message prefix marks) and reports whether the client moved the prefix (`header_changed`, `top_field_changed`,
+  `item_diverged` with `compaction`, `branched` or `reasoning_rule` when known, or `shortened`) or the client sent the
+  same prefix and the server dropped cached tokens (`template_reasoning_strip` when the engine's `PastReasoning::Dropped`
+  fact explains the drop past a new user boundary, `cache_refused` when the server named an eviction or refusal, or
+  `unexplained`). Turns that meet their reuse floor, first turns and turns without reported usage emit nothing.
+  `tongs run` (both prompt and `--script`, outside `--json` and `--events`) prints one `prefix_break:` line on standard
+  error without changing standard output; `tongs chat` shows it as a dim row under the turn's meter; `--json` and
+  `--events` add a `cache_break` object to `turn_ended` only when a break occurs. Reopened sessions (`-c`) rebuild the
+  previous request shape from the journal, so neither the journal format nor the request wire bytes change.
+- **`tongs-core` and `tongs-tui`:** `outcome::{CacheBreak, PrefixDiff, HeaderPart, FieldDiff, LocalWhy, ServerCause,
+  ItemRole, ItemMark}` and `UiEvent::CacheBreak` are new, and `Event::TurnEnded` gains `cache_break:
+  Option<Box<CacheBreak>>` (a struct-variant literal or pattern without `..` needs the field).
+
 ### Binary size
 
 - **The engine is built once (−183,152 bytes of the file, −182,726 bytes of sections on `aarch64-apple-darwin`; the

@@ -9,9 +9,12 @@ use crate::ids::EntryId;
 use crate::image::{
     BlobHash, ImageRef, ImageSource, ImageUnavailable, SentImage, ToolImage, Unavailability,
 };
+use crate::outcome::{FieldsShape, ItemMark, ItemRole, SentShape};
 use crate::tree::ActiveWindow;
+use crate::units::Bytes;
 use crate::wire::{
-    ChatRequest, RequestFields, UserPart, WireHeader, WireMessage, WireProfile, WireVersion,
+    ChatRequest, ReasoningRule, RequestFields, UserPart, WireHeader, WireMessage, WireProfile,
+    WireVersion,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -215,8 +218,11 @@ pub struct Projection {
     profile: WireProfile,
     header: WireHeader,
     root: PrefixDigest,
+    tools_digest: Option<PrefixDigest>,
+    settings_digest: Option<PrefixDigest>,
+    last_compaction: Option<EntryId>,
     messages: Vec<WireMessage>,
-    chain: Vec<PrefixDigest>,
+    marks: Vec<ItemMark>,
     open: Vec<Piece>,
     calls: OpenCalls,
     unsendable: Option<Lost>,
@@ -325,14 +331,27 @@ impl Projection {
         }
         let header = WireHeader::new(h.tools.as_ref(), h.settings.as_ref());
         let root = PrefixDigest::root(h.wire.version, header.as_bytes());
+        let tools_digest = h
+            .tools
+            .as_ref()
+            .map(|tools| PrefixDigest::of_bytes(b"tongs-tools", tools.as_json().as_bytes()));
+        let settings_digest = h.settings.as_ref().map(|settings| {
+            PrefixDigest::of_bytes(b"tongs-settings", settings.as_json().as_bytes())
+        });
+        let last_compaction = last_compaction(entries)
+            .and_then(|(at, _)| entries.get(at))
+            .map(|entry| entry.id);
         let mut projection = Self {
             path: Vec::new(),
             compacted,
             profile: h.wire,
             header,
             root,
+            tools_digest,
+            settings_digest,
+            last_compaction,
             messages: Vec::with_capacity(entries.len()),
-            chain: Vec::with_capacity(entries.len()),
+            marks: Vec::with_capacity(entries.len()),
             open: Vec::new(),
             calls: OpenCalls::default(),
             unsendable: None,
@@ -340,7 +359,7 @@ impl Projection {
             told_from,
         };
         if !h.system.is_empty() {
-            projection.close(WireMessage::system(&h.system));
+            projection.close(WireMessage::system(&h.system), ItemRole::System, false);
         }
         Ok(projection)
     }
@@ -622,19 +641,32 @@ impl Projection {
             }
             EntryBody::Assistant(assistant) => {
                 self.close_open();
-                self.close(WireMessage::assistant(
-                    &assistant.answer,
-                    self.profile.reasoning,
-                ));
+                let has_reasoning = self.profile.reasoning == ReasoningRule::Send
+                    && !assistant.answer.reasoning.is_empty();
+                self.close(
+                    WireMessage::assistant(&assistant.answer, self.profile.reasoning),
+                    ItemRole::Assistant,
+                    has_reasoning,
+                );
             }
             EntryBody::Tool(tool) => {
                 self.close_open();
-                self.close(WireMessage::tool(&tool.call, &tool.result));
+                self.close(
+                    WireMessage::tool(&tool.call, &tool.result),
+                    ItemRole::Tool,
+                    false,
+                );
                 self.open.extend(pieces);
             }
             EntryBody::Cut(cut) => {
                 self.close_open();
-                self.close(WireMessage::assistant(&cut.answer, self.profile.reasoning));
+                let has_reasoning = self.profile.reasoning == ReasoningRule::Send
+                    && !cut.answer.reasoning.is_empty();
+                self.close(
+                    WireMessage::assistant(&cut.answer, self.profile.reasoning),
+                    ItemRole::Assistant,
+                    has_reasoning,
+                );
                 self.open.push(Piece::Note(cut.note()));
             }
             EntryBody::Header(_)
@@ -657,7 +689,7 @@ impl Projection {
         if !self.open.is_empty() {
             let message = WireMessage::user(&self.open_parts());
             self.open.clear();
-            self.close(message);
+            self.close(message, ItemRole::User, false);
         }
     }
 
@@ -697,13 +729,20 @@ impl Projection {
             .collect()
     }
 
-    fn close(&mut self, message: WireMessage) {
-        let previous = self.chain.last().copied().unwrap_or(self.root);
-        self.chain.push(previous.extend(message.as_bytes()));
+    fn close(&mut self, message: WireMessage, role: ItemRole, has_reasoning: bool) {
+        let previous = self.marks.last().map_or(self.root, |mark| mark.digest);
+        let bytes = Bytes::of_len(message.as_bytes().len());
+        let digest = previous.extend(message.as_bytes());
+        self.marks.push(ItemMark {
+            digest,
+            bytes,
+            role,
+            has_reasoning,
+        });
         self.messages.push(message);
     }
 
-    fn tip(&self) -> EntryId {
+    pub(crate) fn tip(&self) -> EntryId {
         self.path.last().map_or(self.root_id(), |entry| entry.id)
     }
 
@@ -738,7 +777,7 @@ impl Projection {
         }
         let mut messages = Vec::with_capacity(self.messages.len() + 1);
         messages.extend(self.messages.iter().cloned());
-        let mut digest = self.chain.last().copied().unwrap_or(self.root);
+        let mut digest = self.marks.last().map_or(self.root, |mark| mark.digest);
         let mut parts = self.open_parts();
         parts.extend(extra.map(UserPart::Text));
         if !parts.is_empty() {
@@ -866,18 +905,56 @@ impl Projection {
         Ok(attempt.shaped(request))
     }
 
-    pub(crate) fn prefix_chain(&self) -> Vec<PrefixDigest> {
+    pub(crate) fn sent_shape(&self, request: &ChatRequest) -> Option<SentShape> {
         if self.unsendable.is_some() {
-            return Vec::new();
+            return None;
         }
-        let mut out = Vec::with_capacity(self.len() + 1);
-        out.push(self.root);
-        out.extend_from_slice(&self.chain);
+        let mut items = Vec::with_capacity(request.messages().len());
+        items.extend_from_slice(&self.marks);
+        if request.messages().len() == self.marks.len().saturating_add(1)
+            && let Some(last) = request.messages().last()
+        {
+            items.push(ItemMark {
+                digest: request.digest(),
+                bytes: Bytes::of_len(last.as_bytes().len()),
+                role: ItemRole::User,
+                has_reasoning: false,
+            });
+        }
+        Some(self.build_shape(request.fields(), items))
+    }
+
+    pub(crate) fn sent_shape_from_fields(&self, fields: &RequestFields) -> Option<SentShape> {
+        if self.unsendable.is_some() {
+            return None;
+        }
+        let mut items = Vec::with_capacity(self.len());
+        items.extend_from_slice(&self.marks);
         if !self.open.is_empty() {
-            let previous = self.chain.last().copied().unwrap_or(self.root);
-            out.push(previous.extend(WireMessage::user(&self.open_parts()).as_bytes()));
+            let open = WireMessage::user(&self.open_parts());
+            let previous = self.marks.last().map_or(self.root, |mark| mark.digest);
+            items.push(ItemMark {
+                digest: previous.extend(open.as_bytes()),
+                bytes: Bytes::of_len(open.as_bytes().len()),
+                role: ItemRole::User,
+                has_reasoning: false,
+            });
         }
-        out
+        Some(self.build_shape(fields, items))
+    }
+
+    #[inline(never)]
+    fn build_shape(&self, fields: &RequestFields, items: Vec<ItemMark>) -> SentShape {
+        SentShape {
+            root: self.root,
+            header_bytes: Bytes::of_len(self.header.as_bytes().len()),
+            tools: self.tools_digest,
+            settings: self.settings_digest,
+            reasoning_rule: self.profile.reasoning,
+            last_compaction: self.last_compaction,
+            fields: FieldsShape::of(fields),
+            items,
+        }
     }
 
     #[must_use]
@@ -887,9 +964,9 @@ impl Projection {
         }
         match len.checked_sub(1) {
             None => Some(self.root),
-            Some(at) if at < self.chain.len() => self.chain.get(at).copied(),
-            Some(at) if at == self.chain.len() && !self.open.is_empty() => {
-                let previous = self.chain.last().copied().unwrap_or(self.root);
+            Some(at) if at < self.marks.len() => self.marks.get(at).map(|mark| mark.digest),
+            Some(at) if at == self.marks.len() && !self.open.is_empty() => {
+                let previous = self.marks.last().map_or(self.root, |mark| mark.digest);
                 Some(previous.extend(WireMessage::user(&self.open_parts()).as_bytes()))
             }
             Some(_) => None,
@@ -898,7 +975,7 @@ impl Projection {
 
     #[must_use]
     pub(crate) fn closed_len(&self) -> usize {
-        self.chain.len()
+        self.marks.len()
     }
 
     #[must_use]

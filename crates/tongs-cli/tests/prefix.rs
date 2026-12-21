@@ -3,6 +3,7 @@
 mod common;
 mod m0_fixture;
 mod prefix_audit;
+mod prefix_break;
 
 use std::collections::HashMap;
 use std::fs;

@@ -64,6 +64,7 @@ async fn one_run_reads_as_its_grammar() {
                 usage,
                 reread: Some(Tokens::new(30)),
                 verdict: Verdict::NoFloor,
+                cache_break: None,
                 speed: Some(Speed {
                     first_token: Some(Millis::new(0)),
                     decode: None,

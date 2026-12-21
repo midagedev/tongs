@@ -1004,6 +1004,12 @@ impl RequestFields {
         top_name(self.budget_field_name())
     }
 
+    pub(crate) fn extra_value_digest(value: &serde_json::Value) -> PrefixDigest {
+        let mut out = Vec::new();
+        write_json_value(&mut out, value);
+        PrefixDigest::of_bytes(b"tongs-extra", &out)
+    }
+
     fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\"model\":");
         write_json_str(out, self.model.as_str());

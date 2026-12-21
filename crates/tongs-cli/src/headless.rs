@@ -629,6 +629,14 @@ impl Sink<'_> {
         {
             return self.stderr_line(&printed::inert(&text));
         }
+        if let Event::TurnEnded {
+            verdict,
+            cache_break: Some(cache_break),
+            ..
+        } = event
+        {
+            return self.stderr_line(&printed::inert(&cache_break.line(verdict)));
+        }
         if let Event::Posted { text, .. } = event {
             return self.stderr_line(&mail::row("told: ", text));
         }

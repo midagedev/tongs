@@ -1,4 +1,5 @@
 mod counts;
+mod diagnosis;
 mod floor;
 
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::units::Tokens;
 
 pub use counts::{Counts, CountsError, TimingCounts, UsageCounts};
+pub use diagnosis::{
+    CacheBreak, FieldDiff, HeaderPart, ItemMark, ItemRole, LocalWhy, PrefixDiff, ServerCause,
+};
+pub(crate) use diagnosis::{FieldsShape, PrevSent, SentShape, diagnose};
 pub(crate) use floor::apply_model;
 pub use floor::{Chain, Digests, Prior, Series, floor, verdict};
 

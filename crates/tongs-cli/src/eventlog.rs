@@ -10,7 +10,7 @@ use tongs_core::hooks::{HookEvent, HookOrigin};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::inbox::{Offset, Sender};
 use tongs_core::journal::RepairedCall;
-use tongs_core::outcome::{Usage, Verdict};
+use tongs_core::outcome::{CacheBreak, PrefixDiff, ServerCause, Usage, Verdict};
 use tongs_core::run::{Capacity, NotChecked, Price, Size, StopCheck};
 use tongs_core::speed::Speed;
 use tongs_core::tools::{Allowance, ApprovalRequest, Effect, Guard, MemoryAct, Millis};
@@ -64,7 +64,7 @@ pub(crate) const EVENTS: [(&str, &str); 33] = [
     ("call_args", "index, piece"),
     (
         "turn_ended",
-        "turn, entry, end (the outcome line's last field: the finish reason, `refused:<type>` for an answer the engine could not read, `empty:asked`, `empty:twice` or `empty:barred` for an answer with no text and no call), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it), speed ({decode_tps, decode_source, decode_sample, prompt_tps, prompt_source, prompt_sample, first_token_ms}: this request's own figures, each null when it was not measured; the sources are `server` or `clock`; a `_sample` is true when the rate is over too few tokens to be one (under 32 completion or 100 computed prompt tokens); null as a whole for a request that was cut or refused), model (the `model` the response's chunks named, as sent, only when it named one: what the server says answered, which a router or a swap can make another than the one asked for)",
+        "turn, entry, end (the outcome line's last field: the finish reason, `refused:<type>` for an answer the engine could not read, `empty:asked`, `empty:twice` or `empty:barred` for an answer with no text and no call), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it), speed ({decode_tps, decode_source, decode_sample, prompt_tps, prompt_source, prompt_sample, first_token_ms}: this request's own figures, each null when it was not measured; the sources are `server` or `clock`; a `_sample` is true when the rate is over too few tokens to be one (under 32 completion or 100 computed prompt tokens); null as a whole for a request that was cut or refused), model (the `model` the response's chunks named, as sent, only when it named one: what the server says answered, which a router or a swap can make another than the one asked for), cache_break (present only when prefix reuse broke against the previous request on this engine: {side: client_moved, kind: header_changed|top_field_changed|item_diverged|shortened, ...} or {side: server_dropped, matched_items, matched_bytes, cause: {kind: template_reasoning_strip|cache_refused|unexplained}})",
     ),
     ("slip", "call, tool, error"),
     (
@@ -492,11 +492,16 @@ fn requested_json(name: &str, call: &CallId, request: &ApprovalRequest) -> Value
 pub(crate) fn json(event: &Event) -> Value {
     let mut line = fields(event);
     if let Event::TurnEnded {
-        model: Some(model), ..
+        model, cache_break, ..
     } = event
         && let Some(object) = line.as_object_mut()
     {
-        object.insert("model".to_owned(), json!(model.as_str()));
+        if let Some(model) = model {
+            object.insert("model".to_owned(), json!(model.as_str()));
+        }
+        if let Some(cache_break) = cache_break {
+            object.insert("cache_break".to_owned(), cache_break_json(cache_break));
+        }
     }
     line
 }
@@ -778,6 +783,97 @@ fn lifted_json(name: &str, turn: u32, cap: Tokens, thought: Tokens) -> Value {
 
 fn posted_json(name: &str, call: &CallId, turn: u32, text: &str) -> Value {
     json!({"event": name, "call": call.as_str(), "turn": turn, "text": text})
+}
+
+#[inline(never)]
+fn cache_break_json(cache_break: &CacheBreak) -> Value {
+    let mut map = serde_json::Map::new();
+    match cache_break {
+        CacheBreak::ClientMoved { diff } => {
+            map.insert("side".to_owned(), Value::String("client_moved".to_owned()));
+            match diff {
+                PrefixDiff::HeaderChanged { part } => {
+                    map.insert(
+                        "kind".to_owned(),
+                        Value::String("header_changed".to_owned()),
+                    );
+                    map.insert("part".to_owned(), Value::String(part.as_str().to_owned()));
+                }
+                PrefixDiff::TopFieldChanged { field } => {
+                    map.insert(
+                        "kind".to_owned(),
+                        Value::String("top_field_changed".to_owned()),
+                    );
+                    map.insert("field".to_owned(), Value::String(field.as_str().to_owned()));
+                }
+                PrefixDiff::ItemDiverged {
+                    index,
+                    role,
+                    matched_bytes,
+                    why,
+                } => {
+                    map.insert("kind".to_owned(), Value::String("item_diverged".to_owned()));
+                    map.insert("index".to_owned(), Value::from(*index));
+                    map.insert("role".to_owned(), Value::String(role.as_str().to_owned()));
+                    map.insert("matched_bytes".to_owned(), Value::from(matched_bytes.get()));
+                    map.insert(
+                        "why".to_owned(),
+                        why.map_or(Value::Null, |w| Value::String(w.as_str().to_owned())),
+                    );
+                }
+                PrefixDiff::Shortened {
+                    kept_items,
+                    prev_items,
+                    matched_bytes,
+                    why,
+                } => {
+                    map.insert("kind".to_owned(), Value::String("shortened".to_owned()));
+                    map.insert("kept_items".to_owned(), Value::from(*kept_items));
+                    map.insert("prev_items".to_owned(), Value::from(*prev_items));
+                    map.insert("matched_bytes".to_owned(), Value::from(matched_bytes.get()));
+                    map.insert(
+                        "why".to_owned(),
+                        why.map_or(Value::Null, |w| Value::String(w.as_str().to_owned())),
+                    );
+                }
+            }
+        }
+        CacheBreak::ServerDropped {
+            matched_items,
+            matched_bytes,
+            cause,
+        } => {
+            map.insert(
+                "side".to_owned(),
+                Value::String("server_dropped".to_owned()),
+            );
+            map.insert("matched_items".to_owned(), Value::from(*matched_items));
+            map.insert("matched_bytes".to_owned(), Value::from(matched_bytes.get()));
+            let mut cause_map = serde_json::Map::new();
+            match cause {
+                ServerCause::TemplateReasoningStrip {
+                    last_assistant_index,
+                } => {
+                    cause_map.insert(
+                        "kind".to_owned(),
+                        Value::String("template_reasoning_strip".to_owned()),
+                    );
+                    cause_map.insert(
+                        "last_assistant_index".to_owned(),
+                        Value::from(*last_assistant_index),
+                    );
+                }
+                ServerCause::CacheRefused => {
+                    cause_map.insert("kind".to_owned(), Value::String("cache_refused".to_owned()));
+                }
+                ServerCause::Unexplained => {
+                    cause_map.insert("kind".to_owned(), Value::String("unexplained".to_owned()));
+                }
+            }
+            map.insert("cause".to_owned(), Value::Object(cause_map));
+        }
+    }
+    Value::Object(map)
 }
 
 fn turn_ended_json(

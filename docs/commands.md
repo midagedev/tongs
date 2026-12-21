@@ -861,6 +861,14 @@ and each is a flag, a config key and a line that says what happened.
 - **The model the server says answered.** A response that names a model other than the one asked for (a router, a swapped
   model) is written once per session as `model_served_differs`, and the name is on each `turn_ended` event as `model` and
   on the journal's `assistant` entry.
+- **Naming where the prefix cache broke.** When a request does not meet its reuse floor (or breaks its prefix against the
+  engine's previous request, such as after a compaction or branch), tongs compares the request's header, top-level fields
+  and message digest chain with the engine's last sent request and names the first part, field or message that moved, or
+  confirms the wire prefix was identical through how many messages and bytes and names a server-side cause (`cache_refused`,
+  `template_reasoning_strip` only when the engine's `PastReasoning` fact says the template drops past reasoning and cached
+  tokens fall at or before the last assistant turn with reasoning, or `unexplained`). Printed as one `prefix_break:` line on
+  `tongs run` stderr, one dim row in `tongs chat`, and an optional `cache_break` object on `turn_ended` in `--json`
+  (omitted when the cache floor was met).
 - **A smaller `--json`.** `--json-deltas off` writes one `text` and one `reasoning` event a finished block instead of one a
   streamed piece; every other event and the `result` object are the same.
 - **Messages in and out.** `--inbox FILE` lets the launcher send the run a message that it reads before its next request,

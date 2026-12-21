@@ -51,6 +51,7 @@ fn turn_ended(prompt: Option<(u64, u64)>, completion: Option<u64>, verdict: Verd
         },
         reread: None,
         verdict,
+        cache_break: None,
         model: None,
     }
 }
