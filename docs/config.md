@@ -54,6 +54,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `engines.NAME.compact_at` | percent of `context` at which the chat compacts, or `"off"` | session |
 | `engines.NAME.reasoning` | `send` or `drop`: whether the model's reasoning goes back to the server | session |
 | `engines.NAME.vision` | `true` or `false`: whether the engine takes images | session |
+| `engines.NAME.cache_release` | `off` (the default) or `end`: whether `tongs chat` asks the server to drop a session's cache when it leaves the session | read at start |
 | `engines.NAME.effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: what this engine's requests ask for when `--effort` says none | session |
 | `engines.NAME.effort_levels` | a list of `low`, `medium`, `high`, `xhigh` and `max`: the `reasoning_effort` values this server takes | session |
 | `engines.NAME.effort_field` | `reasoning_effort`, `thinking`, `template_kwargs` or `reasoning_budget`: how this server takes an effort, declared and never guessed; with none, an engine whose server declares at `/props` that it takes a thinking budget (`reasoning_budget` as `request`, read at each start), or whose kept facts say so (`tongs doctor --save` of such a server), is read as `reasoning_budget`, and a field written here always wins over the fact; where nothing says it, the first start asks the server once (`ask_budget`) and keeps the answer, and where that settles nothing no budget is sent and a start says so once | session |
@@ -525,6 +526,7 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 | `budget_field` | the JSON request field name that carries a thinking budget on the wire (names of ASCII letters, digits, `_` or `-`, 1 to 64 characters in all, the first not a reserved request key; `reasoning_budget` by default): set per engine for a server that reads another name (for example `"budget_field": "reasoning_budget_tokens"` for Strata). A `.` between two names puts the budget inside an object, one object a `.`: `"budget_field": "reasoning.max_tokens"` sends `"reasoning":{"max_tokens":N}`, the form OpenRouter documents. Accepted when `effort_field` is `reasoning_budget` or omitted (omitted reads as taking a thinking budget under this field), and refused by name when `effort_field` names another mechanism |
 | `extra_body` | an object of request fields this server reads and tongs does not write itself, added as they stand to the top level of every chat request sent to this engine, in the same bytes each time and recorded in the journal; a name tongs writes itself, or the one `budget_field` is written in, is refused by name; at most 4096 bytes; [extra request fields](#extra-request-fields) |
 | `vision` | `true` or `false`: whether the engine takes images; `false` is final, `true` is believed unless the server declares it takes none (`/props` `modalities.vision`), and with none written the server's declaration decides |
+| `cache_release` | `off` (the default) or `end`: with `end`, `tongs chat` asks the server to drop what it keeps of a session (its prompt-cache states and its slot) when the chat leaves the session: on quit, on `/new` and on opening another session; only a server whose `/props` declares `cache_release` is asked; [cache release](servers.md#cache-release) |
 
 ### Extra request fields
 
@@ -695,6 +697,14 @@ Each key maps to an array of at most 16 hook objects, run sequentially in config
   that message (any other 400 keeps its own error and gains one hint); set `vision = false` for that engine and
   branch before the call that made the picture. `tongs config` prints the value as
   `vision`, `-` when none is written.
+- **`cache_release`**, in an engine's entry, is `off` (the default) or `end`. With `end`, `tongs chat` sends the server
+  one `POST /cache/release` naming the session's key when it leaves a session: on quit, on `/new` and on opening another
+  session, after the session's jobs are stopped, never during a turn, waiting at most 2 s and never again. It is sent
+  only where the server's `/props` declares `cache_release` (bloomery from 0.4.12), so a server that does not is sent
+  nothing. A release that fails is one row in the chat and changes nothing else. It is off by default because a chat
+  you leave may be continued (`tongs chat -c`), and the server's cache is what makes that continuation fast.
+  `tongs run` releases at its end whatever this says. Another word is refused by key path; `tongs config` prints the
+  value as `cache_release`.
 - **No secret in the file.** `key_env` names the environment variable that holds the key. An MCP server's `env` is
   written in the file as values: tongs has no form yet that takes a server's variable from your environment by name,
   so a secret a server needs is in the file in plain text if you put it there, which is your choice until there is

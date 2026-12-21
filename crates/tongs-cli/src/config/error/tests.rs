@@ -208,7 +208,7 @@ fn an_unknown_key_lists_the_keys_of_its_place() {
     // RE-PIN(2026-12-16): the engine's keys grew `extra_body` after `budget_field` in the key table's order.
     assert_eq!(
         engine,
-        "config_unknown_key: /c/config.json: `engines.a.apikey` is not a key of an engine — its keys are endpoint, model, reuse, exclusive, key_env, context, compact_at, reasoning, effort, effort_levels, effort_field, effort_budgets, budget_field, extra_body, vision; remove it or fix its spelling"
+        "config_unknown_key: /c/config.json: `engines.a.apikey` is not a key of an engine — its keys are endpoint, model, reuse, exclusive, key_env, context, compact_at, reasoning, effort, effort_levels, effort_field, effort_budgets, budget_field, extra_body, vision, cache_release; remove it or fix its spelling"
     );
     let top = Error::UnknownKey {
         path: path(),

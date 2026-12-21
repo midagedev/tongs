@@ -24,6 +24,7 @@ use crate::adddir::{AddDir, Empty};
 use crate::effort::{Budgets, Effort, EffortField};
 
 use super::ask_budget::AskBudget;
+use super::cache_release::CacheRelease;
 use super::error::Error;
 use super::history::History;
 use super::json;
@@ -259,6 +260,7 @@ engine_keys! {
     BudgetField: "budget_field", "the JSON request field name that carries a thinking budget on the wire (names of ASCII letters, digits, `_` or `-`, 1 to 64 characters in all, with a `.` between two where the field is inside an object, the first not a reserved request key; `reasoning_budget` when absent): set for a server that reads another name (for example `reasoning_budget_tokens` for Strata, or `reasoning.max_tokens`, sent as the object `reasoning` holding `max_tokens`, for OpenRouter); accepted when `effort_field` is reasoning_budget or omitted (omitted reads as taking a thinking budget under this field), and refused by name when `effort_field` is another";
     ExtraBody: "extra_body", "an object of request fields this server reads that tongs does not write itself, added as they stand to the top level of every chat request sent to this engine: the turns of a session, a compaction's summary, the one request a start may ask about a thinking budget, and each request of `tongs doctor` (for example a router's `provider` object that pins the requests to one provider, so that its prompt cache is the one the next request reaches); the fields are sent after the ones tongs writes and before `stream`, in the order of their names, the same bytes in every request, and recorded with each request in the session's journal, so write no secret here; a name is 1 to 64 ASCII letters, digits, `_` or `-`, and one that tongs writes itself (model, messages, tools, stream, stream_options, max_tokens, temperature, tool_choice, parallel_tool_calls, reasoning_effort, thinking, reasoning_budget, chat_template_kwargs) or that this entry's `budget_field` is written in is refused by name; the whole object is at most 4096 bytes; an engine named by --endpoint alone has none, and a folder's file sets no engine and so none of these";
     Vision: "vision", "true when the server takes images, false when it does not (then no image is sent to it); a server that declares it (llama-server and bloomery do, at /props) is believed over true, and false here wins over its declaration; with none, no image is sent and the read tool says how to set this";
+    CacheRelease: "cache_release", "off (the default) or end: whether tongs chat asks this engine's server to drop what it keeps of a session (its prompt-cache states and its slot) when the chat leaves the session for good: on quit, on /new and on opening another session, after the session's jobs are stopped, at most 2 s, never during a turn; only a server whose /props declares `cache_release` (bloomery) is asked, and a request that fails is one row; off keeps the cache because `tongs chat -c` may go on with the session; tongs run asks such a server at its end whatever this says";
 }
 
 pub(crate) const EFFORT_BUDGETS: Shape = Shape {
@@ -359,6 +361,7 @@ pub(crate) struct Engine {
     pub(crate) effort_budgets: Option<Budgets>,
     pub(crate) budget_field: Option<BudgetField>,
     pub(crate) extra_body: ExtraFields,
+    pub(crate) cache_release: Option<CacheRelease>,
 }
 
 pub(crate) fn extra_body_text(extra: &ExtraFields) -> Option<String> {
@@ -466,6 +469,10 @@ impl Engine {
             },
             EngineKey::ExtraBody => extra_body_text(&self.extra_body)
                 .map_or_else(|| ("-".to_owned(), false), |text| (text, true)),
+            EngineKey::CacheRelease => self.cache_release.map_or_else(
+                || (CacheRelease::default().name().to_owned(), false),
+                |setting| (setting.name().to_owned(), true),
+            ),
             EngineKey::Vision => self
                 .vision
                 .map_or_else(|| ("-".to_owned(), false), |flag| (flag.to_string(), true)),
@@ -1382,6 +1389,10 @@ impl Reader<'_> {
                 .transpose()?,
             budget_field,
             extra_body,
+            cache_release: map
+                .get("cache_release")
+                .map(|value| self.cache_release(value, &key.child("cache_release")))
+                .transpose()?,
         })
     }
 
@@ -1515,6 +1526,11 @@ impl Reader<'_> {
             .enumerate()
             .map(|(index, item)| self.level(item, &key.item(index)))
             .collect()
+    }
+
+    fn cache_release(&self, value: &Value, key: &Key) -> Result<CacheRelease, Error> {
+        let word = self.text(value, key)?;
+        CacheRelease::word(&word).ok_or_else(|| self.bad(key, "is not off or end"))
     }
 
     fn reasoning(&self, value: &Value, key: &Key) -> Result<ReasoningRule, Error> {

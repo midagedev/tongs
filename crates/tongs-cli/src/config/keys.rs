@@ -236,6 +236,8 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
             .map_or_else(|| "-".to_owned(), |vision| vision.to_string()),
         set("vision"),
     );
+    let release = resolved.cache_release.name().to_owned();
+    add("cache_release", release, set("cache_release"));
     for (key, value, source) in system_rows(resolved) {
         add(key, value, source);
     }

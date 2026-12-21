@@ -24,6 +24,19 @@ pub(crate) async fn of_run(session: &Session, signals: &mut Signals) -> Option<R
     signals.or_exit(at_end(session)).await.ok()?.ok()
 }
 
+pub(crate) fn failed_row(error: &ReleaseError) -> Option<String> {
+    match error {
+        ReleaseError::NotOffered => None,
+        ReleaseError::Busy
+        | ReleaseError::Status(_)
+        | ReleaseError::Malformed { .. }
+        | ReleaseError::Unreachable { .. }
+        | ReleaseError::TimedOut { .. } => Some(format!(
+            "cache_release_failed: the server kept this session's cache ({error}); it drops it by its own rules"
+        )),
+    }
+}
+
 pub(crate) fn json(released: Option<&Released>) -> serde_json::Value {
     released.map_or(serde_json::Value::Null, |released| {
         serde_json::json!({
@@ -40,6 +53,15 @@ pub(crate) fn json(released: Option<&Released>) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_not_offered_says_nothing_and_any_other_failure_is_one_named_row() {
+        assert_eq!(failed_row(&ReleaseError::NotOffered), None);
+        let row = failed_row(&ReleaseError::Status(400)).unwrap_or_default();
+        assert!(row.starts_with("cache_release_failed: "), "{row}");
+        assert!(row.contains("400"), "{row}");
+        assert!(!row.contains('\n'), "one row: {row}");
+    }
 
     #[test]
     fn the_answer_is_its_counts_and_none_is_null() {

@@ -156,6 +156,8 @@ reasoning send
 reasoning_source -
 vision -
 vision_source -
+cache_release off
+cache_release_source -
 system default
 system_source -
 language -
@@ -504,6 +506,8 @@ reasoning send
 reasoning_source -
 vision -
 vision_source -
+cache_release off
+cache_release_source -
 system default
 system_source -
 language -
@@ -1167,15 +1171,15 @@ fn the_vision_of_the_chosen_engine_is_shown_as_true_false_or_the_dash() {
         // path, or `-`); the values are the same.
         (
             None,
-            "reasoning send\nreasoning_source -\nvision true\nvision_source engines.sees.vision\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
+            "reasoning send\nreasoning_source -\nvision true\nvision_source engines.sees.vision\ncache_release off\ncache_release_source -\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
         ),
         (
             Some("blind"),
-            "reasoning send\nreasoning_source -\nvision false\nvision_source engines.blind.vision\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
+            "reasoning send\nreasoning_source -\nvision false\nvision_source engines.blind.vision\ncache_release off\ncache_release_source -\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
         ),
         (
             Some("silent"),
-            "reasoning send\nreasoning_source -\nvision -\nvision_source -\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
+            "reasoning send\nreasoning_source -\nvision -\nvision_source -\ncache_release off\ncache_release_source -\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
         ),
     ] {
         let report = shown(
@@ -1205,7 +1209,7 @@ fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
     let big = shown(text, &Flags::default(), &[]);
     assert!(
         big.contains(
-            "key_env_status -\ncontext 131072\ncontext_source engines.big.context\ncompact_at 60\ncompact_at_source engines.big.compact_at\nreasoning send\nreasoning_source -\nvision -\nvision_source -\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
+            "key_env_status -\ncontext 131072\ncontext_source engines.big.context\ncompact_at 60\ncompact_at_source engines.big.compact_at\nreasoning send\nreasoning_source -\nvision -\nvision_source -\ncache_release off\ncache_release_source -\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
         ),
         "the window in tokens and the share in percent, after the key: {big}"
     );
@@ -1959,6 +1963,7 @@ fn every_documented_engine_key_round_trips_through_set_get_and_unset() {
             r#"{"provider":{"allow_fallbacks":false,"only":["one/fp8"]}}"#,
         ),
         ("vision", "true", "true"),
+        ("cache_release", "end", "end"),
     ];
     let tested: BTreeSet<&str> = cases.iter().map(|(field, _, _)| *field).collect();
     let documented: BTreeSet<&str> = ENGINE.names().into_iter().collect();
