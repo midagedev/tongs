@@ -12,7 +12,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## 0.1.7 — 2026-12-19
+## 0.1.7 — 2026-12-21
 
 ### Retries
 
@@ -186,6 +186,17 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **`tongs-core` and `tongs-tui`:** `outcome::{CacheBreak, PrefixDiff, HeaderPart, FieldDiff, LocalWhy, ServerCause,
   ItemRole, ItemMark}` and `UiEvent::CacheBreak` are new, and `Event::TurnEnded` gains `cache_break:
   Option<Box<CacheBreak>>` (a struct-variant literal or pattern without `..` needs the field).
+
+### Chat and sandbox
+
+- **`tongs chat` ends when its terminal goes away (#83).** A closed stdin or a PTY hangup was read as "no input yet",
+  so the chat spun one core and never exited. It now ends as on SIGHUP (exit 129), keeps what it was saving, and a
+  write error on the dead terminal during a signal shutdown no longer replaces the signal's exit code (143 or 129)
+  with 74.
+- **On Linux the shell sandbox lets a command open the GPU (#82).** Under Landlock, `/dev/nvidia*` and
+  `/dev/dri/renderD*` character devices are granted for read and write, each node alone and `/dev` not widened, so GPU
+  tools and headless Chromium no longer fall back to software. `tongs config` prints `sandbox_devices` (the nodes, or
+  `-`).
 
 ### Binary size
 
