@@ -502,8 +502,7 @@ fn with_jobs(state: &State, left: Option<&Line>, right: Option<Line>, width: u16
         return right;
     }
     if let Some(right) = right {
-        // The badge outranks the right part: elide the right part's end first,
-        // and drop it only when not even one cell fits beside the badge.
+        // WHY: the jobs count outranks the path and mode, so they are cut first and dropped only with no cell left.
         let rest = room.saturating_sub(badge.width() + SEPARATOR);
         if rest > 0 {
             badge.push_text(" · ", state.palette.style(Role::Faint));
