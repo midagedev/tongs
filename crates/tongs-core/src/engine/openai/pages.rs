@@ -21,7 +21,7 @@ pub use llama::{
 pub use metrics::{Known, MetricsView, NotFinite, Sample, Unit};
 pub(crate) use ollama::{LmStudio, Show};
 pub use ollama::{OllamaModel, OllamaModels, OllamaVersion};
-pub(crate) use openai::{InputTokens, Models};
+pub(crate) use openai::{InputTokens, Models, ReleaseAnswer};
 pub(crate) use props::Props;
 pub use props::{Declaration, PropsView};
 pub(crate) use reading::{Reading, StatusCore};

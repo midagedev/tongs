@@ -46,6 +46,8 @@ mod jobs;
 mod m0;
 #[path = "run_api/modes.rs"]
 mod modes;
+#[path = "run_api/release.rs"]
+mod release;
 #[path = "run_api/reopen.rs"]
 mod reopen;
 #[path = "run_api/retry.rs"]

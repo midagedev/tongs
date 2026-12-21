@@ -19,7 +19,7 @@ use super::tools::SessionTools;
 use super::turn::{self, Ctx};
 use crate::clock::Clock;
 use crate::compaction::{self, NoCut, Upkeep};
-use crate::engine::{CancellationToken, Engine, EngineId};
+use crate::engine::{CancellationToken, Engine, EngineId, ReleaseError, Released};
 use crate::entry::{
     Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind, PolicyEntry, PolicyEvent, TodoEntry,
 };
@@ -29,7 +29,7 @@ use crate::hooks::{
     CompactTrigger, HookContext, HookEvent, Hooks, NotifyInput, NotifyKind, SessionEndInput,
     SessionEndReason, SessionStartSource, head_line,
 };
-use crate::ids::{EntryId, Ids, SessionId};
+use crate::ids::{CacheKey, EntryId, Ids, SessionId};
 use crate::inbox::{Inbox, Start};
 use crate::journal::{Journal, JournalError, Repair};
 use crate::projection::{PathImages, Projection, ProjectionError};
@@ -86,6 +86,7 @@ pub(crate) struct State {
     pub(crate) todo: TodoTracker,
     pub(crate) checks: check::Record,
     pub(crate) start_hook: Option<SessionStartSource>,
+    pub(crate) cache_key: CacheKey,
 }
 
 impl State {
@@ -110,6 +111,7 @@ impl State {
         let recorded = recorded_mode(journal.tree());
         let todo = TodoTracker::from_active(journal.tree());
         let checks = check::Record::from_active(journal.tree());
+        let cache_key = CacheKey::of(journal.session(), journal.tree().root_id());
         journal.shed_inactive();
         Ok(Self {
             journal,
@@ -131,6 +133,7 @@ impl State {
             todo,
             checks,
             start_hook: Some(start_hook),
+            cache_key,
         })
     }
 
@@ -575,6 +578,19 @@ impl Session {
             None => JobsLeft::default(),
         };
         (left, hooked)
+    }
+
+    pub async fn release_cache(
+        &self,
+        within: std::time::Duration,
+    ) -> Result<Released, ReleaseError> {
+        let state = self.inner.door.hold().map_err(|Busy| ReleaseError::Busy)?;
+        if !state.engine.releases_cache() {
+            return Err(ReleaseError::NotOffered);
+        }
+        let released = state.engine.release_cache(state.cache_key, within).await;
+        drop(state);
+        released
     }
 
     async fn end_hooks(

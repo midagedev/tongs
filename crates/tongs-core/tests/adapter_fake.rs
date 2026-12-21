@@ -10,10 +10,11 @@ use tongs_core::engine::openai::{
     WindowRoute,
 };
 use tongs_core::engine::{
-    CancellationToken, Delta, Engine, EngineError, EngineId, ModelName, RetryAfter, Sink,
+    CancellationToken, Delta, Engine, EngineError, EngineId, ModelName, ReleaseError, Released,
+    RetryAfter, Sink,
 };
 use tongs_core::entry::{Entry, EntryBody, Folder, HeaderEntry, Origin, UserEntry, Why};
-use tongs_core::ids::{Ids, SeqIds};
+use tongs_core::ids::{CacheKey, Ids, SeqIds};
 use tongs_core::outcome::Reused;
 use tongs_core::projection::Projection;
 use tongs_core::sight::{Declared, Route};
@@ -21,7 +22,7 @@ use tongs_core::units::{Millis, Tokens, UnixMillis};
 use tongs_core::wire::{ChatRequest, RequestFields, WireProfile};
 use tongs_fake::{
     Answer as Scripted, CountsMode, ErrorCode, ErrorObject, FakeServer, ModelsRoute, Page, Profile,
-    Reply, StatusCode, ToolCallReply, pages,
+    PropsRoute, Reply, StatusCode, ToolCallReply, pages,
 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -667,5 +668,107 @@ async fn a_model_named_without_a_tag_is_the_latest_tag_of_ollamas_list_and_no_ot
         );
         fake.shutdown().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_declares_cache_release_takes_a_release_of_the_key_and_its_answer_is_read()
+-> Res<()> {
+    let fake = FakeServer::builder(Profile::Bloomery)
+        .cache_release(1)
+        .start()
+        .await?;
+    let engine = attach(&fake).await?;
+    assert!(engine.releases_cache(), "cache_release 1 is declared");
+    let key = CacheKey::from_bytes([0x5a; 16]);
+    let released = engine.release_cache(key, Duration::from_secs(2)).await?;
+    assert_eq!(
+        released,
+        Released {
+            states: 2,
+            slots: 1,
+            host_bytes: 4096,
+            slot_positions: 64,
+            gave_back: None,
+            pending: 0,
+        }
+    );
+    let posted: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/cache/release")
+        .collect();
+    assert_eq!(posted.len(), 1, "one release, no retry");
+    assert_eq!(posted[0].method, "POST");
+    assert_eq!(
+        posted[0].body,
+        r#"{"cache_key":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"}"#
+    );
+    fake.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_declares_no_cache_release_is_sent_no_release_and_a_version_0_is_none()
+-> Res<()> {
+    for declared in [None, Some(0)] {
+        let mut builder = FakeServer::builder(Profile::Bloomery).props(PropsRoute::Silent);
+        if let Some(version) = declared {
+            builder = builder.cache_release(version);
+        }
+        let fake = builder.start().await?;
+        let engine = attach(&fake).await?;
+        assert!(!engine.releases_cache(), "{declared:?}");
+        let refused = engine
+            .release_cache(CacheKey::from_bytes([1; 16]), Duration::from_secs(2))
+            .await;
+        assert_eq!(refused, Err(ReleaseError::NotOffered), "{declared:?}");
+        assert!(
+            fake.requests().iter().all(|r| r.path != "/cache/release"),
+            "never probed: {declared:?}"
+        );
+        fake.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_release_the_server_holds_ends_at_its_bound_and_a_refusal_is_named_by_status() -> Res<()>
+{
+    let held = FakeServer::builder(Profile::Bloomery)
+        .cache_release(1)
+        .release_answer(Page::hold())
+        .start()
+        .await?;
+    let engine = attach(&held).await?;
+    let started = std::time::Instant::now();
+    let waited = engine
+        .release_cache(CacheKey::from_bytes([2; 16]), Duration::from_millis(200))
+        .await;
+    assert!(
+        matches!(waited, Err(ReleaseError::TimedOut { .. })),
+        "{waited:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    held.shutdown().await?;
+
+    let refused = FakeServer::builder(Profile::Bloomery)
+        .cache_release(1)
+        .release_answer(Page::status(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"cache_key"}}"#,
+        ))
+        .start()
+        .await?;
+    let engine = attach(&refused).await?;
+    let answer = engine
+        .release_cache(CacheKey::from_bytes([3; 16]), Duration::from_secs(2))
+        .await;
+    assert_eq!(answer, Err(ReleaseError::Status(400)));
+    refused.shutdown().await?;
     Ok(())
 }

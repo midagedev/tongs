@@ -29,10 +29,11 @@ pub enum Route {
     OllamaShow,
     LmStudioModels,
     InputTokens,
+    CacheRelease,
 }
 
 impl Route {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Models,
         Self::Health,
         Self::Props,
@@ -45,6 +46,7 @@ impl Route {
         Self::OllamaShow,
         Self::LmStudioModels,
         Self::InputTokens,
+        Self::CacheRelease,
     ];
 
     #[must_use]
@@ -62,6 +64,7 @@ impl Route {
             Self::OllamaShow => "ollama_show",
             Self::LmStudioModels => "lmstudio_models",
             Self::InputTokens => "input_tokens",
+            Self::CacheRelease => "cache_release",
         }
     }
 
@@ -80,6 +83,7 @@ impl Route {
             Self::OllamaShow => "/api/show",
             Self::LmStudioModels => "/api/v1/models",
             Self::InputTokens => "/chat/completions/input_tokens",
+            Self::CacheRelease => "/cache/release",
         }
     }
 
@@ -97,6 +101,7 @@ impl Route {
             Self::OllamaShow => "the /api/show answer",
             Self::LmStudioModels => "the /api/v1/models answer",
             Self::InputTokens => "the input token count",
+            Self::CacheRelease => "the /cache/release answer",
         }
     }
 }
@@ -115,6 +120,7 @@ pub(crate) struct Urls {
     ollama_show: Uri,
     lmstudio_models: Uri,
     input_tokens: Uri,
+    cache_release: Uri,
 }
 
 impl Urls {
@@ -132,6 +138,7 @@ impl Urls {
             ollama_show: endpoint.server(Route::OllamaShow.path())?,
             lmstudio_models: endpoint.server(Route::LmStudioModels.path())?,
             input_tokens: endpoint.api(Route::InputTokens.path())?,
+            cache_release: endpoint.server(Route::CacheRelease.path())?,
         })
     }
 
@@ -149,6 +156,7 @@ impl Urls {
             Route::OllamaShow => &self.ollama_show,
             Route::LmStudioModels => &self.lmstudio_models,
             Route::InputTokens => &self.input_tokens,
+            Route::CacheRelease => &self.cache_release,
         }
     }
 }

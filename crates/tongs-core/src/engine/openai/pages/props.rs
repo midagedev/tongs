@@ -46,6 +46,7 @@ pub(crate) struct Props {
     pub(crate) reasoning_budget: Option<String>,
     pub(crate) chat_template: Option<String>,
     pub(crate) is_sleeping: Option<bool>,
+    pub(crate) cache_release: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,10 +63,16 @@ pub struct Declaration {
     pub reasoning_effort_levels: Option<Vec<String>>,
     pub thinking_off: Option<String>,
     pub reasoning_budget: Option<String>,
+    pub cache_release: Option<u64>,
 }
 
 impl Declaration {
     pub const BUDGET_PER_REQUEST: &'static str = "request";
+
+    #[must_use]
+    pub fn releases_cache(&self) -> bool {
+        self.cache_release.is_some_and(|version| version >= 1)
+    }
 
     #[must_use]
     pub fn budget_per_request(&self) -> bool {
@@ -145,6 +152,7 @@ impl Page for Props {
             reasoning_budget: fields::text(top, "reasoning_budget"),
             chat_template: fields::text(top, "chat_template"),
             is_sleeping: fields::flag(top, IS_SLEEPING),
+            cache_release: fields::whole(top, "cache_release"),
         })
     }
 }
@@ -164,6 +172,7 @@ impl Props {
             reasoning_effort_levels: self.reasoning_effort_levels.clone(),
             thinking_off: self.thinking_off.clone(),
             reasoning_budget: self.reasoning_budget.clone(),
+            cache_release: self.cache_release,
         }
     }
 
