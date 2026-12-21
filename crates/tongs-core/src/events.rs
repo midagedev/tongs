@@ -11,7 +11,7 @@ use crate::hooks::{HookEvent, HookFailureKind, HookOrigin};
 use crate::ids::EntryId;
 use crate::inbox::{Offset, Sender};
 use crate::journal::RepairedCall;
-use crate::outcome::{Usage, Verdict};
+use crate::outcome::{CacheBreak, Usage, Verdict};
 use crate::run::{Capacity, Price, Size, Stop, StopCheck};
 use crate::speed::Speed;
 use crate::todo::TodoList;
@@ -95,6 +95,7 @@ pub enum Event {
         usage: Usage,
         reread: Option<Tokens>,
         verdict: Verdict,
+        cache_break: Option<Box<CacheBreak>>,
         speed: Option<Speed>,
         model: Option<ModelName>,
     },

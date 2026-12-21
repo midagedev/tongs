@@ -161,27 +161,18 @@ fn run_cases() -> Vec<Case> {
         ),
         (
             "turn_ended",
-            Event::TurnEnded {
-                turn: 1,
-                speed: None,
-                entry: entry(1),
-                end: TurnEnd::Answered {
+            turn_ended_case(
+                TurnEnd::Answered {
                     finish: Some(HAZARD.to_owned()),
                 },
-                usage: usage(),
-                reread: Some(Tokens::new(5)),
-                verdict: Verdict::NoFloor,
-                model: Some(ModelName::new(HAZARD)),
-            },
+                Some(ModelName::new(HAZARD)),
+            ),
             places(&[("/end", HAZARD), ("/model", HAZARD)]),
         ),
         (
             "turn_ended on a stream error",
-            Event::TurnEnded {
-                turn: 1,
-                speed: None,
-                entry: entry(1),
-                end: TurnEnd::Partial {
+            turn_ended_case(
+                TurnEnd::Partial {
                     ended: Ended::StreamError {
                         error: ServerError {
                             kind: Some(HAZARD.to_owned()),
@@ -190,11 +181,8 @@ fn run_cases() -> Vec<Case> {
                         },
                     },
                 },
-                usage: usage(),
-                reread: Some(Tokens::new(5)),
-                verdict: Verdict::NoFloor,
-                model: None,
-            },
+                None,
+            ),
             vec![("/end", format!("error:{HAZARD}"))],
         ),
         (
@@ -206,6 +194,20 @@ fn run_cases() -> Vec<Case> {
             places(&[]),
         ),
     ]
+}
+
+fn turn_ended_case(end: TurnEnd, model: Option<ModelName>) -> Event {
+    Event::TurnEnded {
+        turn: 1,
+        speed: None,
+        entry: entry(1),
+        end,
+        usage: usage(),
+        reread: Some(Tokens::new(5)),
+        verdict: Verdict::NoFloor,
+        cache_break: None,
+        model,
+    }
 }
 
 fn thought_cases() -> Vec<Case> {

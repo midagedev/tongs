@@ -336,13 +336,16 @@ fn build_mode(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> PricingMode 
             prompts.insert((prior.messages, prior.digest), prompt);
         }
     }
-    let chain = served.last().chain();
-    let held_index = if chain.is_empty() {
-        tree.path_to(served.last().parent())
+    let held_index = match served.last().shape() {
+        Some(shape) => HeldIndex::build(
+            served,
+            |k| u32::try_from(k).ok().and_then(|len| shape.digest_at(len)),
+            echo,
+        ),
+        None => tree
+            .path_to(served.last().parent())
             .and_then(|path| Projection::open(path, tree.images()).ok())
-            .and_then(|proj| HeldIndex::build(served, |k| proj.digest_at(k), echo))
-    } else {
-        HeldIndex::build(served, |k| chain.get(k).copied(), echo)
+            .and_then(|proj| HeldIndex::build(served, |k| proj.digest_at(k), echo)),
     };
     let held = match held_index {
         Some(index) => HeldState::Indexed(index),

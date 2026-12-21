@@ -14,11 +14,11 @@ use self::window::Window;
 use crate::approval::{Approval, Arm, CardView, transcript_diff_rows};
 use crate::cards::{
     ForkNote, HookTags, MoveRead, Opening, Took, ToolEnd, apply_read_range, check_rows,
-    compaction_rows, copied_row, fold_row, fork_rows, header, hook_action_rows, hook_failed_rows,
-    hook_note_row, info_rows, is_open_ended_read_range, move_read_row, note_row, opening_form,
-    prompt_echo, reasoning_done, refusal_rows, resume_card, splash, split_read_range, stopped_line,
-    switched_line, thought_head, thought_room, thought_rows, tool_done, tool_done_annotated,
-    tool_done_read, tool_done_sized, tool_reason,
+    compaction_rows, copied_row, dim_rows, fold_row, fork_rows, header, hook_action_rows,
+    hook_failed_rows, hook_note_row, info_rows, is_open_ended_read_range, move_read_row, note_row,
+    opening_form, prompt_echo, reasoning_done, refusal_rows, resume_card, splash, split_read_range,
+    stopped_line, switched_line, thought_head, thought_room, thought_rows, tool_done,
+    tool_done_annotated, tool_done_read, tool_done_sized, tool_reason,
 };
 use crate::command;
 use crate::composer::{
@@ -1525,6 +1525,12 @@ impl State {
         }
     }
 
+    fn cache_broke(&mut self, line: &str) {
+        self.card_follows();
+        let rows = dim_rows(line, self.cols, self.palette);
+        self.push_lines(rows);
+    }
+
     fn informed(&mut self, text: &str) {
         let rows = info_rows(text, self.cols, self.palette);
         self.put_notice(rows);
@@ -1737,6 +1743,7 @@ impl State {
                 reread,
                 verdict,
             } => self.usage_reported(reused, reread, verdict),
+            UiEvent::CacheBreak { line } => self.cache_broke(&line),
             UiEvent::Speed { figures } => self.speed_reported(figures),
             UiEvent::MoveRead {
                 what,
@@ -6527,6 +6534,49 @@ mod tests {
         );
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
         assert!(!s.sends(enter), "with the tree up, Enter is the tree's");
+    }
+
+    #[test]
+    fn cache_break_draws_dim_rows_and_wraps_the_cause_on_narrow_terminals() {
+        let mut s = state(100, 24);
+        event(
+            &mut s,
+            UiEvent::CacheBreak {
+                line: "prefix_break: request field reasoning_effort changed".to_owned(),
+            },
+        );
+        let rows = committed(&mut s);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("· prefix_break: request field reasoning_effort changed")),
+            "wide terminal keeps the short break on one dim row: {rows:?}"
+        );
+        let mut narrow = state(66, 24);
+        let long = "prefix_break: request prefix identical through 14 messages (48.2 KiB); reread happened on the server";
+        event(
+            &mut narrow,
+            UiEvent::CacheBreak {
+                line: long.to_owned(),
+            },
+        );
+        let wrapped = committed(&mut narrow);
+        assert!(
+            wrapped.len() >= 2,
+            "66 columns must wrap a long server-drop break instead of clipping it: {wrapped:?}"
+        );
+        assert!(
+            wrapped.iter().all(|row| row.chars().count() <= 66),
+            "every wrapped row must fit within 66 columns: {wrapped:?}"
+        );
+        let joined = wrapped
+            .iter()
+            .map(|row| row.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.contains("reread happened on the server"),
+            "the wrapped dim rows must keep the full cause visible: {wrapped:?}"
+        );
     }
 
     mod compaction;

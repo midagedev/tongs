@@ -63,6 +63,7 @@ fn tally_with_one_refusal() -> crate::headless::tally::Tally {
         },
         reread: None,
         verdict: Verdict::NoFloor,
+        cache_break: None,
         model: None,
     });
     tally.see(&Event::CallFinished {
@@ -383,6 +384,7 @@ fn tally_with_a_measured_request() -> crate::headless::tally::Tally {
         },
         reread: None,
         verdict: Verdict::NoFloor,
+        cache_break: None,
         model: None,
     });
     tally

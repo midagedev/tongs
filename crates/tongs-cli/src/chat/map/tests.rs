@@ -629,6 +629,37 @@ fn each_request_is_counted_with_what_it_reported_and_never_an_invented_zero() {
         ],
         "a refused answer says so after its counts"
     );
+    let mut broken = turn_ended(
+        reported(120, 0),
+        Verdict::Missed {
+            floor: CoreTokens::new(100),
+            cached: CoreTokens::new(0),
+        },
+        TurnEnd::Answered {
+            finish: Some("stop".into()),
+        },
+    );
+    if let Event::TurnEnded { cache_break, .. } = &mut broken {
+        *cache_break = Some(Box::new(tongs_core::outcome::CacheBreak::ServerDropped {
+            matched_items: 3,
+            matched_bytes: tongs_core::units::Bytes::new(128),
+            cause: tongs_core::outcome::ServerCause::Unexplained,
+        }));
+    }
+    assert_eq!(
+        map(&mut mapper, &broken),
+        [
+            UiEvent::Usage {
+                reused: Some(Tokens(0)),
+                reread: Some(Tokens(120)),
+                verdict: Some(UiVerdict::Missed),
+            },
+            UiEvent::CacheBreak {
+                line: "prefix_break: request prefix identical through 3 messages (128 B); reread happened on the server".to_owned(),
+            },
+        ],
+        "a turn with a cache break emits one CacheBreak row after Usage"
+    );
 }
 
 #[test]

@@ -14,7 +14,9 @@ use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, Unavailability};
 use tongs_core::inbox::{Offset, Sender};
 use tongs_core::journal::RepairedCall;
-use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::outcome::{
+    CacheBreak, FieldDiff, ItemRole, LocalWhy, PrefixDiff, Reused, ServerCause, Usage, Verdict,
+};
 use tongs_core::run::{Price, Stop, StopCheck};
 use tongs_core::tools::{
     AllowAll, Allowance, ApprovalGate, ApprovalMode, ApprovalPolicy, ApprovalRequest, Effect,
@@ -84,6 +86,7 @@ fn turn_ended() -> Event {
             floor: Tokens::new(70),
             cached: Tokens::new(75),
         },
+        cache_break: None,
         model: None,
     }
 }
@@ -907,6 +910,7 @@ fn a_turn_that_ended_short_says_how_in_the_same_word_the_outcome_line_uses() {
         },
         reread: None,
         verdict: Verdict::NotReported,
+        cache_break: None,
         model: None,
     };
     let value = json(&ended);
@@ -954,5 +958,80 @@ fn a_compaction_run_names_itself_and_what_it_waits_for() {
     assert_eq!(
         ended["turns"], 0,
         "a compaction runs no model turn: {ended}"
+    );
+}
+
+#[test]
+fn turn_ended_omits_cache_break_when_none_and_serializes_it_when_present() {
+    let clean = turn_ended();
+    let clean_line = line(&clean);
+    let clean_value: Value = serde_json::from_str(&clean_line).unwrap();
+    assert!(
+        clean_value
+            .as_object()
+            .is_some_and(|obj| !obj.contains_key("cache_break")),
+        "a turn without a break omits `cache_break` completely: {clean_line}"
+    );
+    let mut with_break = clean;
+    if let Event::TurnEnded { cache_break, .. } = &mut with_break {
+        *cache_break = Some(Box::new(CacheBreak::ClientMoved {
+            diff: PrefixDiff::ItemDiverged {
+                index: 1,
+                role: ItemRole::User,
+                matched_bytes: Bytes::new(42),
+                why: Some(LocalWhy::Compaction),
+            },
+        }));
+    }
+    let broken = json(&with_break);
+    assert_eq!(
+        broken["cache_break"],
+        literal!({
+            "side": "client_moved",
+            "kind": "item_diverged",
+            "index": 1,
+            "role": "user",
+            "matched_bytes": 42,
+            "why": "compaction",
+        }),
+        "item_diverged serializes its typed fields: {broken}"
+    );
+    if let Event::TurnEnded { cache_break, .. } = &mut with_break {
+        *cache_break = Some(Box::new(CacheBreak::ClientMoved {
+            diff: PrefixDiff::TopFieldChanged {
+                field: FieldDiff::ReasoningEffort,
+            },
+        }));
+    }
+    assert_eq!(
+        json(&with_break)["cache_break"],
+        literal!({
+            "side": "client_moved",
+            "kind": "top_field_changed",
+            "field": "reasoning_effort",
+        }),
+        "top_field_changed names its field"
+    );
+    if let Event::TurnEnded { cache_break, .. } = &mut with_break {
+        *cache_break = Some(Box::new(CacheBreak::ServerDropped {
+            matched_items: 3,
+            matched_bytes: Bytes::new(240),
+            cause: ServerCause::TemplateReasoningStrip {
+                last_assistant_index: 2,
+            },
+        }));
+    }
+    assert_eq!(
+        json(&with_break)["cache_break"],
+        literal!({
+            "side": "server_dropped",
+            "matched_items": 3,
+            "matched_bytes": 240,
+            "cause": {
+                "kind": "template_reasoning_strip",
+                "last_assistant_index": 2,
+            },
+        }),
+        "server_dropped serializes its matched span and cause"
     );
 }

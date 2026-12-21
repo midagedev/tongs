@@ -11,9 +11,9 @@ use tongs_core::events::{
 use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::inbox::Sender;
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
-use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::outcome::{CacheBreak, Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
-use tongs_core::speed::Totals;
+use tongs_core::speed::{Speed, Totals};
 use tongs_core::tools::{
     AlwaysKey, AppliedChange, ApprovalMode, ApprovalRequest, Bar, Effect, FROZEN_ERROR_NAME,
     KeyPart, ModeError, Reopened, Runs, Said,
@@ -344,22 +344,11 @@ impl Mapper {
             Event::TurnEnded {
                 usage,
                 verdict,
+                cache_break,
                 end,
                 speed,
                 ..
-            } => {
-                if let Some(speed) = speed {
-                    self.speed = self.speed.with(speed);
-                }
-                out.push(usage_event(usage, verdict));
-                match end {
-                    TurnEnd::Refused { error } => {
-                        out.push(unreadable(error, "tongs asks the model once more"));
-                    }
-                    TurnEnd::Empty { reask, .. } => out.push(empty_row(*reask)),
-                    TurnEnd::Answered { .. } | TurnEnd::Partial { .. } => {}
-                }
-            }
+            } => self.turn_ended(usage, verdict, cache_break.as_deref(), end, speed.as_ref(), out),
             Event::CallPlanned {
                 call,
                 tool,
@@ -437,6 +426,33 @@ impl Mapper {
             | Event::JournalRepaired { .. }
             | Event::Branched { .. }
             | Event::HeadSwitched { .. } => {}
+        }
+    }
+
+    fn turn_ended(
+        &mut self,
+        usage: &Usage,
+        verdict: &Verdict,
+        cache_break: Option<&CacheBreak>,
+        end: &TurnEnd,
+        speed: Option<&Speed>,
+        out: &mut Vec<UiEvent>,
+    ) {
+        if let Some(speed) = speed {
+            self.speed = self.speed.with(speed);
+        }
+        out.push(usage_event(usage, verdict));
+        if let Some(cache_break) = cache_break {
+            out.push(UiEvent::CacheBreak {
+                line: cache_break.line(verdict),
+            });
+        }
+        match end {
+            TurnEnd::Refused { error } => {
+                out.push(unreadable(error, "tongs asks the model once more"));
+            }
+            TurnEnd::Empty { reask, .. } => out.push(empty_row(*reask)),
+            TurnEnd::Answered { .. } | TurnEnd::Partial { .. } => {}
         }
     }
 

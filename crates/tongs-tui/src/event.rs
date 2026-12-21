@@ -722,6 +722,9 @@ pub enum UiEvent {
         reread: Option<Tokens>,
         verdict: Option<UiVerdict>,
     },
+    CacheBreak {
+        line: String,
+    },
     Speed {
         figures: Figures,
     },

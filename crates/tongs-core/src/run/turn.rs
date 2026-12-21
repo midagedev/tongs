@@ -1857,18 +1857,29 @@ impl<'s, 'c> Run<'s, 'c> {
         } = completion;
         let speed = Speed::of(told, observed, usage.completion);
         let state = &*self.state;
+        let this = ThisRequest {
+            projection: &state.projection,
+            messages: sent.messages,
+            tree: state.journal.tree(),
+        };
         let verdict = state.requests.verdict(
-            &ThisRequest {
-                projection: &state.projection,
-                messages: sent.messages,
-                tree: state.journal.tree(),
-            },
+            &this,
             state.engine.id(),
             &state.facts,
             usage.reused,
             cache_refused.as_deref(),
         );
-        let seen = self.seen(&sent, reported(usage.reused));
+        let shape = state.projection.sent_shape(request);
+        let cache_break = shape.as_ref().and_then(|curr| {
+            state.requests.diagnose(
+                &this,
+                curr,
+                state.engine.id(),
+                &state.facts,
+                (&verdict, usage.reused),
+            )
+        });
+        let seen = self.seen(&sent, reported(usage.reused), shape);
         let finish = answer.finish.clone();
         let then = Then::of(&answer, asked);
         self.thought = match &then {
@@ -1878,7 +1889,7 @@ impl<'s, 'c> Run<'s, 'c> {
             }
             Then::Stop(_) | Then::Cut(_) | Then::Empty(_) | Then::Thought => Thought::Capped,
         };
-        let (entry, end, held) = match then {
+        let (entry, end, anchor, held) = match then {
             Then::Empty(reask) => {
                 let entry = self
                     .state
@@ -1896,7 +1907,12 @@ impl<'s, 'c> Run<'s, 'c> {
                         Durability::Written,
                     )
                     .await?;
-                (entry, TurnEnd::Empty { reask, kept: false }, None)
+                (
+                    entry,
+                    TurnEnd::Empty { reask, kept: false },
+                    seen.parent,
+                    None,
+                )
             }
             Then::Stop(_) | Then::Calls(_) | Then::Cut(_) | Then::Thought => {
                 let end = match &then {
@@ -1922,12 +1938,18 @@ impl<'s, 'c> Run<'s, 'c> {
                     .state
                     .projection
                     .digest_at(request.messages().len().saturating_add(1));
-                (entry, end, held)
+                let anchor = entry.id;
+                (entry, end, anchor, held)
             }
         };
-        self.state
-            .requests
-            .record(&seen.engine, seen.prior, seen.parent, held, seen.chain);
+        self.state.requests.record(
+            &seen.engine,
+            seen.prior,
+            seen.parent,
+            anchor,
+            held,
+            seen.shape,
+        );
         self.ctx.events.send(Event::TurnEnded {
             turn,
             entry: entry.id,
@@ -1935,13 +1957,19 @@ impl<'s, 'c> Run<'s, 'c> {
             usage,
             reread: usage.reused.reread(),
             verdict,
+            cache_break: cache_break.map(Box::new),
             speed: Some(speed),
             model,
         });
         Ok(Decided { entry, then })
     }
 
-    fn seen(&self, sent: &Sent, prompt: Option<Tokens>) -> Seen {
+    fn seen(
+        &self,
+        sent: &Sent,
+        prompt: Option<Tokens>,
+        shape: Option<crate::outcome::SentShape>,
+    ) -> Seen {
         let tally = self.state.requests.tip();
         Seen {
             prior: Prior {
@@ -1953,7 +1981,7 @@ impl<'s, 'c> Run<'s, 'c> {
             },
             parent: self.tip(),
             engine: sent.engine.clone(),
-            chain: self.state.projection.prefix_chain(),
+            shape,
         }
     }
 
@@ -1979,16 +2007,22 @@ impl<'s, 'c> Run<'s, 'c> {
             | EngineError::ContextFull(_) => return Ok(None),
         };
         let answer = error.partial().cloned().unwrap_or_default();
-        let seen = self.seen(&sent, None);
+        let shape = self.state.projection.sent_shape_from_fields(&sent.fields);
+        let seen = self.seen(&sent, None, shape);
         let entry = self.entry(EntryBody::Partial(PartialEntry {
             request: sent,
             answer,
             ended: ended.clone(),
         }));
         let entry = self.state.journal.append(entry, Durability::Synced).await?;
-        self.state
-            .requests
-            .record(&seen.engine, seen.prior, seen.parent, None, seen.chain);
+        self.state.requests.record(
+            &seen.engine,
+            seen.prior,
+            seen.parent,
+            seen.parent,
+            None,
+            seen.shape,
+        );
         self.ctx.events.send(Event::TurnEnded {
             turn,
             entry: entry.id,
@@ -1999,6 +2033,7 @@ impl<'s, 'c> Run<'s, 'c> {
             },
             reread: None,
             verdict: Verdict::NotReported,
+            cache_break: None,
             speed: None,
             model: None,
         });
@@ -2010,7 +2045,7 @@ struct Seen {
     prior: Prior,
     parent: EntryId,
     engine: EngineId,
-    chain: Vec<crate::digest::PrefixDigest>,
+    shape: Option<crate::outcome::SentShape>,
 }
 
 impl Run<'_, '_> {
@@ -2021,7 +2056,8 @@ impl Run<'_, '_> {
         answer: Answer,
         error: &ServerError,
     ) -> Result<Arc<Entry>, RunError> {
-        let seen = self.seen(&sent, None);
+        let shape = self.state.projection.sent_shape_from_fields(&sent.fields);
+        let seen = self.seen(&sent, None, shape);
         let entry = self.entry(EntryBody::Refused(RefusedEntry {
             request: sent,
             answer,
@@ -2032,9 +2068,14 @@ impl Run<'_, '_> {
             .journal
             .append(entry, Durability::Written)
             .await?;
-        self.state
-            .requests
-            .record(&seen.engine, seen.prior, seen.parent, None, seen.chain);
+        self.state.requests.record(
+            &seen.engine,
+            seen.prior,
+            seen.parent,
+            seen.parent,
+            None,
+            seen.shape,
+        );
         self.ctx.events.send(Event::TurnEnded {
             turn,
             entry: entry.id,
@@ -2047,6 +2088,7 @@ impl Run<'_, '_> {
             },
             reread: None,
             verdict: Verdict::NotReported,
+            cache_break: None,
             speed: None,
             model: None,
         });

@@ -28,6 +28,14 @@ impl PrefixDigest {
         Self::finish(context)
     }
 
+    #[must_use]
+    pub(crate) fn of_bytes(domain: &[u8], bytes: &[u8]) -> Self {
+        let mut context = Context::new(&SHA256);
+        context.update(domain);
+        context.update(bytes);
+        Self::finish(context)
+    }
+
     fn finish(context: Context) -> Self {
         let mut bytes = [0u8; 32];
         for (slot, byte) in bytes.iter_mut().zip(context.finish().as_ref()) {
