@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 mod chat;
+#[cfg(unix)]
+mod command;
 mod dead_port;
 mod failures;
 mod gates;

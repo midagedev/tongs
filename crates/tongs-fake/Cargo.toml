@@ -1,6 +1,6 @@
 [package]
 name = "tongs-fake"
-description = "An in-process OpenAI-compatible server with scripted replies and a real prefix model, for tongs tests."
+description = "An OpenAI-compatible server with scripted replies and a real prefix model: in-process for tongs tests, and the `tongs-fake` command for a measurement that needs a model that says the same thing every time."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,12 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
-# Tests only (AGENTS.md layout): never published.
+# Tests and measurements only (AGENTS.md layout): never published, and no release archive holds the command.
 publish = false
+
+[[bin]]
+name = "tongs-fake"
+path = "src/bin/tongs-fake/main.rs"
 
 [dependencies]
 bytes.workspace = true
@@ -20,14 +24,16 @@ hyper-util = { workspace = true, features = ["tokio"] }
 ring.workspace = true
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+# `signal` is for the `tongs-fake` command alone, which ends on SIGINT and SIGTERM; tongs-cli has it in the tree already.
+tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]
 # A socket bound without `SO_REUSEADDR`, for the `DeadPort` tests.
 socket2.workspace = true
 # The raw HTTP client of the tests: socket reads and writes, and a time limit so a hung test fails instead of hanging.
-# `test-util` is the paused clock the scripted body's pacing is measured on, exactly and without a real wait.
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util", "time"] }
+# `test-util` is the paused clock the scripted body's pacing is measured on, exactly and without a real wait; `process`
+# starts the `tongs-fake` command as a child and reads the line it prints.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "test-util", "time"] }
 
 [lints]
 workspace = true
