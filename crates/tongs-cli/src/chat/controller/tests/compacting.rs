@@ -884,6 +884,7 @@ fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
     rig.chat
         .connected(Finish::Returned(Connected::Moved(Box::new(Moved {
             effort: crate::effort::Settled::default(),
+            cache_release: crate::config::CacheRelease::Off,
             name: "zai".to_owned(),
             engine: EngineId {
                 backend: "llama-server".into(),

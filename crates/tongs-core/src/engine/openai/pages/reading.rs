@@ -4,7 +4,7 @@ use tokio::time::Instant;
 
 use super::{
     CacheFilesView, CacheView, Health, InputTokens, LmStudio, MetricsView, Models, OllamaModels,
-    OllamaVersion, Page, PageError, Props, Show, SlotsView, Unreadable, get,
+    OllamaVersion, Page, PageError, Props, ReleaseAnswer, Show, SlotsView, Unreadable, get,
 };
 use crate::engine::ModelName;
 use crate::engine::openai::error::ServerError;
@@ -103,6 +103,14 @@ impl<'a> Reading<'a> {
 
     pub(crate) async fn input_tokens(&self, body: Bytes) -> Result<InputTokens, PageError> {
         get::<InputTokens>(self.transport, Some(body), Bound::Unbounded).await
+    }
+
+    pub(crate) async fn release(
+        &self,
+        body: Bytes,
+        until: Instant,
+    ) -> Result<ReleaseAnswer, PageError> {
+        get::<ReleaseAnswer>(self.transport, Some(body), Bound::Until(until)).await
     }
 
     pub(crate) async fn status_core(&self, remembered: &Remembered) -> StatusCore {

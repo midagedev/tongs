@@ -1430,6 +1430,7 @@ fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card
                 }),
                 thinking_off: None,
                 reasoning_budget: None,
+                cache_release: None,
             })
             .prompt_rate(909)
             .replies([
@@ -6486,6 +6487,7 @@ fn pair_replying(name: &str, word: Option<&str>, replies: Vec<Reply>) -> Res<Pai
                 }),
                 thinking_off: None,
                 reasoning_budget: word.map(str::to_owned),
+                cache_release: None,
             })
             .replies(replies)
     })?;
@@ -6656,6 +6658,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
                 }),
                 thinking_off: None,
                 reasoning_budget: Some("request".to_owned()),
+                cache_release: None,
             })
             .prompt_rate(909)
             .replies([
@@ -9549,5 +9552,194 @@ fn sigterm_mid_turn_cancels_saves_state_and_gives_the_terminal_back() -> Res<()>
         saved.contains("\"partial\"") && saved.contains("\"cancelled\""),
         "SIGTERM mid-turn cancels the turn and saves its partial state:\n{saved}"
     );
+    Ok(())
+}
+
+fn releasing_chat(
+    name: &str,
+    setting: Option<&str>,
+    answer: Option<Page>,
+) -> Res<(Tmp, tokio::runtime::Runtime, FakeServer, String)> {
+    let dir = Tmp::new(name)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let mut builder = FakeServer::builder(Profile::Bloomery)
+        .cache_release(1)
+        .replies([Reply::text("First.")]);
+    if let Some(page) = answer {
+        builder = builder.release_answer(page);
+    }
+    let server = runtime.block_on(builder.start())?;
+    let entry = setting.map_or_else(String::new, |word| format!(r#","cache_release":"{word}""#));
+    let config = dir.0.join("config.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"default":"fake","engines":{{"fake":{{"endpoint":"{}"{entry}}}}}}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    Ok((dir, runtime, server, config))
+}
+
+fn release_keys(server: &FakeServer) -> Res<Vec<String>> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/cache/release")
+        .map(|request| {
+            let body: serde_json::Value = serde_json::from_str(&request.body)?;
+            let key = body.get("cache_key").and_then(serde_json::Value::as_str);
+            Ok(key.ok_or("a key")?.to_owned())
+        })
+        .collect()
+}
+
+fn chat_key(server: &FakeServer) -> Res<String> {
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|request| request.path.ends_with("/chat/completions"))
+        .ok_or("a chat request")?;
+    let body: serde_json::Value = serde_json::from_str(&request.body)?;
+    let key = body.get("cache_key").and_then(serde_json::Value::as_str);
+    Ok(key.ok_or("the chat's request carries a key")?.to_owned())
+}
+
+fn one_turn_then_new(chat: &mut Chat) -> Res<()> {
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.turn_over()?;
+    chat.command("/new")?;
+    chat.until("the new session's row", |text| {
+        one_line(text).contains("new session · the old one stays in /sessions")
+    })?;
+    Ok(())
+}
+
+#[test]
+fn a_chat_on_an_engine_that_says_end_releases_the_session_it_leaves_on_new_and_on_quit() -> Res<()>
+{
+    let (dir, _runtime, server, config) = releasing_chat("release-end", Some("end"), None)?;
+    let how = Start {
+        more: &["--config", &config],
+        addressed: false,
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    one_turn_then_new(&mut chat)?;
+    let key = chat_key(&server)?;
+    assert_eq!(
+        release_keys(&server)?,
+        std::slice::from_ref(&key),
+        "/new releases the session it left"
+    );
+    let text = quit(&mut chat)?;
+    let released = release_keys(&server)?;
+    assert_eq!(
+        released.len(),
+        2,
+        "the quit releases the new session too: {released:?}\n{text}"
+    );
+    assert_ne!(released[1], key, "the new session has a key of its own");
+    assert!(!one_line(&text).contains("cache_release_failed"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_chat_whose_engine_says_nothing_never_releases_but_still_keys_its_requests() -> Res<()> {
+    for setting in [None, Some("off")] {
+        let (dir, _runtime, server, config) = releasing_chat("release-off", setting, None)?;
+        let how = Start {
+            more: &["--config", &config],
+            addressed: false,
+            ..PLAIN
+        };
+        let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+        one_turn_then_new(&mut chat)?;
+        quit(&mut chat)?;
+        assert_eq!(chat_key(&server)?.len(), 32, "{setting:?}");
+        assert!(
+            release_keys(&server)?.is_empty(),
+            "{setting:?}: kept for `tongs chat -c`"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_the_server_refuses_is_one_row_and_the_chat_goes_on() -> Res<()> {
+    let refused = Page::status(
+        StatusCode::BAD_REQUEST,
+        r#"{"error":{"message":"bad cache_key"}}"#,
+    );
+    let (dir, _runtime, server, config) =
+        releasing_chat("release-refused", Some("end"), Some(refused))?;
+    let how = Start {
+        more: &["--config", &config],
+        addressed: false,
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    one_turn_then_new(&mut chat)?;
+    chat.until("the failed release's row", |text| {
+        one_line(text).contains("cache_release_failed")
+    })?;
+    let text = one_line(&chat.text());
+    assert_eq!(
+        text.matches("cache_release_failed").count(),
+        1,
+        "one row: {text}"
+    );
+    assert!(
+        text.contains("400"),
+        "it says what the server answered: {text}"
+    );
+    quit(&mut chat)?;
+    Ok(())
+}
+
+#[test]
+fn a_chat_quit_while_its_turn_streams_releases_the_session_once_the_turn_is_cut() -> Res<()> {
+    let dir = Tmp::new("release-mid-turn")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Bloomery)
+            .cache_release(1)
+            .replies([Reply::stall(Answer::text("a long answer"))])
+            .start(),
+    )?;
+    let config = dir.0.join("config.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"default":"fake","engines":{{"fake":{{"endpoint":"{}","cache_release":"end"}}}}}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let how = Start {
+        more: &["--config", &config],
+        addressed: false,
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("a long")?;
+    let text = quit(&mut chat)?;
+    assert_eq!(
+        release_keys(&server)?,
+        [chat_key(&server)?],
+        "released after the turn was cut, not refused as busy:\n{text}"
+    );
+    assert!(!one_line(&text).contains("cache_release_failed"), "{text}");
     Ok(())
 }

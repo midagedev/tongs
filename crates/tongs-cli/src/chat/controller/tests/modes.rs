@@ -778,6 +778,7 @@ mod yours {
     fn moved() -> Connected {
         Connected::Moved(Box::new(Moved {
             effort: crate::effort::Settled::default(),
+            cache_release: crate::config::CacheRelease::Off,
             name: "zai".to_owned(),
             engine: EngineId {
                 backend: "llama-server".into(),

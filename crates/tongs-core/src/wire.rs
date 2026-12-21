@@ -10,6 +10,7 @@ use serde_json::value::RawValue;
 use crate::digest::PrefixDigest;
 use crate::engine::{Answer, CallId, ModelName, ToolName};
 use crate::entry::ToolResult;
+use crate::ids::CacheKey;
 use crate::image::SentImage;
 use crate::units::Tokens;
 
@@ -1068,9 +1069,11 @@ pub struct ChatRequest {
     messages: Vec<WireMessage>,
     fields: RequestFields,
     digest: PrefixDigest,
+    cache_key: Option<CacheKey>,
 }
 
 const STREAM: &[u8] = b",\"stream\":true,\"stream_options\":{\"include_usage\":true}";
+const CACHE_KEY: &[u8] = b",\"cache_key\":\"";
 
 impl ChatRequest {
     #[must_use]
@@ -1098,12 +1101,26 @@ impl ChatRequest {
             messages,
             fields,
             digest,
+            cache_key: None,
         }
     }
 
     #[must_use]
     pub fn with_fields(self, fields: RequestFields) -> Self {
         Self { fields, ..self }
+    }
+
+    #[must_use]
+    pub fn with_cache_key(self, key: CacheKey) -> Self {
+        Self {
+            cache_key: Some(key),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn cache_key(&self) -> Option<CacheKey> {
+        self.cache_key
     }
 
     #[must_use]
@@ -1116,12 +1133,16 @@ impl ChatRequest {
             messages,
             fields,
             digest,
+            cache_key,
         } = self;
         let fields = RequestFields {
             tool_choice: Some(ToolChoice::None),
             ..fields
         };
-        Self::from_parts(header, messages, fields, digest)
+        Self {
+            cache_key,
+            ..Self::from_parts(header, messages, fields, digest)
+        }
     }
 
     #[must_use]
@@ -1146,8 +1167,27 @@ impl ChatRequest {
 
     #[must_use]
     pub fn body(&self) -> Vec<u8> {
+        self.body_with(self.cache_key)
+    }
+
+    #[must_use]
+    pub fn body_without_cache_key(&self) -> Vec<u8> {
+        self.body_with(None)
+    }
+
+    fn body_with(&self, cache_key: Option<CacheKey>) -> Vec<u8> {
         let mut fields = Vec::with_capacity(self.fields.model.as_str().len() + 96);
         self.fields.write(&mut fields);
+        let hosts_own = self
+            .fields
+            .extra
+            .keys()
+            .any(|name| name.as_str() == "cache_key");
+        if let Some(key) = cache_key.filter(|_| !hosts_own) {
+            fields.extend_from_slice(CACHE_KEY);
+            fields.extend_from_slice(key.to_string().as_bytes());
+            fields.push(b'"');
+        }
         let header = self.header.as_bytes();
         let messages: usize = self.messages.iter().map(|m| m.as_bytes().len()).sum();
         let size = 1
@@ -1880,6 +1920,59 @@ mod tests {
         assert!(
             serde_json::from_str::<RequestFields>(bad_json).is_err(),
             "reserved key in journal extra map is refused on deserialize"
+        );
+    }
+
+    #[test]
+    fn a_cache_key_is_written_after_the_fields_and_before_stream_in_no_digest_and_not_to_the_count()
+    {
+        let key = CacheKey::from_bytes([0xab; 16]);
+        let fields = RequestFields::model(ModelName::new("m"))
+            .with_extra(
+                ExtraField::new("output_lang").unwrap(),
+                serde_json::json!("ko"),
+            )
+            .unwrap();
+        let plain = ChatRequest::new(
+            WireVersion::V1,
+            WireHeader::new(None, None),
+            vec![WireMessage::user(&[UserPart::Text("hi")])],
+            fields,
+        );
+        let keyed = plain.clone().with_cache_key(key);
+        assert_eq!(keyed.digest(), plain.digest(), "the key is in no digest");
+        let body = keyed.body();
+        assert_eq!(
+            body.len(),
+            body.capacity(),
+            "still one allocation of the exact size"
+        );
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            r#"{"model":"m","output_lang":"ko","cache_key":"abababababababababababababababab","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}"#,
+        );
+        assert_eq!(
+            keyed.body_without_cache_key(),
+            plain.body(),
+            "the count route gets the bytes of a request without the key"
+        );
+        assert_eq!(
+            keyed.without_calls().cache_key(),
+            Some(key),
+            "an answer-only request keeps the key"
+        );
+        let hosts = RequestFields::model(ModelName::new("m"))
+            .with_extra(
+                ExtraField::new("cache_key").unwrap(),
+                serde_json::json!("mine"),
+            )
+            .unwrap();
+        let body = plain.with_fields(hosts).with_cache_key(key).body();
+        let text = std::str::from_utf8(&body).unwrap();
+        assert_eq!(
+            text.matches("cache_key").count(),
+            1,
+            "a host's own `cache_key` field is sent alone, never twice: {text}"
         );
     }
 }

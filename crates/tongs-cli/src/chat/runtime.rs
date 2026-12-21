@@ -53,12 +53,15 @@ use super::workspace::{Branch, Workspace};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
 use crate::args::{ChatArgs, ProjectFile};
-use crate::config::{History, KeyboardProbe, Listed, Overview, Resolved, TodoNudge, listed};
+use crate::config::{
+    CacheRelease, History, KeyboardProbe, Listed, Overview, Resolved, TodoNudge, listed,
+};
 use crate::effort::Settled;
 use crate::exit::Exit;
 use crate::language::Language;
 use crate::mail::{Mail, ReadFrom};
 use crate::mcp::{InSession, Servers, SessionTools};
+use crate::release;
 use crate::sessions::Admitted;
 use crate::signals::Signals;
 use crate::situation::{self, Also, Attention, Today, Where};
@@ -133,6 +136,7 @@ pub(crate) struct Fixed {
     pub(crate) context: Context,
     pub(crate) reasoning: ReasoningRule,
     pub(crate) effort: Settled,
+    pub(crate) cache_release: CacheRelease,
     pub(crate) history: History,
     pub(crate) memory: Option<Arc<Notebook>>,
     pub(crate) overview: Overview,
@@ -168,6 +172,7 @@ impl Fixed {
             context: Context::of(window.tokens(), settings.compact_at),
             reasoning: settings.reasoning,
             effort: Settled::default(),
+            cache_release: settings.cache_release,
             history: settings.history,
             memory,
             overview: settings.overview,
@@ -213,6 +218,7 @@ impl Saved {
             }
             self.fixed.reasoning = moved.reasoning;
             self.fixed.effort = moved.effort.clone();
+            self.fixed.cache_release = moved.cache_release;
         }
         finish
     }
@@ -301,6 +307,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         skills_off: _,
         hooks: _,
         hook_manager: _,
+        cache_release: _,
     } = &saved.fixed;
     let (project, system, language, root, tools, reasoning, effort) = (
         *project,
@@ -765,7 +772,7 @@ async fn chat(
         }
     };
     finish_chat(
-        ended,
+        (ended, saved.fixed.cache_release),
         tasks,
         session,
         &mut events,
@@ -783,7 +790,7 @@ async fn chat(
     reason = "teardown consumes the chat loop's local handles once after the loop breaks"
 )]
 async fn finish_chat(
-    ended: Result<Exit, ChatError>,
+    (ended, release): (Result<Exit, ChatError>, CacheRelease),
     mut tasks: Tasks,
     session: &Session,
     events: &mut EventStream,
@@ -798,7 +805,7 @@ async fn finish_chat(
     drop(tasks);
     end_and_drain(
         session,
-        SessionEndReason::Exit,
+        (SessionEndReason::Exit, release),
         events,
         controller,
         clock.now(),
@@ -829,11 +836,15 @@ async fn joined_done(
 ) -> Result<(), ChatError> {
     match joined {
         Some(Ok(Done::Opened(result))) => {
-            let mapped = map_opened(result, session, events, controller, clock.now()).await;
+            let release = saved.fixed.cache_release;
+            let mapped =
+                map_opened((result, release), session, events, controller, clock.now()).await;
             controller.wake(Wake::Opened(mapped), now);
         }
         Some(Ok(Done::Made(result))) => {
-            let mapped = map_made(result, session, events, controller, clock.now()).await;
+            let release = saved.fixed.cache_release;
+            let mapped =
+                map_made((result, release), session, events, controller, clock.now()).await;
             controller.wake(Wake::Made(mapped), now);
         }
         Some(Ok(Done::Edited(outcome))) => {
@@ -889,7 +900,7 @@ fn adopt(session: &mut Session, taken: Session) -> EventStream {
 }
 
 async fn map_opened(
-    result: Result<(Session, Replay, Held), SessionError>,
+    (result, release): (Result<(Session, Replay, Held), SessionError>, CacheRelease),
     session: &mut Session,
     events: &mut EventStream,
     controller: &mut Controller,
@@ -897,14 +908,14 @@ async fn map_opened(
 ) -> Result<(SessionId, Replay, Held), SessionError> {
     let (opened, replay, held) = result?;
     Ok((
-        switch_to(session, opened, events, controller, now).await,
+        switch_to(session, (opened, release), events, controller, now).await,
         replay,
         held,
     ))
 }
 
 async fn map_made(
-    result: Result<(Session, Replay), Refusal>,
+    (result, release): (Result<(Session, Replay), Refusal>, CacheRelease),
     session: &mut Session,
     events: &mut EventStream,
     controller: &mut Controller,
@@ -912,30 +923,43 @@ async fn map_made(
 ) -> Result<(SessionId, Replay), Refusal> {
     let (made, replay) = result?;
     Ok((
-        switch_to(session, made, events, controller, now).await,
+        switch_to(session, (made, release), events, controller, now).await,
         replay,
     ))
 }
 
 async fn end_and_drain(
     session: &Session,
-    reason: SessionEndReason,
+    (reason, release): (SessionEndReason, CacheRelease),
     events: &mut EventStream,
     controller: &mut Controller,
     now: Now,
 ) {
     end_session_bounded(session, reason).await;
+    if release.at_end()
+        && let Err(error) = release::at_end(session).await
+        && let Some(row) = release::failed_row(&error)
+    {
+        controller.wake(Wake::Said(row), now);
+    }
     drain(events, controller, now);
 }
 
 async fn switch_to(
     session: &mut Session,
-    taken: Session,
+    (taken, release): (Session, CacheRelease),
     events: &mut EventStream,
     controller: &mut Controller,
     now: Now,
 ) -> SessionId {
-    end_and_drain(session, SessionEndReason::Switched, events, controller, now).await;
+    end_and_drain(
+        session,
+        (SessionEndReason::Switched, release),
+        events,
+        controller,
+        now,
+    )
+    .await;
     *events = adopt(session, taken);
     session.id()
 }

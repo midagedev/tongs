@@ -336,6 +336,7 @@ fn one_transition_moves_the_chat_and_every_reading_of_where_it_is_follows() {
     let mut placed = started;
     placed.moved_to(&Moved {
         effort: crate::effort::Settled::default(),
+        cache_release: crate::config::CacheRelease::Off,
         name: "second".to_owned(),
         engine: engine_of("m-two"),
         served_by: "host".to_owned(),

@@ -696,6 +696,18 @@ so the one lever is re-read tokens, and the policy spends memory only where the 
 still complete on the engine; tongs writes the `cache` entry only after the answer, so a state a dropped call made is
 an orphan the next sweep removes, its name saying which session made it.
 
+### 5.4 The cache key and the release
+
+A server that declares `cache_release` at `/props` (`Declaration::releases_cache`, read at start, never probed) is told
+which requests are one session's, and when the session is done with, so it can drop that session's states and slot
+early. `CacheKey::of(session, root)` derives the key from the session's random ids (its id and its first entry's): it is
+in no journal, so an older tongs reads the session, a reopen and every branch send the same key, and an old session has
+one. The turn writes it only when `Engine::releases_cache()` holds for the engine of that request (a `/model` move to
+another server drops it); like `extra_body` it is set only when needed and in no digest (§3.4), so no `PREFIX_MOVES`
+entry. `Session::release_cache(within)` holds the session's door, so it is `Busy` during a turn and never cuts one; the
+host calls it after the session has ended: `tongs run` always, `tongs chat` when the engine's entry says
+`cache_release = "end"`. It waits within its bound and is not retried; the server's own rules are the fallback.
+
 ## 6. The loop
 
 ### 6.1 The run API (M0 unless marked)

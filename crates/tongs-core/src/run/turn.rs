@@ -1795,6 +1795,13 @@ impl<'s, 'c> Run<'s, 'c> {
             asking,
         };
         let stop = cancel.child_token();
+        let keyed;
+        let request = if engine.releases_cache() {
+            keyed = request.clone().with_cache_key(self.state.cache_key);
+            &keyed
+        } else {
+            request
+        };
         let call = engine.complete(request, &mut sink, &stop);
         let call: BoxFuture<'_, Result<Completion, EngineError>> = match seats.limits.idle {
             None => call,

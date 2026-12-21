@@ -103,6 +103,14 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "flag, or the key of the file it came from; - when nothing set it",
     ),
     (
+        "cache_release",
+        "off or end: whether tongs chat asks the chosen engine's server to drop a session's cache when it leaves the session (the file's `cache_release`; off when it says nothing); only a server that declares `cache_release` at /props is asked, and tongs run asks one at its end whatever this says",
+    ),
+    (
+        "cache_release_source",
+        "the key of the file it came from; - when nothing set it",
+    ),
+    (
         "system",
         "default, none or the path as written: what the system text of a new session of chat or run (not --script) is chosen by (the file's `system`; default when it says nothing); `tongs config --system` prints the text",
     ),
@@ -832,6 +840,8 @@ fn window_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
         resolved.vision.map(|vision| vision.to_string()).as_deref(),
     );
     source_line(out, rows, "vision");
+    line(out, "cache_release", resolved.cache_release.name());
+    source_line(out, rows, "cache_release");
 }
 
 fn source_line(out: &mut String, rows: &[Listed], key: &str) {

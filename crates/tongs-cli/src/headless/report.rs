@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 
 use serde_json::{Value, json};
+use tongs_core::engine::Released;
 use tongs_core::ids::SessionId;
 use tongs_core::run::{Stop, StopCheck};
 use tongs_core::tools::{JobsLeft, SandboxState, Unavailable};
@@ -45,7 +46,7 @@ pub(crate) fn exit_of(cause: Option<Cause>, whole: &Result<(), Incomplete>, refu
     }
 }
 
-pub(crate) const RESULT: [(&str, &str); 22] = [
+pub(crate) const RESULT: [(&str, &str); 23] = [
     ("event", "always `result`"),
     (
         "stop",
@@ -110,6 +111,10 @@ pub(crate) const RESULT: [(&str, &str); 22] = [
         "jobs",
         "the background jobs at the end of the run: `stopped`, the names of those tongs stopped, and `kept`, each job started with keep that still runs ({name, pgid, log})",
     ),
+    (
+        "released",
+        "what the server gave back when the run asked it to drop the session's cache at its end, after the jobs were stopped (only a server whose /props declares `cache_release`): {states, slots, host_bytes, slot_positions, gave_back, pending}, gave_back in bytes or null; null when nothing was asked or the request failed, which changes nothing else",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +177,7 @@ pub(crate) struct Report<'a> {
     pub(crate) show: Show,
     pub(crate) validated_json: Option<&'a str>,
     pub(crate) jobs: JobsLeft,
+    pub(crate) released: Option<Released>,
 }
 
 impl Report<'_> {
@@ -242,6 +248,7 @@ impl Report<'_> {
                 "stopped": self.jobs.stopped,
                 "kept": self.jobs.kept.iter().map(|job| json!({"name": job.name, "pgid": job.pgid, "log": job.log})).collect::<Vec<_>>(),
             },
+            "released": crate::release::json(self.released.as_ref()),
         })
         .to_string()
     }

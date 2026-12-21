@@ -106,7 +106,9 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   as another machine on a private network, which is not called a hosted service. Any other address and every other name
   is named as not this machine, with the words that tongs cannot tell from a name whether it is on your network or
   hosted. An engine's address is always an `http` or `https` URL, so there is no unix-socket case. `show.endpoint` set
-  to `false` hides the line.
+  to `false` hides the line. A server whose `/props` declares `cache_release` is also sent the session's `cache_key`, a
+  128-bit value derived from the session's random ids that says nothing else, on each request and once more to drop its
+  cache ([servers.md](docs/servers.md#cache-release)).
 - **Project skills are instructions from the repository you opened.** Just like `AGENTS.md` and `CLAUDE.md`, project
   skills under `<work folder>/.tongs/skills`, `.agents/skills` and `.claude/skills` come from the work folder itself:
   their names and descriptions enter a new session's system text, and the model can load their bodies through the

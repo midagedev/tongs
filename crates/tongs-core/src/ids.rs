@@ -10,6 +10,26 @@ hex_type!(EntryId, 16, "entry id");
 
 hex_type!(SessionId, 16, "session id");
 
+hex_type!(CacheKey, 16, "cache key");
+
+impl CacheKey {
+    // WHY: the key is the hash of the session's id and its first entry's id, both drawn from the random seat when the
+    // session was made, so every reopen and branch of the journal derives the same key and no line of it changes.
+    #[must_use]
+    pub fn of(session: SessionId, root: EntryId) -> Self {
+        let mut context = Context::new(&SHA256);
+        context.update(b"tongs cache_key v1\0");
+        context.update(&session.to_bytes());
+        context.update(&root.to_bytes());
+        let block = context.finish();
+        let mut key = [0u8; 16];
+        for (slot, byte) in key.iter_mut().zip(block.as_ref()) {
+            *slot = *byte;
+        }
+        Self(key)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ParseIdError {
     #[error(
@@ -142,6 +162,38 @@ mod tests {
                 .is_err(),
             "uppercase is not the canonical text and is refused"
         );
+    }
+
+    #[test]
+    fn a_cache_key_is_the_same_for_the_same_session_differs_between_sessions_and_is_not_the_id() {
+        let (session, root) = (
+            SessionId::from_bytes(numbered(7)),
+            EntryId::from_bytes(numbered(1)),
+        );
+        let key = CacheKey::of(session, root);
+        assert_eq!(
+            key,
+            CacheKey::of(session, root),
+            "derived again, the same key"
+        );
+        assert_ne!(
+            key,
+            CacheKey::of(SessionId::from_bytes(numbered(8)), root),
+            "another session, another key"
+        );
+        assert_ne!(
+            key,
+            CacheKey::of(session, EntryId::from_bytes(numbered(2))),
+            "another first entry, another key"
+        );
+        let text = key.to_string();
+        assert_eq!(text.len(), 32, "32 digits: {text}");
+        assert!(
+            text.bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "lowercase hex: {text}"
+        );
+        assert_ne!(text, session.to_string(), "the key is not the session id");
     }
 
     #[test]

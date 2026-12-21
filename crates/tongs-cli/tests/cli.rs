@@ -1192,6 +1192,8 @@ reasoning send
 reasoning_source -
 vision -
 vision_source -
+cache_release off
+cache_release_source -
 system default
 system_source -
 language -

@@ -212,6 +212,17 @@ fn declare(document: &mut serde_json::Map<String, Value>, declares: &Declares) {
     if let Some(budget) = &declares.reasoning_budget {
         document.insert("reasoning_budget".to_owned(), json!(budget));
     }
+    if let Some(version) = declares.cache_release {
+        document.insert("cache_release".to_owned(), json!(version));
+    }
+}
+
+pub(crate) const RELEASE_PATH: &str = "/cache/release";
+
+pub(crate) fn released_json() -> Bytes {
+    Bytes::from_static(
+        br#"{"released":{"states":2,"slots":1},"freed":{"host_bytes":4096,"slot_positions":64},"gave_back":null,"pending":0}"#,
+    )
 }
 
 pub(crate) fn models_json(dialect: Dialect, models: &[String]) -> Bytes {

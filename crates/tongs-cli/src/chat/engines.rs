@@ -24,7 +24,7 @@ use super::context::{Context, Window, info_rows};
 use super::served_by;
 use crate::app::{Env, engine_config};
 use crate::args::ChatArgs;
-use crate::config::{self, CompactAt, Flags, Resolved};
+use crate::config::{self, CacheRelease, CompactAt, Flags, Resolved};
 use crate::effort::{self, Ask, Learned, Settled};
 use crate::failure::Failure;
 use crate::reach;
@@ -446,6 +446,7 @@ struct Prepared {
     reasoning: ReasoningRule,
     ask: Ask,
     vision: Option<bool>,
+    cache_release: CacheRelease,
 }
 
 pub(crate) struct Engines {
@@ -470,6 +471,7 @@ impl Prepared {
             reasoning: basis.settings.reasoning,
             ask: Ask::of(&basis.settings),
             vision: basis.settings.vision,
+            cache_release: basis.settings.cache_release,
         }
     }
 }
@@ -524,6 +526,7 @@ pub(crate) struct Moved {
     pub(crate) reach: Option<String>,
     pub(crate) reasoning: ReasoningRule,
     pub(crate) effort: Settled,
+    pub(crate) cache_release: CacheRelease,
 }
 
 #[derive(Debug)]
@@ -689,6 +692,7 @@ pub(crate) async fn switch(
             reasoning: prepared.reasoning,
             effort,
             engine: id,
+            cache_release: prepared.cache_release,
         })),
         Err(error) => failed(Why::Session {
             name: name.to_owned(),

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
@@ -12,13 +12,13 @@ use tongs_core::clock::{Clock, FixedClock};
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{
     Answer, Call, CallId, CancellationToken, Completion, Delta, Engine, EngineError, EngineId,
-    ModelName, RetryAfter, ServerError, Sink, ToolName,
+    ModelName, ReleaseError, Released, RetryAfter, ServerError, Sink, ToolName,
 };
 use tongs_core::entry::{Entry, EntryBody};
 use tongs_core::events::{Event, EventStream};
 use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::hooks::Hooks;
-use tongs_core::ids::{Ids, SeqIds, SessionId};
+use tongs_core::ids::{CacheKey, Ids, SeqIds, SessionId};
 use tongs_core::journal::Journal;
 use tongs_core::outcome::{Counts, TimingCounts, Usage, UsageCounts};
 use tongs_core::projection::Projection;
@@ -239,6 +239,8 @@ pub(crate) struct Scripted {
     pub(crate) dropped: Arc<AtomicUsize>,
     declared: Mutex<Option<Declared>>,
     clock: Mutex<Option<Arc<FixedClock>>>,
+    releases: AtomicBool,
+    released: Mutex<Vec<CacheKey>>,
 }
 
 impl Scripted {
@@ -255,7 +257,17 @@ impl Scripted {
             dropped: Arc::new(AtomicUsize::new(0)),
             declared: Mutex::new(None),
             clock: Mutex::new(None),
+            releases: AtomicBool::new(false),
+            released: Mutex::new(Vec::new()),
         })
+    }
+
+    pub(crate) fn release_on(&self) {
+        self.releases.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn released(&self) -> Vec<CacheKey> {
+        self.released.lock().unwrap().clone()
     }
 
     pub(crate) fn clocked(&self, clock: Arc<FixedClock>) {
@@ -301,6 +313,19 @@ impl Engine for Scripted {
 
     fn declared_vision(&self) -> Option<Declared> {
         *self.declared.lock().unwrap()
+    }
+
+    fn releases_cache(&self) -> bool {
+        self.releases.load(Ordering::SeqCst)
+    }
+
+    fn release_cache(
+        &self,
+        key: CacheKey,
+        _within: std::time::Duration,
+    ) -> BoxFuture<'_, Result<Released, ReleaseError>> {
+        self.released.lock().unwrap().push(key);
+        Box::pin(async { Ok(Released::default()) })
     }
 
     fn complete<'a>(

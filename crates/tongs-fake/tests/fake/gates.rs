@@ -120,6 +120,7 @@ async fn a_props_document_declares_what_a_test_says_beyond_the_sight() -> Res<()
         }),
         thinking_off: Some("switch".to_owned()),
         reasoning_budget: Some("request".to_owned()),
+        cache_release: Some(1),
     };
     let server = FakeServer::builder(Profile::Slot)
         .props(PropsRoute::Sees)
@@ -139,6 +140,7 @@ async fn a_props_document_declares_what_a_test_says_beyond_the_sight() -> Res<()
         ),
         ("/thinking_off", json!("switch")),
         ("/reasoning_budget", json!("request")),
+        ("/cache_release", json!(1)),
     ] {
         assert_eq!(
             document.pointer(pointer),
@@ -280,5 +282,52 @@ async fn the_start_up_rate_is_the_first_prompt_the_server_reads_whatever_came_be
     for (row, script, displaced, expected) in rows {
         assert_eq!(rates_reported(script, displaced).await?, expected, "{row}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_release_is_answered_where_cache_release_is_declared_recorded_and_refused_elsewhere()
+-> Res<()> {
+    let server = FakeServer::builder(Profile::Bloomery)
+        .cache_release(1)
+        .start()
+        .await?;
+    let document = call(server.addr(), "GET", "/props", "").await?.json()?;
+    assert_eq!(document.get("cache_release"), Some(&json!(1)), "{document}");
+    let body = r#"{"cache_key":"00112233445566778899aabbccddeeff"}"#;
+    let answer = call(server.addr(), "POST", "/cache/release", body).await?;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let answer = answer.json()?;
+    assert_eq!(
+        answer.pointer("/released/states"),
+        Some(&json!(2)),
+        "{answer}"
+    );
+    assert_eq!(
+        answer.pointer("/freed/host_bytes"),
+        Some(&json!(4096)),
+        "{answer}"
+    );
+    assert_eq!(answer.get("gave_back"), Some(&Value::Null), "{answer}");
+    let recorded = server.requests();
+    let release = recorded
+        .iter()
+        .find(|request| request.path == "/cache/release")
+        .ok_or("the release is recorded")?;
+    assert_eq!(
+        (release.method.as_str(), release.body.as_str()),
+        ("POST", body)
+    );
+    server.shutdown().await?;
+
+    let silent = FakeServer::builder(Profile::Bloomery)
+        .props(PropsRoute::Silent)
+        .start()
+        .await?;
+    let document = call(silent.addr(), "GET", "/props", "").await?.json()?;
+    assert!(document.get("cache_release").is_none(), "{document}");
+    let answer = call(silent.addr(), "POST", "/cache/release", body).await?;
+    assert_eq!(answer.status, 404, "{}", answer.body);
+    silent.shutdown().await?;
     Ok(())
 }

@@ -1,4 +1,5 @@
 mod ask_budget;
+mod cache_release;
 mod command;
 mod edit;
 mod error;
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use crate::app::Env;
 use crate::state_dir::Os;
 
+pub(crate) use cache_release::CacheRelease;
 pub(crate) use command::{lines, show};
 pub(crate) use edit::save_project_hook_trust;
 pub(crate) use error::Error;

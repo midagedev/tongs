@@ -19,8 +19,9 @@ use super::window::{self, Loaded, WindowRoute};
 use crate::BoxFuture;
 use crate::engine::{
     CancellationToken, Completion, CountRefusal, Counted, Delta, Engine, EngineError, EngineId,
-    ModelName, Sink,
+    ModelName, ReleaseError, Released, Sink,
 };
+use crate::ids::CacheKey;
 use crate::sight::Declared;
 use crate::units::Tokens;
 use crate::wire::ChatRequest;
@@ -560,6 +561,23 @@ fn refused_page(error: PageError) -> CountRefusal {
     }
 }
 
+fn refused_release(error: PageError) -> ReleaseError {
+    match error {
+        PageError::Unreachable(
+            Unreachable::Connect { detail } | Unreachable::Cut { what: detail },
+        ) => ReleaseError::Unreachable { detail },
+        PageError::Unreachable(Unreachable::TimedOut { waited }) => ReleaseError::TimedOut {
+            waited: crate::units::Millis::new(waited.get()),
+        },
+        PageError::Refused { status, .. } | PageError::NotOffered { status, .. } => {
+            ReleaseError::Status(status)
+        }
+        PageError::Unreadable { why } => ReleaseError::Malformed {
+            what: why.to_string(),
+        },
+    }
+}
+
 impl Engine for OpenAi {
     fn id(&self) -> &EngineId {
         &self.id
@@ -569,13 +587,38 @@ impl Engine for OpenAi {
         self.vision
     }
 
+    fn releases_cache(&self) -> bool {
+        self.declared
+            .as_ref()
+            .is_some_and(Declaration::releases_cache)
+    }
+
+    fn release_cache(
+        &self,
+        key: CacheKey,
+        within: Duration,
+    ) -> BoxFuture<'_, Result<Released, ReleaseError>> {
+        Box::pin(async move {
+            if !self.releases_cache() {
+                return Err(ReleaseError::NotOffered);
+            }
+            let until = tokio::time::Instant::now() + within;
+            let body = Bytes::from(format!("{{\"cache_key\":\"{key}\"}}"));
+            Reading::new(&self.transport)
+                .release(body, until)
+                .await
+                .map(|answer| answer.0)
+                .map_err(refused_release)
+        })
+    }
+
     fn count_input<'a>(
         &'a self,
         request: &'a ChatRequest,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Counted> {
         Box::pin(async move {
-            let body = Bytes::from(request.body());
+            let body = Bytes::from(request.body_without_cache_key());
             let reading = Reading::new(&self.transport);
             let Some(counted) = cancel.run_until_cancelled(reading.input_tokens(body)).await else {
                 return Counted::Refused(CountRefusal::Cancelled);

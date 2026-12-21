@@ -56,6 +56,7 @@ fn llama_declares(parallel: bool) -> Declares {
         }),
         thinking_off: None,
         reasoning_budget: None,
+        cache_release: None,
     }
 }
 

@@ -96,6 +96,7 @@ fn report(tally: &crate::headless::tally::Tally) -> Report<'_> {
         sandbox: &Sandboxing::Enforced,
         tally,
         jobs: tongs_core::tools::JobsLeft::default(),
+        released: None,
         show: Show::default(),
         validated_json: None,
     }

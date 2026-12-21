@@ -9,6 +9,7 @@ use tongs_core::wire::{BudgetField, ExtraFields, ReasoningEffort, ReasoningRule}
 use tongs_tui::{Notify, Show, ShowKey};
 
 use super::ask_budget::AskBudget;
+use super::cache_release::CacheRelease;
 use super::error::Error;
 use super::file::{
     CompactAt, Engine, File, HooksConfig, McpServer, Name, TrustedProjectHook, normalize_sha256,
@@ -250,6 +251,7 @@ impl Origins {
             ("compact_at", listed.compact_at.is_some()),
             ("reasoning", listed.reasoning.is_some()),
             ("vision", listed.vision.is_some()),
+            ("cache_release", listed.cache_release.is_some()),
         ] {
             if set {
                 self.set(key, Origin::file(path, format!("engines.{name}.{key}")));
@@ -371,6 +373,7 @@ pub(crate) struct Resolved {
     pub(crate) compact_at: CompactAt,
     pub(crate) reasoning: ReasoningRule,
     pub(crate) vision: Option<bool>,
+    pub(crate) cache_release: CacheRelease,
     pub(crate) effort: Option<(Effort, Origin)>,
     pub(crate) effort_field: Option<EffortField>,
     pub(crate) effort_levels: Vec<ReasoningEffort>,
@@ -1061,6 +1064,13 @@ fn extra_body_of(loaded: &Loaded, engine: Option<&Chosen>) -> ExtraFields {
         .unwrap_or_default()
 }
 
+fn cache_release_of(loaded: &Loaded, engine: Option<&Chosen>) -> CacheRelease {
+    engine
+        .zip(loaded.found())
+        .and_then(|(chosen, (_, file))| file.engines.get(&chosen.name)?.cache_release)
+        .unwrap_or_default()
+}
+
 fn trusted_folder_configs_of(loaded: &Loaded) -> BTreeMap<String, TrustedProjectHook> {
     loaded.found().map_or_else(BTreeMap::new, |(_, file)| {
         file.trusted_folder_configs.clone()
@@ -1090,6 +1100,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut got = resolve_user(loaded, flags, env)?;
     got.trusted_folder_configs = trusted_folder_configs_of(loaded);
     got.extra_body = extra_body_of(loaded, got.engine.as_ref());
+    got.cache_release = cache_release_of(loaded, got.engine.as_ref());
     Ok(with_folder(got, loaded, flags))
 }
 

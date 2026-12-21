@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
+use crate::ids::CacheKey;
 use crate::outcome::Usage;
 use crate::sight::Declared;
 use crate::speed::Told;
@@ -272,11 +273,51 @@ impl CountRefusal {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Released {
+    pub states: u64,
+    pub slots: u64,
+    pub host_bytes: u64,
+    pub slot_positions: u64,
+    pub gave_back: Option<u64>,
+    pub pending: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseError {
+    #[error(
+        "not_offered: the server does not declare `cache_release` at /props, so nothing was sent"
+    )]
+    NotOffered,
+    #[error("busy: a turn is running, and a release is never sent during one")]
+    Busy,
+    #[error("release_refused: the server answered the release with {0}")]
+    Status(u16),
+    #[error("release_malformed: {what}")]
+    Malformed { what: String },
+    #[error("release_unreachable: {detail}")]
+    Unreachable { detail: String },
+    #[error("release_timeout: the server did not answer the release within {waited}")]
+    TimedOut { waited: Millis },
+}
+
 pub trait Engine: Send + Sync {
     fn id(&self) -> &EngineId;
 
     fn declared_vision(&self) -> Option<Declared> {
         None
+    }
+
+    fn releases_cache(&self) -> bool {
+        false
+    }
+
+    fn release_cache(
+        &self,
+        _key: CacheKey,
+        _within: std::time::Duration,
+    ) -> BoxFuture<'_, Result<Released, ReleaseError>> {
+        Box::pin(async { Err(ReleaseError::NotOffered) })
     }
 
     fn count_input<'a>(
