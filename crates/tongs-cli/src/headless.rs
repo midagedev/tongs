@@ -58,6 +58,7 @@ use crate::memory::notebook_of;
 use crate::player::{Incomplete, PlayError};
 use crate::printed::{self, Stdout, best_effort_line};
 use crate::reach;
+use crate::release;
 use crate::script::Place;
 use crate::served::ServedAs;
 use crate::signals::Signals;
@@ -873,6 +874,7 @@ impl Afloat<'_> {
             show: self.basis.settings.show,
             validated_json: None,
             jobs: JobsLeft::default(),
+            released: None,
         };
         match self.agent.output {
             Output::Json => writeln!(out, "{}", report.result_json()).map_err(Failure::Output)?,
@@ -1119,6 +1121,7 @@ impl Afloat<'_> {
             show: self.basis.settings.show,
             validated_json: validated_json.as_deref(),
             jobs,
+            released: release::of_run(&session, driver.signals).await,
         };
         finish(&mut driver.sink, &report, line.as_deref()).map_err(play)?;
         Ok(exit)

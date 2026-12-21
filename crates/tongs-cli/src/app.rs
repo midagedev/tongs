@@ -433,9 +433,10 @@ fn run(
         printer
             .log(&eventlog::session_line(&session.id(), &journal))
             .map_err(|error| Failure::Play(Box::new(error)))?;
-        player::play(&session, &script, &mut printer)
-            .await
-            .map_err(|error| Failure::Play(Box::new(error)))
+        let played = player::play(&session, &script, &mut printer).await;
+        // WHY: a script's run says nothing of the server's cache, so a release that fails changes nothing it reports.
+        drop(crate::release::at_end(&session).await);
+        played.map_err(|error| Failure::Play(Box::new(error)))
     })
 }
 
