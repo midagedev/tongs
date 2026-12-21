@@ -244,25 +244,26 @@ says; tongs does not start or stop one.
 
 ## Cache release
 
-`bloomery-serve` keeps a session's prompt-cache states and holds a slot for it after the last request, until its own
-rules drop them. A server whose `/props` declares `"cache_release": 1` or a later version (`cache_release` and the
-route are its contract, `tongs-cache-release.md` in the bloomery repository) is sent two things, and every other server
-neither; tongs reads the number with the rest of `/props` and never tries the route to find out.
+`bloomery-serve` (from 0.4.12) keeps a session's prompt-cache states and holds a slot for it after the last request,
+until its own rules drop them. A server whose `/props` declares `"cache_release": 1` or a later version (`cache_release`
+and the route are its contract, `tongs-cache-release.md` in the bloomery repository) is sent two things, and every other
+server neither; tongs reads the number with the rest of `/props` and never tries the route to find out.
 
 - **`cache_key` on every chat request of a session**: 32 lowercase hex digits, 128 bits, the same on every request of
   the session, after a reopen and on every branch, and another for another session. It is not the session id: it is
-  derived from the id and the session's first entry (SHA-256, cut to 16 bytes), so it is in no journal and a session
-  made by an older tongs has one too. It is written after the other fields and before `stream`, in no digest, and not
-  to the count route (`/chat/completions/input_tokens`); a server that declares no `cache_release` gets the same bytes
-  as before, so the wire version is unchanged.
+  derived from the session's random ids, its id and its first entry's (SHA-256, cut to 16 bytes), so it is in no journal
+  and a session made by an older tongs has one too. It is written after the other fields and before `stream`, in no
+  digest, and not to the count route (`/chat/completions/input_tokens`); a server that declares no `cache_release` gets
+  the same bytes as before, so the wire version is unchanged.
 - **One `POST /cache/release` with `{"cache_key":"…"}`** when the session is done with: at the end of every
-  `tongs run PROMPT` (an answer, an error, `--timeout`, Ctrl-C or SIGTERM), after its jobs are stopped, and in
-  `tongs chat` on quit, `/new` and opening another session when the engine's entry says `cache_release = "end"`
-  ([config.md](config.md#every-key); off by default, so `tongs chat -c` finds the cache warm). Never during a turn.
-  tongs waits at most 2 s for the answer and does not ask again. A release that fails is one dim row in the chat; in a
-  run it changes neither the result nor the exit code. `tongs run --json` puts the answer's counts in the result as
-  `released` (`states`, `slots`, `host_bytes`, `slot_positions`, `gave_back`, `pending`), `null` when nothing was asked
-  or the request failed.
+  `tongs run PROMPT` (an answer, an error, `--timeout`, Ctrl-C or SIGTERM, or any failure once the session is open),
+  after its jobs are stopped, and in `tongs chat` on quit, `/new` and opening another session when the engine's entry
+  says `cache_release = "end"` ([config.md](config.md#every-key); off by default, so `tongs chat -c` finds the cache
+  warm).
+  Never during a turn. tongs waits at most 2 s for the answer and does not ask again. A release that fails is one dim
+  row in the chat; in a run it changes neither the result nor the exit code. `tongs run --json` puts the answer's counts
+  in the result as `released` (`states`, `slots`, `host_bytes`, `slot_positions`, `gave_back`, `pending`), `null` when
+  nothing was asked or the request failed.
 
 ## Seeing the server
 

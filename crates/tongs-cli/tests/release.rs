@@ -71,7 +71,7 @@ impl Rig {
         .await
     }
 
-    fn spawn(&self, url: &str, prompt: &str) -> Res<tokio::process::Child> {
+    fn spawn(&self, url: &str, prompt: &str, stdout: Stdio) -> Res<tokio::process::Child> {
         let mut command = Command::new(common::binary());
         command
             .args(self.words(url, &[], prompt))
@@ -81,7 +81,7 @@ impl Rig {
             .env("TONGS_ASK_BUDGET", "off")
             .current_dir(self.work())
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         Ok(command.spawn()?)
@@ -253,7 +253,7 @@ async fn a_run_that_fails_or_times_out_still_releases_and_keeps_its_exit() -> Re
 async fn sigterm_ends_a_run_with_a_release_after_the_request_is_cut() -> Res<()> {
     let rig = Rig::new()?;
     let server = releasing(vec![Reply::stall(Answer::text("a long answer"))]).await?;
-    let child = rig.spawn(&server.url(), "talk")?;
+    let child = rig.spawn(&server.url(), "talk", Stdio::piped())?;
     let tongs = Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
     let until = Instant::now() + DEADLINE;
     while chats(&server)
@@ -311,5 +311,24 @@ async fn a_release_that_hangs_or_is_refused_holds_the_exit_at_most_its_bound_and
     assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
     assert_eq!(result(&ran)?["released"], Value::Null);
     assert!(!ran.stderr.contains("cache_release"), "{}", ran.stderr);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_fails_after_its_session_is_open_still_releases_it() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = releasing(vec![Reply::text("never read")]).await?;
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let child = rig.spawn(&server.url(), "hello", Stdio::from(writer))?;
+    let out = timeout(DEADLINE, child.wait_with_output()).await??;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(
+        out.status.code(),
+        Some(OK),
+        "standard output is closed: {stderr}"
+    );
+    let key = released_key(&server)?;
+    assert_eq!(key.len(), 32, "the session's key: {stderr}");
     Ok(())
 }

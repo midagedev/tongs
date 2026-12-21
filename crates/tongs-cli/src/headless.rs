@@ -1007,7 +1007,6 @@ impl Afloat<'_> {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> Result<Exit, Failure> {
-        let agent = self.agent;
         let unlisted = self.unlisted_row(&engine);
         let warning = window_of(&self.basis.settings, &engine).warning();
         let context = context_of(&self.basis.settings, &engine);
@@ -1033,10 +1032,53 @@ impl Afloat<'_> {
             reasoning: self.basis.settings.reasoning,
             effort: effort.clone(),
         };
+        let ready = Ready {
+            harness,
+            names,
+            asks,
+            effort,
+            notes,
+            placed,
+            timed,
+            context,
+            engine_id,
+        };
+        let mut left = Left::default();
+        let ran = self
+            .drive(ready, servers, signals, (out, err), &mut left)
+            .await;
+        // WHY: a run that fails once its session exists still frees the server's cache, as one that ends does.
+        if let Some(session) = left.session.filter(|_| ran.is_err() && !left.asked) {
+            release::of_run(&session, signals).await;
+        }
+        ran
+    }
+
+    async fn drive(
+        self,
+        ready: Ready,
+        servers: &Servers,
+        signals: &mut Signals,
+        (out, err): (&mut dyn Write, &mut dyn Write),
+        left: &mut Left,
+    ) -> Result<Exit, Failure> {
+        let agent = self.agent;
+        let Ready {
+            harness,
+            names,
+            asks,
+            effort,
+            mut notes,
+            placed,
+            timed,
+            context,
+            engine_id,
+        } = ready;
         let session = open_session(
             &harness, &engine_id, names, asks, self.start, servers, &mut notes,
         )
         .await?;
+        left.session = Some(session.clone());
         notes.extend(effort::default_row(&session, &effort).map_err(Failure::Open)?);
         self.mail.begin(&session).await?;
         let id = session.id();
@@ -1121,11 +1163,32 @@ impl Afloat<'_> {
             show: self.basis.settings.show,
             validated_json: validated_json.as_deref(),
             jobs,
-            released: release::of_run(&session, driver.signals).await,
+            released: {
+                left.asked = true;
+                release::of_run(&session, driver.signals).await
+            },
         };
         finish(&mut driver.sink, &report, line.as_deref()).map_err(play)?;
         Ok(exit)
     }
+}
+
+struct Ready {
+    harness: Harness,
+    names: Vec<String>,
+    asks: Asks,
+    effort: Settled,
+    notes: Vec<String>,
+    placed: Placed,
+    timed: Option<Timed>,
+    context: Context,
+    engine_id: EngineId,
+}
+
+#[derive(Default)]
+struct Left {
+    session: Option<Session>,
+    asked: bool,
 }
 
 fn schema_prompt(prompt: String, schema: Option<&JsonSchema>) -> String {
