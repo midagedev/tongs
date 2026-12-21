@@ -497,13 +497,18 @@ fn with_jobs(state: &State, left: Option<&Line>, right: Option<Line>, width: u16
     let Some(mut badge) = jobs::count_badge(state.jobs.running().count(), state.palette) else {
         return right;
     };
-    let wide = right.as_ref().map_or(0, |right| right.width() + SEPARATOR);
-    if badge.width() + wide > right_room(left, width) {
+    let room = right_room(left, width);
+    if badge.width() > room {
         return right;
     }
     if let Some(right) = right {
-        badge.push_text(" · ", state.palette.style(Role::Faint));
-        badge.append(&right);
+        // The badge outranks the right part: elide the right part's end first,
+        // and drop it only when not even one cell fits beside the badge.
+        let rest = room.saturating_sub(badge.width() + SEPARATOR);
+        if rest > 0 {
+            badge.push_text(" · ", state.palette.style(Role::Faint));
+            badge.append(&right.truncated(rest));
+        }
     }
     Some(badge)
 }
