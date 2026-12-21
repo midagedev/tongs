@@ -194,7 +194,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   write error on the dead terminal during a signal shutdown no longer replaces the signal's exit code (143 or 129)
   with 74.
 - **On Linux the shell sandbox lets a command open the GPU (#82).** Under Landlock, `/dev/nvidia*` and
-  `/dev/dri/renderD*` character devices are granted for read and write, each node alone and `/dev` not widened, so GPU
+  `/dev/dri/renderD*` character devices may be opened for writing, each node alone and `/dev` not widened, so GPU
   tools and headless Chromium no longer fall back to software. `tongs config` prints `sandbox_devices` (the nodes, or
   `-`).
 
