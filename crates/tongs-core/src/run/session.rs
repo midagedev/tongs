@@ -163,6 +163,7 @@ impl State {
             self.journal.tree(),
             self.tools.base_work().clone(),
             self.sight,
+            self.engine.context_window(),
         );
         self.todo = TodoTracker::from_active(self.journal.tree());
         self.checks = check::Record::from_active(self.journal.tree());
@@ -249,6 +250,7 @@ impl State {
             &policies,
             self.tools.work().clone(),
             self.sight,
+            self.engine.context_window(),
         );
         self.todo = next_todo;
         self.checks = next_checks;
@@ -447,7 +449,13 @@ impl Session {
                 .unwrap_or_default(),
         )?;
         let sight = seats.sight_of(engine.as_ref());
-        let tools = SessionTools::opened(seats.tools.as_ref(), journal.tree(), work, sight);
+        let tools = SessionTools::opened(
+            seats.tools.as_ref(),
+            journal.tree(),
+            work,
+            sight,
+            engine.context_window(),
+        );
         let facts = seats.facts_of(engine.id()).await?;
         let state = State::new(
             journal,

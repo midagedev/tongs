@@ -137,6 +137,13 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **`tongs-core`: `inherit::mark_inherited_descriptors` is new** (Unix). A program that links `tongs-core` calls it once
   at its start, before it builds a `Toolset`, so its commands, hooks and MCP servers get none of its inherited
   descriptors; `tongs-core` changes no descriptor of a host's by itself.
+- **A `shell` or `read` result is cut at the smaller of 30,000 bytes and an eighth of the context window.** The cap did
+  not look at the window, so on a server whose `/props` reports `n_ctx` 16,384 one cut result (about 7,500 tokens)
+  took almost half of it, and a turn ended `context_full`. Where the engine names its window, a result is now kept to
+  window / 8 tokens at 4 bytes a token: 16,384 tokens give 8,192 bytes, 32,768 give 16,384, and 61,440 and above keep
+  30,000. A window the server does not name keeps 30,000, so a run on a large window sends the same bytes as before. A
+  `shell` result's full output still goes to `logs/shell-N.log`, and the marker names it with the new byte counts. A cap
+  the host set below that share stays.
 
 ### Cache release
 

@@ -9,7 +9,7 @@ use super::shell::{Executor, Jobs, NoExecutor, SandboxState};
 use super::stop::{StopChecks, Unpaid};
 use crate::ids::SessionId;
 use crate::sight::Sight;
-use crate::units::UnixMillis;
+use crate::units::{Tokens, UnixMillis};
 use crate::workfolder::WorkFolder;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -118,6 +118,21 @@ pub(super) const DEFAULT_SHELL_TIMEOUT: Millis = Millis::new(120_000);
 pub(super) const MAX_SHELL_TIMEOUT: Millis = Millis::new(600_000);
 const DEFAULT_SHELL_OUTPUT: Bytes = Bytes::new(30_000);
 
+// PIN(2026-12-21): design values [d]. One tool result may take an eighth of the context window, and a token is 4 bytes
+// (design §15.1), so a 16,384-token window caps a result at 8,192 bytes; from 61,440 tokens up the 30,000-byte caps stand.
+const RESULT_WINDOW_SHARE: u64 = 8;
+const BYTES_PER_TOKEN: u64 = 4;
+
+#[must_use]
+fn capped_to_window(cap: Bytes, window: Option<Tokens>) -> Bytes {
+    match window {
+        Some(window) => cap.min(Bytes::new(
+            (window.get() / RESULT_WINDOW_SHARE).saturating_mul(BYTES_PER_TOKEN),
+        )),
+        None => cap,
+    }
+}
+
 // PIN(2026-12-11): design value. Counting a line costs one regex match, which the search pays anyway for a line that does
 // not match; the bound only ends a walk early for a pattern that matches nearly every line of a large tree.
 const GREP_COUNT: usize = 10_000;
@@ -211,6 +226,13 @@ impl ToolCx {
     #[must_use]
     pub fn with_sight(mut self, sight: Sight) -> Self {
         self.sight = sight;
+        self
+    }
+
+    #[must_use]
+    pub fn with_window(mut self, window: Option<Tokens>) -> Self {
+        self.files.read_bytes = capped_to_window(self.files.read_bytes, window);
+        self.shell.output_cap = capped_to_window(self.shell.output_cap, window);
         self
     }
 

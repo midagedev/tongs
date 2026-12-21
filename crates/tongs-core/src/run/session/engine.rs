@@ -85,6 +85,7 @@ impl Session {
             &policies,
             state.tools.work().clone(),
             sight,
+            held.context_window(),
         );
         state.sight = sight;
         state.engine = held;

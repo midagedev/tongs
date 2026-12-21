@@ -151,7 +151,7 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   state directory closes them). The state directory is `--state-dir`, else `$XDG_DATA_HOME/tongs` or
   `~/.local/share/tongs` on Linux and `~/Library/Application Support/tongs` on macOS.
 - **Shell logs keep what a result cut.** Nothing is written while a command's output fits the result's cap (30,000
-  bytes by default): that output lives only in memory and in the journal, as before. Once it passes the cap, tongs
+  bytes by default, or an eighth of the engine's context window at 4 bytes a token where that is smaller): that output lives only in memory and in the journal, as before. Once it passes the cap, tongs
   makes `<state>/sessions/<id>/logs/` (0700) if it is missing, writes `shell-N.log` (0600, made new, never a file that
   is there) with all the output so far, and appends the rest as it comes, up to 64 MiB; a command that is stopped keeps
   what it printed. Before this, the bytes between the head and the tail were not kept anywhere. A secret a command

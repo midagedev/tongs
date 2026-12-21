@@ -1660,3 +1660,40 @@ async fn a_cancelled_command_whose_output_was_cut_keeps_what_it_printed_in_its_l
         "the marker names it"
     );
 }
+
+#[test]
+fn the_cap_of_one_result_is_the_smaller_of_30000_bytes_and_an_eighth_of_the_window_at_4_bytes_a_token()
+ {
+    for (window, want) in [
+        (Some(16_384), 8_192),
+        (Some(32_768), 16_384),
+        (Some(61_440), 30_000),
+        (Some(262_144), 30_000),
+        (None, 30_000),
+    ] {
+        let cx = ToolCx::without_executor(WorkFolder::none())
+            .with_window(window.map(tongs_core::units::Tokens::new));
+        assert_eq!(
+            cx.shell().output_cap,
+            Bytes::new(want),
+            "shell at window {window:?}"
+        );
+        assert_eq!(
+            cx.files().read_bytes,
+            Bytes::new(want),
+            "read at window {window:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cap_the_host_set_below_the_window_share_stays() {
+    let config = ShellConfig {
+        output_cap: Bytes::new(100),
+        ..ShellConfig::default()
+    };
+    let cx = ToolCx::without_executor(WorkFolder::none())
+        .with_shell(config)
+        .with_window(Some(tongs_core::units::Tokens::new(262_144)));
+    assert_eq!(cx.shell().output_cap, Bytes::new(100));
+}

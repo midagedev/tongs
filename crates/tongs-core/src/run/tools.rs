@@ -12,6 +12,7 @@ use crate::ids::EntryId;
 use crate::sight::Sight;
 use crate::tools::{KeyPart, Registry, ToolError, ToolSpec, Toolbox};
 use crate::tree::Tree;
+use crate::units::Tokens;
 use crate::wire::{ToolSpecs, write_json_str};
 use crate::workfolder::{GrantOutcome, WorkFolder, WorkFolderError};
 
@@ -30,6 +31,7 @@ impl SessionTools {
         names: &[String],
         work: WorkFolder,
         sight: Sight,
+        window: Option<Tokens>,
     ) -> Result<Self, ToolError> {
         let Some(first) = names.first() else {
             return Ok(Self {
@@ -52,7 +54,12 @@ impl SessionTools {
             registry.register(Arc::clone(seat.set.registry().get(name)?))?;
         }
         Ok(Self {
-            toolbox: Some(Arc::new(seat.set.toolbox(registry, work.clone(), sight))),
+            toolbox: Some(Arc::new(seat.set.toolbox(
+                registry,
+                work.clone(),
+                sight,
+                window,
+            ))),
             base_work: work.clone(),
             work,
             unavailable: Vec::new(),
@@ -66,6 +73,7 @@ impl SessionTools {
         tree: &Tree,
         work: WorkFolder,
         sight: Sight,
+        window: Option<Tokens>,
     ) -> Self {
         let path: HashSet<EntryId> = tree
             .path_ids(tree.active_entry())
@@ -86,7 +94,7 @@ impl SessionTools {
             })
             .cloned()
             .collect();
-        Self::opened_with_policies(seat, tree, &policies, work, sight)
+        Self::opened_with_policies(seat, tree, &policies, work, sight, window)
     }
 
     pub(crate) fn opened_with_policies(
@@ -95,6 +103,7 @@ impl SessionTools {
         policies: &[Arc<Entry>],
         work: WorkFolder,
         sight: Sight,
+        window: Option<Tokens>,
     ) -> Self {
         let header = header_specs(tree);
         let names: Vec<String> = header.iter().map(|(name, _)| name.clone()).collect();
@@ -134,7 +143,7 @@ impl SessionTools {
                 work = folder;
             }
         }
-        let toolbox = seat.set.toolbox(registry, work.clone(), sight);
+        let toolbox = seat.set.toolbox(registry, work.clone(), sight, window);
         for entry in policies {
             if let EntryBody::Policy(policy) = &entry.body
                 && let PolicyEvent::Always { key, .. } = &policy.event
