@@ -2532,3 +2532,30 @@ fn a_follow_view_two_rows_high_gives_its_second_row_to_the_logs_last_line() {
         "with no room for the foot the row holds the log"
     );
 }
+
+fn tree_with_jobs(width: u16, count: u64) -> State {
+    let mut s = on_a_tree(width, Some(ApprovalMode::Edits));
+    jobs(
+        &mut s,
+        (0..count)
+            .map(|n| job(3 + n, "npm run dev", None))
+            .collect(),
+    );
+    s
+}
+
+#[test]
+fn the_jobs_badge_survives_a_narrow_rule_by_shortening_the_right_part() {
+    for (width, row) in [
+        (40, "working (0s) ─ 2 jobs · fix parser · … ─"),
+        (42, "▗▗ working (0s) ─ 2 jobs · fix… · mode … ─"),
+        (44, "▗▗ working (0s) ─ 2 jobs · fix parser · m… ─"),
+    ] {
+        assert_eq!(status_row(&tree_with_jobs(width, 2)), row, "width {width}");
+    }
+    assert_eq!(
+        status_row(&tree_with_jobs(80, 2)),
+        "▗▗ working (0s) ───────────────────── 2 jobs · start › fix parser · mode edits ─",
+        "everything fits: the bytes are what they were"
+    );
+}

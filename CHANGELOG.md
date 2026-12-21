@@ -92,6 +92,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   [3]` and a second `x` within a second stops it, as Ctrl-C's quit does. `/jobs 3` and `/jobs kill 3` work as
   before. A job's start is a dim row: under the call's card (`[3] running · pid 4242 · logs/shell-3.log`), and for a
   `!` line in the transcript. What the model reads does not change.
+- **Chat: the jobs count outlasts the rest of the status rule.** On a narrow screen the right part of the rule (path,
+  mode) is cut with `…` to keep `2 jobs`; the count is dropped only when it does not fit even alone.
 - **Chat: Ctrl-B moves the model's running `shell` call to the background.** The hint row says `esc stop  ctrl-b
   background` while one runs; the call returns at once with only `[N] still running in the background: pid PGID, log
   PATH.` (a command that left a process also returns its output), and the command runs on as job [N] with what it
