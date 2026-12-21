@@ -180,7 +180,8 @@ Event-specific fields:
 - `pre_tool`: `tool_use_id`, `tool_name`, `tool_input`, `tool_arguments`, `effects` (structured summary of
   planned effects).
 - `post_tool`: all `pre_tool` fields (carrying the rewritten arguments if `pre_tool` rewrote the call) plus
-  `result_text` (the full tool output sent to the model — built-in `read` and `shell` default to 30,000 B caps; capped
+  `result_text` (the full tool output sent to the model — built-in `read` and `shell` default to 30,000 B caps, less
+  on a window under 61,440 tokens (an eighth of it at 4 bytes a token); capped
   at 256 KiB on stdin), `result_bytes` (exact UTF-8 byte length of the full tool output — the ceiling `replace` must
   not exceed), `result_head` (first 4 KiB), `result_truncated` (whether `result_head` was cut at 4 KiB), `exit`,
   `is_error`, `error_name`, and `tool_response` (`{ "text": ..., "text_head": ..., "bytes": ..., "truncated": ...,

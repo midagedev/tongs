@@ -262,10 +262,16 @@ impl Toolset {
         &self.jobs
     }
 
-    pub(crate) fn toolbox(&self, registry: Registry, work: WorkFolder, sight: Sight) -> Toolbox {
+    pub(crate) fn toolbox(
+        &self,
+        registry: Registry,
+        work: WorkFolder,
+        sight: Sight,
+        window: Option<Tokens>,
+    ) -> Toolbox {
         Toolbox::new(
             registry,
-            self.cx(work).with_sight(sight),
+            self.cx(work).with_sight(sight).with_window(window),
             ApprovalGate::new(Arc::clone(&self.approver), self.policy)
                 .with_mode(Arc::clone(&self.mode))
                 .with_rules(Arc::clone(&self.rules))
@@ -553,7 +559,13 @@ impl Harness {
         let folder = Folder::started_in(&work);
         let work = self.seats.logged(work, &id);
         let sight = self.seats.sight_of(engine.as_ref());
-        let tools = SessionTools::listed(self.seats.tools.as_ref(), &spec.tools, work, sight)?;
+        let tools = SessionTools::listed(
+            self.seats.tools.as_ref(),
+            &spec.tools,
+            work,
+            sight,
+            engine.context_window(),
+        )?;
         let header = HeaderEntry {
             system: spec.system,
             tools: tools.specs()?,

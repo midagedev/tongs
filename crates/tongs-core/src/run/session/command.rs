@@ -30,12 +30,16 @@ impl Session {
         let Some(seat) = seats.tools.as_ref() else {
             return Err(CommandError::NoShell);
         };
-        let cx = seat.set.cx(state.tools.work().clone()).at(CallSite {
-            session,
-            turn: 0,
-            at: seats.clock.now(),
-            earlier: 0,
-        });
+        let cx = seat
+            .set
+            .cx(state.tools.work().clone())
+            .with_window(state.engine.context_window())
+            .at(CallSite {
+                session,
+                turn: 0,
+                at: seats.clock.now(),
+                earlier: 0,
+            });
         let report = run_line(&ShellTool::for_person()?, command, &cx, &cancel).await?;
         let entry = CommandEntry {
             command: command.to_owned(),

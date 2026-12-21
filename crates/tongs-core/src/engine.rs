@@ -308,6 +308,10 @@ pub trait Engine: Send + Sync {
         None
     }
 
+    fn context_window(&self) -> Option<Tokens> {
+        None
+    }
+
     fn releases_cache(&self) -> bool {
         false
     }

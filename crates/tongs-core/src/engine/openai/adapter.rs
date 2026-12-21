@@ -587,6 +587,10 @@ impl Engine for OpenAi {
         self.vision
     }
 
+    fn context_window(&self) -> Option<Tokens> {
+        Self::context_window(self)
+    }
+
     fn releases_cache(&self) -> bool {
         self.declared
             .as_ref()

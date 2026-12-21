@@ -1192,10 +1192,12 @@ fn reading(id: &str, path: &str) -> ToolCallReply {
     ToolCallReply::new(id, "read", format!(r#"{{"path":"{path}"}}"#))
 }
 
-fn reading_two(first: (&str, &str), second: (&str, &str)) -> Reply {
-    Reply::Answer(
-        Answer::tool_call(reading(first.0, first.1)).with_call(reading(second.0, second.1)),
-    )
+fn reading_all(calls: &[(&str, &str)]) -> Reply {
+    let mut answer = Answer::text("");
+    for (id, path) in calls {
+        answer = answer.with_call(reading(id, path));
+    }
+    Reply::Answer(answer)
 }
 
 impl Rig {
@@ -1244,21 +1246,28 @@ async fn a_tool_loop_that_crosses_the_line_sends_after_its_summary_a_request_sho
         16_384,
         CountRoute::InputTokens,
         vec![
-            Reply::tool_call(reading("c1", "one.txt")),
-            Reply::tool_call(reading("c2", "two.txt")),
+            reading_all(&[("c1", "one.txt"), ("c2", "two.txt"), ("c3", "three.txt")]),
+            reading_all(&[("c4", "four.txt"), ("c5", "five.txt"), ("c6", "six.txt")]),
             Reply::text(SUMMARY),
             Reply::text("Done."),
         ],
     )
     .await?;
     let rig = Rig::new()?;
-    rig.files(&["one.txt", "two.txt"])?;
+    rig.files(&[
+        "one.txt",
+        "two.txt",
+        "three.txt",
+        "four.txt",
+        "five.txt",
+        "six.txt",
+    ])?;
     let config = rig.config(&server.url(), Some(16_384))?;
     let ran = rig
         .run(
             &config,
             &["--json"],
-            "Read one.txt, then two.txt, then answer.",
+            "Read one.txt with two.txt and three.txt, then four.txt with five.txt and six.txt, then answer.",
         )
         .await?;
     assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
@@ -1291,35 +1300,57 @@ async fn a_tool_loop_that_crosses_the_line_sends_after_its_summary_a_request_sho
     Ok(())
 }
 
+const ROUND_READS: usize = 5;
+
+fn round_files(round: usize) -> Vec<String> {
+    (1..=ROUND_READS)
+        .map(|n| format!("r{round}f{n}.txt"))
+        .collect()
+}
+
+fn round(round: usize) -> Reply {
+    let files = round_files(round);
+    let calls: Vec<(String, &str)> = files
+        .iter()
+        .enumerate()
+        .map(|(n, file)| (format!("r{round}c{n}"), file.as_str()))
+        .collect();
+    let calls: Vec<(&str, &str)> = calls
+        .iter()
+        .map(|(id, file)| (id.as_str(), *file))
+        .collect();
+    reading_all(&calls)
+}
+
 async fn twice_past_the_window(flags: &[&str]) -> Res<(Ran, FakeServer)> {
     let server = llama(
         16_384,
         CountRoute::InputTokens,
         vec![
-            reading_two(("c1", "one.txt"), ("c2", "two.txt")),
-            reading_two(("c3", "three.txt"), ("c4", "four.txt")),
+            round(1),
+            round(2),
             Reply::text(SUMMARY),
-            reading_two(("c5", "five.txt"), ("c6", "six.txt")),
+            round(3),
             Reply::text(SUMMARY),
             Reply::text("Done."),
         ],
     )
     .await?;
     let rig = Rig::new()?;
-    rig.files(&[
-        "one.txt",
-        "two.txt",
-        "three.txt",
-        "four.txt",
-        "five.txt",
-        "six.txt",
-    ])?;
+    rig.files(
+        &(1..=3)
+            .flat_map(round_files)
+            .collect::<Vec<_>>()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    )?;
     let config = rig.config(&server.url(), Some(16_384))?;
     let ran = rig
         .run(
             &config,
             flags,
-            "Read one.txt with two.txt, then three.txt with four.txt, then five.txt with six.txt, then answer.",
+            "Read the five files of round 1, then the five of round 2, then the five of round 3, then answer.",
         )
         .await?;
     Ok((ran, server))
@@ -1398,7 +1429,7 @@ async fn a_request_counted_over_the_window_with_nothing_to_compact_ends_the_turn
         .run(
             &config,
             &["--json"],
-            &format!("{} Read one.txt, then answer.", bulk(9_000)),
+            &format!("{} Read one.txt, then answer.", bulk(12_000)),
         )
         .await?;
     assert_eq!(ran.code, Some(FAILED), "{}\n{}", ran.stdout, ran.stderr);
@@ -1447,21 +1478,28 @@ async fn a_summary_request_keeps_the_sessions_effort_level_and_its_length_limit(
         16_384,
         CountRoute::InputTokens,
         vec![
-            Reply::tool_call(reading("c1", "one.txt")),
-            Reply::tool_call(reading("c2", "two.txt")),
+            reading_all(&[("c1", "one.txt"), ("c2", "two.txt"), ("c3", "three.txt")]),
+            reading_all(&[("c4", "four.txt"), ("c5", "five.txt"), ("c6", "six.txt")]),
             Reply::text(SUMMARY),
             Reply::text("Done."),
         ],
     )
     .await?;
     let rig = Rig::new()?;
-    rig.files(&["one.txt", "two.txt"])?;
+    rig.files(&[
+        "one.txt",
+        "two.txt",
+        "three.txt",
+        "four.txt",
+        "five.txt",
+        "six.txt",
+    ])?;
     let config = rig.effort_config(&server.url(), 16_384)?;
     let ran = rig
         .run(
             &config,
             &["--json"],
-            "Read one.txt, then two.txt, then answer.",
+            "Read one.txt with two.txt and three.txt, then four.txt with five.txt and six.txt, then answer.",
         )
         .await?;
     assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
@@ -1484,6 +1522,95 @@ async fn a_summary_request_keeps_the_sessions_effort_level_and_its_length_limit(
         body["max_tokens"].as_u64().is_some_and(|tokens| tokens > 0),
         "the summary keeps its length limit: {}",
         body["max_tokens"]
+    );
+    Ok(())
+}
+
+fn shell_logs(dir: &Path, found: &mut Vec<PathBuf>) -> Res<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            shell_logs(&path, found)?;
+        } else if path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.starts_with("shell-") && name.contains(".log"))
+        {
+            found.push(path);
+        }
+    }
+    Ok(())
+}
+
+async fn cut_shell_result(window: usize) -> Res<(String, String)> {
+    let server = llama(
+        window,
+        CountRoute::Absent,
+        vec![
+            Reply::tool_call(ToolCallReply::new(
+                "c1",
+                "shell",
+                json!({"command": "seq 1 20000"}).to_string(),
+            )),
+            Reply::text("Done."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.tmp.path().join("config.json");
+    fs::write(
+        &config,
+        json!({
+            "default": "fake",
+            "engines": {"fake": {"endpoint": server.url()}},
+            "permissions": {"allow": ["shell(seq 1 20000)"]}
+        })
+        .to_string(),
+    )?;
+    let ran = rig.tongs("run", &config, &["--json"], &["count"]).await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let chats = requests(&server, CHAT);
+    let body: Value = serde_json::from_str(&chats.get(1).ok_or("no second request")?.body)?;
+    let result = body["messages"]
+        .as_array()
+        .ok_or("no messages")?
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "tool")
+        .and_then(|message| message["content"].as_str())
+        .ok_or("no tool result")?
+        .to_owned();
+    let mut logs = Vec::new();
+    shell_logs(&rig.tmp.path().join("state"), &mut logs)?;
+    let log = fs::read_to_string(logs.first().ok_or("no shell log")?)?;
+    Ok((result, log))
+}
+
+#[tokio::test]
+async fn a_shell_result_is_cut_at_an_eighth_of_a_small_window_in_bytes_and_the_log_keeps_all()
+-> Res<()> {
+    let mut whole = String::new();
+    for n in 1..=20_000 {
+        whole.push_str(&n.to_string());
+        whole.push('\n');
+    }
+    let (small, small_log) = cut_shell_result(16_384).await?;
+    let (large, large_log) = cut_shell_result(262_144).await?;
+    assert_eq!(small_log, whole, "the log holds all of it");
+    assert_eq!(large_log, whole, "the log holds all of it");
+    assert!(
+        small.len() < 9_500,
+        "a 16,384-token window cuts at 8,192 bytes, so the result is near that: {} bytes",
+        small.len()
+    );
+    assert!(
+        (30_000..31_500).contains(&large.len()),
+        "a 262,144-token window keeps today's 30,000 bytes: {} bytes",
+        large.len()
+    );
+    assert!(
+        small.contains("shell-1.log"),
+        "the note names the log: {small}"
     );
     Ok(())
 }

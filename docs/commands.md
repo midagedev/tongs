@@ -527,7 +527,8 @@ A line whose first character is `!` (nothing before it, not even a space) is not
 
 - **What runs.** The command goes through the owner the `shell` tool uses (`ShellTool`, which has two constructors, one
   for the model's calls and one for a person's line, not a flag), so it has the same process group and the same
-  30,000-byte bound on what it keeps of the output; what the bound cut is in the session's `logs/shell-N.log`, which the
+  30,000-byte bound on what it keeps of the output (an eighth of the engine's context window at 4 bytes a token where
+  that is smaller); what the bound cut is in the session's `logs/shell-N.log`, which the
   marker names (`docs/sessions.md`). It asks no approval: you typed it. Its timeout is the host's longest
   one (600 s), not the model's default of 120 s. With `--no-tools` the chat has no shell, and the line is refused by name
   (`no_shell`) with nothing run. **No permission mode, allow or deny rule or protected place judges it**: it runs the same
