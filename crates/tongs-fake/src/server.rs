@@ -180,6 +180,16 @@ impl FakeBuilder {
         self
     }
 
+    pub fn looped(mut self) -> Self {
+        self.config.looped = true;
+        self
+    }
+
+    pub fn port(mut self, port: u16) -> Self {
+        self.config.port = Some(port);
+        self
+    }
+
     pub fn replies(mut self, replies: impl IntoIterator<Item = Reply>) -> Self {
         self.replies.extend(replies);
         self
@@ -208,9 +218,14 @@ impl FakeBuilder {
         {
             return Err(FakeError::NoPropsDocument);
         }
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .map_err(FakeError::Bind)?;
+        let listener = match self.config.port {
+            None => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .map_err(FakeError::Bind)?,
+            Some(port) => TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+                .await
+                .map_err(|source| FakeError::BindPort { port, source })?,
+        };
         let addr = listener.local_addr().map_err(FakeError::Bind)?;
         let shared = Arc::new(Shared::new(self.config, self.replies));
         let (stop, stopped) = oneshot::channel();
@@ -625,7 +640,7 @@ fn chat(
             );
         }
     }
-    let Some(reply) = state.replies.pop_front() else {
+    let Some(reply) = state.next_reply(config.looped) else {
         return refuse(&ApiError::script_exhausted(state.script_len), dialect, tap);
     };
     let (answer, ending, pacing) = match plan(reply, &request) {

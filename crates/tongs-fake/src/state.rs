@@ -18,6 +18,16 @@ pub(crate) struct State {
     pub(crate) departures: Vec<Departure>,
 }
 
+impl State {
+    pub(crate) fn next_reply(&mut self, looped: bool) -> Option<Reply> {
+        let reply = self.replies.pop_front()?;
+        if looped {
+            self.replies.push_back(reply.clone());
+        }
+        Some(reply)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Departure(Arc<OnceLock<Instant>>);
 

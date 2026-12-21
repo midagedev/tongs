@@ -10,6 +10,7 @@ mod pacing;
 mod props;
 mod record;
 mod reuse;
+mod script_loop;
 mod shapes;
 mod support;
 mod validation;
