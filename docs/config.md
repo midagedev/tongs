@@ -700,7 +700,7 @@ Each key maps to an array of at most 16 hook objects, run sequentially in config
 - **`cache_release`**, in an engine's entry, is `off` (the default) or `end`. With `end`, `tongs chat` sends the server
   one `POST /cache/release` naming the session's key when it leaves a session: on quit, on `/new` and on opening another
   session, after the session's jobs are stopped, never during a turn, waiting at most 2 s and never again. It is sent
-  only where the server's `/props` declares `cache_release` (bloomery from 0.4.12), so a server that does not is sent
+  only where the server's `/props` declares `cache_release` (`bloomery-serve`), so a server that does not is sent
   nothing. A release that fails is one row in the chat and changes nothing else. It is off by default because a chat
   you leave may be continued (`tongs chat -c`), and the server's cache is what makes that continuation fast.
   `tongs run` releases at its end whatever this says. Another word is refused by key path; `tongs config` prints the

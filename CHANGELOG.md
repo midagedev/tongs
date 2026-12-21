@@ -136,6 +136,28 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   at its start, before it builds a `Toolset`, so its commands, hooks and MCP servers get none of its inherited
   descriptors; `tongs-core` changes no descriptor of a host's by itself.
 
+### Cache release
+
+- **A server that declares `cache_release` is told which requests are one session's, and when it is done with.** Where
+  `/props` carries `"cache_release": 1` or later (`bloomery-serve`'s contract), every chat request of a session carries
+  `"cache_key"`, 32 lowercase hex digits the same for the whole session, after a reopen and on every branch, and not
+  the session id; it is derived from the id and the first entry, so the journal is unchanged and a session made before
+  has one. It is written after the other fields and before `stream`, in no digest and not to the count route; a
+  server that declares nothing gets the bytes it got before, so the wire version is unchanged. The route is never
+  tried to find out ([servers.md](docs/servers.md#cache-release)).
+- **`tongs run` asks such a server to drop the session's cache at its end**, after its jobs are stopped: on an answer,
+  an error, `--timeout`, Ctrl-C or SIGTERM. One `POST /cache/release`, waited on at most 2 s and never again; a
+  failure changes neither the result nor the exit code. `--json` gives the answer's counts as `released`, `null` when
+  nothing was asked or the request failed.
+- **`tongs chat` does so only when the engine's entry says `cache_release = "end"`** (off by default, so `tongs chat -c`
+  finds the cache warm): on quit, `/new` and opening another session, never during a turn. A failure is one dim row.
+- **`tongs-core`: new** `ids::CacheKey` (with `CacheKey::of`), `engine::{Released, ReleaseError}`, the defaulted
+  `Engine::releases_cache` and `Engine::release_cache`, `run::Session::release_cache`,
+  `wire::ChatRequest::{with_cache_key, cache_key, body_without_cache_key}`, `Declaration::cache_release` with
+  `Declaration::releases_cache`, and `Route::CacheRelease` (`Route::ALL` has 13 routes).
+- **Size:** +16,560 bytes of the file, +16,551 bytes of sections on `aarch64-apple-darwin`; the x86_64 Linux file was
+  not built.
+
 ### Binary size
 
 - **The engine is built once (−183,152 bytes of the file, −182,726 bytes of sections on `aarch64-apple-darwin`; the
