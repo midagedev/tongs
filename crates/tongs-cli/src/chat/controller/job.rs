@@ -42,6 +42,14 @@ impl Out {
             Out::Live(_) | Out::Open(_) => None,
         }
     }
+
+    pub(super) fn leaving_by_signal(&self) -> bool {
+        match self {
+            Out::Ended(exit) => exit.by_signal(),
+            Out::Live(lanes) => lanes.job.leaving_by_signal(),
+            Out::Open(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -110,6 +118,39 @@ impl Job {
         match self {
             Job::Run(_) | Job::Shell(_) | Job::Connect(_) | Job::Move(_) | Job::Leaving(_) => true,
             Job::Idle | Job::Edit(_) => false,
+        }
+    }
+
+    pub(super) const fn leaving_by_signal(&self) -> bool {
+        match self {
+            Job::Run(Run {
+                cancel: Cancel::Leaving(exit),
+                ..
+            })
+            | Job::Shell(Errand {
+                cancel: Cancel::Leaving(exit),
+                ..
+            })
+            | Job::Connect(Errand {
+                cancel: Cancel::Leaving(exit),
+                ..
+            })
+            | Job::Leaving(Leaving { exit, .. }) => exit.by_signal(),
+            Job::Run(Run {
+                cancel: Cancel::Armed(_) | Cancel::Fired,
+                ..
+            })
+            | Job::Shell(Errand {
+                cancel: Cancel::Armed(_) | Cancel::Fired,
+                ..
+            })
+            | Job::Connect(Errand {
+                cancel: Cancel::Armed(_) | Cancel::Fired,
+                ..
+            })
+            | Job::Idle
+            | Job::Edit(_)
+            | Job::Move(_) => false,
         }
     }
 }

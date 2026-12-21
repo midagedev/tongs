@@ -9483,3 +9483,71 @@ fn a_model_move_asks_the_new_engines_count_route_near_the_line() -> Res<()> {
     second_runtime.block_on(two.shutdown())?;
     Ok(())
 }
+
+#[test]
+fn closing_stdin_under_a_running_chat_ends_it_within_a_second() -> Res<()> {
+    let dir = Tmp::new("stdin-closed-idle")?;
+    let (_runtime, server) = fake(vec![Reply::text("unused")])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.hang_up()?;
+    drop(chat.slave.take());
+    assert_eq!(
+        chat.exit()?,
+        Some(129),
+        "a hung-up terminal exits promptly as SIGHUP (129)"
+    );
+    Ok(())
+}
+
+#[test]
+fn closing_stdin_mid_turn_cancels_saves_state_and_exits() -> Res<()> {
+    let dir = Tmp::new("stdin-closed-mid-turn")?;
+    let (_runtime, server) = fake(vec![Reply::stall("Thinking about it")])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.keys(b"go\r")?;
+    chat.expect("Thinking about it")?;
+    chat.hang_up()?;
+    drop(chat.slave.take());
+    let exit = chat.exit()?;
+    assert_eq!(
+        exit,
+        Some(129),
+        "a hung-up terminal mid-turn exits as SIGHUP (129)"
+    );
+    let saved = journals(&dir.0.join("state"))?;
+    assert!(
+        saved.contains("\"partial\"") && saved.contains("\"cancelled\""),
+        "closing stdin mid-turn cancels the turn and saves its partial state:\n{saved}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sigterm_mid_turn_cancels_saves_state_and_gives_the_terminal_back() -> Res<()> {
+    let dir = Tmp::new("sigterm-mid-turn")?;
+    let (_runtime, server) = fake(vec![Reply::stall("Thinking about it")])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.keys(b"go\r")?;
+    chat.expect("Thinking about it")?;
+    kill_process(Pid::from_child(&chat.child), Signal::TERM)?;
+    let exit = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(exit, Some(143), "SIGTERM mid-turn ends with 143:\n{text}");
+    let bytes = chat.bytes();
+    assert!(
+        bytes
+            .windows(TEARDOWN.len())
+            .any(|window| window == TEARDOWN),
+        "SIGTERM mid-turn writes teardown bytes"
+    );
+    assert!(chat.cooked()?, "SIGTERM mid-turn restores cooked mode");
+    let saved = journals(&dir.0.join("state"))?;
+    assert!(
+        saved.contains("\"partial\"") && saved.contains("\"cancelled\""),
+        "SIGTERM mid-turn cancels the turn and saves its partial state:\n{saved}"
+    );
+    Ok(())
+}

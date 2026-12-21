@@ -496,6 +496,12 @@ enum Asks {
     Closed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inputs {
+    Open,
+    Closed,
+}
+
 fn drain(events: &mut EventStream, controller: &mut Controller, now: Now) {
     while let Some(event) = events.try_next() {
         controller.wake(Wake::Core(event), now);
@@ -591,6 +597,65 @@ async fn workspace_of(saved: &Saved, mut opening: Opening) -> (Workspace, Openin
     (workspace, opening)
 }
 
+fn write_terminal(
+    terminal: &mut Terminal,
+    bytes: &[u8],
+    controller: &mut Controller,
+    reading: &mut Inputs,
+    now: Now,
+) -> Result<(), ChatError> {
+    match terminal.write(bytes) {
+        Ok(()) => Ok(()),
+        Err(_) if controller.leaving_by_signal() => Ok(()),
+        Err(_) if term::input_ended() => {
+            *reading = Inputs::Closed;
+            controller.wake(Wake::Signal(Exit::HungUp), now);
+            Ok(())
+        }
+        Err(error) => Err(ChatError::Terminal(error)),
+    }
+}
+
+fn settle_give_back(
+    ended: Result<Exit, ChatError>,
+    given: Result<(), ChatError>,
+) -> Result<Exit, ChatError> {
+    match (ended, given) {
+        (Ok(exit), Err(_)) if exit.by_signal() => Ok(exit),
+        (Ok(exit), Ok(())) => Ok(exit),
+        (Ok(_), Err(error)) | (Err(error), _) => Err(error),
+    }
+}
+
+fn handle_read(
+    read: Option<Read>,
+    reading: &mut Inputs,
+    controller: &mut Controller,
+    clock: &Clock,
+) -> Result<(), ChatError> {
+    match read {
+        Some(Read::Event(Stamped { message, at })) => {
+            controller.wake(
+                Wake::Input {
+                    message,
+                    at: clock.mono_at(at),
+                },
+                clock.now(),
+            );
+            Ok(())
+        }
+        Some(Read::Closed) => {
+            *reading = Inputs::Closed;
+            controller.wake(Wake::Signal(Exit::HungUp), clock.now());
+            Ok(())
+        }
+        Some(Read::Error(error)) => Err(ChatError::Input(error)),
+        None => Err(ChatError::Input(std::io::Error::other(
+            "the input thread ended",
+        ))),
+    }
+}
+
 async fn chat(
     sources: &mut Sources<'_>,
     look: Look,
@@ -605,7 +670,10 @@ async fn chat(
         asks,
     } = sources;
     let mut events = session.events();
-    let (workspace, opening) = workspace_of(saved, opening).await;
+    let (workspace, opening) = match signals.or_exit(workspace_of(saved, opening)).await {
+        Ok(got) => got,
+        Err(exit) => return (Ok(exit), Flushed::Saved),
+    };
     let (mut terminal, typeahead) = match Terminal::take(look.keyboard_probe) {
         Ok(taken) => taken,
         Err(error) => return (Err(ChatError::Terminal(error)), Flushed::Saved),
@@ -618,16 +686,20 @@ async fn chat(
     let input = Input::start(sent, typeahead);
     let mut tasks = Tasks::new();
     let mut asking = Asks::Open;
+    let mut reading = Inputs::Open;
     let mut hand = Hand::None;
     let ended = loop {
         let mut lend = Lend {
             input: &input,
             hand: &mut hand,
         };
+        let now = clock.now();
         if let Err(error) = act(
             &mut controller,
             &mut terminal,
             &mut lend,
+            &mut reading,
+            now,
             &mut tasks,
             session,
             saved,
@@ -636,9 +708,10 @@ async fn chat(
         }
         let now = clock.now();
         if let Some(bytes) = controller.frame(now.mono)
-            && let Err(error) = terminal.write(&bytes)
+            && let Err(error) =
+                write_terminal(&mut terminal, &bytes, &mut controller, &mut reading, now)
         {
-            break Err(ChatError::Terminal(error));
+            break Err(error);
         }
         if let Some(exit) = controller.ending() {
             break Ok(exit);
@@ -647,12 +720,10 @@ async fn chat(
         select! {
             biased;
             exit = signals.next() => controller.wake(Wake::Signal(exit), clock.now()),
-            read = keys.recv() => match read {
-                Some(Ok(Stamped { message, at })) => {
-                    controller.wake(Wake::Input { message, at: clock.mono_at(at) }, clock.now());
+            read = keys.recv(), if reading == Inputs::Open => {
+                if let Err(error) = handle_read(read, &mut reading, &mut controller, &clock) {
+                    break Err(error);
                 }
-                Some(Err(error)) => break Err(ChatError::Input(error)),
-                None => break Err(ChatError::Input(std::io::Error::other("the input thread ended"))),
             },
             event = events.next() => {
                 if let Some(event) = event {
@@ -668,29 +739,21 @@ async fn chat(
             joined = tasks.join_next(), if !tasks.is_empty() => {
                 let now = clock.now();
                 drain(&mut events, &mut controller, now);
-                match joined {
-                    Some(Ok(Done::Opened(result))) => {
-                        let mapped =
-                            map_opened(result, session, &mut events, &mut controller, clock.now())
-                                .await;
-                        controller.wake(Wake::Opened(mapped), now);
-                    }
-                    Some(Ok(Done::Made(result))) => {
-                        let mapped =
-                            map_made(result, session, &mut events, &mut controller, clock.now())
-                                .await;
-                        controller.wake(Wake::Made(mapped), now);
-                    }
-                    Some(Ok(Done::Edited(outcome))) => {
-                        hand = Hand::None;
-                        if let Err(error) = take_back(&mut terminal, &input, &outcome) {
-                            break Err(error);
-                        }
-                        controller.wake(Wake::Edited { outcome, size: term::size().ok() }, now);
-                    }
-                    Some(Ok(other)) => wake_task(other, saved, &mut controller, now),
-                    Some(Err(error)) => break Err(ChatError::Task(error)),
-                    None => {}
+                if let Err(error) = joined_done(
+                    joined,
+                    session,
+                    &mut events,
+                    &mut controller,
+                    &mut hand,
+                    &mut terminal,
+                    &input,
+                    saved,
+                    &clock,
+                    now,
+                )
+                .await
+                {
+                    break Err(error);
                 }
             },
             parked = input.parked(), if matches!(hand, Hand::Parking(_)) => {
@@ -701,14 +764,43 @@ async fn chat(
             () = waited(wait, session) => controller.wake(Wake::Timer, clock.now()),
         }
     };
+    finish_chat(
+        ended,
+        tasks,
+        session,
+        &mut events,
+        &mut controller,
+        &clock,
+        terminal,
+        keys,
+        input,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "teardown consumes the chat loop's local handles once after the loop breaks"
+)]
+async fn finish_chat(
+    ended: Result<Exit, ChatError>,
+    mut tasks: Tasks,
+    session: &Session,
+    events: &mut EventStream,
+    controller: &mut Controller,
+    clock: &Clock,
+    terminal: Terminal,
+    mut keys: mpsc::Receiver<Read>,
+    input: Input,
+) -> (Result<Exit, ChatError>, Flushed) {
     let history = tasks.writes_done(HISTORY_FLUSH).await;
     let ended = first_cause(ended, &mut tasks);
     drop(tasks);
     end_and_drain(
         session,
         SessionEndReason::Exit,
-        &mut events,
-        &mut controller,
+        events,
+        controller,
         clock.now(),
     )
     .await;
@@ -716,7 +808,54 @@ async fn chat(
     let given = terminal.give_back(&last).map_err(ChatError::Terminal);
     keys.close();
     input.stop();
-    (ended.and_then(|exit| given.map(|()| exit)), history)
+    (settle_give_back(ended, given), history)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "handles one finished background task against the chat loop's local handles"
+)]
+async fn joined_done(
+    joined: Option<Result<Done, tokio::task::JoinError>>,
+    session: &mut Session,
+    events: &mut EventStream,
+    controller: &mut Controller,
+    hand: &mut Hand,
+    terminal: &mut Terminal,
+    input: &Input,
+    saved: &mut Saved,
+    clock: &Clock,
+    now: Now,
+) -> Result<(), ChatError> {
+    match joined {
+        Some(Ok(Done::Opened(result))) => {
+            let mapped = map_opened(result, session, events, controller, clock.now()).await;
+            controller.wake(Wake::Opened(mapped), now);
+        }
+        Some(Ok(Done::Made(result))) => {
+            let mapped = map_made(result, session, events, controller, clock.now()).await;
+            controller.wake(Wake::Made(mapped), now);
+        }
+        Some(Ok(Done::Edited(outcome))) => {
+            *hand = Hand::None;
+            if let Err(error) = take_back(terminal, input, &outcome)
+                && !controller.leaving_by_signal()
+            {
+                return Err(error);
+            }
+            controller.wake(
+                Wake::Edited {
+                    outcome,
+                    size: term::size().ok(),
+                },
+                now,
+            );
+        }
+        Some(Ok(other)) => wake_task(other, saved, controller, now),
+        Some(Err(error)) => return Err(ChatError::Task(error)),
+        None => {}
+    }
+    Ok(())
 }
 
 fn wake_task(done: Done, saved: &mut Saved, controller: &mut Controller, now: Now) {
@@ -911,10 +1050,16 @@ async fn resumed(
     session.resume_run(cancel).await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "act dispatches controller actions against the runtime handles in one place"
+)]
 fn act(
     controller: &mut Controller,
     terminal: &mut Terminal,
     lend: &mut Lend<'_>,
+    reading: &mut Inputs,
+    now: Now,
     tasks: &mut Tasks,
     session: &Session,
     saved: &Saved,
@@ -1026,9 +1171,9 @@ fn act(
                 let saved = saved.clone();
                 tasks.spawn(async move { Done::Made(make(&saved).await) });
             }
-            Action::Bytes(written) => terminal
-                .write(written.bytes())
-                .map_err(ChatError::Terminal)?,
+            Action::Bytes(written) => {
+                write_terminal(terminal, written.bytes(), controller, reading, now)?;
+            }
             Action::Tell(word) => tell(lend, tasks, word),
             Action::Jobs(ask) => jobs_asked(tasks, session, ask),
             Action::Edit { given, line, erase } => {

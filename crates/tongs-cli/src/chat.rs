@@ -765,6 +765,17 @@ struct Afloat<'a> {
     skills: Arc<SkillCatalog>,
 }
 
+struct OpenSession<'a> {
+    start: Start,
+    mail: &'a Mail,
+    harness: &'a Harness,
+    servers: &'a Arc<Servers>,
+    engine_id: &'a EngineId,
+    names: Vec<String>,
+    reasoning: ReasoningRule,
+    effort: Settled,
+}
+
 impl Afloat<'_> {
     fn opening_info(&self, engine: &OpenAi, window: Window) -> Vec<String> {
         let basis = &self.engaged.basis;
@@ -783,8 +794,69 @@ impl Afloat<'_> {
         info
     }
 
+    fn base_notes(&mut self, servers: &Servers) -> Vec<String> {
+        let mut notes = Vec::new();
+        notes.extend(
+            self.sandbox_row
+                .take()
+                .into_iter()
+                .chain(std::mem::take(&mut self.folder_rows)),
+        );
+        notes.extend(self.project_hooks_row.take());
+        notes.extend(self.shell_names.row());
+        notes.extend(servers.start_rows());
+        notes
+    }
+
+    fn finish_notes(
+        work: &WorkFolder,
+        home: Option<&str>,
+        mode: Option<&ModeSeat>,
+        base: Vec<String>,
+        rule_rows: Vec<String>,
+    ) -> Vec<String> {
+        notes::wide_folder(work, home, mode)
+            .into_iter()
+            .chain(base)
+            .chain(rule_rows)
+            .collect()
+    }
+
+    fn header(&self, engine_id: &EngineId) -> controller::Header {
+        controller::Header {
+            model: engine_id.served_model.as_str().to_owned(),
+            engine: served_by(&engine_id.backend, &self.engaged.basis.endpoint),
+            folder: self.folder.clone(),
+        }
+    }
+
+    async fn open_session(
+        open: OpenSession<'_>,
+        signals: &mut Signals,
+    ) -> Result<Result<(Session, restore::Replay, Began), Exit>, Failure> {
+        let opening = async {
+            let started = open
+                .start
+                .begin(
+                    open.harness,
+                    open.servers,
+                    open.engine_id,
+                    open.names,
+                    open.reasoning,
+                    open.effort,
+                )
+                .await?;
+            open.mail.begin(&started.0).await?;
+            Ok::<_, Failure>(started)
+        };
+        match signals.or_exit(opening).await {
+            Ok(started) => started.map(Ok),
+            Err(exit) => Ok(Err(exit)),
+        }
+    }
+
     async fn sit(
-        self,
+        mut self,
         engine: OpenAi,
         servers: &Arc<Servers>,
         signals: &mut Signals,
@@ -793,6 +865,8 @@ impl Afloat<'_> {
         let engine_id = engine.id().clone();
         let window = Window::settle(self.engaged.basis.settings.context, engine.loaded_window());
         let mut info = self.opening_info(&engine, window);
+        let base_notes = self.base_notes(servers);
+        let header = self.header(&engine_id);
         let asker = crate::effort::handle(&engine);
         let served = Served {
             engine,
@@ -816,36 +890,35 @@ impl Afloat<'_> {
             Err(exit) => return Ok(Err(exit)),
         };
         info.extend(not_kept);
-        let (session, replay, began) = self
-            .start
-            .begin(
-                &harness,
-                servers,
-                &engine_id,
-                names.clone(),
-                self.engaged.basis.settings.reasoning,
-                effort.clone(),
-            )
-            .await?;
-        self.mail.begin(&session).await?;
+        let open = OpenSession {
+            start: self.start,
+            mail: &self.mail,
+            harness: &harness,
+            servers,
+            engine_id: &engine_id,
+            names: names.clone(),
+            reasoning: self.engaged.basis.settings.reasoning,
+            effort: effort.clone(),
+        };
+        let (session, replay, began) = match Self::open_session(open, signals).await? {
+            Ok(started) => started,
+            Err(exit) => return Ok(Err(exit)),
+        };
         info.extend(crate::effort::default_row(&session, &effort).map_err(Failure::Open)?);
         let first = session.id();
-        let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())
-            .into_iter()
-            .collect::<Vec<_>>();
-        notes.extend(self.sandbox_row.into_iter().chain(self.folder_rows));
-        notes.extend(self.project_hooks_row);
-        notes.extend(self.shell_names.row());
-        notes.extend(servers.start_rows());
-        if !self.args.no_tools {
-            notes.extend(servers.rule_rows(&self.engaged.basis.settings.rules, &names));
-        }
-        let folders = folders_text(&self.work);
-        let header = controller::Header {
-            model: engine_id.served_model.as_str().to_owned(),
-            engine: served_by(&engine_id.backend, &self.engaged.basis.endpoint),
-            folder: self.folder,
+        let rules = if self.args.no_tools {
+            Vec::new()
+        } else {
+            servers.rule_rows(&self.engaged.basis.settings.rules, &names)
         };
+        let notes = Self::finish_notes(
+            &self.work,
+            self.home.as_deref(),
+            mode.as_deref(),
+            base_notes,
+            rules,
+        );
+        let folders = folders_text(&self.work);
         let live = runtime::Live {
             signals,
             opening: controller::Opening {
@@ -895,19 +968,8 @@ impl Afloat<'_> {
                 sandbox: self.sandbox_shown,
             },
         };
-        let runtime::Ended {
-            id,
-            moved,
-            exit,
-            history,
-        } = runtime::run(live).await;
-        Ok(Ok(Sitting {
-            first,
-            id,
-            moved,
-            exit,
-            history,
-        }))
+        let ended = runtime::run(live).await;
+        Ok(Ok(Sitting::from_ended(first, ended)))
     }
 }
 
@@ -1273,6 +1335,18 @@ struct Sitting {
     moved: Option<String>,
     exit: Result<Exit, ChatError>,
     history: runtime::Flushed,
+}
+
+impl Sitting {
+    fn from_ended(first: SessionId, ended: runtime::Ended) -> Self {
+        Self {
+            first,
+            id: ended.id,
+            moved: ended.moved,
+            exit: ended.exit,
+            history: ended.history,
+        }
+    }
 }
 
 struct Chatted {

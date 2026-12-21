@@ -40,12 +40,15 @@ pub(super) fn look<F: AsFd>(input: &F, wait: Duration) -> io::Result<Seen> {
         Ok(_) => {}
         Err(error) => return Err(io::Error::from(error)),
     }
+    let revents = fds[0].revents();
+    if revents.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
+        return Ok(Seen::Ended);
+    }
     let line_mode = tcgetattr(input)
         .map_err(io::Error::from)?
         .local_modes
         .contains(LocalModes::ICANON);
-    let hung_up = fds[0].revents().contains(PollFlags::HUP);
-    if !line_mode || (!hung_up && !the_mark_alone(input, MARK)?) {
+    if !line_mode || !the_mark_alone(input, MARK)? {
         return Ok(Seen::Typed);
     }
     tcflush(input, QueueSelector::IFlush).map_err(io::Error::from)?;

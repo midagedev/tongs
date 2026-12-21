@@ -2521,6 +2521,10 @@ impl Controller {
         }
     }
 
+    pub(crate) fn leaving_by_signal(&self) -> bool {
+        self.out.leaving_by_signal()
+    }
+
     pub(crate) fn finish(&mut self) -> Vec<u8> {
         self.ui.finish()
     }

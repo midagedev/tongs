@@ -4,11 +4,17 @@ mod probe;
 #[cfg(debug_assertions)]
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
+#[cfg(unix)]
+use std::os::fd::AsFd;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event as TermEvent, KeyCode as TermKey, KeyEventKind, KeyModifiers};
+#[cfg(unix)]
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+#[cfg(unix)]
+use rustix::io::ioctl_fionread;
 use tokio::sync::{Notify, mpsc};
 use tongs_tui::{Key, KeyCode, Keys, Mods, Msg};
 
@@ -158,7 +164,12 @@ pub(crate) struct Stamped {
     pub(crate) at: Instant,
 }
 
-pub(crate) type Read = Result<Stamped, io::Error>;
+#[derive(Debug)]
+pub(crate) enum Read {
+    Event(Stamped),
+    Closed,
+    Error(io::Error),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Turn {
@@ -331,13 +342,48 @@ impl Drop for Input {
     }
 }
 
+#[cfg(unix)]
+fn fd_ended(fd: impl AsFd) -> bool {
+    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+    let zero = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    match poll(&mut fds, Some(&zero)) {
+        Ok(0) | Err(_) => false,
+        Ok(_) => {
+            let revents = fds[0].revents();
+            if revents.contains(PollFlags::NVAL) {
+                return true;
+            }
+            if revents.intersects(PollFlags::HUP | PollFlags::ERR) {
+                // WHY: bytes written just before hangup may still be queued; once none are left (or FIONREAD fails
+                // with EIO on a dead PTY) the input side is gone.
+                return !revents.contains(PollFlags::IN)
+                    || matches!(ioctl_fionread(&fd), Ok(0) | Err(_));
+            }
+            false
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn input_ended() -> bool {
+    fd_ended(io::stdin())
+}
+
+#[cfg(not(unix))]
+pub(crate) const fn input_ended() -> bool {
+    false
+}
+
 fn read(gate: &Gate, sent: &mpsc::Sender<Read>, typeahead: Vec<Msg>) {
     for message in typeahead {
         match gate.checkpoint(drain) {
             Checkpoint::Stop => return,
             Checkpoint::Read => {}
         }
-        let stamped = Ok(Stamped {
+        let stamped = Read::Event(Stamped {
             message,
             at: Instant::now(),
         });
@@ -350,20 +396,25 @@ fn read(gate: &Gate, sent: &mpsc::Sender<Read>, typeahead: Vec<Msg>) {
             Checkpoint::Stop => return,
             Checkpoint::Read => {}
         }
+        if input_ended() {
+            // WHY: crossterm's Unix poll loop ignores POLLHUP/EOF and spins at 100% CPU; tell the loop once and stop.
+            drop(sent.blocking_send(Read::Closed));
+            return;
+        }
         let message = match event::poll(POLL) {
             Ok(false) => continue,
             Ok(true) => match event::read() {
                 Ok(event) => convert(event).map(|message| {
-                    Ok(Stamped {
+                    Read::Event(Stamped {
                         message,
                         at: Instant::now(),
                     })
                 }),
-                Err(error) => Some(Err(error)),
+                Err(error) => Some(Read::Error(error)),
             },
-            Err(error) => Some(Err(error)),
+            Err(error) => Some(Read::Error(error)),
         };
-        let failed = matches!(message, Some(Err(_)));
+        let failed = matches!(message, Some(Read::Error(_)));
         if let Some(message) = message
             && sent.blocking_send(message).is_err()
         {
@@ -376,7 +427,7 @@ fn read(gate: &Gate, sent: &mpsc::Sender<Read>, typeahead: Vec<Msg>) {
 }
 
 fn drain() {
-    while event::poll(Duration::ZERO).unwrap_or(false) {
+    while !input_ended() && event::poll(Duration::ZERO).unwrap_or(false) {
         if event::read().is_err() {
             return;
         }

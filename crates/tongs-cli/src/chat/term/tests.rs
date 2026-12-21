@@ -1,4 +1,13 @@
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
+
 use crossterm::event::{KeyEvent, KeyEventKind, KeyEventState};
+#[cfg(unix)]
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+#[cfg(unix)]
+use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
 use super::*;
 
@@ -461,4 +470,73 @@ fn a_thread_blocked_sending_to_a_full_queue_answers_once_the_loop_takes_a_messag
     gate.stop();
     drop(queue);
     thread.join().expect("the thread ends");
+}
+
+#[cfg(unix)]
+#[test]
+fn fd_ended_detects_hung_up_pty_and_pipe_eof_without_eating_queued_input() {
+    let open_pty = || -> (OwnedFd, OwnedFd) {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("master");
+        grantpt(&master).expect("grantpt");
+        unlockpt(&master).expect("unlockpt");
+        let name = ptsname(&master, Vec::new()).expect("ptsname");
+        let slave = OwnedFd::from(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(name.to_str().expect("utf8 ptsname"))
+                .expect("slave"),
+        );
+        (master, slave)
+    };
+
+    let (master, slave) = open_pty();
+    let mut modes = tcgetattr(&slave).expect("modes");
+    modes.local_modes.remove(LocalModes::ICANON);
+    tcsetattr(&slave, OptionalActions::Now, &modes).expect("raw");
+    assert!(!fd_ended(&slave), "an open idle raw pty has not ended");
+    assert_eq!(
+        rustix::io::write(&master, b"k").expect("write"),
+        1,
+        "one byte written to the pty master"
+    );
+    assert!(
+        !fd_ended(&slave),
+        "a pty with a queued byte has not ended and leaves the byte unread"
+    );
+    let mut buf = [0_u8; 4];
+    assert_eq!(
+        rustix::io::read(&slave, &mut buf).expect("read"),
+        1,
+        "the queued byte was left unread by fd_ended"
+    );
+    assert_eq!(buf[0], b'k', "the unread pty byte matches what was written");
+    drop(master);
+    assert!(
+        fd_ended(&slave),
+        "a raw pty whose master closed reports ended"
+    );
+
+    let (read_end, write_end) = std::io::pipe().expect("pipe");
+    assert!(!fd_ended(&read_end), "an open pipe has not ended");
+    assert_eq!(
+        rustix::io::write(&write_end, b"z").expect("write"),
+        1,
+        "one byte written to the pipe"
+    );
+    drop(write_end);
+    assert!(
+        !fd_ended(&read_end),
+        "a pipe with a queued byte waits until that byte is drained"
+    );
+    assert_eq!(
+        rustix::io::read(&read_end, &mut buf).expect("read"),
+        1,
+        "the queued pipe byte was left unread by fd_ended"
+    );
+    assert_eq!(
+        buf[0], b'z',
+        "the unread pipe byte matches what was written"
+    );
+    assert!(fd_ended(&read_end), "an empty closed pipe reports ended");
 }

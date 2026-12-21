@@ -187,6 +187,7 @@ mod ctrl_d {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::io::ioctl_fionread;
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
     use crate::loading::eof::{MARK, Seen, look, only_the_mark};
 
@@ -341,6 +342,28 @@ mod ctrl_d {
             look(&slave, WAIT).expect("a look"),
             Seen::Typed,
             "the first Ctrl-D of a line ends the line, not the input"
+        );
+    }
+
+    #[test]
+    fn a_hung_up_terminal_in_either_mode_ends_the_loading_wait() {
+        let (master, slave) = terminal();
+        drop(master);
+        assert_eq!(
+            look(&slave, WAIT).expect("a cooked hangup"),
+            Seen::Ended,
+            "closing the pty master ends loading wait in canonical mode"
+        );
+
+        let (master, slave) = terminal();
+        let mut modes = tcgetattr(&slave).expect("modes");
+        modes.local_modes.remove(LocalModes::ICANON);
+        tcsetattr(&slave, OptionalActions::Now, &modes).expect("raw");
+        drop(master);
+        assert_eq!(
+            look(&slave, WAIT).expect("a raw hangup"),
+            Seen::Ended,
+            "closing the pty master ends loading wait in raw mode too"
         );
     }
 }
