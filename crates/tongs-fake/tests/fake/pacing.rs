@@ -95,3 +95,18 @@ async fn a_pace_changes_no_byte_of_a_stream_and_does_nothing_to_a_whole_reply() 
     );
     Ok(server.shutdown().await?)
 }
+
+#[tokio::test]
+async fn a_client_reads_each_delta_of_a_paced_stream_when_it_is_sent_not_all_at_the_end() -> Res<()>
+{
+    let gap = Duration::from_millis(500);
+    let server = start([Reply::text(FOUR_DELTAS).paced(gap)]).await?;
+    let mut live = Live::open(server.addr(), &streaming(&[user("hi")], false)).await?;
+    live.events(2).await?;
+    assert!(
+        live.silent_for(Duration::from_millis(100)).await?,
+        "the role and the first delta are read at once, and the second delta is not there a fifth of a gap later"
+    );
+    live.events(3).await?;
+    Ok(server.shutdown().await?)
+}
