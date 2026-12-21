@@ -8,6 +8,7 @@ use bytes::Bytes;
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper::header::AUTHORIZATION;
+use hyper::http::request::Parts;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
@@ -32,7 +33,7 @@ use crate::read_routes;
 use crate::record::RecordedRequest;
 use crate::request::ChatRequest;
 use crate::reuse::ReuseModel;
-use crate::script::{ErrorCode, ErrorObject, Reply, RetryAfter};
+use crate::script::{ErrorCode, ErrorObject, Pacing, Reply, RetryAfter};
 use crate::state::{Departure, Shared, State, Tap};
 use crate::units::Prompt;
 use crate::units::Tokens;
@@ -334,6 +335,19 @@ async fn respond(
     {
         tokio::time::sleep(delay).await;
     }
+    let (response, first_byte) = record(shared, &head, &body, arrived);
+    if !first_byte.is_zero() {
+        tokio::time::sleep(first_byte).await;
+    }
+    response
+}
+
+fn record(
+    shared: &Arc<Shared>,
+    head: &Parts,
+    body: &Bytes,
+    arrived: Instant,
+) -> (Response<ScriptedBody>, Duration) {
     let departure = Departure::default();
     let mut state = shared.lock();
     let served = serve_request(
@@ -342,13 +356,13 @@ async fn respond(
         &departure,
         (&head.method, &head.headers),
         routed(&shared.config.mount, head.uri.path()),
-        &body,
+        body,
     );
     state.departures.push(departure);
     state.requests.push(RecordedRequest {
         method: head.method.to_string(),
         path: head.uri.path().to_owned(),
-        body: String::from_utf8_lossy(&body).into_owned(),
+        body: String::from_utf8_lossy(body).into_owned(),
         status: served.response.status(),
         prompt_tokens: served.measured.map(|measured| measured.prompt),
         cached_tokens: served.measured.map(|measured| measured.cached),
@@ -359,7 +373,7 @@ async fn respond(
         deltas_sent: 0,
         client_left_at: None,
     });
-    served.response
+    (served.response, served.first_byte)
 }
 
 fn routed<'a>(mount: &str, path: &'a str) -> &'a str {
@@ -370,6 +384,7 @@ struct Served {
     response: Response<ScriptedBody>,
     measured: Option<Measured>,
     images: Vec<SeenImage>,
+    first_byte: Duration,
 }
 
 impl Served {
@@ -378,8 +393,39 @@ impl Served {
             response,
             measured: None,
             images: Vec::new(),
+            first_byte: Duration::ZERO,
         }
     }
+
+    fn after(mut self, first_byte: Duration) -> Self {
+        self.first_byte = first_byte;
+        self
+    }
+}
+
+enum Plan {
+    Refuse(ApiError),
+    Say(Answer, Ending),
+}
+
+fn plan(reply: Reply, request: &ChatRequest) -> (Plan, Pacing) {
+    let plan = match reply {
+        Reply::Paced(paced) => {
+            let (reply, pacing) = paced.into_parts();
+            return (plan(reply, request).0, pacing);
+        }
+        Reply::Error {
+            status,
+            error,
+            retry_after,
+        } => Plan::Refuse(ApiError::scripted(status, error, retry_after)),
+        Reply::EchoImages => Plan::Say(Answer::text(request.echo_images()), Ending::Finish),
+        Reply::Answer(answer) => Plan::Say(answer, Ending::Finish),
+        Reply::Cut(answer) => Plan::Say(answer, Ending::Cut),
+        Reply::Stall(answer) => Plan::Say(answer, Ending::Stall),
+        Reply::StreamError { answer, error } => Plan::Say(answer, Ending::StreamError(error)),
+    };
+    (plan, Pacing::default())
 }
 
 fn serve_request(
@@ -537,6 +583,7 @@ fn count(config: &Config, body: &[u8], dialect: Dialect, tap: Tap) -> Served {
             cached: Tokens::new(0),
         }),
         images: Vec::new(),
+        first_byte: Duration::ZERO,
     }
 }
 
@@ -581,23 +628,11 @@ fn chat(
     let Some(reply) = state.replies.pop_front() else {
         return refuse(&ApiError::script_exhausted(state.script_len), dialect, tap);
     };
-    let (answer, ending) = match reply {
-        Reply::Error {
-            status,
-            error,
-            retry_after,
-        } => {
-            return refuse(
-                &ApiError::scripted(status, error, retry_after),
-                dialect,
-                tap,
-            );
+    let (answer, ending, pacing) = match plan(reply, &request) {
+        (Plan::Refuse(error), pacing) => {
+            return refuse(&error, dialect, tap).after(pacing.first_byte);
         }
-        Reply::EchoImages => (Answer::text(request.echo_images()), Ending::Finish),
-        Reply::Answer(answer) => (answer, Ending::Finish),
-        Reply::Cut(answer) => (answer, Ending::Cut),
-        Reply::Stall(answer) => (answer, Ending::Stall),
-        Reply::StreamError { answer, error } => (answer, Ending::StreamError(error)),
+        (Plan::Say(answer, ending), pacing) => (answer, ending, pacing),
     };
     let prompt = Prompt::of(&request, config.echo.past_reasoning);
     let measured = state.held.measure(&prompt, config);
@@ -626,11 +661,14 @@ fn chat(
             Start::Warm => config.prompt_rate,
         },
     };
-    match delivery::answer_response(&request, &meta, &answer, ending, tap) {
+    let delivered =
+        delivery::answer_response(&request, &meta, &answer, ending, pacing.between_deltas, tap);
+    match delivered {
         Ok(response) => Served {
             response,
             measured: Some(measured),
             images: request.images,
+            first_byte: pacing.first_byte,
         },
         Err(source) => {
             let tap = Tap::new(
@@ -639,7 +677,7 @@ fn chat(
                 epoch,
                 departure.clone(),
             );
-            refuse(&ApiError::internal(&source), dialect, tap)
+            refuse(&ApiError::internal(&source), dialect, tap).after(pacing.first_byte)
         }
     }
 }

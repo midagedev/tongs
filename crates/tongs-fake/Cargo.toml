@@ -26,7 +26,8 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 # A socket bound without `SO_REUSEADDR`, for the `DeadPort` tests.
 socket2.workspace = true
 # The raw HTTP client of the tests: socket reads and writes, and a time limit so a hung test fails instead of hanging.
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
+# `test-util` is the paused clock the scripted body's pacing is measured on, exactly and without a real wait.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util", "time"] }
 
 [lints]
 workspace = true

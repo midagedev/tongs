@@ -6,6 +6,7 @@ mod failures;
 mod gates;
 mod images;
 mod models;
+mod pacing;
 mod props;
 mod record;
 mod reuse;

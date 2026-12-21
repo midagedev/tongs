@@ -33,6 +33,6 @@ pub use hyper::StatusCode;
 pub use image::SeenImage;
 pub use record::RecordedRequest;
 pub use reuse::{Grid, ReuseModel};
-pub use script::{ErrorCode, ErrorObject, Reply, RetryAfter};
+pub use script::{ErrorCode, ErrorObject, Paced, Reply, RetryAfter};
 pub use server::{FakeBuilder, FakeServer};
 pub use units::Tokens;
