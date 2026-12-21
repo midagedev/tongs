@@ -619,4 +619,99 @@ mod tests {
             "the last of the requests is L's own record"
         );
     }
+
+    #[test]
+    fn from_tree_replays_a_0_1_6_journal_and_stays_silent_when_the_digest_check_fails() {
+        use std::sync::Arc;
+
+        use crate::facts::EngineFacts;
+        use crate::outcome::Reused;
+
+        let header = Entry::from_line(
+            br#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","wire":{"version":1,"reasoning":"send"},"why":"start"}"#,
+            1,
+        )
+        .unwrap();
+        let user = Entry::from_line(
+            br#"{"v":1,"id":"00000000000000000000000000000002","parent":"00000000000000000000000000000001","at":1765000000001,"kind":"user","text":"hello","origin":"typed"}"#,
+            2,
+        )
+        .unwrap();
+        let user_id = user.id;
+        let mut tree = Tree::new(Arc::new(header)).unwrap();
+        tree.push(Arc::new(user)).unwrap();
+        let path = tree.path_to(user_id).unwrap();
+        let proj = Projection::open(path, tree.images()).unwrap();
+        let real_digest = Chain::digest_at(&proj, 2).unwrap();
+
+        let make_assistant = |digest_hex: &str| -> Entry {
+            let line = format!(
+                r#"{{"v":1,"id":"00000000000000000000000000000003","parent":"00000000000000000000000000000002","at":1765000000002,"kind":"assistant","answer":{{"text":"Hi.","reasoning":"","calls":[],"finish":"stop"}},"request":{{"digest":"{digest_hex}","messages":2,"engine":{{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"}},"fields":{{"model":"qwen"}}}},"usage":{{"prompt":20,"cached":0,"completion":2}},"verdict":"no_floor"}}"#
+            );
+            Entry::from_line(line.as_bytes(), 3).unwrap()
+        };
+        let eng = EngineId {
+            backend: "bloomery-cuda".to_owned(),
+            served_model: ModelName::new("qwen"),
+            fingerprint: "unknown".to_owned(),
+        };
+
+        let mut matching = tree.clone();
+        matching
+            .push(Arc::new(make_assistant(&real_digest.to_string())))
+            .unwrap();
+        let reqs_ok = Requests::from_tree(&matching);
+        let shape = reqs_ok
+            .by(&eng)
+            .and_then(|by| by.served.last().shape())
+            .expect("matching 0.1.6 journal reconstructs last.shape");
+        assert_eq!(
+            shape.items.len(),
+            2,
+            "reconstructed shape holds system + user"
+        );
+
+        let mut stale = tree;
+        stale
+            .push(Arc::new(make_assistant(
+                "abababababababababababababababababababababababababababababababab",
+            )))
+            .unwrap();
+        let reqs_stale = Requests::from_tree(&stale);
+        assert!(
+            reqs_stale
+                .by(&eng)
+                .and_then(|by| by.served.last().shape())
+                .is_none(),
+            "stale 0.1.6 digest leaves last.shape as None instead of guessing"
+        );
+        let curr_fields = RequestFields::model(ModelName::new("qwen"));
+        let curr_shape = proj.sent_shape_from_fields(&curr_fields).unwrap();
+        let this_req = ThisRequest {
+            projection: &proj,
+            messages: 2,
+            tree: &stale,
+        };
+        let missed = crate::outcome::Verdict::Missed {
+            floor: Tokens::new(19),
+            cached: Tokens::new(0),
+        };
+        assert_eq!(
+            reqs_stale.diagnose(
+                &this_req,
+                &curr_shape,
+                &eng,
+                &EngineFacts::default(),
+                (
+                    &missed,
+                    Reused::Reported {
+                        prompt: Tokens::new(20),
+                        cached: Tokens::new(0),
+                    },
+                ),
+            ),
+            None,
+            "diagnose stays silent when from_tree rejected a mismatched old digest"
+        );
+    }
 }

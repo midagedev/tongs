@@ -161,17 +161,19 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ### Cache reuse
 
-- **A broken prefix cache now names where it broke.** When a turn falls below its reuse floor or changes the prefix
-  against the previous request on the same engine, tongs diffs the two sent request shapes (header, top-level fields and
-  per-message prefix marks) and reports whether the client moved the prefix (`header_changed`, `top_field_changed`,
-  `item_diverged` with `compaction`, `branched` or `reasoning_rule` when known, or `shortened`) or the client sent the
-  same prefix and the server dropped cached tokens (`template_reasoning_strip` when the engine's `PastReasoning::Dropped`
-  fact explains the drop past a new user boundary, `cache_refused` when the server named an eviction or refusal, or
-  `unexplained`). Turns that meet their reuse floor, first turns and turns without reported usage emit nothing.
-  `tongs run` (both prompt and `--script`, outside `--json` and `--events`) prints one `prefix_break:` line on standard
-  error without changing standard output; `tongs chat` shows it as a dim row under the turn's meter; `--json` and
-  `--events` add a `cache_break` object to `turn_ended` only when a break occurs. Reopened sessions (`-c`) rebuild the
-  previous request shape from the journal, so neither the journal format nor the request wire bytes change.
+- **A broken prefix cache now names where it broke.** When a turn falls below its reuse floor (`missed`, `displaced` or
+  `unknown`), or has no reuse floor (`no_floor`) because the prefix moved or the engine declares no reuse model and
+  cached tokens fell below the previous prompt (with one-token slack for a top-level field change), tongs diffs the
+  request shape against the previous request on the same engine (header, top-level fields and per-message prefix marks)
+  and reports whether the client moved the prefix (`header_changed`, `top_field_changed`, `item_diverged` with
+  `compaction`, `branched` or `reasoning_rule` when known, or `shortened`) or the client sent the same prefix and the
+  server dropped cached tokens (`template_reasoning_strip` when the engine's `PastReasoning::Dropped` fact explains the
+  drop past a new user boundary, `cache_refused` when the server named an eviction or refusal, or `unexplained`). Turns
+  that meet their reuse floor (`met`, even if the prefix or a field moved), first turns and turns without reported usage
+  emit nothing. `tongs run` (both prompt and `--script`, outside `--json` and `--events`) prints one `prefix_break:`
+  line on standard error without changing standard output; `tongs chat` shows it as a dim row under the turn's meter;
+  `--json` and `--events` add a `cache_break` object to `turn_ended` only when a break occurs. Reopened sessions (`-c`)
+  rebuild the previous request shape from the journal, so neither the journal format nor the request wire bytes change.
 - **`tongs-core` and `tongs-tui`:** `outcome::{CacheBreak, PrefixDiff, HeaderPart, FieldDiff, LocalWhy, ServerCause,
   ItemRole, ItemMark}` and `UiEvent::CacheBreak` are new, and `Event::TurnEnded` gains `cache_break:
   Option<Box<CacheBreak>>` (a struct-variant literal or pattern without `..` needs the field).

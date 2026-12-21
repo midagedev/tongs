@@ -371,6 +371,9 @@ pub(crate) fn diagnose(
     }
 }
 
+// WHY: engines without a reuse floor still fluctuate by one token at a turn boundary, so a top-level field flip only counts as a drop below prior_prompt - 1.
+const TOP_FIELD_NO_FLOOR_SLACK: Tokens = Tokens::new(1);
+
 fn diagnose_no_floor(
     prev: &PrevSent<'_>,
     curr: &SentShape,
@@ -393,7 +396,10 @@ fn diagnose_no_floor(
             field_changed: Some(field),
         } => {
             let dropped = prev.prior.prompt.is_some_and(|prior_prompt| {
-                cached < prior_prompt.checked_sub(Tokens::new(1)).unwrap_or_default()
+                cached
+                    < prior_prompt
+                        .checked_sub(TOP_FIELD_NO_FLOOR_SLACK)
+                        .unwrap_or_default()
             });
             dropped.then_some(CacheBreak::ClientMoved {
                 diff: PrefixDiff::TopFieldChanged { field },
@@ -1159,6 +1165,75 @@ mod tests {
             brk.line(&verdict),
             "prefix_break: request field seed changed",
             "printed line names the extra field key"
+        );
+    }
+
+    #[test]
+    fn no_floor_top_field_change_respects_one_token_slack() {
+        let low = RequestFields::model(ModelName::new("m")).reasoning(crate::wire::Reasoning {
+            effort: Some(ReasoningEffort::Low),
+            ..crate::wire::Reasoning::default()
+        });
+        let high = RequestFields::model(ModelName::new("m")).reasoning(crate::wire::Reasoning {
+            effort: Some(ReasoningEffort::High),
+            ..crate::wire::Reasoning::default()
+        });
+        let prev_shape = SentShape {
+            fields: FieldsShape::of(&low),
+            ..base_shape(vec![
+                item(1, 80, ItemRole::System, false),
+                item(2, 40, ItemRole::User, false),
+            ])
+        };
+        let curr_shape = SentShape {
+            fields: FieldsShape::of(&high),
+            ..base_shape(vec![
+                item(1, 80, ItemRole::System, false),
+                item(2, 40, ItemRole::User, false),
+                item(3, 40, ItemRole::Assistant, false),
+                item(4, 40, ItemRole::User, false),
+            ])
+        };
+        let prev = || PrevSent {
+            shape: &prev_shape,
+            prior: prior_of(&prev_shape, 100),
+            answer: Some(d(3)),
+            branched: false,
+        };
+        let facts = EngineFacts::default();
+        assert_eq!(
+            diagnose(
+                Some(prev()),
+                &curr_shape,
+                &facts,
+                &Verdict::NoFloor,
+                Reused::Reported {
+                    prompt: Tokens::new(140),
+                    cached: Tokens::new(99),
+                },
+                &[],
+            ),
+            None,
+            "cached == prior_prompt - TOP_FIELD_NO_FLOOR_SLACK stays silent on NoFloor"
+        );
+        assert_eq!(
+            diagnose(
+                Some(prev()),
+                &curr_shape,
+                &facts,
+                &Verdict::NoFloor,
+                Reused::Reported {
+                    prompt: Tokens::new(140),
+                    cached: Tokens::new(98),
+                },
+                &[],
+            ),
+            Some(CacheBreak::ClientMoved {
+                diff: PrefixDiff::TopFieldChanged {
+                    field: FieldDiff::ReasoningEffort,
+                },
+            }),
+            "cached below prior_prompt - TOP_FIELD_NO_FLOOR_SLACK reports TopFieldChanged"
         );
     }
 }

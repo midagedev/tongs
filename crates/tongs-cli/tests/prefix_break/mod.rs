@@ -3,15 +3,19 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tongs_core::engine::Engine as _;
 use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
+use tongs_core::entry::HeadName;
 use tongs_core::facts::{
     Echo as CoreEcho, EngineFacts, Fact, PastReasoning as CorePastReasoning, PositiveTokens,
     ReuseModel as CoreReuseModel, Tenancy,
 };
-use tongs_core::store::{DirStore, FactStore as _, Holder};
+use tongs_core::ids::{RandomIds, SessionId};
+use tongs_core::run::{Harness, HarnessConfig};
+use tongs_core::store::{DirStore, FactStore as _, Holder, Store};
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_fake::{
     Answer, CountsMode, Echo, FakeServer, PastReasoning, Profile, RecordedRequest, Reply,
@@ -77,19 +81,75 @@ fn chat_requests(server: &FakeServer) -> Vec<RecordedRequest> {
         .collect()
 }
 
-fn turn_ended_events(stdout: &str) -> Res<Vec<Value>> {
+fn events_of(stdout: &str, name: &str) -> Res<Vec<Value>> {
     let mut out = Vec::new();
     for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
         let value: Value = serde_json::from_str(line)?;
-        if value["event"] == "turn_ended" {
+        if value["event"] == name {
             out.push(value);
         }
     }
     Ok(out)
 }
 
+fn turn_ended_events(stdout: &str) -> Res<Vec<Value>> {
+    events_of(stdout, "turn_ended")
+}
+
+fn session_id_of(stdout: &str) -> Res<SessionId> {
+    let sessions = events_of(stdout, "session")?;
+    let raw = sessions
+        .first()
+        .and_then(|ev| ev["session"].as_str())
+        .ok_or("missing session event in --json output")?;
+    Ok(raw.parse()?)
+}
+
+async fn branch_at_root(rig: &Rig, url: &str, id: &SessionId, head: &str) -> Res<()> {
+    let endpoint = Endpoint::parse(url)?;
+    let engine = OpenAi::connect(OpenAiConfig::new(endpoint)).await?;
+    let store: Arc<dyn Store> = Arc::new(DirStore::new(
+        rig.state().join("sessions"),
+        Holder::fixed(1),
+    ));
+    let harness = Harness::new(
+        HarnessConfig::new(store, Arc::new(RandomIds::new()?)).engine(Arc::new(engine)),
+    )?;
+    let session = harness.open_session(id).await?;
+    let root = session
+        .tree()
+        .await?
+        .nodes()
+        .first()
+        .ok_or("session tree must contain a root header node")?
+        .id;
+    session.branch(root, HeadName::new(head)?).await?;
+    drop(session);
+    Ok(())
+}
+
+fn engine_config(rig: &Rig, name: &str, url: &str, compact_at: Option<u32>) -> Res<PathBuf> {
+    let context = if compact_at.is_some() { 1000 } else { 100_000 };
+    let mut engine = json!({
+        "endpoint": url,
+        "reuse": "live-append:1",
+        "exclusive": true,
+        "context": context,
+    });
+    if let Some(at) = compact_at {
+        engine["compact_at"] = json!(at);
+    }
+    rig.write_config(
+        name,
+        &json!({
+            "default": "e",
+            "engines": { "e": engine }
+        }),
+    )
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn compaction_turn_names_first_diverged_item_and_compaction() -> Res<()> {
+async fn compaction_then_reopen_names_first_diverged_item_and_compaction() -> Res<()> {
     let rig = Rig::new()?;
     let server = FakeServer::builder(Profile::Bloomery)
         .reuse(ReuseModel::LiveAppend {
@@ -101,45 +161,42 @@ async fn compaction_turn_names_first_diverged_item_and_compaction() -> Res<()> {
             Reply::text("Second."),
             Reply::text("Summary of earlier talk: two turns were answered and nothing is open."),
             Reply::text("Third."),
-            Reply::text("Summary of later talk: three turns were answered and nothing is open."),
             Reply::text("Fourth."),
-            Reply::text("Summary of final talk: four turns were answered and nothing is open."),
+            Reply::text("Summary of later talk: four turns were answered and nothing is open."),
+            Reply::text("Fifth."),
         ])
         .start()
         .await?;
-    let cfg = rig.write_config(
-        "compact.json",
-        &json!({
-            "default": "e",
-            "engines": {
-                "e": {
-                    "endpoint": server.url(),
-                    "reuse": "live-append:1",
-                    "exclusive": true,
-                    "context": 1000,
-                    "compact_at": 1
-                }
-            }
-        }),
-    )?;
+    let cfg_compact = engine_config(&rig, "compact.json", &server.url(), Some(1))?;
+    let cfg_plain = engine_config(&rig, "plain.json", &server.url(), None)?;
 
-    let r1 = rig.run(&cfg, &["--json"], "one").await?;
+    let r1 = rig.run(&cfg_compact, &["--json"], "one").await?;
     assert_eq!(r1.code, Some(OK), "turn 1: {}", r1.stderr);
-    let r2 = rig.run(&cfg, &["--json", "-c"], "two").await?;
+    let r2 = rig.run(&cfg_compact, &["--json", "-c"], "two").await?;
     assert_eq!(r2.code, Some(OK), "turn 2: {}", r2.stderr);
-    let r3 = rig.run(&cfg, &["--json", "-c"], "three").await?;
+    assert_eq!(
+        events_of(&r2.stdout, "compacted")?.len(),
+        1,
+        "turn 2 must persist compaction before exiting so turn 3 reopens a compacted journal via -c"
+    );
+
+    let r3 = rig.run(&cfg_plain, &["--json", "-c"], "three").await?;
     assert_eq!(
         r3.code,
         Some(OK),
-        "turn 3 (after compaction): {}",
+        "turn 3 (-c reopen after compaction): {}",
         r3.stderr
+    );
+    assert!(
+        events_of(&r3.stdout, "compacted")?.is_empty(),
+        "turn 3 runs without auto-compaction so Projection::open's last_compaction drives the diagnosis"
     );
 
     let chats = chat_requests(&server);
-    assert!(
-        chats.len() >= 4,
-        "expected at least 4 requests, got {}",
-        chats.len()
+    assert_eq!(
+        chats.len(),
+        4,
+        "expected turn1 + turn2 + compact summary + turn3 (-c)"
     );
     let before = super::messages_of(&chats[1].body)?;
     let after = super::messages_of(&chats[3].body)?;
@@ -168,12 +225,100 @@ async fn compaction_turn_names_first_diverged_item_and_compaction() -> Res<()> {
     );
     assert_eq!(brk["why"], "compaction", "{brk}");
 
-    let r4 = rig.run(&cfg, &["-c"], "four").await?;
-    assert_eq!(r4.code, Some(OK), "turn 4 (human stderr): {}", r4.stderr);
+    let r4 = rig.run(&cfg_compact, &["--json", "-c"], "four").await?;
+    assert_eq!(r4.code, Some(OK), "turn 4 (compact again): {}", r4.stderr);
+    assert_eq!(events_of(&r4.stdout, "compacted")?.len(), 1);
+    let r5 = rig.run(&cfg_plain, &["-c"], "five").await?;
+    assert_eq!(r5.code, Some(OK), "turn 5 (human stderr -c): {}", r5.stderr);
     assert!(
-        r4.stderr.contains("prefix_break: message ") && r4.stderr.contains("(compaction)"),
-        "human stderr must print one concise compaction line:\n{}",
-        r4.stderr
+        r5.stderr.contains("prefix_break: message ") && r5.stderr.contains("(compaction)"),
+        "human stderr after -c reopen must print one concise compaction line:\n{}",
+        r5.stderr
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn branched_turn_names_first_diverged_item_and_branched() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = FakeServer::builder(Profile::Bloomery)
+        .reuse(ReuseModel::LiveAppend {
+            slack: Tokens::new(1),
+        })
+        .counts(CountsMode::UsageAndTimings)
+        .replies(vec![
+            Reply::text("First answer."),
+            Reply::text("Second answer on branch."),
+            Reply::text("Third answer on human branch."),
+        ])
+        .start()
+        .await?;
+    let cfg = rig.write_config(
+        "branch.json",
+        &json!({
+            "default": "e",
+            "engines": {
+                "e": {
+                    "endpoint": server.url(),
+                    "reuse": "live-append:1",
+                    "exclusive": true
+                }
+            }
+        }),
+    )?;
+
+    let r1 = rig
+        .run(&cfg, &["--json"], "first question on the main branch")
+        .await?;
+    assert_eq!(r1.code, Some(OK), "turn 1: {}", r1.stderr);
+    let id = session_id_of(&r1.stdout)?;
+    let id_str = id.to_string();
+    branch_at_root(&rig, &server.url(), &id, "other").await?;
+
+    let r2 = rig
+        .run(
+            &cfg,
+            &["--json", "--session", &id_str],
+            "different question on the new branch",
+        )
+        .await?;
+    assert_eq!(r2.code, Some(OK), "turn 2 (branched): {}", r2.stderr);
+
+    let chats = chat_requests(&server);
+    assert_eq!(chats.len(), 2, "turn 1 + branched turn 2");
+    let before = super::messages_of(&chats[0].body)?;
+    let after = super::messages_of(&chats[1].body)?;
+    let expected_index = before
+        .iter()
+        .zip(&after)
+        .position(|(left, right)| left != right)
+        .expect("branched request must diverge from main branch request");
+    let expected_bytes: usize = after[..expected_index].iter().map(String::len).sum();
+
+    let turns = turn_ended_events(&r2.stdout)?;
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    let brk = &turns[0]["cache_break"];
+    assert_eq!(brk["side"], "client_moved", "{brk}");
+    assert_eq!(brk["kind"], "item_diverged", "{brk}");
+    assert_eq!(brk["index"], json!(expected_index), "{brk}");
+    assert_eq!(brk["role"], "user", "{brk}");
+    assert_eq!(brk["matched_bytes"], json!(expected_bytes), "{brk}");
+    assert_eq!(brk["why"], "branched", "{brk}");
+
+    branch_at_root(&rig, &server.url(), &id, "human").await?;
+    let r3 = rig
+        .run(
+            &cfg,
+            &["--session", &id_str],
+            "third question on human branch",
+        )
+        .await?;
+    assert_eq!(r3.code, Some(OK), "turn 3 (human stderr): {}", r3.stderr);
+    assert!(
+        r3.stderr.contains("prefix_break: message ") && r3.stderr.contains("(branched)"),
+        "human stderr after branch must name (branched):\n{}",
+        r3.stderr
     );
     server.shutdown().await?;
     Ok(())
