@@ -18,6 +18,10 @@ const FOLLOW_MS: u64 = 1_000;
 // the rest, and the status rule counts them all.
 const ROWS_MAX: usize = 3;
 
+// PIN(2026-12-22): design value. The least of a followed job's title kept beside its key (`tongs · [3] …`); on a
+// screen too narrow for both the title is drawn alone.
+const TITLE_MIN: u16 = 12;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Seen {
     pub(crate) line: JobLine,
@@ -283,12 +287,11 @@ impl JobsView {
                     clean(first_line(&seen.line.command))
                 )
             });
-            put_pair(
-                buf,
-                0,
-                &overlay_title(&what, palette),
-                Some(&hints(&[("esc", "back")], palette)),
-            );
+            let keys = hints(&[("esc", "back")], palette);
+            let title = overlay_title(&what, palette);
+            // WHY: the way back outranks the rest of a long command, so the title gives up its end to keep the key.
+            let room = w.saturating_sub(keys.width() + 2);
+            put_pair(buf, 0, &title.truncated(room.max(TITLE_MIN)), Some(&keys));
             let foot = u16::from(seen.is_some() && h >= 3);
             let room = usize::from(h.saturating_sub(1 + foot));
             let skip = follow.lines.len().saturating_sub(room);
@@ -320,7 +323,16 @@ impl JobsView {
             ],
             palette,
         );
-        put_pair(buf, 0, &overlay_title("jobs", palette), Some(&keys));
+        let title = overlay_title("jobs", palette);
+        // WHY: where the keys do not fit beside the title they take the row under it, so a narrow screen keeps them.
+        let beside = title.width() + keys.width() + 2 <= w;
+        put_pair(buf, 0, &title, beside.then_some(&keys));
+        let under = !beside && h >= 4;
+        if under {
+            let mut row = Line::styled(INDENT, Style::DEFAULT);
+            row.append(&keys);
+            buf.put_line(0, 1, &row.truncated(w), w);
+        }
         let foot = match (&self.armed, &self.said) {
             (Some((number, _)), _) => Some(hints(
                 &[("x", &format!("again to stop [{number}]"))],
@@ -330,7 +342,7 @@ impl JobsView {
             (None, None) => None,
         }
         .filter(|_| h >= 3);
-        let top = if h >= 6 { 2 } else { 1 };
+        let top = if h >= 6 || under { 2 } else { 1 };
         let room = h.saturating_sub(top + u16::from(foot.is_some()));
         let selected = self.selected.min(jobs.rows.len().saturating_sub(1));
         let slice = window_slice(jobs.rows.len(), selected, usize::from(room));

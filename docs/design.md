@@ -1185,7 +1185,11 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   (a stop check, a hook), no logs folder (`MemStore`) or a full table still stops what it left, with the old line that
   names `run_in_background`; `STOPPED_BACKGROUND_NOTICE` is kept for the `!` line of such a chat. **`run_in_background: true`**
   starts the command as a job at once: `[N] running in the background: pid PGID, log PATH.` (and `It stays running
-  after tongs ends.` with `keep`). The job is watched by one task that the session's harness owns (`tools::shell::jobs`,
+  after tongs ends.` with `keep`). In a session whose host starts a turn when a model's job ends
+  (`Session::wakes_on_jobs`, which the chat calls before each turn), a model's job line, moved or started, ends with
+  `You are told when it ends, in a new turn if yours has ended, so do not sleep or poll for it.` (#94); `tongs run`
+  never calls it, so a run's results are byte for byte as before.
+  The job is watched by one task that the session's harness owns (`tools::shell::jobs`,
   held by the `Toolset`, so a rebuilt toolbox or a `/model` move keeps it); a job's group is looked at every 250 ms
   (`KEPT_POLL`) once its leader is gone, and it ends when no member lives. **Its end is told once**: the next fresh
   request of the session (every request after a readable answer, so mid-run too) carries one `job` note, `[N] exited C

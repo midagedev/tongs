@@ -242,6 +242,33 @@ fn the_summary_line_counts_turns_calls_refusals_tokens_and_the_cache_verdicts() 
 }
 
 #[test]
+fn the_summary_says_what_the_server_released_and_nothing_when_it_held_nothing() {
+    let tally = tally_with_one_refusal();
+    let mut released = report(&tally);
+    released.released = Some(tongs_core::engine::Released {
+        states: 2,
+        slots: 1,
+        host_bytes: 4096,
+        slot_positions: 64,
+        gave_back: None,
+        pending: 0,
+    });
+    assert!(
+        released
+            .summary()
+            .ends_with(" · cache no_floor 1 · released 2 states (4 KiB), 1 slot · session 07070707070707070707070707070707"),
+        "{}",
+        released.summary()
+    );
+    released.released = Some(tongs_core::engine::Released::default());
+    assert!(
+        !released.summary().contains("released"),
+        "{}",
+        released.summary()
+    );
+}
+
+#[test]
 fn a_count_no_request_reported_is_a_dash_in_the_summary_and_null_in_the_result() {
     let tally = crate::headless::tally::Tally::default();
     let mut bare = report(&tally);

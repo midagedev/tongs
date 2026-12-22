@@ -84,9 +84,10 @@ pub struct JobView {
 #[derive(Debug, Default)]
 pub struct Jobs {
     table: Mutex<Vec<Job>>,
-    changed: Notify,
+    changed: Arc<Notify>,
     moving: Mutex<Moving>,
     moved: Notify,
+    woken: Mutex<Vec<SessionId>>,
 }
 
 #[derive(Debug, Default)]
@@ -245,6 +246,22 @@ impl Jobs {
         Ok(wanted)
     }
 
+    // WHY: a host that starts a turn when a model's job ends (the chat) says so per session, so the job's start can tell
+    // the model it need not wait; an unattended run never does, and its results stay as they were.
+    pub fn wakes(&self, session: SessionId) {
+        let mut woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        if !woken.contains(&session) {
+            woken.push(session);
+        }
+    }
+
+    pub(crate) fn woken(&self, session: SessionId) -> bool {
+        self.woken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&session)
+    }
+
     pub(crate) fn has_room(&self) -> bool {
         self.lock()
             .iter()
@@ -256,7 +273,8 @@ impl Jobs {
     pub(crate) fn adopt(self: &Arc<Self>, mut job: Watched) {
         let stop = CancellationToken::new();
         let seen = Arc::new(Mutex::new(Seen::default()));
-        job.spool.watched(Arc::clone(&seen));
+        job.spool
+            .watched(Arc::clone(&seen), Arc::clone(&self.changed));
         let number = job.number;
         let ticket = job.ticket.take();
         let mut table = self.lock();

@@ -58,6 +58,11 @@ const SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string
 
 const NAME: &str = "shell";
 
+// WHY: in a chat a job's end starts a turn of its own, so a model that sleeps or polls for it holds its turn for
+// nothing (#94); only a session whose host wakes the model gets the sentence, so `tongs run` reads what it did.
+const TOLD_AT_END: &str =
+    " You are told when it ends, in a new turn if yours has ended, so do not sleep or poll for it.";
+
 const IDLE_COMMANDS: [&str; 3] = ["", "true", ":"];
 
 #[derive(Deserialize)]
@@ -769,6 +774,9 @@ impl Job<'_> {
             if self.kept {
                 line.push_str(" It stays running after tongs ends.");
                 row.push_str(" · stays after tongs");
+            }
+            if !self.person && cx.jobs().woken(self.session) {
+                line.push_str(TOLD_AT_END);
             }
             cx.jobs().adopt(Watched {
                 session: self.session,

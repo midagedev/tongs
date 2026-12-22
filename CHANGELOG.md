@@ -71,7 +71,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `run_in_background: true` starts a job at once (`keep: true` with it leaves the job running after tongs exits, out
   of its reach). When a job ends, the next request carries one note, `[3] exited C after T: COMMAND (log: PATH, L
   lines)` and its last 3 lines (20 on failure); a chat whose turn has ended starts a turn for it once the composer is
-  empty. `stop: "3"`, `"%3"` or `"all"` stops the model's own jobs, with no approval: `SIGTERM` to the group, `SIGKILL` after the grace, from tongs, so the
+  empty, and in a chat the model's job line says so: `You are told when it ends, in a new turn if yours has ended, so
+  do not sleep or poll for it.` Without it the model polled the job or ran `sleep` instead of ending its turn in 2 of 3
+  takes of one task, and with such a line in the prompt it ended its turn `[r: #94]`; that the job line does as much
+  is not measured `[u]`. `tongs run` never adds it, so a run's results and requests are as measured.
+  `stop: "3"`, `"%3"` or `"all"` stops the model's own jobs, with no approval: `SIGTERM` to the group, `SIGKILL` after the grace, from tongs, so the
   macOS sandbox no longer refuses it. At most 8 at once. The end of the session stops them, and `tongs run` lists them
   in its result as `jobs`; a run that answers while its jobs still run is told so once and goes on. A call with no
   session (a stop check, a hook) still stops what it left. A reopened session knows an earlier process's jobs only by
@@ -79,19 +83,28 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **Chat: `/jobs`, `!cmd &`, end rows and a quit that names running jobs.** `/jobs` with no job says so (with jobs
   it opens the list below); `/jobs 3` shows the end of its log; `/jobs kill 3`, `%3` or `all` stops jobs, during a
   turn too. A `!` line that leaves a process running (`!npm run dev &`) keeps it as a job that never wakes the model.
-  A job's end is a transcript row, between turns too: `[3] done · exit 0 after 2m 3s (job_ended)`, or `[3] ended …` for one kept from what a line left running, whose exit is not its own. The first quit with
+  A job's end is a transcript row, between turns too: `[3] done · exit 0 after 2m 3s` (`40s` under a minute); a
+  failure is in the warning tone and keeps its name, `[4] failed · exit 1 after 4s (job_ended)`; `[3] ended …` is one
+  kept from what a line left running, whose exit is not its own. The note the model is told is a dim row under it,
+  `· note: told the model [3] exited 0 after 2m 3s: npm test (log: logs/shell-3.log, 40 lines)`, the log named by its
+  folder and file as on the start row, so the row fits; the journal keeps the whole note. The first quit with
   jobs running names them (`there are running jobs: [3] npm run dev — quit again to stop them and leave
   (jobs_running)`), kept ones as staying, and so does the first `/new` or opening of another session; a signal is
   never held. The approval card says when a call runs on as a job.
 - **Chat: running jobs are on the screen.** The status rule counts them (`2 jobs`, only while one runs), and rows
   above the rule, at most three, name each with its time and its log's last line (`● [3] npm run dev · 1m12s ·
-  Listening on :3000`), the third `… N more · /jobs` when more run; a narrow screen drops the last line and then the command, and a
+  Listening on :3000`), a new last line as it is printed, at most four times a second (`LAST_EVERY`),
+  the third `… N more · /jobs` when more run; a narrow screen drops the last line and then the command, and a
   screen of 6 rows or fewer draws none. The mark is still `●` between turns, so an idle chat redraws once a second
   for the time only. `show.jobs: false` hides the rows; the count stays. `/jobs` opens a list (`↑↓ move  ⏎ follow  x
-  stop  esc close`): Enter follows a job's log, its last 16 KiB read again once a second, `x` asks `x again to stop
-  [3]` and a second `x` within a second stops it, as Ctrl-C's quit does. `/jobs 3` and `/jobs kill 3` work as
-  before. A job's start is a dim row: under the call's card (`[3] running · pid 4242 · logs/shell-3.log`), and for a
-  `!` line in the transcript. What the model reads does not change.
+  stop  esc close`, on the row under the title where the keys do not fit beside it, as at 40 columns): Enter follows a
+  job's log, its last 16 KiB read again once a second by the chat's own timer (`esc back`, kept where a long command is
+  cut to make room), `x` asks `x again to stop [3]` and a second `x` within a second stops it, as Ctrl-C's quit does,
+  and an unanswered `x` lapses after that second (#93). `/jobs 3` and `/jobs kill 3` work as before. A job's start is
+  a dim row: under the call's card (`[3] running · pid 4242 · logs/shell-3.log`), and for a `!` line in the
+  transcript. `tongs-tui`: `Ui::due`, what an open view owes by the clock, is new; `tongs-core`: `Jobs::changed` also
+  wakes on a job's new last line, at most four times a second a job, and `Session::wakes_on_jobs` and `Jobs::wakes`
+  are new.
 - **Chat: the jobs count outlasts the rest of the status rule.** On a narrow screen the right part of the rule (path,
   mode) is cut with `…` to keep `2 jobs`; the count is dropped only when it does not fit even alone.
 - **Chat: Ctrl-B moves the model's running `shell` call to the background.** The hint row says `esc stop  ctrl-b
@@ -158,9 +171,14 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **`tongs run` asks such a server to drop the session's cache at its end**, after its jobs are stopped: on an answer,
   an error, `--timeout`, Ctrl-C or SIGTERM, and on any failure once the session is open. One `POST /cache/release`,
   waited on at most 2 s and never again; a failure changes neither the result nor the exit code. `--json` gives the
-  answer's counts as `released`, `null` when nothing was asked or the request failed.
+  answer's counts as `released`, `null` when nothing was asked or the request failed; when the server let something
+  go, the totals on standard error say what before `session ID`: `released 3 states (179 MiB), 1 slot` (`states`
+  with `host_bytes`, `slots`, and `pending` as `N busy slots when its request ends`), and an answer of zeros says
+  nothing.
 - **`tongs chat` does so only when the engine's entry says `cache_release = "end"`** (off by default, so `tongs chat -c`
-  finds the cache warm): on quit, `/new` and opening another session, never during a turn. A failure is one dim row.
+  finds the cache warm): on quit, `/new` and opening another session, never during a turn. A release that let
+  something go is one dim row, `released this session's cache on the server: 3 states (179 MiB), 1 slot`, and so is a
+  failure.
 - **`tongs-core`: new** `ids::CacheKey` (with `CacheKey::of`), `engine::{Released, ReleaseError}`, the defaulted
   `Engine::releases_cache` and `Engine::release_cache`, `run::Session::release_cache`,
   `wire::ChatRequest::{with_cache_key, cache_key, body_without_cache_key}`, `Declaration::cache_release` with
@@ -189,6 +207,10 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ### Chat and sandbox
 
+- **A long message in the composer is drawn whole.** Each wrapped row lost its last character on the screen, so at
+  100 columns `… Then end` stood over `our turn` and `… report its re` over `ult`; the message sent was always whole.
+  The `[N/M]` that says which row the caret is on, when the input is taller than the rows it has, was never drawn for
+  the same reason (a limit given as a room, not a column); it is now.
 - **`tongs chat` ends when its terminal goes away (#83).** A closed stdin or a PTY hangup was read as "no input yet",
   so the chat spun one core and never exited. It now ends as on SIGHUP (exit 129), keeps what it was saving, and a
   write error on the dead terminal during a signal shutdown no longer replaces the signal's exit code (143 or 129)
@@ -214,6 +236,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   not seen slower):** `DirStore::blocking` and `tools::support::blocking` were generic over their result, so the wait for
   the blocking pool was compiled once per store operation and per tool call site; the result is now handed back boxed and
   the wait is one non-generic function `[m: docs/size.md, "The blocking helpers' result type erased"]`.
+- **The job rows, `/jobs`, the chat's job line, the release rows and the composer's last column as fixed in this
+  build: +32 bytes of the file, +5,024 bytes of sections on `aarch64-apple-darwin`** (7,799,712 to 7,799,744 bytes;
+  sections 7,665,741 to 7,670,765); the x86_64 Linux file was not built.
 
 ## 0.1.6 — 2026-12-17
 

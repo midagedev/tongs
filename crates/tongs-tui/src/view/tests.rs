@@ -1871,8 +1871,11 @@ fn whatever_the_rows_and_the_content_the_region_fits_and_draws_the_caret_row_and
             .unwrap_or_else(|| panic!("{what}: an idle composer has a caret"));
         assert!(caret < frame.rows, "{what}: the caret is inside the region");
         assert!(
-            buf.row_text(caret).ends_with('Z'),
-            "{what}: the caret's row is drawn: {:?}",
+            buf.row_text(caret)
+                .split("  [")
+                .next()
+                .is_some_and(|row| row.trim_end().ends_with('Z')),
+            "{what}: the caret's row is drawn, its `[N/M]` after it when the input is taller than its rows: {:?}",
             buf.row_text(caret)
         );
         if menu && rows >= 3 {
@@ -2364,6 +2367,57 @@ fn enter_follows_the_selected_jobs_log_reading_it_again_each_second_and_esc_goes
 }
 
 #[test]
+fn at_forty_columns_the_job_list_keeps_its_keys_under_the_title_and_a_followed_log_keeps_esc_back()
+{
+    let mut s = two_jobs(40, 16);
+    open_jobs(&mut s);
+    let rows = frame_rows(&s);
+    assert_eq!(
+        rows.first().map(|row| row.trim_end()),
+        Some("tongs · jobs"),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.get(1).map(|row| row.trim_end()),
+        Some("  ↑↓ move  ⏎ follow  x stop  esc close"),
+        "the keys that do not fit beside the title take the row under it: {rows:?}"
+    );
+    assert!(
+        rows.get(2)
+            .is_some_and(|row| row.starts_with("› [2] failed")),
+        "and the list follows them: {rows:?}"
+    );
+    let mut s = State::new(Config {
+        cols: 40,
+        rows: 16,
+        theme: Theme::Dark,
+        depth: Depth::TrueColor,
+        motion: Motion::Full,
+        keys: Keys::Disambiguated,
+    });
+    at(&mut s, 100_000);
+    jobs(
+        &mut s,
+        vec![job(
+            1,
+            "for i in $(seq 1 900); do echo build step $i; sleep 2; done",
+            None,
+        )],
+    );
+    open_jobs(&mut s);
+    press(&mut s, KeyCode::Enter);
+    let rows = frame_rows(&s);
+    let title = rows.first().map(|row| row.trim_end()).unwrap_or_default();
+    assert!(
+        title.starts_with("tongs · [1] for i in")
+            && title.contains('…')
+            && title.ends_with("esc back"),
+        "a long command gives up its end to the way back: {title:?}"
+    );
+    assert!(display_width(title) <= 40, "{title:?}");
+}
+
+#[test]
 fn the_job_list_fits_a_narrow_short_screen_and_slash_jobs_with_none_asks_the_chat() {
     for (cols, rows) in [(20, 24), (72, 4), (12, 3), (1, 1)] {
         let mut s = two_jobs(cols, rows);
@@ -2558,4 +2612,46 @@ fn the_jobs_badge_survives_a_narrow_rule_by_shortening_the_right_part() {
         "▗▗ working (0s) ───────────────────── 2 jobs · start › fix parser · mode edits ─",
         "everything fits: the bytes are what they were"
     );
+}
+
+const LONG_PROMPT: &str = "Start ./ci with the shell tool in the background (run_in_background). It takes about 40 s. \
+While it runs, write README.md (about ten lines) on what ./serve and ./ci in this folder do. Then end your turn: do \
+not wait, sleep or poll for ./ci. You will be told when it ends; then report its result in one line.";
+
+#[test]
+fn a_wrapped_composer_draws_every_character_of_each_row_up_to_the_last_column_but_one() {
+    for (cols, rows) in [(100, 30), (40, 14)] {
+        let mut s = State::new(Config {
+            cols,
+            rows,
+            theme: Theme::Dark,
+            depth: Depth::TrueColor,
+            motion: Motion::Full,
+            keys: Keys::Disambiguated,
+        });
+        keys(&mut s, LONG_PROMPT);
+        let wrapped: Vec<&str> = s
+            .composer
+            .rows(cols)
+            .iter()
+            .map(|row| s.composer.row_text(row).trim_end())
+            .collect();
+        let drawn = frame_rows(&s);
+        let shown: Vec<&str> = drawn
+            .iter()
+            .filter_map(|row| row.strip_prefix("› ").or_else(|| row.strip_prefix("  ")))
+            .map(|row| row.split("  [").next().unwrap_or_default().trim_end())
+            .filter(|row| !row.is_empty() && wrapped.iter().any(|text| text.starts_with(row)))
+            .collect();
+        assert!(
+            shown.len() >= 3,
+            "{cols}x{rows}: the composer's rows: {drawn:?}"
+        );
+        for row in shown {
+            assert!(
+                wrapped.contains(&row),
+                "{cols}x{rows}: a row keeps its last character: `{row}` of {wrapped:?}"
+            );
+        }
+    }
 }

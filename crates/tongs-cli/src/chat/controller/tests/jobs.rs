@@ -42,12 +42,16 @@ fn a_jobs_end_is_a_row_in_the_transcript_between_turns_a_failure_in_the_warning_
     ]);
     let text = rig.draw();
     assert!(
-        text.contains("[3] done · exit 0 after 2m 3s (job_ended)"),
+        text.contains("[3] done · exit 0 after 2m 3s"),
         "the end row names the job, its exit and its time:\n{text}"
     );
     assert!(
-        text.contains("[4] failed · exit 1 after 0m 4s (job_ended)"),
-        "and a failure is said as one:\n{text}"
+        !text.contains("2m 3s (job_ended)"),
+        "a job that ended well is a calm row, with no name to search for:\n{text}"
+    );
+    assert!(
+        text.contains("[4] failed · exit 1 after 4s (job_ended)"),
+        "and a failure is said as one, its name last:\n{text}"
     );
     rig.chat
         .jobs_now(vec![view(3, "npm run dev", Some(JobEnd::Exited(0)), 123)]);
@@ -231,6 +235,51 @@ fn in_the_job_list_x_twice_stops_the_job_and_enter_follows_its_log_through_the_r
     );
 }
 
+fn timer(rig: &mut Rig, ms: u64) {
+    rig.now += ms;
+    let now = rig.at();
+    rig.chat.wake(Wake::Timer, now);
+}
+
+fn tails(rig: &mut Rig) -> usize {
+    rig.asked_of_runtime()
+        .into_iter()
+        .filter(|action| matches!(action, Action::Jobs(JobsAsk::Tail { .. })))
+        .count()
+}
+
+#[test]
+fn the_hosts_timer_reads_a_followed_log_again_each_second_and_lets_an_unanswered_x_lapse() {
+    let mut rig = Rig::new();
+    rig.chat.jobs_now(vec![view(3, "npm run dev", None, 72)]);
+    command(&mut rig, "/jobs");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert_eq!(tails(&mut rig), 1, "Enter reads the log once");
+    timer(&mut rig, 400);
+    assert_eq!(tails(&mut rig), 0, "not again before a second");
+    timer(&mut rig, 700);
+    assert_eq!(
+        tails(&mut rig),
+        1,
+        "the timer that wakes the chat reads it again"
+    );
+    timer(&mut rig, 1_000);
+    assert_eq!(tails(&mut rig), 1, "and again a second later");
+    rig.key(Key::plain(KeyCode::Esc));
+    rig.key(Key::char('x'));
+    assert!(
+        rig.draw().contains("x again to stop [3]"),
+        "one x asks for a second"
+    );
+    timer(&mut rig, 1_100);
+    let text = rig.draw();
+    assert!(
+        !text.contains("again to stop"),
+        "a second x that never came takes the question back on time, with no key pressed:\n{text}"
+    );
+    assert!(job_actions(&mut rig).is_empty(), "and stops nothing");
+}
+
 #[test]
 fn a_job_first_seen_already_ended_still_gets_its_end_row() {
     let mut rig = Rig::new();
@@ -238,9 +287,10 @@ fn a_job_first_seen_already_ended_still_gets_its_end_row() {
         .jobs_now(vec![view(6, "make", Some(JobEnd::Exited(0)), 1)]);
     let text = rig.draw();
     assert!(
-        text.contains("[6] done · exit 0 after 0m 1s (job_ended)"),
-        "a job that started and ended between two looks is told:\n{text}"
+        text.contains("[6] done · exit 0 after 1s"),
+        "a job that started and ended between two looks is told, its time as its live row says it:\n{text}"
     );
+    assert!(!text.contains("0m 1s"), "{text}");
 }
 
 #[test]
@@ -297,12 +347,17 @@ fn a_persons_job_gets_a_start_row_once_and_a_models_job_leaves_it_to_its_card() 
     let mut rig = Rig::new();
     let mut theirs = view(3, "npm run dev", None, 0);
     theirs.person = true;
+    theirs.log = "/home/me/state/sessions/01ab/logs/shell-3.log".to_owned();
     rig.chat
         .jobs_now(vec![theirs.clone(), view(4, "cargo watch", None, 0)]);
     let text = rig.draw();
     assert!(
         text.contains("[3] running · pid 41022 · logs/shell-3.log"),
         "a `!` line's job says its number, group and log:\n{text}"
+    );
+    assert!(
+        !text.contains("/home/me/state"),
+        "and names the log by its folder and file, as a model's job's row does:\n{text}"
     );
     assert!(
         !text.contains("[4] running"),

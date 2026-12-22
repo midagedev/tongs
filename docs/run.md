@@ -29,7 +29,9 @@ $ echo $?
 Each row is the chat's own row without colour: a mark (`✓` done, `✗` a command that exited with a code, `⊘` a call that
 was refused), the tool, its argument, then the time, or for a call that did not run the reason and no time. The last
 line is the totals (N is milliseconds, T the model turns taken, P, C and K token counts, `-` where the server reported
-none; with no `--reuse` every verdict is `no_floor`). The `tongs: partial_result` line, before the final text and the totals, comes
+none; with no `--reuse` every verdict is `no_floor`). On a server that releases a session's cache (`docs/servers.md`,
+"Cache release") the totals say what it let go, `released 3 states (179 MiB), 1 slot`, before `session ID`. The
+`tongs: partial_result` line, before the final text and the totals, comes
 with every exit but 0 of a run that began: here a call was refused, so the run says what it changed.
 
 - **Nobody to ask.** A call that would ask in the chat is not run and not waited for: the model reads

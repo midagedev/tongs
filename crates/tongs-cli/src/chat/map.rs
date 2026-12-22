@@ -1025,6 +1025,9 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
             change: TodoChange::Nudged,
         }],
         NoteKind::Check => check_rows(text),
+        NoteKind::Job => vec![UiEvent::Noted {
+            text: job_said(text),
+        }],
         NoteKind::Place
         | NoteKind::Memory
         | NoteKind::Unattended
@@ -1032,11 +1035,34 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
         | NoteKind::Limit
         | NoteKind::Message
         | NoteKind::Length
-        | NoteKind::Deadline
-        | NoteKind::Job => vec![UiEvent::Noted {
+        | NoteKind::Deadline => vec![UiEvent::Noted {
             text: crate::situation::said(note, text).to_owned(),
         }],
     }
+}
+
+// WHY: the end row already said how the job ended; this row says the model was told, naming the log as the start row
+// does. The note's whole text, with the full path and the log's last lines, is the journal's.
+fn job_said(text: &str) -> String {
+    let first = note_said(text).lines().next().unwrap_or_default();
+    let shown = first
+        .rfind(LOG_LEAD)
+        .and_then(|at| {
+            let (head, rest) = first.split_at(at);
+            let (path, count) = rest.get(LOG_LEAD.len()..)?.rsplit_once(", ")?;
+            Some(format!("{head}{LOG_LEAD}{}, {count}", near(path)))
+        })
+        .unwrap_or_else(|| first.to_owned());
+    format!("told the model {shown}")
+}
+
+const LOG_LEAD: &str = " (log: ";
+
+// WHY: a screen row names the log by its folder and file (`logs/shell-3.log`); `/jobs N` keeps the whole path.
+pub(crate) fn near(path: &str) -> &str {
+    path.rmatch_indices(['/', '\\'])
+        .nth(1)
+        .map_or(path, |(at, _)| &path[at + 1..])
 }
 
 pub(crate) fn check_rows(text: &str) -> Vec<UiEvent> {

@@ -5817,8 +5817,11 @@ fn ctrl_b_moves_the_models_running_shell_call_to_the_background_and_the_call_ret
     assert!(
         second
             .body
-            .contains("[1] still running in the background: pid "),
-        "the model reads the job's line as its call's result: {}",
+            .contains("[1] still running in the background: pid ")
+            && second
+                .body
+                .contains(", in a new turn if yours has ended, so do not sleep or poll for it."),
+        "the model reads the job's line as its call's result, and that its end comes to it: {}",
         second.body
     );
     chat.expect("1 job")?;
@@ -9638,6 +9641,10 @@ fn a_chat_on_an_engine_that_says_end_releases_the_session_it_leaves_on_new_and_o
         std::slice::from_ref(&key),
         "/new releases the session it left"
     );
+    chat.until("the release's row", |text| {
+        one_line(text)
+            .contains("released this session's cache on the server: 2 states (4 KiB), 1 slot")
+    })?;
     let text = quit(&mut chat)?;
     let released = release_keys(&server)?;
     assert_eq!(

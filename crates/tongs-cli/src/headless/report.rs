@@ -333,6 +333,9 @@ impl Report<'_> {
                 job.name, job.pgid, job.log
             ));
         }
+        if let Some(words) = self.released.as_ref().and_then(crate::release::words) {
+            parts.push(format!("released {words}"));
+        }
         if let Some(id) = self.session {
             parts.push(format!("session {id}"));
         }

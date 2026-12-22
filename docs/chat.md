@@ -313,17 +313,25 @@ is built.
 - **Background jobs.** What a command leaves running (`!npm run dev &`, or a model's `cmd &`) runs on as job [N]
   instead of being stopped, and a model's call can ask for one with `run_in_background`. Its output goes to the
   session's `logs/shell-N.log`. When a job ends, the transcript gets a row, between turns too: `[3] done · exit 0 after
-  2m 3s (job_ended)`, a failure in the warning tone; a job kept from what a line left running (`!npm run dev &`) has no
+  2m 3s`, or `40s` under a minute; a failure is in the warning tone and keeps its name at the end, `[4] failed · …
+  (job_ended)`; a job kept from what a line left running (`!npm run dev &`) has no
   exit of its own, the line's shell having exited already, and its row reads `[3] ended after 2m 3s`. A model's job is told to the model at its next request, and a
-  chat whose turn has ended starts a turn for it once the composer is empty; your own `!` jobs never wake it. A job's
+  chat whose turn has ended starts a turn for it once the composer is empty; your own `!` jobs never wake it. The note
+  the model is told is a dim row under the end row, `· note: told the model [3] exited 0 after 2m 3s: npm test (log:
+  logs/shell-3.log, 40 lines)`: its first line, the log by its folder and file; the journal keeps the whole note, with
+  the log's full path and its last lines. A model's job line in a chat ends with `You are told when it ends, in a new
+  turn if yours has ended, so do not sleep or poll for it.`, so it ends its turn rather than wait. A job's
   start is a dim row, under the call's card or in the transcript for a `!` line: `[3] running · pid 4242 ·
   logs/shell-3.log`. While jobs run, the status rule counts them (`2 jobs`) and a row above it names each, at most
   three, with its time and its log's last line (`● [3] npm run dev · 1m12s · Listening on :3000`), then `… N more ·
-  /jobs`. A narrow screen drops the last line, then the command; a screen of 6 rows or fewer draws no row. The mark is
+  /jobs`. A new last line reaches the row as it is printed, at most four times a second, not at the row's next
+  second. A narrow screen drops the last line, then the command; a screen of 6 rows or fewer draws no row. The mark is
   the ember while a run works and a still `●` otherwise (`NO_COLOR` and reduced motion as for the other live rows).
   `show.jobs: false` hides the rows and keeps the count. `/jobs` opens a list of the session's jobs (`↑↓ move  ⏎ follow
-  x stop  esc close`): Enter follows a job's log, its last 16 KiB read again once a second (`esc back`); `x` says `x
-  again to stop [3]` and a second `x` within a second stops it, as Ctrl-C's quit asks twice. `/jobs 3` shows the end of
+  x stop  esc close`; on a screen too narrow for the keys beside the title, on the row under it): Enter follows a job's
+  log, its last 16 KiB read again once a second (`esc back`, kept where a long command is cut to make room); `x` says
+  `x again to stop [3]` and a second `x` within a second stops it, as Ctrl-C's quit asks twice; unanswered, the question
+  goes after that second. `/jobs 3` shows the end of
   a log, `/jobs kill 3` or `/jobs kill all` stops jobs, during a turn too. While the model's `shell` call runs, the
   hint row says `esc stop  ctrl-b background`, and Ctrl-B moves the call to the background: the call returns at once
   with the job's line alone, `[1] still running in the background: pid …, log ….`, and the command runs on as a job,

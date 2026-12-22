@@ -669,6 +669,44 @@ async fn a_model_jobs_end_after_the_turn_wakes_the_model_once_with_its_note() {
 }
 
 #[tokio::test]
+async fn a_job_started_where_the_host_wakes_on_its_end_tells_the_model_not_to_wait_for_it() {
+    let (dir, work) = two("jobs-woken");
+    let rig = dir_rig(&dir);
+    let chat = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let run = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    chat.wakes_on_jobs();
+    chat.wakes_on_jobs();
+    for session in [&chat, &run] {
+        prompt(
+            &rig,
+            session,
+            vec![
+                Step::reply(&[]).call("c1", "shell", &job("exec sleep 300")),
+                Step::reply(&["Started."]),
+            ],
+        )
+        .await;
+    }
+    let told = output_of(&rig, &chat, "c1").await;
+    assert!(
+        told.ends_with(", in a new turn if yours has ended, so do not sleep or poll for it.")
+            && told.starts_with("[1] running in the background: pid "),
+        "a chat's model is told its job's end comes to it: {told}"
+    );
+    let unattended = output_of(&rig, &run, "c1").await;
+    assert!(
+        unattended.ends_with(".log.") && !unattended.contains("poll"),
+        "a session whose host never wakes it reads the line as before: {unattended}"
+    );
+    for session in [&chat, &run] {
+        let (left, hooked) =
+            within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
+        hooked.unwrap();
+        assert_eq!(left.stopped.len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn a_later_jobs_end_is_news_by_its_number_after_an_earlier_end_was_told() {
     let (dir, work) = two("jobs-news");
     let rig = dir_rig(&dir);
