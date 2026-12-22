@@ -936,11 +936,14 @@ async fn end_and_drain(
     now: Now,
 ) {
     end_session_bounded(session, reason).await;
-    if release.at_end()
-        && let Err(error) = release::at_end(session).await
-        && let Some(row) = release::failed_row(&error)
-    {
-        controller.wake(Wake::Said(row), now);
+    if release.at_end() {
+        let row = match release::at_end(session).await {
+            Ok(released) => release::released_row(&released),
+            Err(error) => release::failed_row(&error),
+        };
+        if let Some(row) = row {
+            controller.wake(Wake::Said(row), now);
+        }
     }
     drain(events, controller, now);
 }
@@ -992,6 +995,7 @@ async fn ready(
 ) -> Result<(), RunError> {
     placed.keep(session).await?;
     context.bound(session)?;
+    session.wakes_on_jobs();
     session.set_todo_nudge(nudge)
 }
 

@@ -895,6 +895,12 @@ impl Session {
         Ok(())
     }
 
+    pub fn wakes_on_jobs(&self) {
+        if let Some(jobs) = self.jobs() {
+            jobs.wakes(self.inner.id);
+        }
+    }
+
     pub fn nudge_jobs(&self) -> Result<(), RunError> {
         let session = self.inner.id;
         let mut state = self

@@ -261,9 +261,12 @@ server neither; tongs reads the number with the rest of `/props` and never tries
   says `cache_release = "end"` ([config.md](config.md#every-key); off by default, so `tongs chat -c` finds the cache
   warm).
   Never during a turn. tongs waits at most 2 s for the answer and does not ask again. A release that fails is one dim
-  row in the chat; in a run it changes neither the result nor the exit code. `tongs run --json` puts the answer's counts
-  in the result as `released` (`states`, `slots`, `host_bytes`, `slot_positions`, `gave_back`, `pending`), `null` when
-  nothing was asked or the request failed.
+  row in the chat; in a run it changes neither the result nor the exit code. One that let something go is one dim row
+  too, `released this session's cache on the server: 3 states (179 MiB), 1 slot` (and `N busy slots when its request
+  ends` for slots the server releases later), and `tongs run`'s closing line on standard error has the same words after
+  `released`; an answer of zeros (nothing was held, or it was released already) says nothing. `tongs run --json` puts
+  the answer's counts in the result as `released` (`states`, `slots`, `host_bytes`, `slot_positions`, `gave_back`,
+  `pending`), `null` when nothing was asked or the request failed.
 
 ## Seeing the server
 

@@ -569,6 +569,17 @@ impl State {
         self.mode.cooled();
     }
 
+    // WHY: what an open view owes by the clock (a followed log read again, a stop key that lapsed); a host's timer
+    // reaches it through `Ui::due`, a replayed `Msg::Tick` through the reducer.
+    pub(crate) fn due(&mut self) -> Vec<Effect> {
+        let now = self.now;
+        match self.mode.overlay_mut() {
+            Some(Overlay::Jobs(view)) => view.due(now),
+            Some(Overlay::Closed | Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_))
+            | None => Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
         if let Some(Overlay::Jobs(view)) = self.mode.overlay() {
@@ -2268,12 +2279,9 @@ impl State {
                     Ticked::Changed => vec![Effect::Redraw],
                     Ticked::Same => Vec::new(),
                 };
-                let now = self.now;
-                if let Some(Overlay::Jobs(view)) = self.mode.overlay_mut() {
-                    for due in view.due(now) {
-                        if !effects.contains(&due) {
-                            effects.push(due);
-                        }
+                for due in self.due() {
+                    if !effects.contains(&due) {
+                        effects.push(due);
                     }
                 }
                 effects

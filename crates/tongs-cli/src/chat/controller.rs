@@ -4,6 +4,7 @@ mod lending;
 use std::fmt::{Display, Write as _};
 use std::mem;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::HeadName;
@@ -48,7 +49,7 @@ use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
 use super::map::{
     Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
-    move_read_event, named_last, refusal_of, start_note, ui_mode,
+    move_read_event, named_last, near, refusal_of, start_note, ui_mode,
 };
 
 use super::memory::memory_event;
@@ -901,6 +902,8 @@ impl Controller {
         self.last = self.last.max(now);
         let now = self.local(now);
         self.pacer.clock(&mut self.ui, now);
+        let due = self.ui.due();
+        self.effects(due);
     }
 
     fn inbox(&mut self) -> Inbox<'_> {
@@ -1984,14 +1987,16 @@ impl Controller {
                 };
                 let text = format!(
                     "[{}] running · pid {} · {}{kept}",
-                    job.number, job.pgid, job.log
+                    job.number,
+                    job.pgid,
+                    near(&job.log)
                 );
                 self.show(UiEvent::Info { text });
             }
             if let (None | Some(None), Some(end)) = (was, job.end) {
                 let (words, failed) = end_words(end);
-                let ran = job.ran.as_secs();
-                let reason = format!("[{}] {words} after {}m {}s", job.number, ran / 60, ran % 60);
+                let reason = format!("[{}] {words} after {}", job.number, ran_words(job.ran));
+                // WHY: a failure is a note a search finds by its name; a job that ended well is one calm row.
                 self.show(if failed {
                     UiEvent::Note {
                         id: Some("job_ended".to_owned()),
@@ -1999,9 +2004,7 @@ impl Controller {
                         next_step: String::new(),
                     }
                 } else {
-                    UiEvent::Info {
-                        text: named_last(&reason, "job_ended"),
-                    }
+                    UiEvent::Info { text: reason }
                 });
                 self.pacer.mark_dirty();
             }
@@ -3035,11 +3038,15 @@ fn end_words(end: JobEnd) -> (String, bool) {
     }
 }
 
-// WHY: a screen row names the log by its folder and file (`logs/shell-3.log`); `/jobs N` keeps the whole path.
-fn near(path: &str) -> &str {
-    path.rmatch_indices(['/', '\\'])
-        .nth(1)
-        .map_or(path, |(at, _)| &path[at + 1..])
+// WHY: the end row says the time a job ran as the model's note does (`40s`, then `2m 3s`), so the two rows that tell of
+// one end agree; the live row and `/jobs` count in the status bar's clock (`1m12s`).
+fn ran_words(ran: Duration) -> String {
+    let seconds = ran.as_secs();
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    }
 }
 
 fn job_line(job: &JobView) -> JobLine {

@@ -1025,6 +1025,10 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
             change: TodoChange::Nudged,
         }],
         NoteKind::Check => check_rows(text),
+        NoteKind::Job => job_said(text)
+            .into_iter()
+            .map(|text| UiEvent::Noted { text })
+            .collect(),
         NoteKind::Place
         | NoteKind::Memory
         | NoteKind::Unattended
@@ -1032,11 +1036,47 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
         | NoteKind::Limit
         | NoteKind::Message
         | NoteKind::Length
-        | NoteKind::Deadline
-        | NoteKind::Job => vec![UiEvent::Noted {
+        | NoteKind::Deadline => vec![UiEvent::Noted {
             text: crate::situation::said(note, text).to_owned(),
         }],
     }
+}
+
+// WHY: the end row said how a job ended; this says the model was told, a row each job a note names (its `[N]` line, the
+// log as the start row names it). The log's last lines under each, and the full path, are the journal's.
+fn job_said(text: &str) -> Vec<String> {
+    let said = note_said(text);
+    let jobs: Vec<String> = said.lines().filter_map(job_line).collect();
+    if jobs.is_empty() {
+        let first = said.lines().next().unwrap_or_default();
+        return vec![format!("told the model {first}")];
+    }
+    jobs.into_iter()
+        .map(|line| format!("told the model {line}"))
+        .collect()
+}
+
+fn job_line(line: &str) -> Option<String> {
+    let (number, _) = line.strip_prefix('[')?.split_once("] ")?;
+    if number.is_empty()
+        || !number.bytes().all(|b| b.is_ascii_digit())
+        || !line.ends_with(" lines)")
+    {
+        return None;
+    }
+    let at = line.rfind(LOG_LEAD)?;
+    let (head, rest) = line.split_at(at);
+    let (path, count) = rest.get(LOG_LEAD.len()..)?.rsplit_once(", ")?;
+    Some(format!("{head}{LOG_LEAD}{}, {count}", near(path)))
+}
+
+const LOG_LEAD: &str = " (log: ";
+
+// WHY: a screen row names the log by its folder and file (`logs/shell-3.log`); `/jobs N` keeps the whole path.
+pub(crate) fn near(path: &str) -> &str {
+    path.rmatch_indices(['/', '\\'])
+        .nth(1)
+        .map_or(path, |(at, _)| &path[at + 1..])
 }
 
 pub(crate) fn check_rows(text: &str) -> Vec<UiEvent> {

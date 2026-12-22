@@ -198,15 +198,19 @@ fn a_long_input_keeps_the_caret_row_the_rule_and_a_row_for_the_menu_at_every_hei
         let screen = term.screen_rows();
         let rule = screen.iter().position(|row| is_rule(row)).unwrap_or(0);
         assert!(
-            screen.iter().any(|row| row.ends_with("last")),
-            "{what}: the caret's own row is drawn: {screen:?}"
+            screen.iter().any(|row| row
+                .split("  [")
+                .next()
+                .is_some_and(|row| row.trim_end().ends_with("last"))),
+            "{what}: the caret's own row is drawn, its `[N/M]` after it when the input is taller than its rows: {screen:?}"
         );
         let (_, caret) = term.cursor();
         assert!(
             usize::from(caret) > rule
                 && screen
                     .get(usize::from(caret))
-                    .is_some_and(|row| row.ends_with("last")),
+                    .and_then(|row| row.split("  [").next())
+                    .is_some_and(|row| row.trim_end().ends_with("last")),
             "{what}: the caret is on the last line: {screen:?} caret row {caret}"
         );
         assert!(

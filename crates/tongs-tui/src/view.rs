@@ -1312,10 +1312,11 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
             &Line::styled(if first { "› " } else { "  " }, prompt_style),
             width,
         );
-        let text_room = width.saturating_sub(PROMPT_WIDTH);
         if highlight {
             let styled = composer_row_line(full_text, *row, palette);
-            buf.put_line(PROMPT_WIDTH, at, &styled, text_room);
+            // WHY: a write's limit is the column it stops before, not the room after its start; a row of the composer
+            // ends one column short of the edge, where the caret may stand.
+            buf.put_line(PROMPT_WIDTH, at, &styled, width);
         } else {
             buf.put_str(
                 PROMPT_WIDTH,
@@ -1332,7 +1333,7 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
             );
             let row_w = display_width(state.composer.row_text(row));
             if PROMPT_WIDTH + row_w + badge.width() + 2 <= width {
-                buf.put_line(width - badge.width(), at, &badge, badge.width());
+                buf.put_line(width - badge.width(), at, &badge, width);
             }
         }
     }

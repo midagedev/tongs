@@ -75,6 +75,11 @@ impl Ui {
     }
 
     #[must_use]
+    pub fn due(&mut self) -> Vec<Effect> {
+        self.state.due()
+    }
+
+    #[must_use]
     pub fn holds_keys(&self) -> bool {
         self.state.holds_keys()
     }
