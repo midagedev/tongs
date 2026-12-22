@@ -289,9 +289,14 @@ impl JobsView {
             });
             let keys = hints(&[("esc", "back")], palette);
             let title = overlay_title(&what, palette);
-            // WHY: the way back outranks the rest of a long command, so the title gives up its end to keep the key.
+            // WHY: the way back outranks the rest of a long command, so the title gives up its end to keep the key; on a
+            // screen too narrow for both, the key goes and the title has the row.
             let room = w.saturating_sub(keys.width() + 2);
-            put_pair(buf, 0, &title.truncated(room.max(TITLE_MIN)), Some(&keys));
+            if room >= TITLE_MIN {
+                put_pair(buf, 0, &title.truncated(room), Some(&keys));
+            } else {
+                put_pair(buf, 0, &title, None);
+            }
             let foot = u16::from(seen.is_some() && h >= 3);
             let room = usize::from(h.saturating_sub(1 + foot));
             let skip = follow.lines.len().saturating_sub(room);

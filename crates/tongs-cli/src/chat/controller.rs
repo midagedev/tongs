@@ -3038,7 +3038,8 @@ fn end_words(end: JobEnd) -> (String, bool) {
     }
 }
 
-// WHY: the time a job ran in the words of its live row and of the model's note: `40s`, then `2m 3s`.
+// WHY: the end row says the time a job ran as the model's note does (`40s`, then `2m 3s`), so the two rows that tell of
+// one end agree; the live row and `/jobs` count in the status bar's clock (`1m12s`).
 fn ran_words(ran: Duration) -> String {
     let seconds = ran.as_secs();
     if seconds < 60 {

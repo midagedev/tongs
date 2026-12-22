@@ -842,6 +842,24 @@ fn a_job_note_row_says_the_model_was_told_and_names_the_log_by_its_folder_and_fi
         "the log is the last `(log: ` of the line, so a command that holds the words keeps them"
     );
     assert_eq!(
+        map(
+            &mut mapper,
+            &noted(
+                "Context from tongs, not from the user: [1] exited 0 after 12s: ./ci (log: /home/me/s/logs/shell-1.log, 13 lines)\nci passed\n[2] exited 1 after 3s: make lint (log: /home/me/s/logs/shell-2.log, 20 lines)\n[9] a line the job printed\nlint: 2 errors"
+            )
+        ),
+        [
+            UiEvent::Noted {
+                text: "told the model [1] exited 0 after 12s: ./ci (log: logs/shell-1.log, 13 lines)".to_owned()
+            },
+            UiEvent::Noted {
+                text: "told the model [2] exited 1 after 3s: make lint (log: logs/shell-2.log, 20 lines)"
+                    .to_owned()
+            }
+        ],
+        "a note that names two jobs is a row each, and a line a job printed is none"
+    );
+    assert_eq!(
         map(&mut mapper, &noted("a note another build wrote")),
         [UiEvent::Noted {
             text: "told the model a note another build wrote".to_owned()

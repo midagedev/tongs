@@ -2387,34 +2387,45 @@ fn at_forty_columns_the_job_list_keeps_its_keys_under_the_title_and_a_followed_l
             .is_some_and(|row| row.starts_with("› [2] failed")),
         "and the list follows them: {rows:?}"
     );
-    let mut s = State::new(Config {
-        cols: 40,
-        rows: 16,
-        theme: Theme::Dark,
-        depth: Depth::TrueColor,
-        motion: Motion::Full,
-        keys: Keys::Disambiguated,
-    });
-    at(&mut s, 100_000);
-    jobs(
-        &mut s,
-        vec![job(
-            1,
-            "for i in $(seq 1 900); do echo build step $i; sleep 2; done",
-            None,
-        )],
-    );
-    open_jobs(&mut s);
-    press(&mut s, KeyCode::Enter);
-    let rows = frame_rows(&s);
-    let title = rows.first().map(|row| row.trim_end()).unwrap_or_default();
+    let followed = |cols| {
+        let mut s = State::new(Config {
+            cols,
+            rows: 16,
+            theme: Theme::Dark,
+            depth: Depth::TrueColor,
+            motion: Motion::Full,
+            keys: Keys::Disambiguated,
+        });
+        at(&mut s, 100_000);
+        jobs(
+            &mut s,
+            vec![job(
+                1,
+                "for i in $(seq 1 900); do echo build step $i; sleep 2; done",
+                None,
+            )],
+        );
+        open_jobs(&mut s);
+        press(&mut s, KeyCode::Enter);
+        frame_rows(&s)
+            .first()
+            .map(|row| row.trim_end().to_owned())
+            .unwrap_or_default()
+    };
+    let title = followed(40);
     assert!(
         title.starts_with("tongs · [1] for i in")
             && title.contains('…')
             && title.ends_with("esc back"),
         "a long command gives up its end to the way back: {title:?}"
     );
-    assert!(display_width(title) <= 40, "{title:?}");
+    assert!(display_width(&title) <= 40, "{title:?}");
+    let title = followed(20);
+    assert_eq!(
+        (title.as_str(), display_width(&title)),
+        ("tongs · [1] for i i…", 20),
+        "a screen too narrow for the key gives the title the whole row"
+    );
 }
 
 #[test]

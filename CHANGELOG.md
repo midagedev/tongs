@@ -80,31 +80,31 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   in its result as `jobs`; a run that answers while its jobs still run is told so once and goes on. A call with no
   session (a stop check, a hook) still stops what it left. A reopened session knows an earlier process's jobs only by
   the results in its history.
-- **Chat: `/jobs`, `!cmd &`, end rows and a quit that names running jobs.** `/jobs` with no job says so (with jobs
-  it opens the list below); `/jobs 3` shows the end of its log; `/jobs kill 3`, `%3` or `all` stops jobs, during a
-  turn too. A `!` line that leaves a process running (`!npm run dev &`) keeps it as a job that never wakes the model.
-  A job's end is a transcript row, between turns too: `[3] done · exit 0 after 2m 3s` (`40s` under a minute); a
-  failure is in the warning tone and keeps its name, `[4] failed · exit 1 after 4s (job_ended)`; `[3] ended …` is one
-  kept from what a line left running, whose exit is not its own. The note the model is told is a dim row under it,
-  `· note: told the model [3] exited 0 after 2m 3s: npm test (log: logs/shell-3.log, 40 lines)`, the log named by its
-  folder and file as on the start row, so the row fits; the journal keeps the whole note. The first quit with
-  jobs running names them (`there are running jobs: [3] npm run dev — quit again to stop them and leave
-  (jobs_running)`), kept ones as staying, and so does the first `/new` or opening of another session; a signal is
-  never held. The approval card says when a call runs on as a job.
-- **Chat: running jobs are on the screen.** The status rule counts them (`2 jobs`, only while one runs), and rows
-  above the rule, at most three, name each with its time and its log's last line (`● [3] npm run dev · 1m12s ·
-  Listening on :3000`), a new last line as it is printed, at most four times a second (`LAST_EVERY`),
-  the third `… N more · /jobs` when more run; a narrow screen drops the last line and then the command, and a
-  screen of 6 rows or fewer draws none. The mark is still `●` between turns, so an idle chat redraws once a second
-  for the time only. `show.jobs: false` hides the rows; the count stays. `/jobs` opens a list (`↑↓ move  ⏎ follow  x
-  stop  esc close`, on the row under the title where the keys do not fit beside it, as at 40 columns): Enter follows a
-  job's log, its last 16 KiB read again once a second by the chat's own timer (`esc back`, kept where a long command is
-  cut to make room), `x` asks `x again to stop [3]` and a second `x` within a second stops it, as Ctrl-C's quit does,
-  and an unanswered `x` lapses after that second (#93). `/jobs 3` and `/jobs kill 3` work as before. A job's start is
-  a dim row: under the call's card (`[3] running · pid 4242 · logs/shell-3.log`), and for a `!` line in the
-  transcript. `tongs-tui`: `Ui::due`, what an open view owes by the clock, is new; `tongs-core`: `Jobs::changed` also
-  wakes on a job's new last line, at most four times a second a job, and `Session::wakes_on_jobs` and `Jobs::wakes`
-  are new.
+- **Chat: `/jobs`, `!cmd &`, end rows and a quit that names running jobs.** `/jobs` with no job says so (with jobs it
+  opens the list below); `/jobs 3` shows the end of its log; `/jobs kill 3`, `%3` or `all` stops jobs, during a turn
+  too. A `!` line that leaves a process running (`!npm run dev &`) keeps it as a job that never wakes the model. A job's
+  end is a transcript row, between turns too: `[3] done · exit 0 after 2m 3s` (`40s` under a minute); a failure is in
+  the warning tone and keeps its name, `[4] failed · exit 1 after 4s (job_ended)`; `[3] ended …` is one kept from what a
+  line left running, whose exit is not its own. The note the model is told is a dim row under it, `· note: told the
+  model [3] exited 0 after 2m 3s: npm test (log: logs/shell-3.log, 40 lines)`, a row for each job one note names, the
+  log named by its folder and file as on the start row, so the row fits; the journal keeps the whole note. The first
+  quit with jobs running names them (`there are running jobs: [3] npm run dev — quit again to stop them and leave
+  (jobs_running)`), kept ones as staying, and so does the first `/new` or opening of another session; a signal is never
+  held. The approval card says when a call runs on as a job.
+- **Chat: running jobs are on the screen.** The status rule counts them (`2 jobs`, only while one runs), and rows above
+  the rule, at most three, name each with its time and its log's last line (`● [3] npm run dev · 1m12s · Listening on
+  :3000`), a new last line as it is printed, at most four times a second (`LAST_EVERY`, the last of a burst at the end
+  of its quarter second), the third `… N more · /jobs` when more run; a narrow screen drops the last line and then the
+  command, and a screen of 6 rows or fewer draws none. The mark is still `●` between turns, so an idle chat redraws once
+  a second for the time only. `show.jobs: false` hides the rows; the count stays. `/jobs` opens a list (`↑↓ move  ⏎
+  follow  x stop  esc close`, on the row under the title where the keys do not fit beside it, as at 40 columns): Enter
+  follows a job's log, its last 16 KiB read again once a second by the chat's own timer (`esc back`, kept where a long
+  command is cut to make room, dropped where even 12 columns of title would not fit beside it), `x` asks `x again to
+  stop [3]` and a second `x` within a second stops it, as Ctrl-C's quit does, and an unanswered `x` lapses after that
+  second (#93). `/jobs 3` and `/jobs kill 3` work as before. A job's start is a dim row: under the call's card (`[3]
+  running · pid 4242 · logs/shell-3.log`), and for a `!` line in the transcript. `tongs-tui`: `Ui::due`, what an open
+  view owes by the clock, is new; `tongs-core`: `Jobs::changed` also wakes on a job's new last line, at most four times
+  a second a job and by one timer for the last of a burst, and `Session::wakes_on_jobs` and `Jobs::wakes` are new.
 - **Chat: the jobs count outlasts the rest of the status rule.** On a narrow screen the right part of the rule (path,
   mode) is cut with `…` to keep `2 jobs`; the count is dropped only when it does not fit even alone.
 - **Chat: Ctrl-B moves the model's running `shell` call to the background.** The hint row says `esc stop  ctrl-b

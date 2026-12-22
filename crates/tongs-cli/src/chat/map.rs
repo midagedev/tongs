@@ -1025,9 +1025,10 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
             change: TodoChange::Nudged,
         }],
         NoteKind::Check => check_rows(text),
-        NoteKind::Job => vec![UiEvent::Noted {
-            text: job_said(text),
-        }],
+        NoteKind::Job => job_said(text)
+            .into_iter()
+            .map(|text| UiEvent::Noted { text })
+            .collect(),
         NoteKind::Place
         | NoteKind::Memory
         | NoteKind::Unattended
@@ -1041,19 +1042,32 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
     }
 }
 
-// WHY: the end row already said how the job ended; this row says the model was told, naming the log as the start row
-// does. The note's whole text, with the full path and the log's last lines, is the journal's.
-fn job_said(text: &str) -> String {
-    let first = note_said(text).lines().next().unwrap_or_default();
-    let shown = first
-        .rfind(LOG_LEAD)
-        .and_then(|at| {
-            let (head, rest) = first.split_at(at);
-            let (path, count) = rest.get(LOG_LEAD.len()..)?.rsplit_once(", ")?;
-            Some(format!("{head}{LOG_LEAD}{}, {count}", near(path)))
-        })
-        .unwrap_or_else(|| first.to_owned());
-    format!("told the model {shown}")
+// WHY: the end row said how a job ended; this says the model was told, a row each job a note names (its `[N]` line, the
+// log as the start row names it). The log's last lines under each, and the full path, are the journal's.
+fn job_said(text: &str) -> Vec<String> {
+    let said = note_said(text);
+    let jobs: Vec<String> = said.lines().filter_map(job_line).collect();
+    if jobs.is_empty() {
+        let first = said.lines().next().unwrap_or_default();
+        return vec![format!("told the model {first}")];
+    }
+    jobs.into_iter()
+        .map(|line| format!("told the model {line}"))
+        .collect()
+}
+
+fn job_line(line: &str) -> Option<String> {
+    let (number, _) = line.strip_prefix('[')?.split_once("] ")?;
+    if number.is_empty()
+        || !number.bytes().all(|b| b.is_ascii_digit())
+        || !line.ends_with(" lines)")
+    {
+        return None;
+    }
+    let at = line.rfind(LOG_LEAD)?;
+    let (head, rest) = line.split_at(at);
+    let (path, count) = rest.get(LOG_LEAD.len()..)?.rsplit_once(", ")?;
+    Some(format!("{head}{LOG_LEAD}{}, {count}", near(path)))
 }
 
 const LOG_LEAD: &str = " (log: ";

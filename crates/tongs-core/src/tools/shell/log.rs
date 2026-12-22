@@ -56,6 +56,14 @@ pub(crate) struct Seen {
     pub(crate) last: String,
     pub(crate) lines: u64,
     told: Option<Instant>,
+    trailing: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Wake {
+    Now,
+    At(Instant),
+    No,
 }
 
 // PIN(2026-12-18): design value. The last line a job's live row shows: wider than any terminal row it is cut to.
@@ -63,7 +71,8 @@ const LAST_MOST: usize = 240;
 
 // PIN(2026-12-22): design value. A new last line wakes whoever watches the jobs at most four times a second: a job that
 // prints once a second has each line on its row as it lands, not at the row's next second, and a chatty one wakes the
-// chat no more often than a person reads a row.
+// chat no more often than a person reads a row. A line held back is told at the end of its quarter second, by one timer
+// a job at most, so the last line of a burst is on the row within 250 ms and a job that prints nothing sets none.
 const LAST_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Debug)]
@@ -141,10 +150,8 @@ impl Spool {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if let Some(watch) = &self.seen
-                && watch.saw(&bytes)
-            {
-                watch.changed.notify_one();
+            if let Some(watch) = &self.seen {
+                watch.wake(watch.saw(&bytes));
             }
             let job = match std::mem::replace(&mut self.state, State::Off) {
                 State::Waiting { dir, work } => {
@@ -213,7 +220,27 @@ impl Spool {
 }
 
 impl Watch {
-    fn saw(&self, bytes: &[u8]) -> bool {
+    fn wake(&self, wake: Wake) {
+        match wake {
+            Wake::Now => self.changed.notify_one(),
+            Wake::At(at) => {
+                let seen = Arc::clone(&self.seen);
+                let changed = Arc::clone(&self.changed);
+                drop(tokio::spawn(async move {
+                    tokio::time::sleep_until(at).await;
+                    {
+                        let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                        seen.trailing = false;
+                        seen.told = Some(seen.told.map_or(at, |told| told.max(at)));
+                    }
+                    changed.notify_one();
+                }));
+            }
+            Wake::No => {}
+        }
+    }
+
+    fn saw(&self, bytes: &[u8]) -> Wake {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         let text = String::from_utf8_lossy(bytes);
         let count = u64::try_from(text.matches('\n').count()).unwrap_or(u64::MAX);
@@ -224,23 +251,30 @@ impl Watch {
             .map(str::trim)
             .find(|line| !line.is_empty())
         else {
-            return false;
+            return Wake::No;
         };
         let line = line
             .get(..line.floor_char_boundary(LAST_MOST))
             .unwrap_or_default();
         if line == seen.last {
-            return false;
+            return Wake::No;
         }
         line.clone_into(&mut seen.last);
         let now = Instant::now();
-        let due = seen
-            .told
-            .is_none_or(|told| now.duration_since(told) >= LAST_EVERY);
-        if due {
-            seen.told = Some(now);
+        match seen.told {
+            Some(told) if now.duration_since(told) < LAST_EVERY => {
+                if seen.trailing {
+                    Wake::No
+                } else {
+                    seen.trailing = true;
+                    Wake::At(told + LAST_EVERY)
+                }
+            }
+            Some(_) | None => {
+                seen.told = Some(now);
+                Wake::Now
+            }
         }
-        due
     }
 }
 
@@ -469,7 +503,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_new_last_line_wakes_the_jobs_watcher_at_most_four_times_a_second() {
+    async fn a_new_last_line_wakes_the_jobs_watcher_four_times_a_second_and_at_a_burst_end() {
         let cancel = CancellationToken::new();
         let seen = Arc::new(Mutex::new(Seen::default()));
         let changed = Arc::new(Notify::new());
@@ -485,21 +519,36 @@ mod tests {
         assert!(woke().await, "a job's first line wakes the watcher at once");
         assert_eq!(last(), "step 1/40 ok");
         spool.push(None, b"step 2/40 ok\n".to_vec(), &cancel).await;
+        spool.push(None, b"step 3/40 ok\n".to_vec(), &cancel).await;
         assert!(
             !woke().await,
-            "another within a quarter second waits for the row's own second"
+            "more within a quarter second wait for the end of it"
         );
-        assert_eq!(last(), "step 2/40 ok", "though the line is kept at once");
+        assert_eq!(last(), "step 3/40 ok", "though the line is kept at once");
         tokio::time::advance(LAST_EVERY).await;
+        tokio::task::yield_now().await;
+        assert!(
+            woke().await,
+            "the last of the burst is told at the end of the quarter second"
+        );
+        assert!(!woke().await, "once, by one timer");
         spool
-            .push(None, b"step 2/40 ok\n\n".to_vec(), &cancel)
+            .push(None, b"step 3/40 ok\n\n".to_vec(), &cancel)
             .await;
-        assert!(!woke().await, "the same last line again is no news");
-        spool.push(None, b"step 3/40 ok\n".to_vec(), &cancel).await;
-        assert!(woke().await, "a new one a quarter second on wakes it again");
+        tokio::time::advance(LAST_EVERY).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !woke().await,
+            "the same last line again is no news, and sets no timer"
+        );
+        spool.push(None, b"step 4/40 ok\n".to_vec(), &cancel).await;
+        assert!(
+            woke().await,
+            "a new one a quarter second on wakes it at once"
+        );
         assert_eq!(
             seen.lock().expect("seen").lines,
-            5,
+            6,
             "and every line is counted"
         );
     }
