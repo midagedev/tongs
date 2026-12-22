@@ -5,6 +5,13 @@ contract, for people and agents alike, is [`AGENTS.md`](AGENTS.md); the reasons 
 [`docs/design.md`](docs/design.md); the code-shape rules (R1 to R42) are in [`docs/rust-quality.md`](docs/rust-quality.md).
 Read `AGENTS.md` first: its "Never" list is short and every item in it fails a review.
 
+## Contributions made with agents are welcome
+
+Use a coding agent for the code, the issue or the pull request, as much as you
+like. Point it at [`AGENTS.md`](AGENTS.md) first. The bar is the same as for
+any other change: it does what the description says, and the checks below were
+really run.
+
 ## Before you start
 
 - For a bug, open an issue with the template. For a feature, open an issue first and say what you want to do; a change
