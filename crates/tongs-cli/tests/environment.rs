@@ -345,6 +345,9 @@ fn a_variable_named_by_shell_env_still_reaches_the_command_through_the_second_st
     })
 }
 
+// WHY: no process can hold this number; a small one may be open in the child, handed down by what started the tests.
+const NEVER_OPEN: &str = "2147483647";
+
 #[test]
 fn a_launch_variable_that_somebody_set_is_refused_by_name_and_nothing_is_read_from_it() -> Res<()> {
     alone(async {
@@ -353,7 +356,7 @@ fn a_launch_variable_that_somebody_set_is_refused_by_name_and_nothing_is_read_fr
         for (value, code, name) in [
             ("banana", CONFIG, "launch_marker_bad"),
             ("0", CONFIG, "launch_marker_bad"),
-            ("9", INTERNAL, "launch_receive_failed"),
+            (NEVER_OPEN, INTERNAL, "launch_receive_failed"),
         ] {
             let ran = rig
                 .run(&server.url(), &[], &[("TONGS_LAUNCH", value)])
