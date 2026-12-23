@@ -5379,6 +5379,7 @@ mod notices {
 }
 
 mod modes;
+mod program_status;
 mod sandbox;
 mod speeds;
 mod title;

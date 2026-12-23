@@ -655,6 +655,7 @@ pub enum UiEvent {
         left_out: LeftOut,
     },
     TurnStarted,
+    UpkeepStarted,
     TurnRestored,
     TextDelta {
         text: String,

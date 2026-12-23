@@ -24,6 +24,7 @@ mod pacer;
 mod permission;
 mod plain;
 mod present;
+pub mod program_status;
 mod sessions;
 mod settle;
 mod shell;

@@ -37,6 +37,7 @@ use crate::menu::OpenMenu;
 use crate::meter::meter_rows;
 use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
 use crate::permission::{ModeShown, SandboxShown, cycles_mode};
+use crate::program_status::{ProgramStatus, Rest};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
@@ -55,9 +56,9 @@ use crate::tree::TreeModel;
 use crate::view::{LIVE_THOUGHT_DELAY_MS, needed, plan};
 pub(crate) use mode::{
     Activity, After, Compose, Editing, Ember, Mode, Overlay, Queued, QueuedAt, Reasoning, Run,
-    RunningTool, Stage, Work,
+    RunningTool, Stage, Wanted, Work,
 };
-use mode::{Asked, EditFate, Ending, Finished, Keyed, Opened, Rule, Sent, Wanted};
+use mode::{Asked, EditFate, Ending, Finished, Keyed, Opened, Rule, Sent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -390,6 +391,8 @@ pub struct State {
     window: Window,
     lent: Lent,
     pub(crate) mode: Mode,
+    rest: Rest,
+    worked: bool,
     pub(crate) stream: Stream,
     pub(crate) model: Option<String>,
     engine: Option<String>,
@@ -446,6 +449,8 @@ impl State {
             window: Window::Seen,
             lent: Lent::Held,
             mode: Mode::default(),
+            rest: Rest::default(),
+            worked: false,
             stream: Stream::default(),
             model: None,
             engine: None,
@@ -507,6 +512,34 @@ impl State {
             Mode::Running(run) if run.card().is_some() => Attention::Asking,
             Mode::Running(_) => Attention::Working,
             Mode::Idle { .. } => Attention::Idle,
+        }
+    }
+
+    #[must_use]
+    pub fn program_status(&self) -> ProgramStatus {
+        use crate::title::Attention;
+        match self.attention() {
+            Attention::Asking => ProgramStatus::AwaitingApproval,
+            Attention::Working => ProgramStatus::Working,
+            Attention::Idle => ProgramStatus::Resting(self.rest),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn take_worked(&mut self) -> bool {
+        mem::take(&mut self.worked)
+    }
+
+    fn note_work(&mut self) {
+        if let Mode::Running(run) = &self.mode {
+            self.worked |= run.is_live() && run.card().is_none();
+        }
+    }
+
+    fn upkeep_started(&mut self) {
+        self.turn_started();
+        if let Mode::Running(run) = &mut self.mode {
+            run.upkeep = true;
         }
     }
 
@@ -1196,6 +1229,7 @@ impl State {
     }
 
     fn refused(&mut self, reason: &str, next_step: &str) -> Vec<Effect> {
+        let tells_rest = self.mode.tells_rest();
         let (mode, ending) = mem::take(&mut self.mode).end();
         self.mode = mode;
         match ending {
@@ -1212,7 +1246,7 @@ impl State {
                     queued,
                     read,
                     answer,
-                    wanted: _,
+                    wanted,
                     since: _,
                     usage: _,
                     requests: _,
@@ -1220,6 +1254,9 @@ impl State {
                     source: _,
                     todo,
                 } = *finished;
+                if tells_rest {
+                    self.rest = Rest::refused(wanted);
+                }
                 self.end_live(reasoning, tools);
                 self.todo_ended(todo, End::Stopped);
                 self.refusal_rows(read, reason, next_step);
@@ -1273,6 +1310,7 @@ impl State {
     }
 
     fn turn_ended(&mut self, stop: &Stop) -> Vec<Effect> {
+        let tells_rest = self.mode.tells_rest();
         let (next, ending) = mem::take(&mut self.mode).end();
         let finished = match ending {
             Ending::Nothing => {
@@ -1297,6 +1335,9 @@ impl State {
             source: _,
             todo,
         } = *finished;
+        if tells_rest {
+            self.rest = Rest::after(stop, wanted);
+        }
         self.end_live(reasoning, tools);
         let cut = match stop {
             Stop::Done => None,
@@ -1489,6 +1530,7 @@ impl State {
         self.context = None;
         self.uncounted_images = 0;
         self.title = None;
+        self.rest = Rest::Idle;
         self.todo.list = TodoList::default();
         self.fold = None;
         self.step_over_edit(|mode, _| mode.resumed());
@@ -1716,6 +1758,7 @@ impl State {
                 return self.sessions_listed(sessions, left_out);
             }
             UiEvent::TurnStarted => self.turn_started(),
+            UiEvent::UpkeepStarted => self.upkeep_started(),
             UiEvent::TurnRestored => self.turn_restored(),
             UiEvent::TextDelta { text } => self.text(&text),
             UiEvent::ReasoningDelta { text } => self.reasoned(&text),
@@ -2214,6 +2257,7 @@ impl State {
         }
         self.mode.rearm(now);
         self.window = Window::Seen;
+        self.rest = Rest::Idle;
         if let Some((reason, next_step)) = kept {
             let rows = refusal_rows(&reason, &next_step, self.cols, self.palette);
             self.put_notice(rows);
@@ -2297,6 +2341,7 @@ impl State {
         if !is_text_delta {
             self.settle_stream();
         }
+        self.note_work();
         effects
     }
 

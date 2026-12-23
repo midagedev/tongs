@@ -3772,6 +3772,68 @@ fn exists(chat: &mut Chat, path: &Path) -> Res<()> {
     Ok(())
 }
 
+fn statuses(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .split("\x1b]7501;")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("\x1b\\"))
+        .map(|(body, _)| body.to_owned())
+        .collect()
+}
+
+#[test]
+fn the_terminal_is_told_what_the_chat_does_and_a_reopened_session_rests_idle() -> Res<()> {
+    let dir = Tmp::new("program-status")?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "write",
+            r#"{"path":"note.txt","content":"hi\n"}"#,
+        )),
+        Reply::text("Wrote note.txt."),
+    ])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.keys(b"write a note\r")?;
+    chat.expect("y allow once")?;
+    chat.until("the approval armed", armed)?;
+    chat.keys(b"y")?;
+    chat.expect("Wrote note.txt.")?;
+    chat.wrote(b"\x1b]7501;state=done:app=tongs\x1b\\")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert_eq!(
+        statuses(&chat.bytes()),
+        [
+            "state=idle:app=tongs",
+            "state=working:app=tongs",
+            "state=blocked:kind=permission:app=tongs",
+            "state=working:app=tongs",
+            "state=done:app=tongs",
+            "state=clear",
+        ]
+    );
+
+    let mut again = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["-c"],
+            ..PLAIN
+        },
+    )?;
+    again.expect("Wrote note.txt.")?;
+    again.turn_over()?;
+    again.keys(b"\x04")?;
+    assert_eq!(again.exit()?, Some(0), "quit");
+    assert_eq!(
+        statuses(&again.bytes()),
+        ["state=idle:app=tongs", "state=clear"],
+        "a turn read back from the journal is not one that just ended"
+    );
+    Ok(())
+}
+
 #[test]
 fn ctrl_g_hands_the_terminal_to_a_real_editor_and_puts_what_it_saved_back_for_enter_to_send()
 -> Res<()> {
@@ -3847,6 +3909,18 @@ fn ctrl_g_hands_the_terminal_to_a_real_editor_and_puts_what_it_saved_back_for_en
     );
     chat.keys(b"\r")?;
     chat.expect("Got it.")?;
+    chat.wrote(b"\x1b]7501;state=done:app=tongs\x1b\\")?;
+    assert_eq!(
+        statuses(&chat.bytes()),
+        [
+            "state=idle:app=tongs",
+            "state=clear",
+            "state=idle:app=tongs",
+            "state=working:app=tongs",
+            "state=done:app=tongs",
+        ],
+        "cleared for the editor and reported again after it"
+    );
     let requests = chat_requests(&server);
     let body = &requests.first().ok_or("a request")?.body;
     assert_eq!(requests.len(), 1, "Enter sends it, once: {requests:?}");

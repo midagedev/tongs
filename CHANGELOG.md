@@ -12,6 +12,18 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## Unreleased
+
+### Chat
+
+- **The chat reports its state to the terminal (#90).** `tongs chat` writes OSC 7501, the Program Status Protocol, when
+  its state changes: `working`, `blocked` with `kind=permission` while an approval waits, `done`, `error`, `idle`, and
+  `clear` where the terminal is given back. A runtime that hosts the chat can wait for a turn to end without reading the
+  screen, and a run too short for a frame of its own is reported too. A background job has no report of its own yet. No
+  byte of a request changes.
+- **`tongs-tui`: the module `program_status`, `State::program_status`, `Ui::take_worked` and `UiEvent::UpkeepStarted` are
+  new.** The last one starts the run of a compaction nobody asked for, whose end leaves the status of the turn before it.
+
 ## 0.1.7 — 2026-12-21
 
 ### Retries
