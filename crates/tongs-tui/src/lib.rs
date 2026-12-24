@@ -48,7 +48,9 @@ mod width;
 
 pub use buffer::{Buffer, Cell};
 pub use composer::{HISTORY_LIMIT, KeyUse, is_interrupt_key, key_use, opens_editor};
-pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, scrub, setup, teardown};
+pub use esc::{
+    Keys, Newline, Surface, base64, copy_to_clipboard, fresh_line, scrub, setup, teardown,
+};
 pub use event::{
     Ask, Cut, DecodeRate, Edited, Engine, Figures, FileListing, Held, HookListing, HookRow,
     HookRowKind, JobLine, JobLineEnd, KeptTurn, LeftOut, McpCard, McpListing, McpState, Mono,

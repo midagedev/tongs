@@ -1,7 +1,11 @@
+use crate::esc::base64;
 use crate::event::Stop;
 use crate::state::Wanted;
 
 const REPORT: &[u8] = b"\x1b]7501;";
+
+// PIN(2026-12-24): the Program Status Protocol, revision 0.4: a `msg` is at most 2048 bytes before its base64.
+const MAX_MESSAGE: usize = 2048;
 
 pub const CLEAR: &[u8] = b"\x1b]7501;state=clear\x1b\\";
 
@@ -31,28 +35,41 @@ impl Rest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProgramStatus {
     Resting(Rest),
     Working,
-    AwaitingApproval,
+    AwaitingApproval { tool: String },
 }
 
 impl ProgramStatus {
-    const fn pairs(self) -> &'static [u8] {
+    const fn pairs(&self) -> &'static [u8] {
         match self {
             ProgramStatus::Resting(Rest::Idle) => b"state=idle:app=tongs",
             ProgramStatus::Resting(Rest::Done) => b"state=done:app=tongs",
             ProgramStatus::Resting(Rest::Failed) => b"state=error:app=tongs",
             ProgramStatus::Working => b"state=working:app=tongs",
-            ProgramStatus::AwaitingApproval => b"state=blocked:kind=permission:app=tongs",
+            ProgramStatus::AwaitingApproval { .. } => b"state=blocked:kind=permission:app=tongs",
         }
     }
 
     #[must_use]
-    pub fn report(self) -> Vec<u8> {
-        [REPORT, self.pairs(), b"\x1b\\"].concat()
+    pub fn report(&self) -> Vec<u8> {
+        let mut bytes = [REPORT, self.pairs()].concat();
+        if let ProgramStatus::AwaitingApproval { tool } = self
+            && is_message(tool)
+        {
+            bytes.extend_from_slice(b":msg=");
+            bytes.extend(base64(tool.as_bytes()));
+        }
+        bytes.extend_from_slice(b"\x1b\\");
+        bytes
     }
+}
+
+// WHY: an MCP server names its own tools, and one control character makes the terminal drop the whole report.
+fn is_message(tool: &str) -> bool {
+    (1..=MAX_MESSAGE).contains(&tool.len()) && !tool.chars().any(char::is_control)
 }
 
 #[must_use]
@@ -84,14 +101,32 @@ mod tests {
                 "\x1b]7501;state=working:app=tongs\x1b\\",
             ),
             (
-                ProgramStatus::AwaitingApproval,
-                "\x1b]7501;state=blocked:kind=permission:app=tongs\x1b\\",
+                awaiting("shell"),
+                "\x1b]7501;state=blocked:kind=permission:app=tongs:msg=c2hlbGw=\x1b\\",
             ),
         ] {
             assert_eq!(
                 String::from_utf8_lossy(&status.report()),
                 wanted,
                 "{status:?}"
+            );
+        }
+    }
+
+    fn awaiting(tool: &str) -> ProgramStatus {
+        ProgramStatus::AwaitingApproval {
+            tool: tool.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_tool_name_no_terminal_takes_is_left_out_and_the_wait_still_reported() {
+        let long = "x".repeat(MAX_MESSAGE + 1);
+        for name in ["", "a\nb", "a\u{1b}]0;x\u{7}", "a\u{9b}m", long.as_str()] {
+            assert_eq!(
+                String::from_utf8_lossy(&awaiting(name).report()),
+                "\x1b]7501;state=blocked:kind=permission:app=tongs\x1b\\",
+                "{name:?}"
             );
         }
     }

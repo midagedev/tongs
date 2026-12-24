@@ -3810,7 +3810,7 @@ fn the_terminal_is_told_what_the_chat_does_and_a_reopened_session_rests_idle() -
         [
             "state=idle:app=tongs",
             "state=working:app=tongs",
-            "state=blocked:kind=permission:app=tongs",
+            "state=blocked:kind=permission:app=tongs:msg=d3JpdGU=",
             "state=working:app=tongs",
             "state=done:app=tongs",
             "state=clear",

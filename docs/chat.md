@@ -33,12 +33,13 @@ is built.
 - **The chat tells the terminal what it does.** A terminal or a runtime that hosts the chat can read its state from
   OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), instead of
   guessing it from the title or from silence. The report is `ESC ] 7501 ; state=<state>:app=tongs ESC \`: `working`
-  while a run works, `blocked` with `kind=permission` while an approval waits for you, `done` when a run ended by itself,
+  while a run works, `blocked` with `kind=permission` while an approval waits for you (its `msg` is the name of the tool
+  that asks, in base64: `shell`, `edit`, an MCP server's), `done` when a run ended by itself,
   `error` when it was cut or failed, and `idle` before the first run, after a run you stopped, after your editor closes
   (a run that ended while it was open is told as it ended) and in a session just opened. A `!` line, `/compact` and `/model` are runs too; a `!` command that ran to its end is
   `done` whatever its exit code. A compaction that starts by itself is `working`, and however it ends the turn before it
   stays `done`. A report is written when the state changes, never per token, a run too short for a frame of its own is
-  still `working` and then its end, and none holds text of the session. `state=clear` is written where the terminal is
+  still `working` and then its end, and none holds text of the session: not the command, the path or the diff that waits. `state=clear` is written where the terminal is
   given back (exit, a signal, a panic, the editor's hand-over); the protocol has no narrower one, so it removes every
   record of that terminal, other programs' too. The chat reports
   without asking first whether the terminal reads it, which the protocol allows; a terminal that does not know the
