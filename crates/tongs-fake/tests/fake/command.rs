@@ -309,7 +309,7 @@ async fn a_command_that_cannot_serve_ends_with_a_named_line_and_its_own_exit_cod
                 absent.to_str().ok_or("a path that is not UTF-8")?,
             ],
             66,
-            "tongs-fake: no_script: cannot read",
+            "tongs-fake: script_unreadable: cannot read",
         ),
     ];
     for (arguments, code, names) in cases {

@@ -48,7 +48,7 @@ impl fmt::Display for Failure {
             Self::Usage(error) => write!(f, "{error}"),
             Self::Unreadable { script, source } => write!(
                 f,
-                "no_script: cannot read {}: {source} — give --script a file that exists",
+                "script_unreadable: cannot read {}: {source} — give --script a file that exists",
                 script.display()
             ),
             Self::BadScript { script, source } => {
