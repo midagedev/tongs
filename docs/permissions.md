@@ -416,7 +416,9 @@ path under `/tmp`: a refused write in the middle of a script does not always fai
 ```
 
 It says "may": the operating system reports a sandbox refusal and an ordinary permission error alike. The tool's
-description and its schema do not mention the sandbox, so the request the model is sent is the one it was.
+description tells the model to put temporary files in `${TMPDIR:-/tmp}` and that `/tmp` itself may be read-only. It does
+not mention the sandbox and is the same with it on or off, so the setting does not change the request. The form with a
+default is for a command that runs unconfined where `TMPDIR` is not set.
 
 **Setting it.** The config file's key `sandbox` and the flag `--sandbox NAME` of `tongs chat` and of `tongs run PROMPT`
 take `work-folder` or `off`; the flag wins. With neither, the sandbox is on where the machine can enforce it. A chat and a

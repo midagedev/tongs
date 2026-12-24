@@ -1270,7 +1270,8 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   (`a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly`), and so does one that exits with 0 when the line that
   says so names a path under `/tmp`
   (`a_refused_write_to_the_shared_temp_folder_gets_the_hint_though_the_command_ended_with_zero`). The tool's description
-  and schema never mention the sandbox, so the prefix does not move (`the_tools_description_and_schema_do_not_mention_the_sandbox`, and
+  names `${TMPDIR:-/tmp}` for temporary files, the same bytes with the sandbox on or off; it and the schema never mention
+  the sandbox, so the setting does not move the prefix (`the_tools_description_and_schema_do_not_mention_the_sandbox`, and
   the goldens). A
   machine that cannot enforce it is a named state, never a quiet one
   (`nothing_asked_and_no_engine_runs_the_command_unconfined_and_the_state_names_why`,

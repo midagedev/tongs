@@ -48,7 +48,7 @@ use crate::workfolder::WorkPath;
 
 fn description() -> String {
     format!(
-        "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. A command with no timeout_s is ended after {} and none runs longer than {}. For a server or a longer job, end the command with & or set run_in_background: it runs on as job [N] with its output in the log the result names, you are told when it ends, and stop: \"N\" stops it. Output is cut in the middle if it is long, and the result says how much. Prefer the file tools for reading and changing files.",
+        "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. A command with no timeout_s is ended after {} and none runs longer than {}. For a server or a longer job, end the command with & or set run_in_background: it runs on as job [N] with its output in the log the result names, you are told when it ends, and stop: \"N\" stops it. Output is cut in the middle if it is long, and the result says how much. Put temporary files in ${{TMPDIR:-/tmp}}: /tmp itself may be read-only. Prefer the file tools for reading and changing files.",
         DEFAULT_SHELL_TIMEOUT.words(),
         MAX_SHELL_TIMEOUT.words()
     )

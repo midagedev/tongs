@@ -14,6 +14,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## 0.1.8 — unreleased
 
+- **The `shell` description says where temporary files go: `${TMPDIR:-/tmp}`, since `/tmp` itself may be read-only.** In one
+  run the model wrote a 6 KB script to `/tmp` twice, was refused by the sandbox each time and wrote it again under
+  `$TMPDIR` (#35). The tool definitions of a new session change by 70 bytes (`tests/golden/tools/01.request.json`
+  re-recorded, the one difference); a session made earlier keeps the definitions in its header, so its prefix does not
+  move. The wire function writes nothing new, so there is no `PREFIX_MOVES` entry.
 - **The sandbox hint, which names `$TMPDIR`, is also added when the command exited with 0** if a line of its output is a
   denial that names a path under `/tmp`. Before, a script that went on after the refused write got no hint.
 

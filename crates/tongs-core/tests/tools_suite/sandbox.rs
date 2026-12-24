@@ -944,6 +944,13 @@ fn the_tools_description_and_schema_do_not_mention_the_sandbox() {
     assert!(!text.to_lowercase().contains("sandbox"), "{text}");
 }
 
+#[test]
+fn the_tools_description_names_the_temp_folder_in_a_form_that_works_where_tmpdir_is_unset() {
+    let tool = ShellTool::for_model().expect("the built-in spec is valid");
+    let text = tool.spec().description();
+    assert!(text.contains("${TMPDIR:-/tmp}"), "{text}");
+}
+
 fn every_reason() -> Vec<Unavailable> {
     vec![
         Unavailable::NoLandlock,
