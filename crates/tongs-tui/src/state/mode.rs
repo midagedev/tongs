@@ -338,6 +338,7 @@ pub(crate) struct Run {
     pub(crate) answer: String,
     pub(crate) source: Source,
     pub(crate) work: Work,
+    pub(crate) upkeep: bool,
     pub(crate) todo: RunTodo,
 }
 
@@ -389,6 +390,7 @@ impl Run {
             answer: String::new(),
             source,
             work: Work::Model,
+            upkeep: false,
             todo: RunTodo::Entering,
         }
     }
@@ -417,6 +419,10 @@ impl Run {
                 },
             )
         }
+    }
+
+    pub(crate) const fn is_live(&self) -> bool {
+        matches!(self.source, Source::Live { .. })
     }
 
     pub(crate) fn rearm(&mut self, now: Mono) {
@@ -991,6 +997,13 @@ impl Mode {
         (Mode::Running(run), fate)
     }
 
+    pub(crate) const fn tells_rest(&self) -> bool {
+        match self {
+            Mode::Running(run) => run.is_live() && !run.upkeep,
+            Mode::Idle { .. } => false,
+        }
+    }
+
     pub(crate) fn restore(self, now: Mono) -> Mode {
         match self {
             Mode::Idle { compose, overlay } => Mode::Running(Box::new(Run::new(
@@ -1234,6 +1247,7 @@ impl Mode {
                     answer,
                     source,
                     work: _,
+                    upkeep: _,
                     todo,
                 } = *run;
                 let wanted = match &activity {

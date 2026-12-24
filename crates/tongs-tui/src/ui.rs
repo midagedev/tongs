@@ -95,6 +95,11 @@ impl Ui {
     }
 
     #[must_use]
+    pub fn take_worked(&mut self) -> bool {
+        self.state.take_worked()
+    }
+
+    #[must_use]
     pub fn state(&self) -> &State {
         &self.state
     }

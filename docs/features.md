@@ -32,6 +32,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Login and provider keys | sign in or set a key per provider | 7 | partial | M |
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus (a terminal that reports none never rings), and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
+| Program status | tell the terminal or the runtime that hosts the chat whether it works, waits or is done | - | yes (`tongs chat` writes OSC 7501, the Program Status Protocol, when its state changes: `working`, `blocked` for an approval, `done`, `error`, `idle`, and `clear` at exit; no report of its own for a background job) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
 | Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/skills`, `/hooks`, `/stats`, `/server`, `/config`, `/set`, `/theme`, `/inspect`, `/quit`, plus `/<name> [text]` for loaded Agent Skills; no standalone custom command files) | M |
 | MCP client | use tools from MCP servers | 6 | yes (`tongs chat` and `tongs run PROMPT`: stdio servers listed under `mcpServers` in the config file, started with the chat or the run, each call asks unless the mode or a rule decides it first, and a `tongs run PROMPT` refuses a call that would ask, by name; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
@@ -103,7 +104,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Seeing the server | see health, slots, cache and metrics from inside tongs, without curl | - | yes (`tongs server [--json] [--watch SECONDS]` reads `/health`, `/props`, `/slots`, `/metrics`, bloomery's `/cache` and `/cache/files`, and Ollama's `/api/version` and `/api/ps` when `/props` did not answer, at the same time under one 10 s bound; each section says `not offered`, `refused (401)`, `loading`, `unreachable` or `unreadable`, never an invented value, and a route that answered 404 is not asked again; `/server` in the chat reads the engine the chat is on, and after a missed reuse adds what the server shows about the slot; `docs/servers.md`, "Seeing the server") | - |
 | Prefix break diagnosis | name the first header, field or message that moved when prefix reuse breaks, or confirm the wire prefix was identical on the server | - | yes (compares each request's header digests, typed fields and `ItemMark` digest chain against the engine's last request; emits one `prefix_break:` line on `tongs run` stderr, one dim row in `tongs chat`, and an optional `cache_break` object on `turn_ended` in `--json` that is omitted on `met` turns) | - |
 
-87 rows: 61 yes, 10 partial, 0 in progress, 16 no.
+88 rows: 62 yes, 10 partial, 0 in progress, 16 no.
 
 ## What works, and what does not exist yet
 

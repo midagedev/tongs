@@ -790,3 +790,30 @@ fn editor_round_trip_pushes_and_pops_terminal_title_once_per_cycle() {
         "3 hand_overs + final give_back = 4 pops total (stack depth returns to 0)"
     );
 }
+
+#[test]
+fn a_reported_status_is_cleared_wherever_the_terminal_is_given_away_and_never_when_none_was_written()
+ {
+    let count = |haystack: &[u8]| -> usize {
+        haystack
+            .windows(program_status::CLEAR.len())
+            .filter(|window| *window == program_status::CLEAR)
+            .count()
+    };
+    let working = program_status::ProgramStatus::Working.report();
+
+    let silent = held(Keys::Legacy);
+    silent.write(b"row").expect("a row");
+    silent.give_back(&[], &[]).expect("give back");
+    assert_eq!(count(&silent.tty.bytes()), 0, "nothing to clear");
+
+    let shared = held(Keys::Legacy);
+    shared.write(&working).expect("a report");
+    shared.write(b"row").expect("a row after it");
+    shared.hand_over(&[]).expect("hand over");
+    assert_eq!(count(&shared.tty.bytes()), 1, "cleared for the editor");
+    shared.take_back(Parting::Clean).expect("take back");
+    shared.write(&working).expect("a report after the editor");
+    shared.give_back(&[], &[]).expect("give back");
+    assert_eq!(count(&shared.tty.bytes()), 2, "and cleared at the end");
+}

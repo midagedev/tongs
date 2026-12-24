@@ -30,6 +30,20 @@ is built.
   opened with `/new`, `/sessions`, `/tree` or `-c` renames it. The terminal's own title is saved when the chat first sets
   one and put back where the terminal is given back (exit, a signal, a panic, the editor's hand-over). `tongs run`
   writes none, and `show.title false` writes nothing at all.
+- **The chat tells the terminal what it does.** A terminal or a runtime that hosts the chat can read its state from
+  OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), instead of
+  guessing it from the title or from silence. The report is `ESC ] 7501 ; state=<state>:app=tongs ESC \`: `working`
+  while a run works, `blocked` with `kind=permission` while an approval waits for you, `done` when a run ended by itself,
+  `error` when it was cut or failed, and `idle` before the first run, after a run you stopped, after your editor closes
+  (a run that ended while it was open is told as it ended) and in a session just opened. A `!` line, `/compact` and `/model` are runs too; a `!` command that ran to its end is
+  `done` whatever its exit code. A compaction that starts by itself is `working`, and however it ends the turn before it
+  stays `done`. A report is written when the state changes, never per token, a run too short for a frame of its own is
+  still `working` and then its end, and none holds text of the session. `state=clear` is written where the terminal is
+  given back (exit, a signal, a panic, the editor's hand-over); the protocol has no narrower one, so it removes every
+  record of that terminal, other programs' too. The chat reports
+  without asking first whether the terminal reads it, which the protocol allows; a terminal that does not know the
+  sequence is to ignore it. A background job has no report of its own: `done` can stand while one still runs. `tongs run`
+  writes none, and `show.title` does not change it.
 - **A row leads with words; its name ends it.** What the chat says to a person is a sentence that tells what happened
   and what to do, then `—` and the next step, and the internal name last and dim in parentheses (`nothing to compact
   yet: … — keep talking, or compact later (nothing_to_compact)`). The name is what the journal, `--json` and the lines

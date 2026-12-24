@@ -4,8 +4,7 @@ use std::mem;
 use std::panic::{self, PanicHookInfo};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tongs_tui::title;
-use tongs_tui::{Keys, Surface, fresh_line, scrub, setup, teardown};
+use tongs_tui::{Keys, Surface, fresh_line, program_status, scrub, setup, teardown, title};
 
 pub(super) trait Tty {
     type Cooked: Send;
@@ -145,6 +144,7 @@ struct Held {
     keys: Keys,
     surface: Surface,
     title: bool,
+    status: bool,
 }
 
 impl Held {
@@ -153,6 +153,9 @@ impl Held {
         bytes.extend(teardown(self.keys));
         if self.title {
             bytes.extend_from_slice(title::POP);
+        }
+        if self.status {
+            bytes.extend_from_slice(program_status::CLEAR);
         }
         bytes
     }
@@ -243,6 +246,7 @@ impl<T: Tty> Shared<T> {
                 keys,
                 surface: Surface::Main,
                 title: false,
+                status: false,
             })),
             tty,
         }
@@ -258,6 +262,7 @@ impl<T: Tty> Shared<T> {
                 self.tty.write_all(bytes)?;
                 held.surface = held.surface.after(bytes);
                 held.title = title::saved_after(held.title, bytes);
+                held.status = program_status::reported_after(held.status, bytes);
                 Ok(())
             }
             Phase::HandedOver { .. } => Err(handed_over()),
@@ -305,6 +310,7 @@ impl<T: Tty> Shared<T> {
         let undone = self.tty.write_all(&held.undo());
         if undone.is_ok() {
             held.title = false;
+            held.status = false;
         }
         let off = self.tty.raw_off();
         let kept = wrote.and(undone).and(off).and_then(|()| self.tty.cooked());

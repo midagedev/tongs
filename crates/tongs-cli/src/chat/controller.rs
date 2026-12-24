@@ -23,6 +23,7 @@ use tongs_core::tools::{
     STOPPED_BACKGROUND_NOTICE, ToolError, Which, WorkFiles,
 };
 use tongs_core::units::Tokens as CoreTokens;
+use tongs_tui::program_status::ProgramStatus;
 use tongs_tui::title;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, HookListing, JobLine, JobLineEnd, Key,
@@ -411,6 +412,7 @@ pub(crate) struct Controller {
     entries: Vec<Listed>,
     workspace: Workspace,
     titled: Titled,
+    reported: Option<ProgramStatus>,
     jobs: Vec<JobView>,
     jobs_shown: Vec<JobLine>,
     jobs_told: bool,
@@ -456,6 +458,7 @@ impl Controller {
             entries: Vec::new(),
             workspace: Workspace::unread(),
             titled: Titled::default(),
+            reported: None,
             jobs: Vec::new(),
             jobs_shown: Vec::new(),
             jobs_told: false,
@@ -860,6 +863,7 @@ impl Controller {
             edited: outcome.edited(),
         });
         self.titled.written = None;
+        self.reported = None;
         self.pacer.mark_dirty();
     }
 
@@ -1363,7 +1367,11 @@ impl Controller {
             self.show(ui_event);
         }
         if survives {
-            self.show(UiEvent::TurnStarted);
+            self.show(if self.in_upkeep() {
+                UiEvent::UpkeepStarted
+            } else {
+                UiEvent::TurnStarted
+            });
         }
         self.scratch = mapped;
         if let Event::TurnEnded { model, .. } = event
@@ -2316,6 +2324,14 @@ impl Controller {
         }
     }
 
+    fn in_upkeep(&self) -> bool {
+        matches!(
+            &self.out,
+            Out::Live(lanes)
+                if matches!(&lanes.job, Job::Run(run) if run.doing == Doing::Compaction(By::Policy))
+        )
+    }
+
     fn compact_when_due(&mut self) {
         let due = self
             .here
@@ -2327,7 +2343,7 @@ impl Controller {
             Out::Live(lanes) if matches!((&lanes.job, &lanes.hold), (Job::Idle, Hold::Nothing))
         );
         if due && idle {
-            self.show(UiEvent::TurnStarted);
+            self.show(UiEvent::UpkeepStarted);
             self.begin(Begin::Compaction(By::Policy));
         }
     }
@@ -2459,6 +2475,7 @@ impl Controller {
         }
         let mut bytes = self.pacer.frame(&mut self.ui, now).unwrap_or_default();
         bytes.extend(self.title_bytes());
+        bytes.extend(self.status_bytes());
         for notice in mem::take(&mut self.notices) {
             bytes.extend(self.notify.bytes(notice));
         }
@@ -2488,6 +2505,18 @@ impl Controller {
         }
         bytes.extend(title::set(&want));
         self.titled.written = Some(want);
+        bytes
+    }
+
+    fn status_bytes(&mut self) -> Vec<u8> {
+        let worked = self.ui.take_worked().then_some(ProgramStatus::Working);
+        let now = self.ui.state().program_status();
+        let mut bytes = Vec::new();
+        for status in worked.into_iter().chain([now]) {
+            if self.reported.replace(status) != Some(status) {
+                bytes.extend(status.report());
+            }
+        }
         bytes
     }
 
