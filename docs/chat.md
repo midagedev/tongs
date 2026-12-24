@@ -35,7 +35,7 @@ is built.
   guessing it from the title or from silence. The report is `ESC ] 7501 ; state=<state>:app=tongs ESC \`: `working`
   while a run works, `blocked` with `kind=permission` while an approval waits for you, `done` when a run ended by itself,
   `error` when it was cut or failed, and `idle` before the first run, after a run you stopped, after your editor closes
-  and in a session just opened. A `!` line, `/compact` and `/model` are runs too; a `!` command that ran to its end is
+  (a run that ended while it was open is told as it ended) and in a session just opened. A `!` line, `/compact` and `/model` are runs too; a `!` command that ran to its end is
   `done` whatever its exit code. A compaction that starts by itself is `working`, and however it ends the turn before it
   stays `done`. A report is written when the state changes, never per token, a run too short for a frame of its own is
   still `working` and then its end, and none holds text of the session. `state=clear` is written where the terminal is

@@ -2224,11 +2224,13 @@ impl State {
 
     fn lend(&mut self) -> Effect {
         let text = self.composer.text().to_owned();
+        self.rest = Rest::Idle;
         self.lent = Lent::lend(&text);
         Effect::OpenEditor { text }
     }
 
     pub(super) fn lend_empty(&mut self) -> Effect {
+        self.rest = Rest::Idle;
         self.lent = Lent::lend("");
         Effect::OpenEditor {
             text: String::new(),
@@ -2257,7 +2259,6 @@ impl State {
         }
         self.mode.rearm(now);
         self.window = Window::Seen;
-        self.rest = Rest::Idle;
         if let Some((reason, next_step)) = kept {
             let rows = refusal_rows(&reason, &next_step, self.cols, self.palette);
             self.put_notice(rows);

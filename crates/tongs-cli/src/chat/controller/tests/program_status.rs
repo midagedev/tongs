@@ -1,6 +1,7 @@
 use super::*;
 use crate::chat::context::Context;
 use crate::chat::controller::Entry;
+use crate::chat::editor::{CommandLine, Editor, Outcome, Variable};
 use crate::config::CompactAt;
 use tongs_tui::{Show, ShowKey};
 
@@ -223,4 +224,50 @@ fn a_hidden_title_leaves_the_status_reported() {
     assert_eq!(frame(&mut rig), [IDLE]);
     rig.send("go");
     assert_eq!(frame(&mut rig), [WORKING]);
+}
+
+fn lent_to_the_editor(rig: &mut Rig) {
+    let line = CommandLine::split("ed").expect("readable").expect("a word");
+    rig.chat.editor(Editor::Set(Variable::Editor, line));
+    rig.key(Key::ctrl('g'));
+    assert!(frame(rig).is_empty(), "the editor has the terminal");
+}
+
+fn editor_closed(rig: &mut Rig) {
+    let now = rig.at();
+    rig.chat.wake(
+        Wake::Edited {
+            outcome: Outcome::Unchanged,
+            size: None,
+        },
+        now,
+    );
+}
+
+#[test]
+fn a_run_that_ends_while_the_editor_is_out_is_reported_as_it_ended_once_the_editor_closes() {
+    for (stop, ended) in [
+        (Stop::EndTurn, DONE),
+        (Stop::Length, FAILED),
+        (Stop::Cancelled, IDLE),
+    ] {
+        let mut rig = opened();
+        rig.send("go");
+        assert_eq!(frame(&mut rig), [WORKING]);
+        lent_to_the_editor(&mut rig);
+        rig.end(stop);
+        editor_closed(&mut rig);
+        assert_eq!(frame(&mut rig), [WORKING, ended]);
+    }
+}
+
+#[test]
+fn a_turn_over_before_the_editor_opened_is_reported_idle_once_the_editor_closes() {
+    let mut rig = opened();
+    rig.send("go");
+    rig.end(Stop::EndTurn);
+    assert_eq!(frame(&mut rig), [WORKING, DONE]);
+    lent_to_the_editor(&mut rig);
+    editor_closed(&mut rig);
+    assert_eq!(frame(&mut rig), [IDLE]);
 }
