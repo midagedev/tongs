@@ -4,7 +4,7 @@
     reason = "a test reads the one kind of entry or result it looks for"
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,10 @@ fn log_of(dir: &TempDir, session: &Session, n: u32) -> PathBuf {
 
 fn job(command: &str) -> serde_json::Value {
     json!({ "command": command, "run_in_background": true })
+}
+
+fn until_up(log: &Path) -> serde_json::Value {
+    json!({ "command": format!("until grep -q up '{}'; do sleep 0.01; done", log.display()) })
 }
 
 async fn prompt(rig: &Rig, session: &Session, steps: Vec<Step>) {
@@ -191,11 +195,13 @@ async fn a_running_job_is_stopped_at_the_end_of_the_session_and_its_log_stays() 
     let (dir, work) = two("jobs-stopped");
     let rig = dir_rig(&dir);
     let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let log = log_of(&dir, &session, 1);
     prompt(
         &rig,
         &session,
         vec![
             Step::reply(&[]).call("c1", "shell", &job("echo up; exec sleep 300")),
+            Step::reply(&[]).call("c2", "shell", &until_up(&log)),
             Step::reply(&["Started."]),
         ],
     )
@@ -212,7 +218,7 @@ async fn a_running_job_is_stopped_at_the_end_of_the_session_and_its_log_stays() 
     );
     assert!(gone_within_5s(pgid).await, "and the job's group is gone");
     assert_eq!(
-        std::fs::read_to_string(log_of(&dir, &session, 1)).unwrap(),
+        std::fs::read_to_string(&log).unwrap(),
         "up\n",
         "its log stays for a later look"
     );
@@ -223,6 +229,7 @@ async fn a_job_kept_outlives_the_session_and_the_harness_and_is_listed_with_its_
     let (dir, work) = two("jobs-kept");
     let rig = dir_rig(&dir);
     let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let log = log_of(&dir, &session, 1);
     prompt(
         &rig,
         &session,
@@ -232,6 +239,7 @@ async fn a_job_kept_outlives_the_session_and_the_harness_and_is_listed_with_its_
                 "shell",
                 &json!({ "command": "echo up; exec sleep 300", "run_in_background": true, "keep": true }),
             ),
+            Step::reply(&[]).call("c2", "shell", &until_up(&log)),
             Step::reply(&["Started."]),
         ],
     )
@@ -242,7 +250,6 @@ async fn a_job_kept_outlives_the_session_and_the_harness_and_is_listed_with_its_
         started.ends_with(" It stays running after tongs ends."),
         "the call says the job is kept: {started}"
     );
-    let log = log_of(&dir, &session, 1);
     let (left, hooked) =
         within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
     hooked.unwrap();
