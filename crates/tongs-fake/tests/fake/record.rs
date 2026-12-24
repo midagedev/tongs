@@ -4,8 +4,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 use tongs_fake::{
-    Answer, CountsMode, ErrorObject, FakeServer, Profile, RecordedRequest, Reply, ReuseModel,
-    StatusCode, Tokens, ToolCallReply,
+    Answer, CountsMode, ErrorObject, FakeBuilder, FakeServer, Profile, RecordedRequest, Reply,
+    ReuseModel, StatusCode, Tokens, ToolCallReply,
 };
 
 use crate::support::{
@@ -257,5 +257,47 @@ async fn a_server_built_from_a_profile_and_a_script_records_nothing_before_a_cli
     assert!(server.url().starts_with("http://127.0.0.1:"));
     assert!(server.requests().is_empty());
     server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_without_texts_counts_a_request_as_ever_and_keeps_neither_its_body_nor_the_answer()
+-> Res<()> {
+    let tunes: [fn(FakeBuilder) -> FakeBuilder; 2] =
+        [|builder| builder, FakeBuilder::without_texts];
+    let mut kept = Vec::new();
+    for tune in tunes {
+        let server = start_as(Profile::Slot, tune, [Reply::text("0123456701234567")]).await?;
+        let answer = chat(server.addr(), &streaming(&[user("hi")], true)).await?;
+        let recorded = server.requests();
+        let [only] = recorded.as_slice() else {
+            return Err(format!("one request expected, got {}", recorded.len()).into());
+        };
+        assert!(
+            only.answer_last_byte_at.is_some(),
+            "the end is still stamped"
+        );
+        kept.push((
+            answer.body,
+            only.prompt_tokens,
+            only.deltas_sent,
+            only.body.is_empty(),
+            only.answer.is_empty(),
+        ));
+        server.shutdown().await?;
+    }
+    let [with, without] = kept.as_slice() else {
+        return Err("two servers were asked".into());
+    };
+    assert_eq!(
+        (&with.0, with.1, with.2),
+        (&without.0, without.1, without.2),
+        "the answer and the counts do not depend on what is kept"
+    );
+    assert_eq!(
+        ((with.3, with.4), (without.3, without.4)),
+        ((false, false), (true, true)),
+        "both texts are kept by default and neither without"
+    );
     Ok(())
 }

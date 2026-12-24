@@ -186,6 +186,11 @@ impl FakeBuilder {
         self
     }
 
+    pub fn without_texts(mut self) -> Self {
+        self.config.keeps_texts = false;
+        self
+    }
+
     pub fn port(mut self, port: u16) -> Self {
         self.config.port = Some(port);
         self
@@ -386,7 +391,11 @@ fn record(
     state.requests.push(RecordedRequest {
         method: head.method.to_string(),
         path: head.uri.path().to_owned(),
-        body: String::from_utf8_lossy(body).into_owned(),
+        body: if shared.config.keeps_texts {
+            String::from_utf8_lossy(body).into_owned()
+        } else {
+            String::new()
+        },
         status: served.response.status(),
         prompt_tokens: served.measured.map(|measured| measured.prompt),
         cached_tokens: served.measured.map(|measured| measured.cached),

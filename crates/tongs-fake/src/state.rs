@@ -89,7 +89,9 @@ impl Tap {
         let now = Instant::now();
         let mut state = self.shared.lock();
         if let Some(record) = state.requests.get_mut(self.index) {
-            record.answer.extend_from_slice(bytes);
+            if self.shared.config.keeps_texts {
+                record.answer.extend_from_slice(bytes);
+            }
             record.answer_last_byte_at = Some(now);
             if progress == Progress::Delta {
                 record.deltas_sent += 1;

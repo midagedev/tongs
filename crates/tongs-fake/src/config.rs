@@ -227,6 +227,7 @@ pub(crate) struct Config {
     pub(crate) release: Option<Page>,
     pub(crate) port: Option<u16>,
     pub(crate) looped: bool,
+    pub(crate) keeps_texts: bool,
 }
 
 pub(crate) const DEFAULT_MODEL: &str = "tongs-fake";
@@ -287,6 +288,7 @@ impl Config {
             release: None,
             port: None,
             looped: false,
+            keeps_texts: true,
         }
     }
 }

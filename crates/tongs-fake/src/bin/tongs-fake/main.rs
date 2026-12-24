@@ -147,7 +147,9 @@ async fn serve(serve: Serve, replies: Vec<Reply>, out: &mut impl Write) -> Resul
     } else {
         None
     };
-    let mut builder = FakeServer::builder(serve.profile).replies(replies);
+    let mut builder = FakeServer::builder(serve.profile)
+        .replies(replies)
+        .without_texts();
     if let Some(port) = serve.port {
         builder = builder.port(port);
     }
