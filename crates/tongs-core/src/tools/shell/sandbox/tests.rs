@@ -292,6 +292,28 @@ fn the_hint_has_a_shorter_form_for_a_narrow_row_and_it_names_the_sandbox_and_the
 }
 
 #[test]
+fn a_shared_temp_denial_is_a_denial_whose_own_line_names_a_path_in_it() {
+    for line in [
+        "/bin/sh: /tmp/a.mjs: Operation not permitted",
+        "sh: 1: cannot create /tmp/a.mjs: Permission denied",
+        "cp: cannot create regular file '/tmp/a.mjs': Permission denied",
+        "cp: cannot create regular file \u{2018}/tmp/a.mjs\u{2019}: Read-only file system",
+        "touch: /private/tmp/a: Operation not permitted",
+    ] {
+        assert!(Sandbox::may_be_shared_temp_denial(line), "{line}");
+    }
+    for line in [
+        "Permission denied",
+        "cat: /etc/shadow: Permission denied",
+        "cat: /work/tmp/a: Permission denied",
+        "wrote /tmp/a.mjs\ncat: /etc/shadow: Permission denied",
+        "cat: /tmp/a.mjs: No such file or directory",
+    ] {
+        assert!(!Sandbox::may_be_shared_temp_denial(line), "{line}");
+    }
+}
+
+#[test]
 fn the_three_denial_phrases_are_found_and_nothing_else() {
     assert!(Sandbox::may_be_denial("rm: x: Operation not permitted"));
     assert!(Sandbox::may_be_denial("touch: y: Permission denied\n"));

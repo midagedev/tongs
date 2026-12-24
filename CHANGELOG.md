@@ -12,9 +12,23 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## Unreleased
+## 0.1.8 — unreleased
 
-### Chat
+- **The `shell` description says where temporary files go: `${TMPDIR:-/tmp}`, since `/tmp` itself may be read-only.** In one
+  run the model wrote a 6 KB script to `/tmp` twice, was refused by the sandbox each time and wrote it again under
+  `$TMPDIR` (#35). The tool definitions of a new session change by 70 bytes (`tests/golden/tools/01.request.json`
+  re-recorded, the one difference); a session made earlier keeps the definitions in its header, so its prefix does not
+  move. The wire function writes nothing new, so there is no `PREFIX_MOVES` entry.
+- **The sandbox hint, which names `$TMPDIR`, is also added when the command exited with 0** if a line of its output is a
+  denial that names a path under `/tmp`. Before, a script that went on after the refused write got no hint.
+
+- **`read` of a file outside the work folder is judged like a command that reads it, no longer always refused (#35).** It
+  asks in `ask` and `edits`, runs in `all`, and is refused in `plan` and, as `needs_approval`, in a `tongs run PROMPT`
+  that has nobody to ask. Before, the model read the same file with `cat`. A deny rule for `read`, `shell` or
+  `shell(cat *)` refuses it; an allow rule for `read` does not grant it. The other file tools, folders, `/proc` and `/dev`
+  stay `outside_work_folder`. In `--events` and `--json` such an effect is `{"kind":"read","outside":true}` with its path.
+  `tongs-core`: `Effect::ReadOutside`, `KeyPart::ReadOutside`, `OutsideReads` and `Toolset::outside_reads` are new, and a
+  host that does not set it refuses as before.
 
 - **The chat reports its state to the terminal (#90).** `tongs chat` writes OSC 7501, the Program Status Protocol, when
   its state changes: `working`, `blocked` with `kind=permission` while an approval waits, `done`, `error`, `idle`, and

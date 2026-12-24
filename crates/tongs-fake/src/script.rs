@@ -97,8 +97,27 @@ impl ErrorObject {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Pacing {
+    pub(crate) first_byte: Duration,
+    pub(crate) between_deltas: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paced {
+    reply: Box<Reply>,
+    pacing: Pacing,
+}
+
+impl Paced {
+    pub(crate) fn into_parts(self) -> (Reply, Pacing) {
+        (*self.reply, self.pacing)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
+    Paced(Paced),
     Answer(Answer),
     Cut(Answer),
     Stall(Answer),
@@ -150,5 +169,68 @@ impl Reply {
             error: ErrorObject::new("scripted_error", message),
             retry_after: None,
         }
+    }
+
+    #[must_use]
+    pub fn after(self, first_byte: Duration) -> Self {
+        self.repaced(|pacing| pacing.first_byte = first_byte)
+    }
+
+    #[must_use]
+    pub fn paced(self, between_deltas: Duration) -> Self {
+        self.repaced(|pacing| pacing.between_deltas = between_deltas)
+    }
+
+    fn repaced(self, change: impl FnOnce(&mut Pacing)) -> Self {
+        let (reply, mut pacing) = match self {
+            Self::Paced(paced) => paced.into_parts(),
+            unpaced @ (Self::Answer(_)
+            | Self::Cut(_)
+            | Self::Stall(_)
+            | Self::StreamError { .. }
+            | Self::EchoImages
+            | Self::Error { .. }) => (unpaced, Pacing::default()),
+        };
+        change(&mut pacing);
+        Self::Paced(Paced {
+            reply: Box::new(reply),
+            pacing,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_paced_twice_keeps_both_delays_around_the_one_reply() {
+        let thinking = Duration::from_millis(300);
+        let gap = Duration::from_millis(20);
+        let reply = Reply::text("hi").after(thinking).paced(gap);
+        let Reply::Paced(paced) = reply.clone() else {
+            panic!("a paced reply is the Paced variant, got {reply:?}");
+        };
+        assert_eq!(
+            paced.into_parts(),
+            (
+                Reply::text("hi"),
+                Pacing {
+                    first_byte: thinking,
+                    between_deltas: gap
+                }
+            ),
+            "the second call changes the pacing of the same reply and does not wrap it again"
+        );
+        assert_eq!(
+            Reply::text("hi").paced(gap).after(thinking),
+            reply,
+            "the order of the two calls does not matter"
+        );
+        assert_eq!(
+            reply.after(Duration::ZERO),
+            Reply::text("hi").paced(gap),
+            "a later call replaces the earlier delay of its kind"
+        );
     }
 }

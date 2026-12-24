@@ -992,19 +992,15 @@ async fn timeout_kills_sleeping_hook_process_group_end_to_end() -> Res<()> {
     fs::create_dir_all(&work)?;
     let pid_file: PathBuf = tmp.path().join("child.pid");
 
-    let sleeper = write_script(
-        &tmp.path().join("sleeper.sh"),
-        &format!(
-            "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
-            pid_file.display()
-        ),
-    )?;
+    // WHY: macOS checks a new script file at its first start (2026-12-23, an Apple silicon Mac: 2 s with 18 at once), so
+    // the hook could be stopped before it wrote its child's pid; a command line has no file to check.
+    let sleeper = format!("sleep 60 & echo $! > '{}'; wait", pid_file.display());
     let cfg = tmp.path().join("cfg.json");
     fs::write(
         &cfg,
         json!({
             "hooks": {
-                "session_start": [{ "name": "slow", "command": [&sleeper], "timeout": 1 }]
+                "session_start": [{ "name": "slow", "command": ["/bin/sh", "-c", &sleeper], "timeout": 2 }]
             }
         })
         .to_string(),

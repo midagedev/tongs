@@ -32,7 +32,13 @@ impl Step {
         let mut steps: Vec<Self> = Vec::new();
         for effect in effects {
             let step = match (tool, effect) {
-                (_, Effect::Read(_) | Effect::Memory { .. } | Effect::Skill { .. }) => continue,
+                (
+                    _,
+                    Effect::Read(_)
+                    | Effect::ReadOutside(_)
+                    | Effect::Memory { .. }
+                    | Effect::Skill { .. },
+                ) => continue,
                 (WRITE, Effect::Write(path)) => Self::Writes(path.shown().to_owned()),
                 (EDIT, Effect::Write(path)) => Self::Edits(path.shown().to_owned()),
                 (

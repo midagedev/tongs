@@ -976,7 +976,11 @@ matches), and a deny rule over-approximates. `docs/permissions.md` is the user's
 ### 7.4 The work-folder limit and the executor seat
 
 Every path in a plan is resolved, symlinks followed, and must lie under a root the host granted; one outside is
-`outside_work_folder` before any approval, and the run checks again. A path whose first component is exactly `~` is
+`outside_work_folder` before any approval, and the run checks again. The exception is `read` of one existing file where the
+host set `Toolset::outside_reads(OutsideReads::Judged)`, as the `tongs` command does (the default is `Refused`): its plan
+holds `Effect::ReadOutside`, which the gate judges as it judges a command that reads (`docs/permissions.md`, "The four
+modes"). The file is opened from `/` through the same `Dir`, no link followed, and `/proc` and `/dev` stay refused,
+because the tool reads as tongs and not as a child of it (`tools_suite/outside_reads.rs`). A path whose first component is exactly `~` is
 the person's home folder, read once, in the resolver (`resolve_homed`) and in no tool: the host gives the home folder
 (`Toolset::home`; the `tongs` command gives `$HOME`, the one source it has of it, and `tongs-core` reads no environment),
 the rest of the path is placed under it, and the result is judged as any absolute path is. `~name` is `other_home` (no
@@ -1267,8 +1271,12 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   `the_children_of_a_command_are_confined_too`, `a_process_that_left_the_command_stays_confined`; each has a control
   that succeeds with the sandbox off). A failed command whose output holds `Operation not permitted`, `Permission denied`
   or `Read-only file system` ends with one fixed line, the same bytes for one level and no path in it
-  (`a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly`); the tool's description and schema never mention the
-  sandbox, so the prefix does not move (`the_tools_description_and_schema_do_not_mention_the_sandbox`, and the goldens). A
+  (`a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly`), and so does one that exits with 0 when the line that
+  says so names a path under `/tmp`
+  (`a_refused_write_to_the_shared_temp_folder_gets_the_hint_though_the_command_ended_with_zero`). The tool's description
+  names `${TMPDIR:-/tmp}` for temporary files, the same bytes with the sandbox on or off; it and the schema never mention
+  the sandbox, so the setting does not move the prefix (`the_tools_description_and_schema_do_not_mention_the_sandbox`, and
+  the goldens). A
   machine that cannot enforce it is a named state, never a quiet one
   (`nothing_asked_and_no_engine_runs_the_command_unconfined_and_the_state_names_why`,
   `work_folder_asked_by_name_and_no_engine_runs_nothing_and_returns_the_named_error`). The user's own `!` line is not
@@ -2019,7 +2027,7 @@ message (`crates/serve/src/api.rs:1762-1764`, `:6049-6056`).
 
 ## 15. Testing
 
-### 15.1 The fake server (`tongs-fake`, for tests only)
+### 15.1 The fake server (`tongs-fake`, for tests and measurements)
 
 An in-process OpenAI-compatible server with scripted replies and a real prefix model, so the prefix test is not
 circular. It renders each request into units (a header unit for `tools` and `chat_template_kwargs`, one unit a message,
@@ -2038,6 +2046,51 @@ structurally (keys, kinds, event order, the protocol's constants, the relations 
 difference it accepts; `plain` and `hosted` are the fake's own choices, unverified. A body the captured servers refuse
 (not JSON, no `messages`, a wrong type) is a 400 in their shape and uses no reply. It follows every library rule (R2,
 R16).
+
+**Pacing.** A reply is sent as fast as the socket takes it unless its script says otherwise. `Reply::after(d)` holds the
+whole response, its head included, for `d` (the model is thinking): a stream, a whole body and a scripted error alike.
+`Reply::paced(d)` puts `d` between each two deltas of a stream (the model is speaking slowly): the role event and the
+first delta leave together, and the finish, usage and `[DONE]` events leave with the last delta; a whole body has no
+deltas, so it is not paced. Both waits are tokio's, and neither changes a byte of what is sent.
+
+**The command** (`tongs-fake`, a binary of the same crate, built by `cargo build -p tongs-fake` and in no release
+archive): the same server as a process, for a measurement or a fault test of something that hosts `tongs chat` and
+needs a model that says the same thing every time.
+
+    tongs-fake --script FILE [--loop] [--port N] [--profile plain|slot|hosted|bloomery] [--until-stdin-eof]
+
+It listens on 127.0.0.1, on a port the system picks unless `--port` names one, prints one line (`http://127.0.0.1:PORT`)
+once it accepts connections, and serves until SIGINT, SIGTERM or, with `--until-stdin-eof`, the end of its standard
+input; it then ends with status 0. A request past the script's last reply is a 500 whose error code is
+`script_exhausted`; with `--loop` (`FakeBuilder::looped`) the script starts again at its first reply and never ends. The
+command keeps no request or answer text (`FakeBuilder::without_texts`), so a long run does not grow with them. A wrong
+command line is exit 64, a script file that is not the format 65, one that cannot be read 66, a port that cannot be
+bound, or a server that can accept no more, 69, each with a line on standard error.
+
+**The script file** (`--script`) is JSON: an object whose `replies` is the list of replies, one a chat request, in
+order. A reply is an object, and every key is optional: `text` and `reasoning`, the answer's two strings; `tool_calls`,
+a list of `{"name", "arguments", "id"}` where `arguments` is JSON (sent compact, an object's keys sorted) or a string
+(sent as written, which is how a script spells malformed arguments), and an absent `id` is `call_R_C` for call C of
+reply R; `end`, which is `finish` (the default), `cut` (the connection drops after the deltas) or `stall` (the deltas,
+then silence on an open connection); `error`, `{"status", "message", "retry_after_s"}`, an HTTP error (400 to 599) that
+is the whole reply, so it stands beside `after_ms` only; `after_ms` and `chunk_ms`, the two waits of "Pacing" in
+milliseconds. An unknown key is refused by name, so a misspelt one is not a silent default.
+
+```json
+{
+  "replies": [
+    {"text": "The sea is wide.", "reasoning": "A short answer.", "after_ms": 400, "chunk_ms": 30},
+    {"tool_calls": [{"name": "shell", "arguments": {"command": "ls"}}]},
+    {"error": {"status": 429, "message": "slow down", "retry_after_s": 1}, "after_ms": 100},
+    {"text": "It stops he", "end": "stall"},
+    {"text": "The line dro", "end": "cut"}
+  ]
+}
+```
+
+In order: an answer that starts after 400 ms and then sends a delta (eight characters) every 30 ms; a call of `shell`
+with the id `call_2_1`; a 429 with `Retry-After: 1`, sent after 100 ms; an answer that stops mid-word and holds the
+connection; one that stops mid-word and drops it.
 
 ### 15.2 The prefix test (from M0)
 

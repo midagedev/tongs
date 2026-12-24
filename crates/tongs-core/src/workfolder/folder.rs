@@ -26,9 +26,15 @@ pub struct WorkPath {
     root_path: String,
     case: CaseRule,
     access: Access,
+    outside: bool,
 }
 
 impl WorkPath {
+    #[must_use]
+    pub const fn is_outside(&self) -> bool {
+        self.outside
+    }
+
     #[must_use]
     pub fn is_writable(&self) -> bool {
         self.access == Access::ReadWrite
@@ -156,6 +162,14 @@ pub struct WorkFolder {
     ephemeral: Option<Box<Root>>,
     logs: Option<PathBuf>,
     home: Option<Lexical>,
+    outside_reads: OutsideReads,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutsideReads {
+    #[default]
+    Refused,
+    Judged,
 }
 
 impl WorkFolder {
@@ -166,6 +180,7 @@ impl WorkFolder {
             ephemeral: None,
             logs: None,
             home: None,
+            outside_reads: OutsideReads::Refused,
         }
     }
 
@@ -215,6 +230,7 @@ impl WorkFolder {
             ephemeral: None,
             logs: None,
             home: None,
+            outside_reads: OutsideReads::Refused,
         })
     }
 
@@ -251,6 +267,7 @@ impl WorkFolder {
                 ephemeral: self.ephemeral.clone(),
                 logs: self.logs.clone(),
                 home: self.home.clone(),
+                outside_reads: self.outside_reads,
             },
             added,
         })
@@ -335,6 +352,25 @@ impl WorkFolder {
         )
     }
 
+    #[must_use]
+    pub fn with_outside_reads(self, outside_reads: OutsideReads) -> Self {
+        Self {
+            outside_reads,
+            ..self
+        }
+    }
+
+    pub fn resolve_for_read(&self, requested: &str) -> Result<WorkPath, WorkFolderError> {
+        let error = match self.resolve(requested) {
+            Err(error) if self.outside_reads == OutsideReads::Judged => error,
+            done => return done,
+        };
+        let WorkFolderError::Outside { resolved, .. } = &error else {
+            return Err(error);
+        };
+        outside_file(&StdProbe, requested, resolved).ok_or(error)
+    }
+
     pub fn resolve_for_write(&self, requested: &str) -> Result<WorkPath, WorkFolderError> {
         let path = self.resolve(requested)?;
         path.ensure_writable()?;
@@ -342,8 +378,12 @@ impl WorkFolder {
     }
 
     pub fn recheck(&self, planned: &WorkPath) -> Result<WorkPath, WorkFolderError> {
-        let now = self.resolve(&planned.requested)?;
-        if now.resolved == planned.resolved {
+        let now = if planned.outside {
+            self.resolve_for_read(&planned.requested)?
+        } else {
+            self.resolve(&planned.requested)?
+        };
+        if now.resolved == planned.resolved && now.outside == planned.outside {
             Ok(now)
         } else {
             Err(WorkFolderError::Changed {
@@ -495,6 +535,38 @@ fn place<P: Probe>(
         root_path: held.canonical.render(),
         case: held.case,
         access: held.access,
+        outside: false,
+    })
+}
+
+// WHY: the file tools run inside tongs, so a path here names what tongs itself holds open, which a command cannot reach.
+const OWN_PROCESS: [&str; 2] = ["proc", "dev"];
+
+fn outside_file<P: Probe>(probe: &P, requested: &str, resolved: &str) -> Option<WorkPath> {
+    let resolved = Lexical::parse(PathStyle::HOST, resolved).ok()?;
+    if !matches!(probe.kind(&resolved), Ok(Kind::File)) {
+        return None;
+    }
+    let top = resolved.with_parts(Vec::new());
+    let below = resolved.below(&top);
+    if below
+        .first()
+        .is_some_and(|first| OWN_PROCESS.contains(&first.as_str()))
+    {
+        return None;
+    }
+    let shown = resolved.render();
+    Some(WorkPath {
+        requested: requested.to_owned(),
+        path: PathBuf::from(&shown),
+        root: usize::MAX,
+        below,
+        shown,
+        root_path: top.render(),
+        case: detect_case(&resolved),
+        access: Access::ReadOnly,
+        outside: true,
+        resolved,
     })
 }
 

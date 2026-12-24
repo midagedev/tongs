@@ -151,7 +151,8 @@ impl ApprovalPolicy {
         match effect {
             Effect::Read(_) => self.reads == ReadPolicy::Ask,
             Effect::Skill { .. } => false,
-            Effect::Write(_)
+            Effect::ReadOutside(_)
+            | Effect::Write(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
             | Effect::Host { .. }
@@ -476,7 +477,7 @@ impl ApprovalGate {
                 rule: rule.source().to_owned(),
             }));
         }
-        if mode == ApprovalMode::Plan && plan.effects().iter().any(Effect::is_beyond_reading) {
+        if mode == ApprovalMode::Plan && !plan.effects().iter().all(Effect::runs_in_plan_mode) {
             return Judgment::Settled(Admission::Barred(Bar::PlanMode));
         }
         if let Some(guard) = self.effective_guard(plan, mode) {

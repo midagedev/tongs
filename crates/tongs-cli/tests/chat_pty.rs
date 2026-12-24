@@ -58,6 +58,10 @@ const SLOW_ANSWER: Duration = Duration::from_millis(400);
 
 const FRAME: &[u8] = b"\x1b[?2026h";
 
+// WHY: a paste is drawn in one write; typed keys may be drawn one by one, and then no write holds the word.
+#[cfg(debug_assertions)]
+const PASTED_WORD: &[u8] = b"\x1b[200~zqzq\x1b[201~";
+
 const TEARDOWN: &[u8] = b"\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m";
 
 const PUSH: &[u8] = b"\x1b[>1u";
@@ -3130,10 +3134,7 @@ fn a_panic_kills_mcp_server_group_and_removes_sandbox_temp_folder() -> Res<()> {
     let (flags, vars) = with_mcp(
         &config,
         &[],
-        &[
-            ("TONGS_DEBUG_PANIC_AFTER", "\x1b[?2026h"),
-            ("TMPDIR", &tmpdir_str),
-        ],
+        &[("TONGS_DEBUG_PANIC_AFTER", "zqzq"), ("TMPDIR", &tmpdir_str)],
     );
     let mut chat = Chat::start_with(
         &server.url(),
@@ -3144,7 +3145,7 @@ fn a_panic_kills_mcp_server_group_and_removes_sandbox_temp_folder() -> Res<()> {
             ..PLAIN
         },
     )?;
-    chat.wrote(FRAME)?;
+    chat.expect("send")?;
     let sandbox_enforced = matches!(
         tongs_core::tools::SandboxState::resolve(
             tongs_core::tools::SandboxChoice::Default,
@@ -3165,6 +3166,8 @@ fn a_panic_kills_mcp_server_group_and_removes_sandbox_temp_folder() -> Res<()> {
             "chat must create a sandbox temp folder under TMPDIR before the panic: {created:?}"
         );
     }
+    chat.keys(PASTED_WORD)?;
+    chat.expect("zqzq")?;
     chat.keys(b"x")?;
     let code = chat.exit()?;
     assert_eq!(
@@ -5931,7 +5934,7 @@ fn a_chat_that_panics_while_a_job_runs_leaves_no_process_of_the_job_behind() -> 
     let pid: u32 = fs::read_to_string(dir.0.join("work").join("sleeper.pid"))?
         .trim()
         .parse()?;
-    chat.keys(b"zqzq")?;
+    chat.keys(PASTED_WORD)?;
     chat.expect("zqzq")?;
     chat.keys(b"x")?;
     assert_eq!(

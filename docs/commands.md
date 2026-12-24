@@ -801,7 +801,8 @@ and each is a flag, a config key and a line that says what happened.
 - **Folders beyond the work folder.** `--add-dir PATH` (repeated) and the config key `add_dirs` let `read`, `list`, `grep`,
   `write` and `edit` reach `PATH` as they reach the work folder; `PATH:ro` is for reading only, and a write or an edit
   in it is refused as `read_only_folder`. A relative `PATH` starts at the work folder, links are
-  followed and a path that leads out of every folder is still `outside_work_folder`, whose text names `--add-dir` and `add_dirs`. With a
+  followed and a path that leads out of every folder is still `outside_work_folder`, whose text names `--add-dir` and `add_dirs`
+  (`read` of one file asks instead: `docs/permissions.md`, "The four modes"). With a
   folder added the model is shown every path in full, and so are the `changed` list of a run's result, the events' effects
   and an approval's text, work-folder files too (with one folder they are relative to it); a permission rule is about a
   tool, a server or a command, never a path, so none reads differently. The

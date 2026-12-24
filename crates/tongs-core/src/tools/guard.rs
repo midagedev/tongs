@@ -201,6 +201,7 @@ impl Protected {
         match effect {
             Effect::Write(path) => self.of(path),
             Effect::Read(_)
+            | Effect::ReadOutside(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
             | Effect::Host { .. }
@@ -215,6 +216,7 @@ impl Protected {
         match effect {
             Effect::Write(path) => self.matches_frozen_path(path),
             Effect::Read(_)
+            | Effect::ReadOutside(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
             | Effect::Host { .. }

@@ -18,6 +18,16 @@ pub(crate) struct State {
     pub(crate) departures: Vec<Departure>,
 }
 
+impl State {
+    pub(crate) fn next_reply(&mut self, looped: bool) -> Option<Reply> {
+        let reply = self.replies.pop_front()?;
+        if looped {
+            self.replies.push_back(reply.clone());
+        }
+        Some(reply)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Departure(Arc<OnceLock<Instant>>);
 
@@ -79,7 +89,9 @@ impl Tap {
         let now = Instant::now();
         let mut state = self.shared.lock();
         if let Some(record) = state.requests.get_mut(self.index) {
-            record.answer.extend_from_slice(bytes);
+            if self.shared.config.keeps_texts {
+                record.answer.extend_from_slice(bytes);
+            }
             record.answer_last_byte_at = Some(now);
             if progress == Progress::Delta {
                 record.deltas_sent += 1;

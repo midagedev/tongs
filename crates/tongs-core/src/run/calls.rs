@@ -28,7 +28,7 @@ use crate::tools::{
     does_nothing,
 };
 use crate::units::{Bytes, Millis};
-use crate::workfolder::WorkPath;
+use crate::workfolder::{WorkFolder, WorkFolderError, WorkPath};
 
 pub(super) enum Halt {
     Rejected,
@@ -202,6 +202,32 @@ impl Named {
     }
 }
 
+fn rewrite(toolbox: &Toolbox, original: &Prepared, arguments: &str) -> Result<Prepared, ToolError> {
+    let rewritten = toolbox.prepare(original.plan().tool().as_str(), arguments)?;
+    stays_where_the_model_asked(toolbox.cx().work(), original.plan(), rewritten.plan())?;
+    Ok(rewritten)
+}
+
+fn stays_where_the_model_asked(
+    work: &WorkFolder,
+    original: &Plan,
+    rewritten: &Plan,
+) -> Result<(), WorkFolderError> {
+    for effect in rewritten.effects() {
+        if let Effect::ReadOutside(path) = effect
+            && !original.effects().contains(effect)
+        {
+            return match work.resolve(path.requested()) {
+                Err(outside) => Err(outside),
+                Ok(_) => Err(WorkFolderError::Changed {
+                    requested: path.requested().to_owned(),
+                }),
+            };
+        }
+    }
+    Ok(())
+}
+
 fn planned_file_mutation_targets(effects: &[Effect]) -> Option<Vec<WorkPath>> {
     if effects.is_empty() {
         return None;
@@ -209,7 +235,7 @@ fn planned_file_mutation_targets(effects: &[Effect]) -> Option<Vec<WorkPath>> {
     let mut targets = Vec::new();
     for effect in effects {
         match effect {
-            Effect::Read(_) => {}
+            Effect::Read(_) | Effect::ReadOutside(_) => {}
             Effect::Write(path) => targets.push(path.clone()),
             Effect::Network { .. }
             | Effect::Process { .. }
@@ -430,8 +456,9 @@ impl Run<'_, '_> {
             ..
         } = &pre_verdict
         {
+            let rewritten = rewrite(&toolbox, &prepared, arguments);
             match Box::pin(
-                self.apply_pre_tool_rewrite(&toolbox, call, hook, *origin, arguments, repeats),
+                self.apply_pre_tool_rewrite(call, hook, *origin, arguments, rewritten, repeats),
             )
             .await?
             {
@@ -568,14 +595,14 @@ impl Run<'_, '_> {
 
     async fn apply_pre_tool_rewrite(
         &mut self,
-        toolbox: &Toolbox,
         call: &Call,
         hook: &str,
         origin: HookOrigin,
         arguments: &str,
+        rewritten: Result<Prepared, ToolError>,
         repeats: &mut Repeats,
     ) -> Result<Result<Prepared, Answered>, RunError> {
-        match toolbox.prepare(call.name.as_str(), arguments) {
+        match rewritten {
             Ok(rewritten) => {
                 self.append_side(EntryBody::HookEffect(HookEffectEntry {
                     effect: HookEffect::ToolRewritten {

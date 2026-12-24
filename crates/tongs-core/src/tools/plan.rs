@@ -24,6 +24,7 @@ pub enum Runs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Read(WorkPath),
+    ReadOutside(WorkPath),
     Write(WorkPath),
     Network {
         host: String,
@@ -56,6 +57,7 @@ impl Effect {
     pub fn describe(&self) -> String {
         match self {
             Self::Read(path) => format!("read {}", path.shown()),
+            Self::ReadOutside(path) => format!("read {} outside the work folder", path.shown()),
             Self::Write(path) => format!("write {}", path.shown()),
             Self::Network { host } => format!("network access to {host}"),
             Self::Process { command, cwd, runs } => {
@@ -87,7 +89,7 @@ impl Effect {
     #[must_use]
     pub const fn is_beyond_reading(&self) -> bool {
         match self {
-            Self::Read(_) | Self::Skill { .. } => false,
+            Self::Read(_) | Self::ReadOutside(_) | Self::Skill { .. } => false,
             Self::Write(_)
             | Self::Network { .. }
             | Self::Process { .. }
@@ -97,11 +99,20 @@ impl Effect {
         }
     }
 
+    #[must_use]
+    pub const fn runs_in_plan_mode(&self) -> bool {
+        !self.is_beyond_reading() && !matches!(self, Self::ReadOutside(_))
+    }
+
     fn key_parts(&self, tool: &ToolName) -> Vec<KeyPart> {
         match self {
             Self::Read(path) => vec![KeyPart::Read {
                 tool: tool.clone(),
                 root: path.root_path().to_owned(),
+            }],
+            Self::ReadOutside(path) => vec![KeyPart::ReadOutside {
+                tool: tool.clone(),
+                path: path.shown().to_owned(),
             }],
             Self::Write(path) => vec![KeyPart::Write {
                 tool: tool.clone(),
@@ -133,6 +144,10 @@ pub enum KeyPart {
     Read {
         tool: ToolName,
         root: String,
+    },
+    ReadOutside {
+        tool: ToolName,
+        path: String,
     },
     Write {
         tool: ToolName,
@@ -182,6 +197,7 @@ impl KeyPart {
         let what = what.to_owned();
         match kind {
             "read" => Some(Self::Read { tool, root: what }),
+            "read_outside" => Some(Self::ReadOutside { tool, path: what }),
             "write" => Some(Self::Write { tool, root: what }),
             "network" => Some(Self::Network { tool, host: what }),
             "host" => Some(Self::Host { tool, class: what }),
@@ -194,6 +210,7 @@ impl fmt::Display for KeyPart {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read { tool, root } => write!(f, "read:{tool}:{root}"),
+            Self::ReadOutside { tool, path } => write!(f, "read_outside:{tool}:{path}"),
             Self::Write { tool, root } => write!(f, "write:{tool}:{root}"),
             Self::Network { tool, host } => write!(f, "network:{tool}:{host}"),
             Self::Process { command, runs } => {

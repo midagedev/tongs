@@ -734,6 +734,30 @@ async fn the_hint_is_not_added_when_the_command_succeeded_or_named_no_refusal_or
 }
 
 #[tokio::test]
+async fn a_refused_write_to_the_shared_temp_folder_gets_the_hint_though_the_command_ended_with_zero()
+ {
+    let Some(rig) = Rig::confined("sandbox_hint_shared_temp") else {
+        return;
+    };
+    let report = rig
+        .run("echo 'cannot create /tmp/a.mjs: Permission denied' >&2; echo done")
+        .await;
+    assert_eq!(
+        report.render(),
+        format!(
+            "exit_code: 0\ncannot create /tmp/a.mjs: Permission denied\ndone\n{}\n",
+            hint()
+        )
+    );
+
+    let off = Rig::unconfined("sandbox_hint_shared_temp_off");
+    let unconfined = off
+        .run("echo 'cannot create /tmp/a.mjs: Permission denied'")
+        .await;
+    assert_eq!(unconfined.denial_hint, None);
+}
+
+#[tokio::test]
 async fn a_remote_permission_denied_in_ssh_output_does_not_get_the_sandbox_hint() {
     let Some(rig) = Rig::confined("sandbox_ssh_remote") else {
         return;
@@ -918,6 +942,13 @@ fn the_tools_description_and_schema_do_not_mention_the_sandbox() {
     let spec = tool.spec();
     let text = format!("{}\n{:?}", spec.description(), spec.schema());
     assert!(!text.to_lowercase().contains("sandbox"), "{text}");
+}
+
+#[test]
+fn the_tools_description_names_the_temp_folder_in_a_form_that_works_where_tmpdir_is_unset() {
+    let tool = ShellTool::for_model().expect("the built-in spec is valid");
+    let text = tool.spec().description();
+    assert!(text.contains("${TMPDIR:-/tmp}"), "{text}");
 }
 
 fn every_reason() -> Vec<Unavailable> {
