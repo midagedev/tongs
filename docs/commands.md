@@ -535,7 +535,7 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   in `ask`, `edits`, `plan` and `all`, because you typed it, and it leaves the mode as it was (`docs/permissions.md`,
   "Your own commands and `/model`"). A switch of the mode made while it runs is written to the journal when it ends.
 - **Environment.** A `!` line runs with the environment the chat was started with, as a command typed in your own
-  terminal does. The model's `shell` calls keep the allow-list (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and
+  terminal does, without `OSC7577_TOKEN` (`docs/chat.md`). The model's `shell` calls keep the allow-list (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and
   `USER`, where set, and the names `--shell-env` or the file's `shell_env` add): a variable of the chat's environment that is on no list is seen by `!echo $NAME` and `!env` and
   not by the model's own call. **What a `!` line prints is shown on screen and is read by the model with the next
   message**, `!env` and `!echo $SECRET` included: a secret a command prints is a secret the model reads. The `policy`

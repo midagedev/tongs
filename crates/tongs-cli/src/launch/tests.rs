@@ -29,6 +29,21 @@ fn an_environment_shows_its_names_and_never_a_value_when_it_is_printed() {
     );
 }
 
+#[test]
+fn what_a_person_starts_gets_every_variable_but_the_terminals_token() {
+    let environment = Environment::new([
+        pair("API_KEY_VAR", "sk-secret-value"),
+        pair("OSC7577_TOKEN", "dummy-token-replace-me"),
+    ]);
+    let person = environment.person();
+    let names: Vec<_> = person.vars().map(|(name, _)| name).collect();
+    assert_eq!(names, ["API_KEY_VAR"]);
+    assert!(
+        environment.get("OSC7577_TOKEN").is_some(),
+        "tongs itself still reads it"
+    );
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod images {
     use std::os::fd::IntoRawFd;

@@ -35,6 +35,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `clear` where the terminal is given back. A runtime that hosts the chat can wait for a turn to end without reading the
   screen, and a run too short for a frame of its own is reported too. `blocked` names the tool that asks in `msg`, and
   nothing else of the call. A background job has no report of its own yet. No byte of a request changes.
+- **`OSC7577_TOKEN` reaches no program tongs starts**, a `!` line and `$EDITOR` included, and `--shell-env` and `shell_env`
+  refuse the name: a program with the token could replace the command the terminal runs again.
 - **`tongs-tui`: the module `program_status`, `State::program_status`, `Ui::take_worked` and `UiEvent::UpkeepStarted` are
   new.** The last one starts the run of a compaction nobody asked for, whose end leaves the status of the turn before it.
 

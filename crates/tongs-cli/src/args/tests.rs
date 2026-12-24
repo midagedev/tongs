@@ -1997,7 +1997,7 @@ fn shell_env_may_be_given_more_than_once_on_run_prompt_and_chat_and_each_name_mu
     let chatted =
         chat("chat --shell-env A --shell-env B").unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(chatted.shell_env, ["A", "B"]);
-    for bad in ["A=B", ""] {
+    for bad in ["A=B", "", "OSC7577_TOKEN"] {
         let line = vec![
             OsString::from("run"),
             OsString::from("--shell-env"),

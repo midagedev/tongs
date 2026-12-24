@@ -1106,7 +1106,7 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   and on Linux calls `prctl(PR_SET_DUMPABLE, 0)`, which `exec` would have reset, so `/proc/PID/environ` and `/proc/PID/mem`
   are not the same user's to read. Every read of the environment (`var`) is answered from the snapshot, so the key, the
   config's `key_env` and `--shell-env` work as before, and the person's own `!` lines and editor are started with the whole
-  snapshot as a value (`PersonEnv::Held`, `launch::person_command`), never by inheritance. Considered and not used: a launcher
+  snapshot but `OSC7577_TOKEN` as a value (`PersonEnv::Held`, `launch::person_command`), never by inheritance. Considered and not used: a launcher
   that stays alive (a new pid, signal and terminal semantics, and it holds the secret); `PR_SET_DUMPABLE` alone (nothing on
   macOS); a sandbox profile or Landlock rule (a second layer that `--sandbox off` and a `!` line step around). `exec` returns
   only when it failed, and that is `launch_exec_failed`; the cost is one more start of the same binary [d: the release
