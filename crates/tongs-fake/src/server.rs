@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::future::{Future, ready};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -291,7 +292,15 @@ impl FakeServer {
     }
 
     pub async fn shutdown(self) -> Result<(), FakeError> {
-        let Self { stop, task, .. } = self;
+        self.shutdown_after(ready(())).await
+    }
+
+    pub async fn shutdown_after(self, end: impl Future<Output = ()>) -> Result<(), FakeError> {
+        let Self { stop, mut task, .. } = self;
+        tokio::select! {
+            ended = &mut task => return ended.map_err(FakeError::Task)?,
+            () = end => {}
+        }
         // WHY: a closed receiver means the serving task already ended; its result is read just below either way.
         stop.send(()).ok();
         task.await.map_err(FakeError::Task)?
@@ -694,5 +703,30 @@ fn chat(
             );
             refuse(&ApiError::internal(&source), dialect, tap).after(pacing.first_byte)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+    use std::io;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_can_accept_no_more_ends_the_wait_for_its_end_with_the_cause() {
+        let (stop, _stopped) = oneshot::channel();
+        let server = FakeServer {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            shared: Arc::new(Shared::new(Config::of(Profile::Plain), VecDeque::new())),
+            stop,
+            task: tokio::spawn(async { Err(FakeError::Accept(io::Error::other("no descriptor"))) }),
+        };
+        let ended =
+            tokio::time::timeout(Duration::from_secs(1), server.shutdown_after(pending())).await;
+        assert!(
+            matches!(ended, Ok(Err(FakeError::Accept(_)))),
+            "nobody asked it to end, and it does not wait on as a server that serves nothing: {ended:?}"
+        );
     }
 }

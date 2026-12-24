@@ -2056,7 +2056,7 @@ It listens on 127.0.0.1, on a port the system picks unless `--port` names one, p
 the end of its standard input; it then ends with status 0. A request past the script's last reply is a 500 whose error
 code is `script_exhausted`; with `--loop` (`FakeBuilder::looped`) the script starts again at its first reply and never
 ends. A wrong command line is exit 64, a script file that is not the format 65, one that cannot be read 66, a port that
-cannot be bound 69, each with a line on standard error.
+cannot be bound, or a server that can accept no more, 69, each with a line on standard error.
 
 **The script file** (`--script`) is JSON: an object whose `replies` is the list of replies, one a chat request, in
 order. A reply is an object, and every key is optional: `text` and `reasoning`, the answer's two strings; `tool_calls`,

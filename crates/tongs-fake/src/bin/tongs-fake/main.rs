@@ -158,11 +158,16 @@ async fn serve(serve: Serve, replies: Vec<Reply>, out: &mut impl Write) -> Resul
     writeln!(out, "{}", server.url())
         .and_then(|()| out.flush())
         .map_err(Failure::Output)?;
-    tokio::select! {
-        () = signals.next() => {}
-        () = stdin_ended(end) => {}
-    }
-    server.shutdown().await.map_err(Failure::Server)
+    let told_to_end = async {
+        tokio::select! {
+            () = signals.next() => {}
+            () = stdin_ended(end) => {}
+        }
+    };
+    server
+        .shutdown_after(told_to_end)
+        .await
+        .map_err(Failure::Server)
 }
 
 fn run(arguments: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
