@@ -217,7 +217,12 @@ fn stays_where_the_model_asked(
         if let Effect::ReadOutside(path) = effect
             && !original.effects().contains(effect)
         {
-            work.resolve(path.requested())?;
+            return match work.resolve(path.requested()) {
+                Err(outside) => Err(outside),
+                Ok(_) => Err(WorkFolderError::Changed {
+                    requested: path.requested().to_owned(),
+                }),
+            };
         }
     }
     Ok(())

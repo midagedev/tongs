@@ -112,6 +112,24 @@ fn a_deny_rule_that_stops_cat_in_the_shell_stops_a_read_outside_in_every_mode() 
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_deny_rule_for_one_file_holds_for_the_path_as_written_and_as_its_links_resolve() {
+    let rig = Rig::new("outside_deny_link");
+    rig.dir.link("alias.txt", rig.dir.join("spec.txt"));
+    let plan = rig.plan("alias.txt");
+    for named in ["alias.txt", "spec.txt"] {
+        let rule = format!("shell(cat {})", rig.text(named));
+        assert!(
+            matches!(
+                gate(&[], &[&rule]).judge_under(&plan, ApprovalMode::All),
+                Judgment::Settled(Admission::Barred(Bar::DeniedByRule { .. }))
+            ),
+            "{rule}"
+        );
+    }
+}
+
 #[test]
 fn an_allow_rule_for_read_does_not_grant_a_read_outside() {
     let rig = Rig::new("outside_allow");

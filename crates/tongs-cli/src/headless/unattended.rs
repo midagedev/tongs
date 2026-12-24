@@ -3,6 +3,8 @@ use tongs_core::tools::{
     Guard, Rule,
 };
 
+use crate::printed::{Shell, argument};
+
 pub(crate) const NEEDS_APPROVAL: &str = "needs_approval";
 
 pub(crate) const FROZEN_PREFIX: &str = "frozen: ";
@@ -49,7 +51,8 @@ fn folder_to_add(request: &ApprovalRequest) -> Option<String> {
         return None;
     };
     let folder = path.as_path().parent()?;
-    Some(format!("--add-dir {}:ro", folder.display()))
+    let granted = format!("{}:ro", folder.display());
+    Some(format!("--add-dir {}", argument(&granted, Shell::HOST)))
 }
 
 fn rule_for(request: &ApprovalRequest) -> Option<String> {

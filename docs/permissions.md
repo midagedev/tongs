@@ -28,9 +28,12 @@ refused as `outside_work_folder` in every mode, before any of this, with one exc
 anyway. `ask` and `edits` ask, and the card names the place the path leads to, links followed; `all` reads it; `plan`
 refuses it as `plan_mode`; `tongs run PROMPT` with nobody to ask refuses it as `needs_approval`. An "always" covers that
 one file. A deny rule for `read`, for `shell`, or for `shell(cat *)` refuses it, and an allow rule for `read` does not
-grant it. A `pre_tool` hook that denies `shell` alone does not cover it: match `read` too. `list`, `grep`, `write` and `edit`, a folder, a file that does not exist and anything under `/proc` or `/dev`
-stay `outside_work_folder`: `read` runs inside tongs, where those two name what tongs itself holds. To open a whole
-folder, use `--add-dir PATH:ro`.
+grant it. A deny rule that names one file, `shell(cat /etc/hosts)`, is tried against the path as the model wrote it and
+as its links resolve. A `pre_tool` hook that denies `shell` alone does not cover such a read: match `read` too. `list`,
+`grep`, `write` and `edit`, a folder, a file that does not exist and anything under `/proc` or `/dev` stay
+`outside_work_folder`: `read` runs inside tongs, where those two name what tongs itself holds. So the refusal tells the
+model whether a file outside exists, in every mode, though not what it holds. To open a whole folder, use
+`--add-dir PATH:ro`.
 
 In `plan` mode the call gets a named refusal as its result, `plan_mode`, which tells the model to describe what it
 would do and wait. The turn goes on; the transcript row for the call reads `plan mode`.

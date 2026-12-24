@@ -648,12 +648,14 @@ impl Rules {
     #[must_use]
     pub fn denying(&self, plan: &Plan) -> Option<&Rule> {
         // WHY: a read outside the work folder may do what `cat` in the shell may, so a rule that denies that denies it.
-        let as_command = read_outside(plan).map(|path| format!("cat {}", path.shown()));
+        let as_commands = read_outside(plan)
+            .map(|path| [path.requested(), path.shown()].map(|text| format!("cat {text}")));
         self.deny.iter().find(|rule| {
             rule.matches(plan)
-                || as_command
-                    .as_deref()
-                    .is_some_and(|command| rule.denies_command(command))
+                || as_commands
+                    .iter()
+                    .flatten()
+                    .any(|command| rule.denies_command(command))
         })
     }
 
