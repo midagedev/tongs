@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use bytes::Bytes;
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use hyper::{Response, StatusCode};
@@ -26,11 +28,12 @@ pub(crate) fn answer_response(
     meta: &Meta,
     answer: &Answer,
     ending: Ending,
+    between_deltas: Duration,
     tap: Tap,
 ) -> Result<Response<ScriptedBody>, serde_json::Error> {
     let (body, content_type) = if request.stream {
         (
-            stream_body(meta, answer, ending, request.include_usage, tap)?,
+            stream_body(meta, answer, ending, request.include_usage, tap)?.paced(between_deltas),
             "text/event-stream",
         )
     } else {

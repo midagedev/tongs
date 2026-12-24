@@ -87,8 +87,9 @@ workspace's tests in a disposable guest.
                          run loop, tools, approval and work folder, compaction, MCP client, events
     crates/tongs-tui/    the terminal UI as a pure crate: events in, frames out (composer, transcript, cards, meter)
     crates/tongs-cli/    the `tongs` command: argument parser, help, config file, the chat's controller and terminal
-    crates/tongs-fake/   the fake OpenAI-compatible server with a real prefix model; used only by tests, not
-                         published, and under every library rule (R2, R16)
+    crates/tongs-fake/   the fake OpenAI-compatible server with a real prefix model, and the `tongs-fake` command that
+                         serves a script file (design §15.1); for tests and measurements, not published, in no
+                         release archive, and under every library rule (R2, R16)
     tests/scripts/       session scripts for `tongs run` and the live tests (`m0.txt`, design §15.3)
     tests/golden/        the request bodies each script sends on the fake, compared byte for byte (design §15.2)
     tests/mcp/           the stand-in MCP server and the numbers its tests read

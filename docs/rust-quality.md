@@ -41,7 +41,7 @@ The rule in a line, and the check that fails the change.
   `catch_unwind` is disallowed. Stricter than bloomery: an "impossible" failure is proved by a type (R8) or is an error
   variant, not an `expect("why")`. Indexing that can panic is `get` plus a named error. Recovering a poisoned `std` mutex
   with `lock().unwrap_or_else(PoisonError::into_inner)` is not an unwrap. `tongs-fake` keeps every rule here, though only
-  tests use it (design §15.1); a helper in `tests/*.rs` follows `clippy.toml`'s note. The script's one exemption, a debug
+  tests and measurements use it (design §15.1); a helper in `tests/*.rs` follows `clippy.toml`'s note. The script's one exemption, a debug
   build's test seam, is described in its header.
 - **R3** Errors are enums with names a caller can match: each public function of `tongs-core` returns its module's
   enum (`EngineError`, `StoreError`, `SessionError`, `RunError`, `ToolError`, `ApprovalError`, `JobError`,

@@ -225,6 +225,9 @@ pub(crate) struct Config {
     pub(crate) mount: String,
     pub(crate) read_delay: Option<std::time::Duration>,
     pub(crate) release: Option<Page>,
+    pub(crate) port: Option<u16>,
+    pub(crate) looped: bool,
+    pub(crate) keeps_texts: bool,
 }
 
 pub(crate) const DEFAULT_MODEL: &str = "tongs-fake";
@@ -283,6 +286,9 @@ impl Config {
             mount: String::new(),
             read_delay: None,
             release: None,
+            port: None,
+            looped: false,
+            keeps_texts: true,
         }
     }
 }

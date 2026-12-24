@@ -13,6 +13,10 @@ pub enum FakeError {
     NoRefusalWords,
     NoPropsDocument,
     Bind(io::Error),
+    BindPort {
+        port: u16,
+        source: io::Error,
+    },
     Accept(io::Error),
     Task(JoinError),
 }
@@ -34,6 +38,10 @@ impl fmt::Display for FakeError {
                 f,
                 "bind_failed: cannot bind 127.0.0.1:0: {source} — free a port or check that loopback is up"
             ),
+            Self::BindPort { port, source } => write!(
+                f,
+                "bind_failed: cannot bind 127.0.0.1:{port}: {source} — free that port or ask for another"
+            ),
             Self::Accept(source) => write!(
                 f,
                 "accept_failed: cannot accept a connection, the server stopped: {source} — start a new server"
@@ -50,7 +58,9 @@ impl std::error::Error for FakeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidReuse { .. } | Self::NoRefusalWords | Self::NoPropsDocument => None,
-            Self::Bind(source) | Self::Accept(source) => Some(source),
+            Self::Bind(source) | Self::BindPort { source, .. } | Self::Accept(source) => {
+                Some(source)
+            }
             Self::Task(source) => Some(source),
         }
     }
@@ -72,6 +82,13 @@ mod tests {
         );
         let mut cases = vec![
             (FakeError::Bind(io_error()), "bind_failed:"),
+            (
+                FakeError::BindPort {
+                    port: 8080,
+                    source: io_error(),
+                },
+                "bind_failed: cannot bind 127.0.0.1:8080:",
+            ),
             (FakeError::Accept(io_error()), "accept_failed:"),
             (FakeError::NoRefusalWords, "no_refusal_words:"),
             (FakeError::NoPropsDocument, "no_props_document:"),
@@ -81,8 +98,8 @@ mod tests {
         }
         assert_eq!(
             cases.len(),
-            5,
-            "Bind, Accept, NoRefusalWords, NoPropsDocument and Task are all checked"
+            6,
+            "Bind, BindPort, Accept, NoRefusalWords, NoPropsDocument and Task are all checked"
         );
         for (error, name) in cases {
             let shown = error.to_string();
