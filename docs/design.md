@@ -2063,9 +2063,9 @@ order. A reply is an object, and every key is optional: `text` and `reasoning`, 
 a list of `{"name", "arguments", "id"}` where `arguments` is JSON (sent compact, an object's keys sorted) or a string
 (sent as written, which is how a script spells malformed arguments), and an absent `id` is `call_R_C` for call C of
 reply R; `end`, which is `finish` (the default), `cut` (the connection drops after the deltas) or `stall` (the deltas,
-then silence on an open connection); `error`, `{"status", "message", "retry_after_s"}`, an HTTP error that is the whole
-reply, so it stands beside `after_ms` only; `after_ms` and `chunk_ms`, the two waits of "Pacing" in milliseconds. An
-unknown key is refused by name, so a misspelt one is not a silent default.
+then silence on an open connection); `error`, `{"status", "message", "retry_after_s"}`, an HTTP error (400 to 599) that
+is the whole reply, so it stands beside `after_ms` only; `after_ms` and `chunk_ms`, the two waits of "Pacing" in
+milliseconds. An unknown key is refused by name, so a misspelt one is not a silent default.
 
 ```json
 {

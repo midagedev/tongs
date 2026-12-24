@@ -75,7 +75,7 @@ impl fmt::Display for FileError {
             ),
             Self::BadStatus { reply, status } => write!(
                 f,
-                "reply {reply} has the error status {status}, which is not an HTTP status — give one from 100 to 999, such as 429 or 503"
+                "reply {reply} has the error status {status}, which is not an HTTP error — give one from 400 to 599, such as 429 or 503"
             ),
         }
     }
@@ -109,10 +109,13 @@ fn refusal(entry: &Entry, refusal: Refusal, reply: usize) -> Result<Reply, FileE
     if says_more {
         return Err(FileError::ErrorWithAnAnswer { reply });
     }
-    let status = StatusCode::from_u16(refusal.status).map_err(|_| FileError::BadStatus {
-        reply,
-        status: refusal.status,
-    })?;
+    let status = StatusCode::from_u16(refusal.status)
+        .ok()
+        .filter(|status| status.is_client_error() || status.is_server_error())
+        .ok_or(FileError::BadStatus {
+            reply,
+            status: refusal.status,
+        })?;
     Ok(Reply::Error {
         status,
         error: ErrorObject::new("scripted_error", refusal.message),
@@ -255,6 +258,18 @@ mod tests {
             (
                 r#"{"replies": [{"error": {"status": 99, "message": "m"}}]}"#,
                 "reply 1 has the error status 99",
+            ),
+            (
+                r#"{"replies": [{"error": {"status": 100, "message": "m"}}]}"#,
+                "reply 1 has the error status 100",
+            ),
+            (
+                r#"{"replies": [{"error": {"status": 204, "message": "m"}}]}"#,
+                "reply 1 has the error status 204",
+            ),
+            (
+                r#"{"replies": [{"error": {"status": 600, "message": "m"}}]}"#,
+                "reply 1 has the error status 600",
             ),
         ];
         for (text, said) in cases {
