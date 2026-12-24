@@ -460,6 +460,7 @@ impl Mapper {
         let command = effects.iter().find_map(|effect| match effect {
             Effect::Process { command, .. } => Some(command.clone()),
             Effect::Read(_)
+            | Effect::ReadOutside(_)
             | Effect::Write(_)
             | Effect::Network { .. }
             | Effect::Host { .. }
@@ -470,6 +471,7 @@ impl Mapper {
         let note = effects.iter().find_map(|effect| match effect {
             Effect::Memory { text, .. } => Some(text.clone()),
             Effect::Read(_)
+            | Effect::ReadOutside(_)
             | Effect::Write(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
@@ -480,6 +482,7 @@ impl Mapper {
         let skill = effects.iter().find_map(|effect| match effect {
             Effect::Skill { name } => Some(name.clone()),
             Effect::Read(_)
+            | Effect::ReadOutside(_)
             | Effect::Write(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
@@ -488,7 +491,9 @@ impl Mapper {
             | Effect::Memory { .. } => None,
         });
         let mut path = effects.iter().find_map(|effect| match effect {
-            Effect::Read(path) | Effect::Write(path) => Some(shown_path(path)),
+            Effect::Read(path) | Effect::ReadOutside(path) | Effect::Write(path) => {
+                Some(shown_path(path))
+            }
             Effect::Process { .. }
             | Effect::Network { .. }
             | Effect::Host { .. }
@@ -607,6 +612,9 @@ fn always_words(key: &AlwaysKey, home: Option<&str>) -> String {
             }
             .to_owned(),
             KeyPart::Read { tool, root } => format!("{tool} reading in {}", under_home(root, home)),
+            KeyPart::ReadOutside { tool, path } => {
+                format!("{tool} of the file {}", under_home(path, home))
+            }
             KeyPart::Write { tool, root } => {
                 format!("{tool} writing in {}", under_home(root, home))
             }
@@ -649,6 +657,7 @@ fn approval(
             arguments: ShownArguments::new(request.arguments()).to_string(),
         }),
         Effect::Read(_)
+        | Effect::ReadOutside(_)
         | Effect::Write(_)
         | Effect::Network { .. }
         | Effect::Host { .. }

@@ -60,7 +60,8 @@ hooks file. They cost zero processes and zero request bytes when unused or disab
 - **Hooks never widen permissions.** A `pre_tool` hook can pass, force an approval ask, deny, or rewrite arguments (which
   are then re-planned and checked from scratch). It has no `allow` action: it cannot override a `permissions.deny` rule,
   `plan` mode, protected-path guards (`.git`, the config file, the state directory), the sandbox, or the work-folder
-  boundary. A hook-forced approval prompt offers no "always" grant.
+  boundary: a rewrite that points `read` at a file outside the work folder is `hook_bad_rewrite`, unless the model's own
+  call named that file. A hook-forced approval prompt offers no "always" grant.
 
 ## Configuration
 

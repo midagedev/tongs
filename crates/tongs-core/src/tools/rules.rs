@@ -4,6 +4,7 @@ use super::name::ToolName;
 use super::plan::{Effect, Plan, Runs};
 use crate::mcp::{PREFIX as MCP_PREFIX, ServerName, hidden, is_mcp_tool};
 use crate::text::cut_chars;
+use crate::workfolder::WorkPath;
 
 pub const BUILTIN: [&str; 6] = ["read", "list", "grep", "write", "edit", "shell"];
 
@@ -339,7 +340,10 @@ fn parse_shape(text: &str, allow_bare_shell: bool, known: &[&str]) -> Result<Sha
 
 fn shape_matches(shape: &Shape, sense: Sense, plan: &Plan) -> bool {
     match shape {
-        Shape::Tool(name) => plan.tool() == name,
+        Shape::Tool(name) => {
+            // WHY: a rule for `read` was written when a read ended at the work folder, so it does not grant one outside.
+            plan.tool() == name && (sense == Sense::Deny || read_outside(plan).is_none())
+        }
         Shape::Server(server) => plan
             .effects()
             .iter()
@@ -348,6 +352,20 @@ fn shape_matches(shape: &Shape, sense: Sense, plan: &Plan) -> bool {
             plan.tool().as_str() == "shell" && admits_commands(sense, pattern, plan.effects())
         }
     }
+}
+
+fn read_outside(plan: &Plan) -> Option<&WorkPath> {
+    plan.effects().iter().find_map(|effect| match effect {
+        Effect::ReadOutside(path) => Some(path),
+        Effect::Read(_)
+        | Effect::Write(_)
+        | Effect::Network { .. }
+        | Effect::Process { .. }
+        | Effect::Host { .. }
+        | Effect::Mcp { .. }
+        | Effect::Memory { .. }
+        | Effect::Skill { .. } => None,
+    })
 }
 
 fn admits_commands(sense: Sense, pattern: &Pattern, effects: &[Effect]) -> bool {
@@ -366,6 +384,7 @@ fn admits_commands(sense: Sense, pattern: &Pattern, effects: &[Effect]) -> bool 
         .filter_map(|effect| match effect {
             Effect::Process { command, .. } => Some(command.as_str()),
             Effect::Read(_)
+            | Effect::ReadOutside(_)
             | Effect::Write(_)
             | Effect::Network { .. }
             | Effect::Host { .. }
@@ -522,6 +541,14 @@ impl Rule {
         shape_matches(&self.shape, self.sense, plan)
     }
 
+    fn denies_command(&self, command: &str) -> bool {
+        match &self.shape {
+            Shape::Tool(name) => name.as_str() == "shell",
+            Shape::Shell(pattern) => Self::denied_command(pattern, command),
+            Shape::Server(_) => false,
+        }
+    }
+
     fn allowed_command(pattern: &Pattern, command: &str) -> bool {
         !has_operator(command) && pattern.fits(&words_of(command))
     }
@@ -620,7 +647,16 @@ impl Rules {
 
     #[must_use]
     pub fn denying(&self, plan: &Plan) -> Option<&Rule> {
-        self.deny.iter().find(|rule| rule.matches(plan))
+        // WHY: a read outside the work folder may do what `cat` in the shell may, so a rule that denies that denies it.
+        let as_commands = read_outside(plan)
+            .map(|path| [path.requested(), path.shown()].map(|text| format!("cat {text}")));
+        self.deny.iter().find(|rule| {
+            rule.matches(plan)
+                || as_commands
+                    .iter()
+                    .flatten()
+                    .any(|command| rule.denies_command(command))
+        })
     }
 
     #[must_use]

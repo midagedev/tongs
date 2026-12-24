@@ -976,7 +976,11 @@ matches), and a deny rule over-approximates. `docs/permissions.md` is the user's
 ### 7.4 The work-folder limit and the executor seat
 
 Every path in a plan is resolved, symlinks followed, and must lie under a root the host granted; one outside is
-`outside_work_folder` before any approval, and the run checks again. A path whose first component is exactly `~` is
+`outside_work_folder` before any approval, and the run checks again. The exception is `read` of one existing file where the
+host set `Toolset::outside_reads(OutsideReads::Judged)`, as the `tongs` command does (the default is `Refused`): its plan
+holds `Effect::ReadOutside`, which the gate judges as it judges a command that reads (`docs/permissions.md`, "The four
+modes"). The file is opened from `/` through the same `Dir`, no link followed, and `/proc` and `/dev` stay refused,
+because the tool reads as tongs and not as a child of it (`tools_suite/outside_reads.rs`). A path whose first component is exactly `~` is
 the person's home folder, read once, in the resolver (`resolve_homed`) and in no tool: the host gives the home folder
 (`Toolset::home`; the `tongs` command gives `$HOME`, the one source it has of it, and `tongs-core` reads no environment),
 the rest of the path is placed under it, and the result is judged as any absolute path is. `~name` is `other_home` (no
@@ -1267,8 +1271,12 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   `the_children_of_a_command_are_confined_too`, `a_process_that_left_the_command_stays_confined`; each has a control
   that succeeds with the sandbox off). A failed command whose output holds `Operation not permitted`, `Permission denied`
   or `Read-only file system` ends with one fixed line, the same bytes for one level and no path in it
-  (`a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly`); the tool's description and schema never mention the
-  sandbox, so the prefix does not move (`the_tools_description_and_schema_do_not_mention_the_sandbox`, and the goldens). A
+  (`a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly`), and so does one that exits with 0 when the line that
+  says so names a path under `/tmp`
+  (`a_refused_write_to_the_shared_temp_folder_gets_the_hint_though_the_command_ended_with_zero`). The tool's description
+  names `${TMPDIR:-/tmp}` for temporary files, the same bytes with the sandbox on or off; it and the schema never mention
+  the sandbox, so the setting does not move the prefix (`the_tools_description_and_schema_do_not_mention_the_sandbox`, and
+  the goldens). A
   machine that cannot enforce it is a named state, never a quiet one
   (`nothing_asked_and_no_engine_runs_the_command_unconfined_and_the_state_names_why`,
   `work_folder_asked_by_name_and_no_engine_runs_nothing_and_returns_the_named_error`). The user's own `!` line is not

@@ -7,6 +7,7 @@ mod files;
 mod memory;
 mod modes;
 mod notebook;
+mod outside_reads;
 mod overview;
 mod protected;
 mod read_images;

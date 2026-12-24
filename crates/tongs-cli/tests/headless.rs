@@ -6642,7 +6642,6 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
     let outside_s = outside.display().to_string();
 
     let human_server = fake(vec![
-        call("c1", "read", &json!({"path": &outside_s})),
         call("c2", "list", &json!({"path": &outside_s})),
         call(
             "c3",
@@ -6669,8 +6668,8 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
         .collect();
     assert_eq!(
         note_lines.len(),
-        5,
-        "all five file tools print the outside_work_folder guidance on stderr:\n{}",
+        4,
+        "every file tool but read prints the outside_work_folder guidance on stderr:\n{}",
         human.stderr
     );
     for (idx, line) in note_lines.iter().enumerate() {
@@ -6680,7 +6679,7 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
             idx + 1
         );
     }
-    for req_idx in 1..=5 {
+    for req_idx in 1..=4 {
         let msg = tool_result(&human_server, req_idx)?;
         assert!(
             msg.contains("outside_work_folder") && msg.contains("--add-dir"),
@@ -6689,12 +6688,12 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
     }
 
     let json_server = fake(vec![
-        call("j1", "read", &json!({"path": &outside_s})),
+        call("j1", "list", &json!({"path": &outside_s})),
         Reply::text("done"),
     ])
     .await?;
     let json_ran = rig
-        .run(&json_server.url(), &["--json"], "read outside")
+        .run(&json_server.url(), &["--json"], "list outside")
         .await?;
     assert_eq!(json_ran.code, Some(OK), "stderr: {}", json_ran.stderr);
     let finished = objects(&json_ran.stdout)?
@@ -6709,6 +6708,46 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
             && refusal.contains("--add-dir")
             && refusal.contains("add_dirs"),
         "--json refusal must name --add-dir and add_dirs: {refusal}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_read_outside_the_work_folder_runs_under_all_and_under_ask_names_the_ways_to_let_it()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let outside = rig.tmp.path().join("outside.txt");
+    fs::write(&outside, "the spec\n")?;
+    let outside = fs::canonicalize(&outside)?;
+    let replies = || {
+        vec![
+            call(
+                "c1",
+                "read",
+                &json!({"path": outside.display().to_string()}),
+            ),
+            Reply::text("done"),
+        ]
+    };
+    let server = fake(replies()).await?;
+    let ran = rig
+        .run(&server.url(), &["--mode", "all"], "read it")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let read = tool_result(&server, 1)?;
+    assert!(read.contains("the spec"), "{read}");
+
+    let server = fake(replies()).await?;
+    let ran = rig.run(&server.url(), &[], "read it").await?;
+    assert_eq!(ran.code, Some(REFUSED), "stderr: {}", ran.stderr);
+    let refused = tool_result(&server, 1)?;
+    let folder = outside.parent().ok_or("a folder")?.display().to_string();
+    assert!(
+        refused.contains(&format!(
+            "needs_approval: read {} outside the work folder asks",
+            outside.display()
+        )) && refused.contains(&format!("run with --mode all or --add-dir {folder}:ro")),
+        "{refused}"
     );
     Ok(())
 }

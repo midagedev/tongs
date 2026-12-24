@@ -274,6 +274,9 @@ fn wait_json(wait: &Wait) -> Value {
 fn effect_json(effect: &Effect) -> Value {
     match effect {
         Effect::Read(path) => json!({"kind": "read", "path": path.shown()}),
+        Effect::ReadOutside(path) => {
+            json!({"kind": "read", "path": path.shown(), "outside": true})
+        }
         Effect::Write(path) => json!({"kind": "write", "path": path.shown()}),
         Effect::Network { host } => json!({"kind": "network", "host": host}),
         Effect::Process { command, cwd, .. } => {

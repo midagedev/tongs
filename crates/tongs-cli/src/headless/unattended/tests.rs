@@ -8,7 +8,7 @@ use tongs_core::tools::{
     ApprovalGate, ApprovalMode, ApprovalPolicy, ApprovalRequest, Approver, Decision, Effect,
     Judgment, Plan, Protected, ToolName,
 };
-use tongs_core::workfolder::{WorkFolder, WorkPath};
+use tongs_core::workfolder::{OutsideReads, WorkFolder, WorkPath};
 
 use super::{NEEDS_APPROVAL, Unattended, joined_with_or, refusal};
 
@@ -96,6 +96,31 @@ fn an_mcp_call_is_told_all_or_a_rule_for_its_tool_and_never_edits_which_would_no
         "{text}"
     );
     assert!(!text.contains("--mode edits"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_outside_is_told_the_folder_to_add_quoted_when_a_shell_would_split_it() {
+    let dir = TestDir::new("unattended-outside");
+    let work = dir.path().join("work");
+    let beside = dir.path().join("my specs");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&beside).unwrap();
+    std::fs::write(beside.join("a.txt"), "a").unwrap();
+    let path = WorkFolder::new([&work])
+        .unwrap()
+        .with_outside_reads(OutsideReads::Judged)
+        .resolve_for_read(beside.join("a.txt").to_str().unwrap())
+        .unwrap();
+    let text = refusal(&asked("read", vec![Effect::ReadOutside(path)]));
+    let folder = std::fs::canonicalize(&beside).unwrap();
+    assert!(
+        text.ends_with(&format!(
+            "run with --mode all or --add-dir '{}:ro'",
+            folder.display()
+        )),
+        "{text}"
+    );
 }
 
 #[test]

@@ -8,5 +8,5 @@ mod walk;
 
 pub use beneath::{Opened, Special};
 pub use error::{RootFault, WorkFolderError};
-pub use folder::{Access, GrantOutcome, WorkFolder, WorkPath};
+pub use folder::{Access, GrantOutcome, OutsideReads, WorkFolder, WorkPath};
 pub use lexical::PathFault;
