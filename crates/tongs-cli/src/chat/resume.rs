@@ -26,28 +26,52 @@ impl Placement {
         }
     }
 
-    fn atoms(&self, chooses: &str, placing: Placing, shell: Shell) -> Vec<String> {
-        let mut atoms = vec!["tongs chat".to_owned(), chooses.to_owned()];
-        for (flag, value) in [
+    pub(crate) fn words(&self, placing: Placing) -> Vec<Word> {
+        let mut words: Vec<Word> = [
             ("--work", &self.work),
             ("--config", &self.config),
             ("--state-dir", &self.state_dir),
-        ] {
-            if let Some(value) = value {
-                let joiner = if value.starts_with("--") { '=' } else { ' ' };
-                atoms.push(format!("{flag}{joiner}{}", argument(value, shell)));
-            }
-        }
+        ]
+        .into_iter()
+        .filter_map(|(flag, value)| value.clone().map(|value| Word::valued(flag, value)))
+        .collect();
         match placing {
-            Placing::HereAnyway => atoms.push("--here".to_owned()),
+            Placing::HereAnyway => words.push(Word::Bare("--here")),
             Placing::OnlyHere => {}
         }
-        atoms
+        words
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Word {
+    Bare(&'static str),
+    Apart(&'static str, String),
+    Attached(&'static str, String),
+}
+
+impl Word {
+    pub(crate) fn valued(flag: &'static str, value: String) -> Self {
+        if value.starts_with("--") {
+            Self::Attached(flag, value)
+        } else {
+            Self::Apart(flag, value)
+        }
     }
 
-    pub(crate) fn engine_flag(name: &str, shell: Shell) -> String {
-        format!("--engine={}", argument(name, shell))
+    fn printed(&self, shell: Shell) -> String {
+        match self {
+            Self::Bare(flag) => (*flag).to_owned(),
+            Self::Apart(flag, value) => format!("{flag} {}", argument(value, shell)),
+            Self::Attached(flag, value) => format!("{flag}={}", argument(value, shell)),
+        }
     }
+}
+
+pub(crate) fn chooses(session: SessionId, engine: Option<&str>) -> Vec<Word> {
+    let mut words = vec![Word::Apart("--session", session.to_string())];
+    words.extend(engine.map(|name| Word::Attached("--engine", name.to_owned())));
+    words
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,37 +92,36 @@ impl<'a> Resume<'a> {
         placement: &'a Placement,
         shell: Shell,
     ) -> Self {
-        let placing = if last == first {
-            placed
-        } else {
-            Placing::OnlyHere
-        };
         Self {
             session: last,
             engine,
             placement,
-            placing,
+            placing: placing_of(last, first, placed),
             shell,
         }
+    }
+}
+
+pub(crate) fn placing_of(open: SessionId, first: SessionId, placed: Placing) -> Placing {
+    if open == first {
+        placed
+    } else {
+        Placing::OnlyHere
     }
 }
 
 impl Resume<'_> {
     const HEAD: &'static str = "resume this session with:";
 
-    fn chooses(&self) -> String {
-        let mut chooses = format!("--session {}", self.session);
-        if let Some(name) = self.engine {
-            chooses.push(' ');
-            chooses.push_str(&Placement::engine_flag(name, self.shell));
-        }
-        chooses
-    }
-
     pub(crate) fn rows(&self, cols: u16) -> Vec<String> {
-        let atoms = self
-            .placement
-            .atoms(&self.chooses(), self.placing, self.shell);
+        let printed = |words: &[Word]| -> Vec<String> {
+            words.iter().map(|word| word.printed(self.shell)).collect()
+        };
+        let mut atoms = vec![
+            "tongs chat".to_owned(),
+            printed(&chooses(self.session, self.engine)).join(" "),
+        ];
+        atoms.extend(printed(&self.placement.words(self.placing)));
         let mut rows = vec![Self::HEAD.to_owned()];
         rows.extend(continued(&atoms, usize::from(cols), self.shell));
         rows
