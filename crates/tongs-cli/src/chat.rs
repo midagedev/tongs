@@ -7,6 +7,7 @@ pub(crate) mod editor;
 mod engines;
 mod facts;
 mod keys;
+pub(crate) mod letters;
 mod listing;
 mod map;
 mod memory;
@@ -639,8 +640,9 @@ pub(crate) fn chat(
         .with_skills(Some(Arc::clone(&skills)))
         .holding(&process.person)
         .with_frozen_mode(args.frozen_mode);
-    let hook_manager = init_chat_hooks(args, settings, env, &root, err)?;
+    let hook_manager = init_chat_hooks(args, settings, (env, &process.person), &root, err)?;
     let hooks = hook_manager.hooks();
+    let post = hook_manager.letters().map(letters::Letters::post);
     let hook_start_rows = hook_manager.start_rows();
     let project_hooks_row = hook_manager.invalid_note();
     let started_cols = look.cols;
@@ -686,9 +688,7 @@ pub(crate) fn chat(
         exit,
         history,
     } = chatted.sitting;
-    if let Some(line) = history.line(runtime::HISTORY_FLUSH) {
-        best_effort_line(err, line);
-    }
+    last_lines(err, &history, post.as_ref());
     let resume = Resume::after(id, first, placed, moved.as_deref(), &placement, Shell::HOST);
     let cols = term::size().map_or(started_cols, |(cols, _)| cols);
     let left = chatted.said.and_then(|()| {
@@ -700,10 +700,19 @@ pub(crate) fn chat(
     settled(exit, chatted.shutdown, left)
 }
 
+fn last_lines(err: &mut dyn Write, history: &runtime::Flushed, post: Option<&letters::Post>) {
+    if let Some(line) = history.line(runtime::HISTORY_FLUSH) {
+        best_effort_line(err, line);
+    }
+    if post.is_some_and(letters::Post::is_unread) {
+        best_effort_line(err, letters::UNREAD);
+    }
+}
+
 fn init_chat_hooks(
     args: &ChatArgs,
     settings: &Resolved,
-    env: Env<'_>,
+    (env, person): (Env<'_>, &HeldEnv),
     root: &str,
     err: &mut dyn Write,
 ) -> Result<crate::hooks::project::HookManager, Failure> {
@@ -722,6 +731,7 @@ fn init_chat_hooks(
         args.trust_project_hooks.as_deref(),
         interactive,
     )
+    .map(|manager| manager.with_letters(letters::Letters::of(env, person)))
     .map_err(Failure::Hooks)
 }
 

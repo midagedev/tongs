@@ -41,6 +41,7 @@ use super::context::{Context, Window};
 use super::controller::{Action, Controller, Finish, JobsAsk, Opening, Wake};
 use super::editor::{self, CommandLine, Editing, Outcome, Spawn, Word};
 use super::engines::{self, Connected, Engines, Placed};
+use super::letters::Arrivals;
 use super::listing::{Listing, listing};
 use super::map::Now;
 use super::memory::shown;
@@ -537,11 +538,18 @@ pub(crate) async fn run(live: Live<'_>) -> Ended {
         editing,
         program_resume,
     } = live;
+    let letters = saved
+        .fixed
+        .hook_manager
+        .as_ref()
+        .and_then(|manager| manager.letters())
+        .map(super::letters::Letters::listen);
     let mut sources = Sources {
         signals,
         session,
         asks,
         program_resume,
+        letters,
     };
     #[cfg(debug_assertions)]
     let (exit, history) = chat(&mut sources, look, seam, opening, &mut saved, &editing).await;
@@ -560,6 +568,7 @@ struct Sources<'a> {
     session: Session,
     asks: mpsc::Receiver<Ask>,
     program_resume: Option<ProgramResume>,
+    letters: Option<Arrivals>,
 }
 
 fn controller_for(
@@ -668,6 +677,16 @@ fn handle_read(
     }
 }
 
+fn handle_ask(ask: Option<Ask>, controller: &mut Controller, now: Now) -> Asks {
+    match ask {
+        Some(ask) => {
+            controller.wake(Wake::Ask(ask), now);
+            Asks::Open
+        }
+        None => Asks::Closed,
+    }
+}
+
 async fn chat(
     sources: &mut Sources<'_>,
     look: Look,
@@ -681,6 +700,7 @@ async fn chat(
         session,
         asks,
         program_resume,
+        letters,
     } = sources;
     let mut events = session.events();
     let (workspace, opening) = match signals.or_exit(workspace_of(saved, opening)).await {
@@ -750,10 +770,8 @@ async fn chat(
                     drain(&mut events, &mut controller, now);
                 }
             },
-            ask = asks.recv(), if asking == Asks::Open => match ask {
-                Some(ask) => controller.wake(Wake::Ask(ask), clock.now()),
-                None => asking = Asks::Closed,
-            },
+            ask = asks.recv(), if asking == Asks::Open => asking = handle_ask(ask, &mut controller, clock.now()),
+            arrival = Arrivals::next(letters) => controller.wake(arrival.into(), clock.now()),
             joined = tasks.join_next(), if !tasks.is_empty() => {
                 let now = clock.now();
                 drain(&mut events, &mut controller, now);
@@ -1096,6 +1114,7 @@ fn log_tail(log: &str) -> std::io::Result<Vec<String>> {
 }
 
 fn woke(controller: &mut Controller, session: &Session) {
+    controller.letter_due();
     let Some(jobs) = session.jobs() else {
         return;
     };

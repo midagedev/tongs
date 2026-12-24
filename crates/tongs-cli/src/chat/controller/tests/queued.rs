@@ -539,3 +539,27 @@ fn a_woken_turn_that_failed_before_it_told_the_note_does_not_start_again_for_the
         "a later job's end does, even when the first was told between two looks"
     );
 }
+
+fn letters_sent(rig: &mut Rig) -> Vec<String> {
+    rig.prompts().into_iter().map(|(text, _)| text).collect()
+}
+
+#[test]
+fn a_letter_starts_a_turn_over_a_draft_and_leaves_the_draft_and_the_next_waits_for_its_end() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.chat.post.arrived("letter 1".to_owned());
+    rig.chat.post.arrived("letter 2".to_owned());
+    rig.typed("half");
+    rig.chat.letter_due();
+    rig.chat.letter_due();
+    assert_eq!(letters_sent(&mut rig), ["letter 1"], "one letter, one turn");
+    assert!(
+        rig.draw().contains("› half"),
+        "the person's draft is still in the composer"
+    );
+    rig.core(&Event::TurnStarted { turn: 1 });
+    rig.end(Stop::EndTurn);
+    rig.asked_of_runtime();
+    rig.chat.letter_due();
+    assert_eq!(letters_sent(&mut rig), ["letter 2"]);
+}

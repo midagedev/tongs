@@ -18,6 +18,7 @@ use tongs_core::tools::{HOOK_TOOLS, ShellEnv, ToolMatcher};
 use tongs_core::units::Millis;
 use tongs_tui::{HookListing, HookRow, UntrustedProjectHooks};
 
+use crate::chat::letters::{self, Letters};
 use crate::config::{HooksConfig, Origin, Place, Resolved, TrustedProjectHook};
 
 use super::event_words;
@@ -752,6 +753,7 @@ pub(crate) struct HookManager {
     invalid_project: Option<String>,
     save_warning: Option<String>,
     handle: Arc<ReloadableHooks>,
+    letters: Option<Letters>,
 }
 
 impl HookManager {
@@ -845,11 +847,25 @@ impl HookManager {
             invalid_project,
             save_warning,
             handle: Arc::new(ReloadableHooks::new(initial)),
+            letters: None,
         })
     }
 
+    pub(crate) fn with_letters(mut self, letters: Option<Letters>) -> Self {
+        self.letters = letters.filter(|_| self.off_reason.is_none());
+        self
+    }
+
+    pub(crate) const fn letters(&self) -> Option<&Letters> {
+        self.letters.as_ref()
+    }
+
     pub(crate) fn hooks(&self) -> Arc<dyn Hooks> {
-        Arc::clone(&self.handle) as Arc<dyn Hooks>
+        let own = Arc::clone(&self.handle) as Arc<dyn Hooks>;
+        match &self.letters {
+            Some(letters) => letters.around(own),
+            None => own,
+        }
     }
 
     pub(crate) fn start_rows(&self) -> Vec<String> {
@@ -864,6 +880,7 @@ impl HookManager {
         if let Some(warning) = &self.save_warning {
             rows.push(warning.clone());
         }
+        rows.extend(self.letters.is_some().then(|| letters::ROW.to_owned()));
         rows
     }
 
