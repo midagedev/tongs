@@ -32,6 +32,8 @@ const DENIAL_PHRASES: [&str; 3] = [
     "Read-only file system",
 ];
 
+const SHARED_TEMP: [&str; 2] = ["/tmp/", "/private/tmp/"];
+
 const SSH_AUTH_PHRASES: [&str; 2] = ["Permission denied (", "Permission denied, please try again"];
 
 const REMOTE_COMMANDS: [&str; 3] = ["ssh", "sftp", "mosh"];
@@ -265,6 +267,16 @@ fn segment_command(words: &[String]) -> Option<&str> {
     None
 }
 
+fn line_may_be_denial(line: &str) -> bool {
+    DENIAL_PHRASES.iter().any(|phrase| line.contains(phrase))
+        && !SSH_AUTH_PHRASES.iter().any(|ssh| line.contains(ssh))
+}
+
+fn names_shared_temp(line: &str) -> bool {
+    line.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`' | ':' | '\u{2018}'))
+        .any(|word| SHARED_TEMP.iter().any(|temp| word.starts_with(temp)))
+}
+
 const WORK_FOLDER_HINT: &str = "[sandbox: a command here can write only in the work folder and in the session's temp folder, $TMPDIR; every other place, the shared system temp folder and toolchain caches among them, is read-only to it. An \"Operation not permitted\", \"Permission denied\" or \"Read-only file system\" above may come from that. Do not run the command again unchanged: write inside the work folder or $TMPDIR, or tell the user what has to run outside the sandbox and why.]";
 
 // PIN(2026-12-13): design value, under 64 cells so that an 80-column row (two of them the indent) shows it whole.
@@ -320,10 +332,14 @@ impl Sandbox {
 
     #[must_use]
     pub(crate) fn may_be_denial(output: &str) -> bool {
-        output.lines().any(|line| {
-            DENIAL_PHRASES.iter().any(|phrase| line.contains(phrase))
-                && !SSH_AUTH_PHRASES.iter().any(|ssh| line.contains(ssh))
-        })
+        output.lines().any(line_may_be_denial)
+    }
+
+    #[must_use]
+    pub(crate) fn may_be_shared_temp_denial(output: &str) -> bool {
+        output
+            .lines()
+            .any(|line| line_may_be_denial(line) && names_shared_temp(line))
     }
 
     #[must_use]

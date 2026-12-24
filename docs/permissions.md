@@ -408,7 +408,8 @@ nothing of the machine and makes no folder.
 
 **The hint.** When a confined command exits with a non-zero code and its output holds `Operation not permitted`,
 `Permission denied` or `Read-only file system`, its result ends with one fixed line, the same bytes every time, with no
-path in it:
+path in it. A command that exits with 0 gets the line too when a line of its output holds one of the three and names a
+path under `/tmp`: a refused write in the middle of a script does not always fail the script.
 
 ```
 [sandbox: a command here can write only in the work folder and in the session's temp folder, $TMPDIR; every other place, the shared system temp folder and toolchain caches among them, is read-only to it. An "Operation not permitted", "Permission denied" or "Read-only file system" above may come from that. Do not run the command again unchanged: write inside the work folder or $TMPDIR, or tell the user what has to run outside the sandbox and why.]

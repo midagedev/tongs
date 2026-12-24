@@ -797,11 +797,18 @@ impl Job<'_> {
 }
 
 fn denial_hint(command: &str, level: Sandbox, ended: Ended, output: &Captured) -> Option<Sandbox> {
-    let failed = matches!(ended, Ended::Exited { code } if code != 0);
-    if !failed || level.hint().is_none() || Sandbox::is_remote_command(command) {
+    let Ended::Exited { code } = ended else {
+        return None;
+    };
+    if level.hint().is_none() || Sandbox::is_remote_command(command) {
         return None;
     }
-    let said = Sandbox::may_be_denial(&output.head) || Sandbox::may_be_denial(&output.tail);
+    let denied = if code == 0 {
+        Sandbox::may_be_shared_temp_denial
+    } else {
+        Sandbox::may_be_denial
+    };
+    let said = denied(&output.head) || denied(&output.tail);
     said.then_some(level)
 }
 

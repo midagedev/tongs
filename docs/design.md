@@ -1267,8 +1267,11 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   `the_children_of_a_command_are_confined_too`, `a_process_that_left_the_command_stays_confined`; each has a control
   that succeeds with the sandbox off). A failed command whose output holds `Operation not permitted`, `Permission denied`
   or `Read-only file system` ends with one fixed line, the same bytes for one level and no path in it
-  (`a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly`); the tool's description and schema never mention the
-  sandbox, so the prefix does not move (`the_tools_description_and_schema_do_not_mention_the_sandbox`, and the goldens). A
+  (`a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly`), and so does one that exits with 0 when the line that
+  says so names a path under `/tmp`
+  (`a_refused_write_to_the_shared_temp_folder_gets_the_hint_though_the_command_ended_with_zero`). The tool's description
+  and schema never mention the sandbox, so the prefix does not move (`the_tools_description_and_schema_do_not_mention_the_sandbox`, and
+  the goldens). A
   machine that cannot enforce it is a named state, never a quiet one
   (`nothing_asked_and_no_engine_runs_the_command_unconfined_and_the_state_names_why`,
   `work_folder_asked_by_name_and_no_engine_runs_nothing_and_returns_the_named_error`). The user's own `!` line is not

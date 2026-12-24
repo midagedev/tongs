@@ -12,6 +12,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## 0.1.8 — unreleased
+
+- **The sandbox hint, which names `$TMPDIR`, is also added when the command exited with 0** if a line of its output is a
+  denial that names a path under `/tmp`. Before, a script that went on after the refused write got no hint.
+
 ## 0.1.7 — 2026-12-21
 
 ### Retries
