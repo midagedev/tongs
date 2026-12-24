@@ -85,11 +85,16 @@ pub(crate) fn request_text(method: &str, path: &str, body: &str, connection: Con
     )
 }
 
-pub(crate) async fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> Res<Raw> {
+async fn ask(addr: SocketAddr, method: &str, path: &str, body: &str) -> Res<TcpStream> {
     let mut stream = TcpStream::connect(addr).await?;
     stream
         .write_all(request_text(method, path, body, Connection::Close).as_bytes())
         .await?;
+    Ok(stream)
+}
+
+pub(crate) async fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> Res<Raw> {
+    let mut stream = ask(addr, method, path, body).await?;
     let mut bytes = Vec::new();
     timeout(IO_LIMIT, stream.read_to_end(&mut bytes)).await??;
     parse(&bytes)
@@ -97,6 +102,14 @@ pub(crate) async fn call(addr: SocketAddr, method: &str, path: &str, body: &str)
 
 pub(crate) async fn chat(addr: SocketAddr, body: &Value) -> Res<Raw> {
     call(addr, "POST", "/v1/chat/completions", &body.to_string()).await
+}
+
+pub(crate) async fn chat_on_a_paused_clock(addr: SocketAddr, body: &Value) -> Res<Raw> {
+    let mut stream = ask(addr, "POST", "/v1/chat/completions", &body.to_string()).await?;
+    let mut bytes = Vec::new();
+    // WHY: no `timeout`: a paused clock jumps to the nearest timer, so a limit shorter than the pacing would fire first.
+    stream.read_to_end(&mut bytes).await?;
+    parse(&bytes)
 }
 
 type Split<'a> = (u16, Vec<(String, String)>, &'a [u8]);

@@ -2,7 +2,9 @@ use std::time::{Duration, Instant};
 
 use tongs_fake::{Profile, Reply, StatusCode};
 
-use crate::support::{Live, Res, chat, request, start, start_as, streaming, user};
+use crate::support::{
+    Live, Res, chat, chat_on_a_paused_clock, request, start, start_as, streaming, user,
+};
 
 // PIN(2026-12-21): design values; each is a lower bound a sleep cannot undercut, so no run is too slow to pass.
 const THINKING: Duration = Duration::from_millis(250);
@@ -108,5 +110,30 @@ async fn a_client_reads_each_delta_of_a_paced_stream_when_it_is_sent_not_all_at_
         "the role and the first delta are read at once, and the second delta is not there a fifth of a gap later"
     );
     live.events(3).await?;
+    Ok(server.shutdown().await?)
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_a_paused_clock_hours_of_pacing_pass_at_once_and_to_the_millisecond() -> Res<()> {
+    const HOUR: Duration = Duration::from_secs(3600);
+    let paced = Reply::text(FOUR_DELTAS).after(HOUR).paced(HOUR);
+    let refusal = Reply::error(StatusCode::SERVICE_UNAVAILABLE, "overloaded").after(HOUR);
+    let server = start([paced.clone(), paced, refusal]).await?;
+    let cases = [
+        (streaming(&[user("hi")], true), 200, HOUR * 4, "a stream"),
+        (request(&[user("hi")]), 200, HOUR, "a whole reply"),
+        (request(&[user("hi")]), 503, HOUR, "a scripted error"),
+    ];
+    for (body, status, scripted, what) in cases {
+        let asked = tokio::time::Instant::now();
+        let answer = chat_on_a_paused_clock(server.addr(), &body).await?;
+        assert_eq!(answer.status, status, "{what}: {}", answer.body);
+        assert!(answer.complete, "{what} ends");
+        assert_eq!(
+            asked.elapsed(),
+            scripted,
+            "{what} takes its delay, and a stream its three gaps too, on tokio's clock and no other"
+        );
+    }
     Ok(server.shutdown().await?)
 }
