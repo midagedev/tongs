@@ -26,6 +26,14 @@ impl Placement {
         }
     }
 
+    pub(crate) fn configured(&self, config: Option<&Path>) -> Self {
+        Self::new(
+            self.work.clone(),
+            config,
+            self.state_dir.as_deref().map(Path::new),
+        )
+    }
+
     pub(crate) fn words(&self, placing: Placing) -> Vec<Word> {
         let mut words: Vec<Word> = [
             ("--work", &self.work),
@@ -56,6 +64,14 @@ impl Word {
             Self::Attached(flag, value)
         } else {
             Self::Apart(flag, value)
+        }
+    }
+
+    pub(crate) fn into_arguments(self) -> Vec<String> {
+        match self {
+            Self::Bare(flag) => vec![flag.to_owned()],
+            Self::Apart(flag, value) => vec![flag.to_owned(), value],
+            Self::Attached(flag, value) => vec![format!("{flag}={value}")],
         }
     }
 

@@ -29,6 +29,8 @@ pub(crate) use error::Error;
 #[cfg(test)]
 pub(crate) use file::File;
 #[cfg(test)]
+pub(crate) use file::Name;
+#[cfg(test)]
 pub(crate) use file::STOP_CHECK;
 pub(crate) use file::{
     CompactAt, ENGINE, HOOK, HOOKS, HooksConfig, MCP_SERVER, McpServer, PERMISSIONS, SHOW, Shape,
@@ -49,7 +51,7 @@ pub(crate) use resolve::{
     Address, ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Pick, Resolved, Setting, show_key,
 };
 #[cfg(test)]
-pub(crate) use resolve::{Given, Var};
+pub(crate) use resolve::{Chosen, Given, Var};
 pub(crate) use skills::Skills;
 pub(crate) use todo::{TodoListing, TodoNudge};
 

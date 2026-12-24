@@ -124,6 +124,7 @@ struct Start<'a> {
 enum Typed {
     Chat,
     Alone,
+    Reported,
 }
 
 #[derive(Clone, Copy)]
@@ -183,7 +184,7 @@ fn command_lines(url: &str, dir: &Path, how: &Start<'_>) -> Res<Vec<String>> {
             .iter()
             .map(|(name, value)| format!("env={name}={value}")),
     );
-    if !alone {
+    if how.typed == Typed::Chat {
         lines.push("arg=chat".to_owned());
         if how.addressed && !how.by_variable {
             lines.extend(["arg=--endpoint".to_owned(), format!("arg={url}")]);
@@ -3834,6 +3835,189 @@ fn the_terminal_is_told_what_the_chat_does_and_a_reopened_session_rests_idle() -
         ["state=idle:app=tongs", "state=clear"],
         "a turn read back from the journal is not one that just ended"
     );
+    Ok(())
+}
+
+const RESUME_TOKEN: &str = "dummy-token-replace-me";
+
+const WITH_TOKEN: Start<'static> = Start {
+    env: &[("OSC7577_TOKEN", RESUME_TOKEN)],
+    ..PLAIN
+};
+
+fn plain_text(base64: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut bits, mut held, mut bytes) = (0_u32, 0_u32, Vec::new());
+    for sextet in base64
+        .bytes()
+        .filter_map(|byte| ALPHABET.iter().position(|known| *known == byte))
+    {
+        bits = (bits << 6) | u32::try_from(sextet).unwrap_or_default();
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            bytes.push(u8::try_from((bits >> held) & 0xff).unwrap_or_default());
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ResumeReport {
+    Command { argv: Vec<String>, cwd: String },
+    Clear,
+}
+
+impl ResumeReport {
+    fn session(&self) -> Option<&str> {
+        let Self::Command { argv, .. } = self else {
+            return None;
+        };
+        let flag = argv.iter().position(|word| word == "--session")?;
+        argv.get(flag + 1).map(String::as_str)
+    }
+}
+
+fn resume_reports(chat: &Chat) -> Res<Vec<ResumeReport>> {
+    let bytes = chat.bytes();
+    let text = String::from_utf8_lossy(&bytes);
+    let mut reports = Vec::new();
+    for rest in text.split("\x1b]7577;").skip(1) {
+        let (report, _) = rest.split_once("\x1b\\").ok_or("a report with no end")?;
+        let (body, mac) = report.rsplit_once(":mac=").ok_or("a report with no mac")?;
+        let signed = tongs_core::hooks::sha256_hex(format!("{body}:{RESUME_TOKEN}").as_bytes());
+        assert_eq!(mac, signed, "{body}");
+        let field = |name: &str| {
+            body.split(':')
+                .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+        };
+        assert_eq!(
+            field("pid"),
+            Some(chat.child.id().to_string().as_str()),
+            "the chat's own process"
+        );
+        let at: u64 = field("time").ok_or("no time")?.parse()?;
+        let now = tongs_core::clock::Clock::now(&tongs_core::clock::SystemClock).get() / 1000;
+        assert!(now.abs_diff(at) <= 60, "{at} is not in seconds near {now}");
+        reports.push(match (field("argv"), field("clear")) {
+            (Some(argv), None) => ResumeReport::Command {
+                argv: argv.split(',').map(plain_text).collect(),
+                cwd: plain_text(field("cwd").ok_or("no cwd")?),
+            },
+            (None, Some("1")) => ResumeReport::Clear,
+            other => return Err(format!("neither a command nor a clear: {other:?}").into()),
+        });
+    }
+    Ok(reports)
+}
+
+#[test]
+fn a_restored_chat_goes_on_where_a_killed_one_was_by_the_command_it_reported() -> Res<()> {
+    let dir = Tmp::new("program-resume")?;
+    let (_runtime, server) = fake(vec![Reply::text("First."), Reply::text("Second.")])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            by_variable: true,
+            more: &["--no-tools"],
+            ..WITH_TOKEN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.turn_over()?;
+    kill_process(Pid::from_child(&chat.child), Signal::KILL)?;
+    assert_eq!(chat.exit()?, None, "killed");
+    let reports = resume_reports(&chat)?;
+    let [ResumeReport::Command { argv, cwd }] = reports.as_slice() else {
+        return Err(format!("one report, and no clear: {reports:?}").into());
+    };
+    let (program, flags) = argv.split_first().ok_or("an empty command")?;
+    assert_eq!(PathBuf::from(program), common::binary());
+    assert_eq!(fs::canonicalize(cwd)?, fs::canonicalize(&dir.0)?);
+    for needed in ["--endpoint", "--no-tools", "--state-dir", "--work"] {
+        assert!(
+            flags.iter().any(|flag| flag == needed),
+            "{needed}: {argv:?}"
+        );
+    }
+
+    let words: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let mut again = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            typed: Typed::Reported,
+            more: &words,
+            ..WITH_TOKEN
+        },
+    )?;
+    again.expect("First.")?;
+    again.keys(b"two\r")?;
+    again.expect("Second.")?;
+    again.turn_over()?;
+    again.keys(b"\x04")?;
+    assert_eq!(again.exit()?, Some(0), "quit");
+    let reports = resume_reports(&again)?;
+    assert_eq!(
+        reports
+            .iter()
+            .map(ResumeReport::session)
+            .collect::<Vec<_>>(),
+        [resume_reports(&chat)?[0].session(), None],
+        "the same session, and a clear once the person quit"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_new_session_is_reported_and_a_term_leaves_the_report_standing() -> Res<()> {
+    let dir = Tmp::new("program-resume-new")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &WITH_TOKEN)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.turn_over()?;
+    chat.command("/new")?;
+    chat.expect("new session")?;
+    let until = Instant::now() + STEP;
+    while count(&chat.bytes(), b"\x1b]7577;") < 2 && Instant::now() < until {
+        chat.pump(Instant::now() + Duration::from_millis(10));
+    }
+    kill_process(Pid::from_child(&chat.child), Signal::TERM)?;
+    assert_eq!(chat.exit()?, Some(143));
+    let reports = resume_reports(&chat)?;
+    let [first, second] = reports.as_slice() else {
+        return Err(format!("one report a session, and no clear: {reports:?}").into());
+    };
+    assert!(
+        first.session().is_some() && second.session().is_some(),
+        "each names its session: {reports:?}"
+    );
+    assert_ne!(first.session(), second.session());
+    Ok(())
+}
+
+#[test]
+fn the_terminals_token_reaches_no_command_of_the_person_and_no_screen() -> Res<()> {
+    let dir = Tmp::new("program-resume-token")?;
+    let (_runtime, server) = fake(vec![Reply::text("unused")])?;
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &WITH_TOKEN)?;
+    chat.expect("send")?;
+    chat.keys(b"!echo \"token=[$OSC7577_TOKEN] term=[$TERM]\"\r")?;
+    chat.expect("token=[] term=[xterm-256color]")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert_eq!(count(&chat.bytes(), RESUME_TOKEN.as_bytes()), 0);
+
+    let mut without = Chat::start(&server.url(), &dir.0)?;
+    without.expect("send")?;
+    without.keys(b"\x04")?;
+    assert_eq!(without.exit()?, Some(0), "quit");
+    assert_eq!(resume_reports(&without)?, [], "no token, no report");
     Ok(())
 }
 

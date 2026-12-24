@@ -11,6 +11,7 @@ mod listing;
 mod map;
 mod memory;
 mod notes;
+mod program_resume;
 mod restore;
 mod resume;
 mod runtime;
@@ -67,6 +68,7 @@ pub(crate) use term::is_terminal;
 use self::context::info_rows;
 pub(crate) use self::engines::Basis;
 use self::engines::Engaged;
+use self::program_resume::ProgramResume;
 use self::resume::{Placement, Resume};
 use crate::adddir::AddDir;
 use crate::app::current::Current;
@@ -481,6 +483,7 @@ struct Prepared {
     engaged: Engaged,
     today: Today,
     skills: Arc<SkillCatalog>,
+    program_resume: Option<ProgramResume>,
 }
 
 impl Prepared {
@@ -540,6 +543,15 @@ impl Prepared {
             env,
         ));
         let start = start.with_skills(&skills);
+        let program_resume = ProgramResume::of(
+            args,
+            &engaged.basis.settings,
+            &placement,
+            start.placing(),
+            &process.invoked,
+            env,
+            here,
+        );
         Ok(Self {
             holder,
             theme,
@@ -553,6 +565,7 @@ impl Prepared {
             engaged,
             today,
             skills,
+            program_resume,
         })
     }
 }
@@ -578,6 +591,7 @@ pub(crate) fn chat(
         engaged,
         today,
         skills,
+        program_resume,
     } = Prepared::of(args, env, here, process)?;
     let mail = Mail::of(
         args.inbox.as_deref(),
@@ -657,6 +671,7 @@ pub(crate) fn chat(
         memory,
         mail,
         skills,
+        program_resume,
     };
     let sailed = runtime.block_on(sail(&mcp, afloat, out));
     end_runtime(runtime, BLOCKING_GRACE);
@@ -763,6 +778,7 @@ struct Afloat<'a> {
     memory: Option<Arc<Notebook>>,
     mail: Mail,
     skills: Arc<SkillCatalog>,
+    program_resume: Option<ProgramResume>,
 }
 
 struct OpenSession<'a> {
@@ -935,6 +951,7 @@ impl Afloat<'_> {
             asks,
             look: self.look,
             editing: self.editing,
+            program_resume: self.program_resume,
             #[cfg(debug_assertions)]
             seam: self.seam,
             saved: runtime::Saved {
