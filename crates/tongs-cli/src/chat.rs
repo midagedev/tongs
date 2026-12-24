@@ -54,7 +54,7 @@ use tongs_core::tools::{
     StopChecks, TellTool, TodoTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
-use tongs_core::workfolder::{Access, WorkFolder};
+use tongs_core::workfolder::{Access, OutsideReads, WorkFolder};
 use tongs_tui::{Held, Motion, Notify, SandboxShown, Scheme, Theme, parse_theme};
 
 pub(crate) use context::{Context, Window, unlisted_row};
@@ -1275,7 +1275,8 @@ pub(crate) fn with_tools(
         .mode(Arc::clone(&seat))
         .rules(rules)
         .protected(protected)
-        .frozen_mode(frozen_mode);
+        .frozen_mode(frozen_mode)
+        .outside_reads(OutsideReads::Judged);
     let toolset = match home {
         Some(home) => toolset.home(home),
         None => toolset,

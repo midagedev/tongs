@@ -976,7 +976,11 @@ matches), and a deny rule over-approximates. `docs/permissions.md` is the user's
 ### 7.4 The work-folder limit and the executor seat
 
 Every path in a plan is resolved, symlinks followed, and must lie under a root the host granted; one outside is
-`outside_work_folder` before any approval, and the run checks again. A path whose first component is exactly `~` is
+`outside_work_folder` before any approval, and the run checks again. The exception is `read` of one existing file where the
+host set `Toolset::outside_reads(OutsideReads::Judged)`, as the `tongs` command does (the default is `Refused`): its plan
+holds `Effect::ReadOutside`, which the gate judges as it judges a command that reads (`docs/permissions.md`, "The four
+modes"). The file is opened from `/` through the same `Dir`, no link followed, and `/proc` and `/dev` stay refused,
+because the tool reads as tongs and not as a child of it (`tools_suite/outside_reads.rs`). A path whose first component is exactly `~` is
 the person's home folder, read once, in the resolver (`resolve_homed`) and in no tool: the host gives the home folder
 (`Toolset::home`; the `tongs` command gives `$HOME`, the one source it has of it, and `tongs-core` reads no environment),
 the rest of the path is placed under it, and the result is judged as any absolute path is. `~name` is `other_home` (no

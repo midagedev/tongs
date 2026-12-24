@@ -44,6 +44,14 @@ fn what(request: &ApprovalRequest) -> String {
     }
 }
 
+fn folder_to_add(request: &ApprovalRequest) -> Option<String> {
+    let [Effect::ReadOutside(path)] = request.effects() else {
+        return None;
+    };
+    let folder = path.as_path().parent()?;
+    Some(format!("--add-dir {}:ro", folder.display()))
+}
+
 fn rule_for(request: &ApprovalRequest) -> Option<String> {
     if request.guard().is_some() {
         return None;
@@ -52,6 +60,7 @@ fn rule_for(request: &ApprovalRequest) -> Option<String> {
         request.effects().iter().find_map(|effect| match effect {
             Effect::Process { command, .. } => Some(format!("shell({command})")),
             Effect::Read(_)
+            | Effect::ReadOutside(_)
             | Effect::Write(_)
             | Effect::Network { .. }
             | Effect::Host { .. }
@@ -77,7 +86,9 @@ fn ways(request: &ApprovalRequest) -> Vec<String> {
         ways.push("--mode edits".to_owned());
     }
     ways.push("--mode all".to_owned());
-    if let Some(rule) = rule_for(request) {
+    if let Some(folder) = folder_to_add(request) {
+        ways.push(folder);
+    } else if let Some(rule) = rule_for(request) {
         ways.push(format!("an allow rule for {rule}"));
     }
     ways
@@ -98,6 +109,7 @@ fn frozen_target(request: &ApprovalRequest) -> String {
         match effect {
             Effect::Write(path) => paths.push(path.shown().to_owned()),
             Effect::Read(_)
+            | Effect::ReadOutside(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
             | Effect::Host { .. }

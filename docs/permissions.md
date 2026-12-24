@@ -22,7 +22,15 @@ tool's commands run in a sandbox that limits where they can write ("The sandbox"
 
 "More than a read" is the tool's own declared effect (`Effect`), never a list of tool names: a write, a move, a
 network call, a process, a page opened in a browser, a host effect and an MCP call are each more than a read. A path outside the work folder is
-refused as `outside_work_folder` in every mode, before any of this.
+refused as `outside_work_folder` in every mode, before any of this, with one exception: `read` of one existing file.
+
+**`read` of a file outside the work folder** is judged as `cat` in the shell would be, since a command can read that file
+anyway. `ask` and `edits` ask, and the card names the place the path leads to, links followed; `all` reads it; `plan`
+refuses it as `plan_mode`; `tongs run PROMPT` with nobody to ask refuses it as `needs_approval`. An "always" covers that
+one file. A deny rule for `read`, for `shell`, or for `shell(cat *)` refuses it, and an allow rule for `read` does not
+grant it. `list`, `grep`, `write` and `edit`, a folder, a file that does not exist and anything under `/proc` or `/dev`
+stay `outside_work_folder`: `read` runs inside tongs, where those two name what tongs itself holds. To open a whole
+folder, use `--add-dir PATH:ro`.
 
 In `plan` mode the call gets a named refusal as its result, `plan_mode`, which tells the model to describe what it
 would do and wait. The turn goes on; the transcript row for the call reads `plan mode`.
@@ -272,7 +280,8 @@ needs_approval: write notes.txt asks, and `tongs run` has no one to ask — run 
 The text names the ways that would let that call run, and leaves out the ones that would not: `--mode edits` only for a
 call the mode covers (a file write or move, not a command), an allow rule only where one can match (a command with an
 operator has none; `shell(<command>)` is the exact form for one that has), and for a call at a protected path (`.git`,
-config, state, repository hooks) or of a host effect only `--mode all`. A call touching a frozen path (`--freeze` /
+config, state, repository hooks) or of a host effect only `--mode all`. For a `read` outside the work folder the ways are
+`--mode all` and `--add-dir FOLDER:ro`. A call touching a frozen path (`--freeze` /
 `permissions.frozen`) is refused in **every** mode including `--mode all` with
 `frozen: <path> is read-only in this run` (rendered as `⊘ … frozen`) and no override hint. The run goes on. As after a
 rejection in the chat, the calls after it in the same turn are not run. The summary line and the `result` object count

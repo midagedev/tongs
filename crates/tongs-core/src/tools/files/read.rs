@@ -51,12 +51,13 @@ impl Tool for ReadTool {
 
     fn plan(&self, arguments: &str, cx: &ToolCx) -> Result<Plan, ToolError> {
         let args: Args = parse_args(self.spec.name(), arguments)?;
-        let path = cx.work().resolve(&args.path)?;
-        Ok(Plan::new(
-            self.spec.name().clone(),
-            arguments,
-            vec![Effect::Read(path)],
-        ))
+        let path = cx.work().resolve_for_read(&args.path)?;
+        let effect = if path.is_outside() {
+            Effect::ReadOutside(path)
+        } else {
+            Effect::Read(path)
+        };
+        Ok(Plan::new(self.spec.name().clone(), arguments, vec![effect]))
     }
 
     fn run<'a>(
@@ -67,7 +68,7 @@ impl Tool for ReadTool {
     ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             let args: Args = parse_args(plan.tool(), plan.arguments())?;
-            let [Effect::Read(planned)] = plan.effects() else {
+            let [Effect::Read(planned) | Effect::ReadOutside(planned)] = plan.effects() else {
                 return Err(plan.foreign());
             };
             let work = cx.work().clone();

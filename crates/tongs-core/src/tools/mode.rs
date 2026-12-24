@@ -53,6 +53,7 @@ impl ApprovalMode {
             Self::Edits => match effect {
                 Effect::Write(_) | Effect::Memory { .. } | Effect::Skill { .. } => false,
                 Effect::Read(_)
+                | Effect::ReadOutside(_)
                 | Effect::Network { .. }
                 | Effect::Process { .. }
                 | Effect::Host { .. }

@@ -22,6 +22,14 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **The sandbox hint, which names `$TMPDIR`, is also added when the command exited with 0** if a line of its output is a
   denial that names a path under `/tmp`. Before, a script that went on after the refused write got no hint.
 
+- **`read` of a file outside the work folder is judged like a command that reads it, no longer always refused (#35).** It
+  asks in `ask` and `edits`, runs in `all`, and is refused in `plan` and, as `needs_approval`, in a `tongs run PROMPT`
+  that has nobody to ask. Before, the model read the same file with `cat`. A deny rule for `read`, `shell` or
+  `shell(cat *)` refuses it; an allow rule for `read` does not grant it. The other file tools, folders, `/proc` and `/dev`
+  stay `outside_work_folder`. In `--events` and `--json` such an effect is `{"kind":"read","outside":true}` with its path.
+  `tongs-core`: `Effect::ReadOutside`, `KeyPart::ReadOutside`, `OutsideReads` and `Toolset::outside_reads` are new, and a
+  host that does not set it refuses as before.
+
 ## 0.1.7 — 2026-12-21
 
 ### Retries

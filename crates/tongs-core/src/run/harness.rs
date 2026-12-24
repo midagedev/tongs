@@ -25,7 +25,7 @@ use crate::tools::{
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::{Millis, Tokens};
 use crate::wire::{ExtraField, Reasoning, RenderSettings, Temperature, WireProfile};
-use crate::workfolder::WorkFolder;
+use crate::workfolder::{OutsideReads, WorkFolder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EventCapacity(usize);
@@ -136,6 +136,7 @@ pub struct Toolset {
     protected: Arc<Protected>,
     stop: StopChecks,
     home: Option<String>,
+    outside_reads: OutsideReads,
     frozen_mode: FrozenMode,
     frozen_bounds: FrozenBounds,
     jobs: Arc<Jobs>,
@@ -160,6 +161,7 @@ impl Toolset {
             protected: Arc::new(Protected::git_only()),
             stop: StopChecks::default(),
             home: None,
+            outside_reads: OutsideReads::default(),
             frozen_mode: FrozenMode::default(),
             frozen_bounds: FrozenBounds::default(),
             jobs: Arc::new(Jobs::default()),
@@ -220,6 +222,12 @@ impl Toolset {
     }
 
     #[must_use]
+    pub const fn outside_reads(mut self, outside_reads: OutsideReads) -> Self {
+        self.outside_reads = outside_reads;
+        self
+    }
+
+    #[must_use]
     pub const fn frozen_mode(mut self, mode: FrozenMode) -> Self {
         self.frozen_mode = mode;
         self
@@ -250,7 +258,8 @@ impl Toolset {
         let work = match &self.home {
             Some(home) => work.with_home(home),
             None => work,
-        };
+        }
+        .with_outside_reads(self.outside_reads);
         ToolCx::new(work, Arc::clone(&self.executor))
             .with_file_limits(self.files.clone())
             .with_shell(self.shell.clone())
