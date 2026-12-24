@@ -39,6 +39,7 @@ pub(crate) enum Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ArgError {
     UnknownArgument { given: String },
+    NotUtf8 { given: String },
     MissingValue { flag: &'static str },
     UnexpectedValue { flag: &'static str },
     RepeatedFlag { flag: &'static str },
@@ -53,6 +54,10 @@ impl fmt::Display for ArgError {
             Self::UnknownArgument { given } => write!(
                 f,
                 "unknown_argument: `{given}` is not a flag of tongs-fake — type `tongs-fake --help` for the flags"
+            ),
+            Self::NotUtf8 { given } => write!(
+                f,
+                "not_utf8: `{given}` is not UTF-8 text — give a path that is not as an argument of its own: `--script FILE`"
             ),
             Self::MissingValue { flag } => write!(
                 f,
@@ -80,19 +85,22 @@ impl fmt::Display for ArgError {
     }
 }
 
-const FLAGS: [(&str, Takes); 5] = [
-    ("--script", Takes::Value),
-    ("--port", Takes::Value),
-    ("--profile", Takes::Value),
-    ("--loop", Takes::Nothing),
-    ("--until-stdin-eof", Takes::Nothing),
-];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Takes {
-    Value,
-    Nothing,
+enum Flag {
+    Script,
+    Port,
+    Profile,
+    Loop,
+    UntilStdinEof,
 }
+
+const FLAGS: [(&str, Flag); 5] = [
+    ("--script", Flag::Script),
+    ("--port", Flag::Port),
+    ("--profile", Flag::Profile),
+    ("--loop", Flag::Loop),
+    ("--until-stdin-eof", Flag::UntilStdinEof),
+];
 
 fn profile_named(given: &str) -> Result<Profile, ArgError> {
     match given {
@@ -130,31 +138,40 @@ pub(crate) fn parse(arguments: &[OsString]) -> Result<Command, ArgError> {
     let (mut looped, mut until_stdin_eof) = (None, None);
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
-        let text = argument.to_string_lossy();
+        let text = argument.to_str().ok_or_else(|| ArgError::NotUtf8 {
+            given: argument.to_string_lossy().into_owned(),
+        })?;
         let (name, inline) = match text.split_once('=') {
             Some((name, value)) => (name, Some(OsString::from(value))),
-            None => (text.as_ref(), None),
+            None => (text, None),
         };
-        let Some((flag, takes)) = FLAGS.into_iter().find(|(flag, _)| *flag == name) else {
+        let Some((name, flag)) = FLAGS.into_iter().find(|(known, _)| *known == name) else {
             return Err(ArgError::UnknownArgument {
-                given: text.into_owned(),
+                given: text.to_owned(),
             });
         };
-        let value = match (takes, inline) {
-            (Takes::Nothing, Some(_)) => return Err(ArgError::UnexpectedValue { flag }),
-            (Takes::Nothing, None) => OsString::new(),
-            (Takes::Value, Some(value)) => value,
-            (Takes::Value, None) => rest
-                .next()
-                .cloned()
-                .ok_or(ArgError::MissingValue { flag })?,
+        let bare = inline.is_none();
+        let value = || {
+            inline
+                .or_else(|| rest.next().cloned())
+                .ok_or(ArgError::MissingValue { flag: name })
+        };
+        let alone = || {
+            bare.then_some(())
+                .ok_or(ArgError::UnexpectedValue { flag: name })
         };
         match flag {
-            "--script" => set(&mut script, flag, PathBuf::from(value))?,
-            "--port" => set(&mut port, flag, port_of(&value.to_string_lossy())?)?,
-            "--profile" => set(&mut profile, flag, profile_named(&value.to_string_lossy())?)?,
-            "--loop" => set(&mut looped, flag, ())?,
-            _ => set(&mut until_stdin_eof, flag, ())?,
+            Flag::Script => set(&mut script, name, PathBuf::from(value()?))?,
+            Flag::Port => set(&mut port, name, port_of(&value()?.to_string_lossy())?)?,
+            Flag::Profile => {
+                set(
+                    &mut profile,
+                    name,
+                    profile_named(&value()?.to_string_lossy())?,
+                )?;
+            }
+            Flag::Loop => set(&mut looped, name, alone()?)?,
+            Flag::UntilStdinEof => set(&mut until_stdin_eof, name, alone()?)?,
         }
     }
     Ok(Command::Serve(Serve {
@@ -244,6 +261,28 @@ mod tests {
                 "--profile {name}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_utf_8_is_kept_as_its_own_argument_and_refused_after_an_equals_sign() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let path = OsString::from_vec(b"s\xff.json".to_vec());
+        assert_eq!(
+            parse(&[OsString::from("--script"), path.clone()]),
+            Ok(Command::Serve(Serve {
+                script: PathBuf::from(path),
+                ..serve("")
+            })),
+            "the path reaches the file system as it was given"
+        );
+        assert!(
+            matches!(
+                parse(&[OsString::from_vec(b"--script=s\xff.json".to_vec())]),
+                Err(ArgError::NotUtf8 { .. })
+            ),
+            "no other path is read in its place"
+        );
     }
 
     #[test]
