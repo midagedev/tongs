@@ -6938,6 +6938,11 @@ async fn a_run_stops_its_background_job_at_its_end_and_lists_a_kept_one_that_out
                     json!({"command": "echo $$ > kept.pid; exec /bin/sleep 300", "run_in_background": true, "keep": true}).to_string(),
                 )),
         ),
+        call(
+            "c3",
+            "shell",
+            &json!({"command": "until [ -s job.pid ] && [ -s kept.pid ]; do sleep 0.01; done"}),
+        ),
         Reply::text("Started."),
         Reply::text("Left to be stopped."),
     ])
