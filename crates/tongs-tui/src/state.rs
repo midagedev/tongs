@@ -894,7 +894,13 @@ impl State {
 
     #[must_use]
     pub fn untouched(&self) -> bool {
-        let idle = match self.mode {
+        self.empty() && self.takes_letters() && self.menu.is_none()
+    }
+
+    // WHY: a letter starts a turn over a draft and leaves the draft as it is, but in an edit it would become the edit.
+    #[must_use]
+    pub fn takes_letters(&self) -> bool {
+        match self.mode {
             Mode::Idle {
                 compose: Compose::Message { .. },
                 ..
@@ -904,8 +910,7 @@ impl State {
                 ..
             }
             | Mode::Running(_) => false,
-        };
-        self.empty() && idle && self.menu.is_none()
+        }
     }
 
     fn quit_pending(&self, at: Mono) -> bool {
@@ -1839,6 +1844,7 @@ impl State {
                 seconds,
             } => self.resume_told(turns, warm, will_reread, seconds),
             UiEvent::TurnEnded { stop } => return self.turn_ended(&stop),
+            UiEvent::Letter { text } => return self.send(&text).into_iter().collect(),
             UiEvent::UserMessage { text } => self.restore_message(&text),
             UiEvent::Noted { text } => self.noted(&text),
             UiEvent::Checked { line } => self.checked(&line),
