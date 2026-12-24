@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -8,7 +8,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
 
-use crate::support::{IO_LIMIT, Live, Res, chat, field, request, streaming, text, user};
+use crate::support::{
+    IO_LIMIT, Live, PortOf, Res, chat, field, free_named_port, request, streaming, text, user,
+};
 
 fn script_file(name: &str, script: &Value) -> Res<PathBuf> {
     let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("tongs-fake-{name}.json"));
@@ -246,9 +248,7 @@ async fn the_end_of_stdin_ends_the_command_only_when_it_was_told_to_watch_it() -
 
 #[tokio::test]
 async fn the_command_listens_on_the_port_it_is_given_and_says_so_when_it_is_taken() -> Res<()> {
-    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()?
-        .port();
+    let free = free_named_port(PortOf::Command)?;
     let script = json!({"replies": []});
     let port = free.to_string();
     let running = Running::start("port", &script, &["--port", &port]).await?;

@@ -1,5 +1,7 @@
 use std::error::Error;
-use std::net::SocketAddr;
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::ops::Range;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -12,6 +14,35 @@ pub(crate) type Res<T> = Result<T, Box<dyn Error>>;
 
 // PIN(2026-12-09): design value, a test guard that is never reached by a passing run.
 pub(crate) const IO_LIMIT: Duration = Duration::from_secs(10);
+
+// PIN(2026-12-24): design values; below the ports Linux (32768 up) and macOS (49152 up) give a bind to port 0, so no
+// other test's server is handed the port between this look and the bind of the server under test.
+const NAMED_PORTS: Range<u16> = 20_000..32_000;
+
+#[derive(Clone, Copy)]
+pub(crate) enum PortOf {
+    Library,
+    Command,
+}
+
+pub(crate) fn free_named_port(user: PortOf) -> Res<u16> {
+    let start = usize::try_from(std::process::id())? * 2 % NAMED_PORTS.len();
+    let parity = match user {
+        PortOf::Library => 0,
+        PortOf::Command => 1,
+    };
+    NAMED_PORTS
+        .cycle()
+        .skip(start + parity)
+        .step_by(2)
+        .take(NAMED_PORTS.len() / 2)
+        // WHY: a look by `bind` can fail the next bind: a child another test starts then can inherit the listener.
+        .find(|port| {
+            std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, *port))
+                .is_err_and(|refused| refused.kind() == ErrorKind::ConnectionRefused)
+        })
+        .ok_or_else(|| "no port of NAMED_PORTS is free".into())
+}
 
 pub(crate) struct Raw {
     pub(crate) status: u16,

@@ -1,8 +1,6 @@
-use std::net::{Ipv4Addr, TcpListener};
-
 use tongs_fake::{FakeBuilder, FakeError, Profile, Reply, StatusCode};
 
-use crate::support::{Res, chat, request, start_as, text, user};
+use crate::support::{PortOf, Res, chat, free_named_port, request, start_as, text, user};
 
 #[tokio::test]
 async fn a_looped_script_starts_again_at_its_first_reply_and_is_never_exhausted() -> Res<()> {
@@ -47,9 +45,7 @@ async fn a_looped_script_with_no_reply_is_still_exhausted() -> Res<()> {
 
 #[tokio::test]
 async fn a_server_given_a_port_listens_on_it_and_a_second_one_is_refused_by_that_port() -> Res<()> {
-    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()?
-        .port();
+    let free = free_named_port(PortOf::Library)?;
     let server = start_as(Profile::Plain, |builder| builder.port(free), []).await?;
     assert_eq!(
         server.url(),
