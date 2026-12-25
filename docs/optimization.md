@@ -36,9 +36,10 @@ The `[profile.release]` configuration in `Cargo.toml` is a measured balance betw
 
 - **Global defaults:** `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "unwind"`,
   `overflow-checks = true` (cold dependencies inherit `"s"`).
-- **Hot crates at `opt-level = 3`:** `tongs-core`, `tongs-tui`, `memchr`, and `serde_json` stay at `3` because the
-  session tree, run loop, terminal frame renderer, SIMD byte scanning, and JSON tokenization dominate hot paths
-  (`docs/size.md`).
+- **Hot crates at `opt-level = 3`:** `tongs-core`, `memchr`, and `serde_json` stay at `3` because the session tree, run
+  loop, SIMD byte scanning, and JSON tokenization dominate hot paths (`docs/size.md`).
+- **The UI crate at the global `"s"`:** `tongs-tui` has no override since 2026-12-25. It costs 1 µs on a 10 µs frame and
+  returns 409,600 bytes on x86_64 Linux `[m: docs/size.md, 2026-12-25]`.
 - **Cold binary crate at `opt-level = "z"`:** `tongs-cli` (argument parsing, help text, config, doctor formatting, chat
   orchestration) is built at `"z"`.
   - **Cargo quirk:** any `[profile.release.package.tongs-cli]` override drops the root profile's `strip` setting,
@@ -47,9 +48,7 @@ The `[profile.release]` configuration in `Cargo.toml` is a measured balance betw
 
 ### Proven profile traps (do not repeat)
 
-- **Do NOT set `opt-level = "z"` or `"s"` on `tongs-tui`.** In `docs/size.md`, `"z"` regressed frame rendering 3.1×–4.1×
-  and `"s"` regressed view/frame by +10 %–11 %. Pin `tongs-tui` to `opt-level = 3` (`view` p50 `11 µs`, `frame` p50
-  `15 µs` over 100k tokens `[m: docs/size.md, 2026-12-14]`).
+- **Do NOT set `opt-level = "z"` on `tongs-tui`.** In `docs/size.md`, `"z"` regressed the view 4.1× and the frame 3.1×.
 - **Do NOT set `opt-level = "z"` or `"s"` on `tongs-core`.** In `docs/size.md`, `"s"` on `tongs-core` regressed
   `open_session`, `view_session`, and `switch` by +12.6 %–13.5 %; keep `tongs-core` at `opt-level = 3`.
 
@@ -260,7 +259,7 @@ compacted session stays under 2 MiB total accounted heap (`1.21 MiB`, `0.62 KiB/
 | Add a new `PolicyEvent` or side entry | Check whether shed slots need a flag in `Tree::Slot` to reload it | Prevents silent data loss after entry shedding |
 | Add a new crate dependency | Audit size (`cargo bloat`), PIE relocations, `cargo tree -d`, `cargo deny`, and consider a small internal module | Keeps release binaries well under 10,000,000 B (R43) |
 | Consider `panic = "abort"` in `[profile.release]` | Keep `panic = "unwind"` | Drop guards must end `shell`/MCP process groups, delete temp folders/locks, and keep `ChatError::Task` live |
-| Tune `[profile.release]` | Keep `tongs-core` and `tongs-tui` at `3` (cold deps at `"s"`, `tongs-cli` at `"z"` with `strip = "symbols"`) | `"s"` on `tongs-core`/`tongs-tui` slows tree +13 % and TUI +10 %; `"z"` on `tongs-tui` slows frames 3×–4×; missing `strip` adds ~2 MB `[m: docs/size.md]` |
+| Tune `[profile.release]` | Keep `tongs-core` at `3` (`tongs-tui` and cold deps at `"s"`, `tongs-cli` at `"z"` with `strip = "symbols"`) | `"s"` on `tongs-core` slows the tree +13 %; `"z"` on `tongs-tui` slows frames 3×–4×; missing `strip` adds ~2 MB `[m: docs/size.md]` |
 | Touch `grep`, `edit`, `journal`, or `tree` | Re-run `ab.py`, `tree_overhead`, `memory_bound`, `diet_contracts`, and `check-size.sh` | Catches regressions before merge |
 
 ---

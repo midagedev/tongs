@@ -66,8 +66,8 @@ strip = "symbols"
 panic = "unwind"
 overflow-checks = true
 
-# Keep the hot workspace crates (`tongs-core`, `tongs-tui`), SIMD byte scanning (`memchr`), and journal/wire JSON
-# (`serde_json`) at full speed while cold dependencies inherit `opt-level = "s"`.
+# Keep the hot workspace crate (`tongs-core`), SIMD byte scanning (`memchr`), and journal/wire JSON (`serde_json`) at
+# full speed while `tongs-tui` (since 2026-12-25, `docs/size.md`) and cold dependencies inherit `opt-level = "s"`.
 # PIN(2026-12-14): measured on a 64-core x86_64 Linux host (`ws`) in paired interleaved B N N B x3 runs against 770d4c4
 # (`docs/size.md`): 9,335,496 bytes (664,504 under 10,000,000 B, with `panic = "unwind"`), matching or beating 770d4c4
 # on view_session (-17.1 %), switch (-21.7 %), Session::prices (-84.0 %), loop_overhead (-11.1 %), TUI view/frame/apply
@@ -79,9 +79,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.tongs-core]
-opt-level = 3
-
-[profile.release.package.tongs-tui]
 opt-level = 3
 
 # The CLI binary crate is cold control/formatting code nobody waits on in tight loops (`opt-level = "z"`). It carries
