@@ -39,6 +39,7 @@ use crate::hooks::{
     SessionStartSource, UserPromptInput, UserPromptVerdict, format_hook_entry_text, head_line,
 };
 use crate::ids::EntryId;
+use crate::image::ImageRoom;
 use crate::journal::JournalError;
 use crate::outcome::{Prior, Reused, Usage, Verdict};
 use crate::projection::ProjectionError;
@@ -685,6 +686,18 @@ impl<'s, 'c> Run<'s, 'c> {
         }
     }
 
+    fn name_let_go(&mut self) {
+        let room = ImageRoom::of(self.state.projection.path());
+        let count = room.dropped_since(&self.state.shown);
+        if count > 0 {
+            self.ctx.events.send(Event::ImagesLetGo {
+                count,
+                carried: room.carried().len(),
+            });
+        }
+        self.state.shown = room;
+    }
+
     fn turn_request(&self, ask: Ask, mode: TurnMode) -> Result<ChatRequest, JournalError> {
         let fields = self.thought.fields(ask.fields(self.state.fields.clone()));
         let request = self
@@ -1155,6 +1168,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 return Ok(Heard::Stop(Stop::Cancelled));
             };
             let request = self.turn_request(ask, mode)?;
+            self.name_let_go();
             let turn = Turn {
                 turns,
                 max_turns,

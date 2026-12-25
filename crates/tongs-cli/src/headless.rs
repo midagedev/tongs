@@ -17,7 +17,7 @@ use tongs_core::clock::{Clock, SystemClock};
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig, Wait as LoadingWait};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
-use tongs_core::events::{Event, EventStream, HookOutcome, Wait, counted_text};
+use tongs_core::events::{Event, EventStream, HookOutcome, Wait, counted_text, let_go_text};
 use tongs_core::hooks::{Hooks, SessionEndReason};
 use tongs_core::memory::Notebook;
 use tongs_core::probe::{AskAgain, EFFORT_ASK_LIMIT};
@@ -620,6 +620,9 @@ impl Sink<'_> {
         }
         if let Event::CompactionStopped { refusal } = event {
             return self.stderr_line(&printed::inert(refusal.text()));
+        }
+        if let Event::ImagesLetGo { count, carried } = event {
+            return self.stderr_line(&let_go_text(*count, *carried));
         }
         if let Event::ContextOverflow { overflow } = event {
             return self.stderr_line(&printed::inert(&overflow.text()));

@@ -7,7 +7,8 @@ use crate::engine::CallId;
 use crate::entry::{Class, Entry, EntryBody, Folder, HeaderEntry, Kind, Why};
 use crate::ids::EntryId;
 use crate::image::{
-    BlobHash, ImageRef, ImageSource, ImageUnavailable, SentImage, ToolImage, Unavailability,
+    BlobHash, ImageRef, ImageRoom, ImageSource, ImageUnavailable, LET_GO_NOTE, SentImage,
+    ToolImage, Unavailability, images_of,
 };
 use crate::outcome::{FieldsShape, ItemMark, ItemRole, SentShape};
 use crate::tree::ActiveWindow;
@@ -227,6 +228,8 @@ pub struct Projection {
     calls: OpenCalls,
     unsendable: Option<Lost>,
     images: PathImages,
+    met: usize,
+    let_go: usize,
     told_from: usize,
 }
 
@@ -242,6 +245,12 @@ enum Piece {
     Label(String),
     Note(String),
     Image(SentImage),
+}
+
+struct Pieces {
+    joining: Vec<Piece>,
+    lost: Option<Lost>,
+    met: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -266,48 +275,73 @@ enum Unreadable {
     Note,
 }
 
+#[derive(Clone, Copy)]
+struct Reading<'a> {
+    images: &'a ImageSource,
+    unreadable: Unreadable,
+    let_go: usize,
+}
+
+impl<'a> Reading<'a> {
+    const fn new(images: &'a ImageSource, unreadable: Unreadable) -> Self {
+        Self {
+            images,
+            unreadable,
+            let_go: 0,
+        }
+    }
+
+    const fn after(self, let_go: usize) -> Self {
+        Self { let_go, ..self }
+    }
+}
+
 impl Projection {
     pub fn new(path: Vec<Arc<Entry>>) -> Result<Self, ProjectionError> {
-        Self::build(path, &ImageSource::new(), Unreadable::Refuse)
+        Self::build(path, Reading::new(&ImageSource::new(), Unreadable::Refuse))
     }
 
     pub fn with_images(
         path: Vec<Arc<Entry>>,
         images: &ImageSource,
     ) -> Result<Self, ProjectionError> {
-        Self::build(path, images, Unreadable::Refuse)
+        Self::build(path, Reading::new(images, Unreadable::Refuse))
+    }
+
+    pub(crate) fn with_images_after(
+        path: Vec<Arc<Entry>>,
+        images: &ImageSource,
+        let_go: usize,
+    ) -> Result<Self, ProjectionError> {
+        Self::build(path, Reading::new(images, Unreadable::Refuse).after(let_go))
     }
 
     pub fn open(path: Vec<Arc<Entry>>, images: &ImageSource) -> Result<Self, ProjectionError> {
-        Self::build(path, images, Unreadable::Note)
+        Self::build(path, Reading::new(images, Unreadable::Note))
     }
 
     pub(crate) fn open_window(
         window: ActiveWindow,
         images: &ImageSource,
     ) -> Result<Self, ProjectionError> {
-        Self::build_window(window, images, Unreadable::Note)
+        Self::build_window(window, Reading::new(images, Unreadable::Note))
     }
 
     pub(crate) fn with_images_window(
         window: ActiveWindow,
         images: &ImageSource,
     ) -> Result<Self, ProjectionError> {
-        Self::build_window(window, images, Unreadable::Refuse)
+        Self::build_window(window, Reading::new(images, Unreadable::Refuse))
     }
 
-    fn build_window(
-        window: ActiveWindow,
-        images: &ImageSource,
-        unreadable: Unreadable,
-    ) -> Result<Self, ProjectionError> {
+    fn build_window(window: ActiveWindow, reading: Reading<'_>) -> Result<Self, ProjectionError> {
         match window {
-            ActiveWindow::Full(path) => Self::build(path, images, unreadable),
+            ActiveWindow::Full(path) => Self::build(path, reading),
             ActiveWindow::Compacted {
                 entries,
                 tail,
                 header_before_tail,
-            } => Self::build_compacted(entries, tail, header_before_tail, images, unreadable),
+            } => Self::build_compacted(entries, tail, header_before_tail, reading),
         }
     }
 
@@ -356,6 +390,8 @@ impl Projection {
             calls: OpenCalls::default(),
             unsendable: None,
             images: PathImages::default(),
+            met: 0,
+            let_go: 0,
             told_from,
         };
         if !h.system.is_empty() {
@@ -365,11 +401,7 @@ impl Projection {
     }
 
     #[inline(never)]
-    fn build(
-        path: Vec<Arc<Entry>>,
-        images: &ImageSource,
-        unreadable: Unreadable,
-    ) -> Result<Self, ProjectionError> {
+    fn build(path: Vec<Arc<Entry>>, reading: Reading<'_>) -> Result<Self, ProjectionError> {
         check_path(&path)?;
         if let Some((c, tail_start)) = last_compaction(&path) {
             let before = path.get(..c).unwrap_or_default();
@@ -393,18 +425,13 @@ impl Projection {
             let mut trimmed = Vec::with_capacity(opening.len() + tail_entries.len());
             trimmed.extend(opening.iter().cloned());
             trimmed.extend(tail_entries.iter().cloned());
-            return Self::build_compacted(
-                trimmed,
-                opening.len(),
-                header_before_tail,
-                images,
-                unreadable,
-            );
+            return Self::build_compacted(trimmed, opening.len(), header_before_tail, reading);
         }
 
         let mut projection = Self::init_from(&path, None, 1)?;
+        projection.let_go = ImageRoom::of(&path).let_go().max(reading.let_go);
         for entry in path.get(1..).unwrap_or_default() {
-            projection.absorb(entry, images, unreadable)?;
+            projection.absorb(entry, reading)?;
         }
         projection.path = path;
         Ok(projection)
@@ -415,8 +442,7 @@ impl Projection {
         entries: Vec<Arc<Entry>>,
         tail: usize,
         header_before_tail: Arc<Entry>,
-        images: &ImageSource,
-        unreadable: Unreadable,
+        reading: Reading<'_>,
     ) -> Result<Self, ProjectionError> {
         check_compacted_window(&entries, tail, &header_before_tail)?;
         let Some((c, tail_start)) = last_compaction(&entries) else {
@@ -434,8 +460,9 @@ impl Projection {
             }),
             0,
         )?;
+        projection.let_go = ImageRoom::of(&entries).let_go().max(reading.let_go);
         for entry in entries.get(..tail).unwrap_or_default() {
-            projection.absorb(entry, images, unreadable)?;
+            projection.absorb(entry, reading)?;
         }
         if let Some(summary) = entries.get(c) {
             projection.calls.observe(summary)?;
@@ -444,7 +471,7 @@ impl Projection {
         let kept = entries.get(tail..c).unwrap_or_default();
         let rest = entries.get(c + 1..).unwrap_or_default();
         for entry in kept.iter().chain(rest) {
-            projection.absorb(entry, images, unreadable)?;
+            projection.absorb(entry, reading)?;
         }
         projection.path = entries;
         Ok(projection)
@@ -464,7 +491,7 @@ impl Projection {
         } else {
             Unreadable::Refuse
         };
-        self.push_as(entry, images, unreadable)
+        self.push_as(entry, Reading::new(images, unreadable))
     }
 
     pub fn push_open(
@@ -472,15 +499,10 @@ impl Projection {
         entry: Arc<Entry>,
         images: &ImageSource,
     ) -> Result<(), ProjectionError> {
-        self.push_as(entry, images, Unreadable::Note)
+        self.push_as(entry, Reading::new(images, Unreadable::Note))
     }
 
-    fn push_as(
-        &mut self,
-        entry: Arc<Entry>,
-        images: &ImageSource,
-        unreadable: Unreadable,
-    ) -> Result<(), ProjectionError> {
+    fn push_as(&mut self, entry: Arc<Entry>, reading: Reading<'_>) -> Result<(), ProjectionError> {
         if entry.kind().class() != Class::Path {
             return Err(ProjectionError::NotAPathEntry {
                 id: entry.id,
@@ -527,13 +549,8 @@ impl Projection {
                     trimmed.extend(opening.iter().cloned());
                     trimmed.extend(tail_entries.iter().cloned());
                     trimmed.push(entry);
-                    *self = Self::build_compacted(
-                        trimmed,
-                        opening.len(),
-                        header_before_tail,
-                        images,
-                        unreadable,
-                    )?;
+                    *self =
+                        Self::build_compacted(trimmed, opening.len(), header_before_tail, reading)?;
                     return Ok(());
                 }
                 let mut entries = Vec::with_capacity(self.path.len() + 1);
@@ -543,35 +560,49 @@ impl Projection {
                     entries,
                     cw.tail,
                     Arc::clone(&cw.header_before_tail),
-                    images,
-                    unreadable,
+                    reading,
                 )?;
                 return Ok(());
             }
             let mut path = Vec::with_capacity(self.path.len() + 1);
             path.extend(self.path.iter().cloned());
             path.push(entry);
-            *self = Self::build(path, images, unreadable)?;
+            *self = Self::build(path, reading)?;
             return Ok(());
         }
-        self.absorb(&entry, images, unreadable)?;
+        if !images_of(&entry).is_empty() {
+            let mut window = Vec::with_capacity(self.path.len() + 1);
+            window.extend(self.path.iter().cloned());
+            window.push(Arc::clone(&entry));
+            if ImageRoom::of(&window).let_go() > self.let_go {
+                *self = match &self.compacted {
+                    Some(cw) => Self::build_compacted(
+                        window,
+                        cw.tail,
+                        Arc::clone(&cw.header_before_tail),
+                        reading,
+                    )?,
+                    None => Self::build(window, reading)?,
+                };
+                return Ok(());
+            }
+        }
+        self.absorb(&entry, reading)?;
         self.path.push(entry);
         Ok(())
     }
 
-    fn absorb(
-        &mut self,
+    fn pieces_of(
+        &self,
         entry: &Arc<Entry>,
-        images: &ImageSource,
-        unreadable: Unreadable,
-    ) -> Result<(), ProjectionError> {
-        let mut calls = self.calls.clone();
-        calls.observe(entry)?;
+        calls: &mut OpenCalls,
+        reading: Reading<'_>,
+    ) -> Result<Pieces, ProjectionError> {
         let mut pieces = Vec::new();
         let mut lost = None;
-        let mut resolve = |image: &ImageRef| match images.verified(image) {
+        let mut resolve = |image: &ImageRef| match reading.images.verified(image) {
             Ok(sent) => Ok(Some(sent)),
-            Err(image) => match unreadable {
+            Err(image) => match reading.unreadable {
                 Unreadable::Refuse => Err(Lost {
                     entry: entry.id,
                     image,
@@ -586,11 +617,20 @@ impl Projection {
                 }
             },
         };
+        let mut met = self.met;
+        let mut is_let_go = || {
+            met = met.saturating_add(1);
+            met <= self.let_go
+        };
         match &entry.body {
             EntryBody::User(user) => {
                 pieces.push(Piece::Entry(Arc::clone(entry)));
-                if let Some(sent) = user.image.as_ref().map(&mut resolve).transpose()?.flatten() {
-                    pieces.push(Piece::Image(sent));
+                if let Some(image) = &user.image {
+                    if is_let_go() {
+                        pieces.push(Piece::Note(LET_GO_NOTE.to_owned()));
+                    } else if let Some(sent) = resolve(image)? {
+                        pieces.push(Piece::Image(sent));
+                    }
                 }
             }
             EntryBody::Command(command) => pieces.push(Piece::Note(command.note())),
@@ -598,7 +638,10 @@ impl Projection {
             EntryBody::Hook(hook) => pieces.push(Piece::Note(hook.text.clone())),
             EntryBody::Tool(_) => {
                 for shown in calls.release() {
-                    if let Some(sent) = resolve(&shown.image())? {
+                    if is_let_go() {
+                        pieces.push(Piece::Label(shown.label));
+                        pieces.push(Piece::Note(LET_GO_NOTE.to_owned()));
+                    } else if let Some(sent) = resolve(&shown.image())? {
                         pieces.push(Piece::Label(shown.label));
                         pieces.push(Piece::Image(sent));
                     }
@@ -619,8 +662,23 @@ impl Projection {
             | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => {}
         }
+        Ok(Pieces {
+            joining: pieces,
+            lost,
+            met,
+        })
+    }
 
+    fn absorb(&mut self, entry: &Arc<Entry>, reading: Reading<'_>) -> Result<(), ProjectionError> {
+        let mut calls = self.calls.clone();
+        calls.observe(entry)?;
+        let Pieces {
+            joining: pieces,
+            lost,
+            met,
+        } = self.pieces_of(entry, &mut calls, reading)?;
         self.calls = calls;
+        self.met = met;
         if self.unsendable.is_none() {
             self.unsendable = lost;
         }
@@ -802,6 +860,10 @@ impl Projection {
         self.images
     }
 
+    pub(crate) const fn let_go(&self) -> usize {
+        self.let_go
+    }
+
     #[inline(never)]
     pub(crate) fn summary_request(
         &self,
@@ -900,8 +962,11 @@ impl Projection {
             header_before_tail: Arc::clone(&cw.header_before_tail),
         };
         let instruction = crate::compaction::summary_instruction(attempt, extra);
-        let request =
-            Self::with_images_window(window, images)?.request_ending_with(fields, &instruction)?;
+        let request = Self::build_window(
+            window,
+            Reading::new(images, Unreadable::Refuse).after(self.let_go),
+        )?
+        .request_ending_with(fields, &instruction)?;
         Ok(attempt.shaped(request))
     }
 
@@ -952,6 +1017,7 @@ impl Projection {
             settings: self.settings_digest,
             reasoning_rule: self.profile.reasoning,
             last_compaction: self.last_compaction,
+            let_go: self.let_go,
             fields: FieldsShape::of(fields),
             items,
         }

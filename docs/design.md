@@ -121,34 +121,44 @@ root, so a path never has two accesses.
 bytes: `{"label", "sha256", "media", "bytes", "width", "height"}` for a tool's (the `label` is the text the model reads
 before the picture, stored as the tool wrote it and never made when a request is rendered), `sha256`, `media`, `bytes`,
 `width`, `height` for a user entry's `image`. Both are top-level fields of their entries, so a build that predates them
-refuses the line by name (`unknown_field`, upgrade tongs), and a line with none is written as before. The bytes are a blob
-file of the session (§3.5). Only `png` and `jpeg` are sent, within 2048 px a side and 3 932 160 bytes (5 MiB of base64,
-derived: a 4-character group holds three bytes), and only a whole file: a png must end with its `IEND` chunk (nothing
-follows it, PNG 3rd edition §15.3.1) and a jpeg must have its `FF D9` end-of-image marker, so a screenshot half written
-when the call read it is not sent (`image_not_whole`, which names which). A jpeg may have more bytes after its marker (a
-multi-picture or motion-photo file; ITU T.81 asks only that the image end with the marker), and the bytes sent are the
-file as it is, none cut, so the whole file counts against the size bound; the bounds are judged first, so a file over them
-says `image_too_large` whatever its end. A format is named by its structure, not by two letters: `BM`, `GIF89a` and `RIFF`
-alone do not make a bitmap, gif or webp (the evidence each needs is the table in `image/header.rs`), so a text file that
-starts with them is read as text. Structure is evidence too, not proof (`GIF89a format, ...` is text that passes the gif
-table): within the read limit a file whose head names a format tongs does not send goes to the text path first, which reads
-it when it is text and names the format when it is not, and over the read limit the head names the format only when the
-first 1 MiB is not text either (a text file over the limit is `file_too_large`, whatever it starts with). The `read` tool refuses another format or a larger file by name
-(`unsupported_image_format`, `image_too_large`), whatever the file's size: the size is taken from the file system first,
-and an image over the read limit (8 MiB) is refused from its first 1 MiB (`HEAD_BYTES`: the start-of-image marker, fifteen
-segments of at most 65 537 bytes each and the 9 bytes of the frame header make 983 066 bytes, a sixteenth would not fit)
-and not read whole. The refusal is the call's result. A host with no blob store gets the tool result `no_blob_store`, and the run goes on.
-A request carries at most 20 images (`IMAGES_PER_REQUEST`, whatever else is configured, each time a file is read counting
-once): the call whose images would take it over is answered `too_many_images`, none of them is kept, and the result says
-what can succeed: a compaction keeps the last turn whole, so it frees only the images of earlier turns, and right after
-twenty reads in one turn `/compact` answers `nothing_to_compact`; the result says to send one more message and then run
-`/compact`, or to branch back before an earlier image, and read again. A path that holds an image whose blob is missing,
-damaged, not loaded or over the bound below is refused when a request for it is built (`image_unavailable`, naming the image
-and why: `missing` is a blob the store looked for and did not find, `not_loaded` one this process has not read or has let
-go); the session stays open and a branch from before the image sends. A path over the bound cannot be compacted either (a
-compaction renders what it summarizes, and cannot render images that are not held), so for that case the advice is to branch
-from before the entry or to start a new session. An engine that takes no images is not sent a path that holds
-one (`images_need_sight`, §4.2): the refusal comes before anything is written or sent and names the entry at which the first
+refuses the line by name (`unknown_field`, upgrade tongs), and a line with none is written as before. The bytes are a
+blob file of the session (§3.5). Only `png` and `jpeg` are sent, within 2048 px a side and 3 932 160 bytes (5 MiB of
+base64, derived: a 4-character group holds three bytes), and only a whole file: a png must end with its `IEND` chunk
+(nothing follows it, PNG 3rd edition §15.3.1) and a jpeg must have its `FF D9` end-of-image marker, so a screenshot half
+written when the call read it is not sent (`image_not_whole`, which names which). A jpeg may have more bytes after its
+marker (a multi-picture or motion-photo file; ITU T.81 asks only that the image end with the marker), and the bytes sent
+are the file as it is, none cut, so the whole file counts against the size bound; the bounds are judged first, so a file
+over them says `image_too_large` whatever its end. A format is named by its structure, not by two letters: `BM`,
+`GIF89a` and `RIFF` alone do not make a bitmap, gif or webp (the evidence each needs is the table in `image/header.rs`),
+so a text file that starts with them is read as text. Structure is evidence too, not proof (`GIF89a format, ...` is text
+that passes the gif table): within the read limit a file whose head names a format tongs does not send goes to the text
+path first, which reads it when it is text and names the format when it is not, and over the read limit the head names
+the format only when the first 1 MiB is not text either (a text file over the limit is `file_too_large`, whatever it
+starts with). The `read` tool refuses another format or a larger file by name (`unsupported_image_format`,
+`image_too_large`), whatever the file's size: the size is taken from the file system first, and an image over the read
+limit (8 MiB) is refused from its first 1 MiB (`HEAD_BYTES`: the start-of-image marker, fifteen segments of at most 65
+537 bytes each and the 9 bytes of the frame header make 983 066 bytes, a sixteenth would not fit) and not read whole.
+The refusal is the call's result. A host with no blob store gets the tool result `no_blob_store`, and the run goes on. A
+request carries at most 20 images (`IMAGES_PER_REQUEST`, whatever else is configured, each time a file is read counting
+once). When one more would take it over, the oldest are let go until at most ten are left (`IMAGES_KEPT` [d]), the new
+ones among them: a note stands where each was, and says to read the file again if it is needed. An image the model has
+not answered to yet is never let go, so a call whose images would make more than 20 of those is answered
+`too_many_images`, none of them is kept, and the result says to read them in the next answer. Which images are let go is
+computed from the path (`image/room.rs`: walked from its start, or from what the last compaction kept, answer by
+answer), so it is no journal line, and a session read back sends the same bytes. It changes the request from the first
+image let go on, which a server that caches prefixes reads again; that is why ten go at a time and not one a read, and
+the first request without them is preceded by one `images_let_go { count, carried }` event. After a reopen only the
+images carried are read, so an entry from before that point has no price (`image_unavailable`), and a session closed
+between the break and its request has no floor for that request. The files stay with the session: a branch from before
+that point shows them again, a compaction that keeps a turn reads the turn's images back before it asks for the summary
+(one that cannot be had refuses the compaction there, by name), and the request that asks for a summary lets go of the
+same ones as the request before it. A path that holds an image whose blob is missing, damaged, not loaded or over the
+bound below is refused when a request for it is built (`image_unavailable`, naming the image and why: `missing` is a
+blob the store looked for and did not find, `not_loaded` one this process has not read or has let go); the session stays
+open and a branch from before the image sends. A path over the bound cannot be compacted either (a compaction renders
+what it summarizes, and cannot render images that are not held), so for that case the advice is to branch from before
+the entry or to start a new session. An engine that takes no images is not sent a path that holds one
+(`images_need_sight`, §4.2): the refusal comes before anything is written or sent and names the entry at which the first
 image joins, so a branch before it can go on.
 
 ### 3.2 Identity
@@ -1995,7 +2005,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   read it, or has let it go) or `over_bound` (§3.1).
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
   verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `summary_again { why, usage }` (`why`: `called`, `cut`, `marked`, `short`), `compacted { entry, summarized, kept, usage }`,
-  `compaction_stopped { refusal }` (§8); `budget_lifted { turn, cap, thought }`; `call_planned`, `slip`, `repeat_blocked`; `checked
+  `compaction_stopped { refusal }` (§8); `images_let_go { count, carried }` (§3.4); `budget_lifted { turn, cap, thought }`; `call_planned`, `slip`, `repeat_blocked`; `checked
   { entry, check }` (§7.10); `received { entry, from, offset, text }`, `inbox_refused { offset, bytes, cause, name }` and
   `posted { call, turn, text }` (§7.8, §7.9); `fast_path_refused
   { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`; `job_progress`,

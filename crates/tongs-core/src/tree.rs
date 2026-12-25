@@ -14,7 +14,7 @@ use crate::entry::{
 };
 use crate::hooks::HookEvent;
 use crate::ids::EntryId;
-use crate::image::{BlobHash, ImageSource};
+use crate::image::{BlobHash, ImageRoom, ImageSource, images_of};
 use crate::inbox::{Ledger as InboxLedger, Offset as InboxOffset};
 use crate::outcome::Verdict;
 use crate::run::requests::Tally;
@@ -1529,9 +1529,10 @@ fn is_check_tool(name: &str) -> bool {
 
 #[must_use]
 pub fn hashes_of(entries: &[Arc<Entry>]) -> Vec<BlobHash> {
-    let mut hashes: Vec<BlobHash> = images_named_by(entries)
-        .into_iter()
-        .map(|(hash, _)| hash)
+    let mut hashes: Vec<BlobHash> = ImageRoom::of(entries)
+        .carried()
+        .iter()
+        .map(|(_, image)| image.sha256)
         .collect();
     crate::sort::ord(&mut hashes);
     hashes.dedup();
@@ -1542,36 +1543,8 @@ pub fn hashes_of(entries: &[Arc<Entry>]) -> Vec<BlobHash> {
 pub fn images_named_by(entries: &[Arc<Entry>]) -> Vec<(BlobHash, Bytes)> {
     entries
         .iter()
-        .flat_map(|entry| match &entry.body {
-            EntryBody::User(user) => user
-                .image
-                .iter()
-                .map(|image| (image.sha256, image.bytes))
-                .collect(),
-            EntryBody::Tool(tool) => tool
-                .result
-                .images()
-                .iter()
-                .map(|image| (image.sha256, image.bytes))
-                .collect(),
-            EntryBody::Header(_)
-            | EntryBody::Assistant(_)
-            | EntryBody::Command(_)
-            | EntryBody::Cut(_)
-            | EntryBody::Note(_)
-            | EntryBody::Hook(_)
-            | EntryBody::Partial(_)
-            | EntryBody::Refused(_)
-            | EntryBody::Empty(_)
-            | EntryBody::Head(_)
-            | EntryBody::Started(_)
-            | EntryBody::Fact(_)
-            | EntryBody::Engine(_)
-            | EntryBody::Inbox(_)
-            | EntryBody::Todo(_)
-            | EntryBody::HookEffect(_)
-            | EntryBody::Policy(_) => Vec::new(),
-        })
+        .flat_map(|entry| images_of(entry))
+        .map(|image| (image.sha256, image.bytes))
         .collect()
 }
 

@@ -9,7 +9,7 @@ use crate::entry::{
 };
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::image::{
-    BlobHash, CheckedImage, HELD_BYTES, IMAGES_PER_REQUEST, ImagesFull, Unavailability,
+    BlobHash, CheckedImage, HELD_BYTES, IMAGES_PER_REQUEST, ImageRoom, ImagesFull, Unavailability,
 };
 use crate::projection::{OpenCalls, ProjectionError, projected_from};
 use crate::store::{
@@ -17,7 +17,6 @@ use crate::store::{
 };
 use crate::tree::{
     ActiveWindow, EntryLocation, EntryMeta, EntryRef, LineHash, Tree, TreeError, hashes_of,
-    images_named_by,
 };
 use crate::units::Bytes;
 
@@ -314,19 +313,20 @@ impl Journal {
     }
 
     fn room_within(&self, adding: &[&CheckedImage], budget: Bytes) -> Result<(), ImagesFull> {
-        let named = images_named_by(&self.tree.active_projected());
-        if named.len().saturating_add(adding.len()) > IMAGES_PER_REQUEST {
+        let room = ImageRoom::with(&self.tree.active_projected(), adding.len());
+        if room.unseen().saturating_add(adding.len()) > IMAGES_PER_REQUEST {
             return Err(ImagesFull::Count {
-                carried: named.len(),
+                carried: room.unseen(),
                 limit: IMAGES_PER_REQUEST,
             });
         }
+        let named = room.carried();
         let mut seen: Vec<BlobHash> = Vec::with_capacity(named.len() + adding.len());
         let (mut carried, mut new) = (0_u64, 0_u64);
-        for (hash, bytes) in &named {
-            if !seen.contains(hash) {
-                seen.push(*hash);
-                carried = carried.saturating_add(bytes.get());
+        for (_, image) in named {
+            if !seen.contains(&image.sha256) {
+                seen.push(image.sha256);
+                carried = carried.saturating_add(image.bytes.get());
             }
         }
         for image in adding {
@@ -367,6 +367,36 @@ impl Journal {
             }
         }
         Ok(removed)
+    }
+
+    pub(crate) async fn take_back_images(
+        &mut self,
+        tail_start: EntryId,
+    ) -> Result<(), JournalError> {
+        let active = self.tree.active_projected();
+        if ImageRoom::of(&active).let_go() == 0 {
+            return Ok(());
+        }
+        let Some(tail) = active.iter().position(|earlier| earlier.id == tail_start) else {
+            return Ok(());
+        };
+        let mut window = crate::compaction::opening(&active, tail)
+            .and_then(|range| active.get(range))
+            .unwrap_or_default()
+            .to_vec();
+        window.extend_from_slice(active.get(tail..).unwrap_or_default());
+        self.load_path_images(&window).await?;
+        for &(entry, image) in ImageRoom::of(&window).carried() {
+            if let Err(lost) = self.tree.images().verified(&image) {
+                return Err(ProjectionError::ImageUnavailable {
+                    entry,
+                    sha256: lost.sha256,
+                    why: lost.why,
+                }
+                .into());
+            }
+        }
+        Ok(())
     }
 
     pub async fn load_path_images(&mut self, path: &[Arc<Entry>]) -> Result<(), JournalError> {
@@ -1028,9 +1058,9 @@ async fn load(
 
 fn wanted_blobs(entries: &[Arc<Entry>]) -> Vec<(BlobHash, Bytes)> {
     let mut wanted: Vec<(BlobHash, Bytes)> = Vec::new();
-    for (hash, bytes) in images_named_by(entries).into_iter().rev() {
-        if wanted.iter().all(|(seen, _)| *seen != hash) {
-            wanted.push((hash, bytes));
+    for (_, image) in ImageRoom::of(entries).carried().iter().rev() {
+        if wanted.iter().all(|(seen, _)| *seen != image.sha256) {
+            wanted.push((image.sha256, image.bytes));
         }
     }
     wanted

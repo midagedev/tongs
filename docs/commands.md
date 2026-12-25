@@ -306,9 +306,9 @@ and owned there, and the chat adds nothing to it.
   the images a call returned after the last count: the status line says `+2 images (counted by the engine)` beside it
   (`+2 images` where the line is narrower) until the next reply reports a count. Nothing shows before a request has been
   counted. The chat also compacts by itself, by the rule below, once the path holds 20 images (a design value; a server that takes fewer refuses with its own message). A request carries at most 20
-  images whether or not a `context` is named: the 21st image `read` asks for is answered `too_many_images`, which says to send one
-  more message and then run `/compact` (a compaction keeps the last turn whole, so it frees only the images of earlier turns: run
-  on its own, right after the reads, it finds nothing to summarize), or to branch back before an earlier image.
+  images whether or not a `context` is named: the 21st lets the oldest go until ten are left, with an `images_let_go` row. The
+  model sees a note in their place and can read a file again; the server reads the conversation again from the first of them on.
+  Images it has not answered to yet are never let go: more than 20 of them at once are answered `too_many_images`.
 - **By itself.** With the window known for the chosen engine (`context` in the file, else the server's), the chat starts a compaction when a model turn ends on its
   answer (never after a run that was stopped or cut; inside a tool loop the run compacts on its own, below) and the last prompt is at least
   `compact_at` percent of the window: 75 when the file says nothing, `"off"` for never; or the path holds 20 images, whatever the prompt's share (the same policy, a second input: off and stopped stay what they are). It is drawn as `/compact` is. The

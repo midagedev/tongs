@@ -248,6 +248,10 @@ fn one_of_each() -> Vec<Event> {
         Event::CompactionStopped {
             refusal: Refusal::of(&"summary_cut: the summary was cut — the run goes on"),
         },
+        Event::ImagesLetGo {
+            count: 11,
+            carried: 10,
+        },
         Event::RunEnded {
             stop: Stop::EndTurn,
             turns: 1,
@@ -382,7 +386,7 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
-    let expect: [(&str, &[&str]); 32] = [
+    let expect: [(&str, &[&str]); 33] = [
         ("run_started", &["engine", "event", "how"]),
         ("noted", &["entry", "event", "note", "text"]),
         ("checked", &["check", "entry", "event"]),
@@ -446,6 +450,7 @@ fn the_documented_fields_are_the_fields_a_line_has() {
         ),
         ("run_ended", &["event", "stop", "turns"]),
         ("compaction_stopped", &["event", "name", "refusal"]),
+        ("images_let_go", &["carried", "count", "event"]),
         ("run_failed", &["event", "name", "refusal"]),
         (
             "journal_repaired",

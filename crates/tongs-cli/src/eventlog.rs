@@ -19,7 +19,7 @@ use tongs_core::units::{Bytes, Tokens};
 use crate::lines;
 use crate::speed;
 
-pub(crate) const EVENTS: [(&str, &str); 33] = [
+pub(crate) const EVENTS: [(&str, &str); 34] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -104,6 +104,10 @@ pub(crate) const EVENTS: [(&str, &str); 33] = [
         "compaction_stopped",
         "refusal (the text after `tongs: `), name; a run stopped compacting its own tool loop (its summary could not be had, the window left it no room, or the next request was still at the line) and goes on",
     ),
+    (
+        "images_let_go",
+        "count (the oldest images the request no longer carries), carried (the images it carries); a request carries at most 20, and a note stands where each was",
+    ),
     ("run_ended", "stop, turns"),
     ("run_failed", "refusal (the text after `tongs: `), name"),
     (
@@ -151,6 +155,7 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::RunEnded { .. } => "run_ended",
         Event::RunFailed { .. } => "run_failed",
         Event::CompactionStopped { .. } => "compaction_stopped",
+        Event::ImagesLetGo { .. } => "images_let_go",
         Event::ContextCounted { .. } => "context_counted",
         Event::ContextOverflow { .. } => "context_overflow",
         Event::JournalRepaired { .. } => "journal_repaired",
@@ -621,6 +626,7 @@ fn fields(event: &Event) -> Value {
         Event::RunFailed { refusal } | Event::CompactionStopped { refusal } => {
             json!({"event": name, "refusal": refusal.text(), "name": refusal.name()})
         }
+        Event::ImagesLetGo { count, carried } => let_go_json(name, *count, *carried),
         Event::ContextCounted { counted } => counted_json(name, counted),
         Event::ContextOverflow { overflow } => overflow_json(name, overflow),
         Event::JournalRepaired { .. } | Event::Branched { .. } | Event::HeadSwitched { .. } => {
@@ -724,10 +730,15 @@ fn tree_fields(name: &str, event: &Event) -> Value {
         | Event::RunEnded { .. }
         | Event::RunFailed { .. }
         | Event::CompactionStopped { .. }
+        | Event::ImagesLetGo { .. }
         | Event::ContextCounted { .. }
         | Event::ContextOverflow { .. }
         | Event::Lagged { .. } => json!({"event": name}),
     }
+}
+
+fn let_go_json(name: &str, count: usize, carried: usize) -> Value {
+    json!({"event": name, "count": count, "carried": carried})
 }
 
 fn slip_json(name: &str, call: &CallId, tool: &ToolName, error: &str) -> Value {

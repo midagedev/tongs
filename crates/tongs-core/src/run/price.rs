@@ -423,9 +423,10 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
             continue;
         };
         for child in others.iter().rev() {
+            let let_go = projection.let_go();
             let mut own = projection.clone();
             if own.push_open(Arc::clone(child), tree.images()).is_ok() {
-                let child_track = if child.kind() == Kind::Header {
+                let child_track = if child.kind() == Kind::Header || own.let_go() != let_go {
                     Track::default()
                 } else {
                     track.clone()
@@ -433,9 +434,10 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
                 walk.push((child.id, own, tally.after(child), child_track));
             }
         }
+        let let_go = projection.let_go();
         let mut own = projection;
         if own.push_open(Arc::clone(first), tree.images()).is_ok() {
-            let child_track = if first.kind() == Kind::Header {
+            let child_track = if first.kind() == Kind::Header || own.let_go() != let_go {
                 Track::default()
             } else {
                 track

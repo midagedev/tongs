@@ -603,8 +603,8 @@ async fn a_blob_no_line_names_is_gone_after_the_session_is_opened() -> Res<()> {
 }
 
 #[tokio::test]
-async fn a_call_whose_pictures_do_not_fit_together_is_refused_whole_and_writes_no_blob() -> Res<()>
-{
+async fn a_call_whose_pictures_do_not_fit_beside_the_seen_ones_is_kept_whole_and_the_oldest_are_let_go()
+-> Res<()> {
     let mut replies: Vec<Reply> = (0..19)
         .map(|n| Reply::tool_call(call(&format!("c{n}"), &format!("green{n}"))))
         .collect();
@@ -626,22 +626,16 @@ async fn a_call_whose_pictures_do_not_fit_together_is_refused_whole_and_writes_n
         "nineteen calls and the call of two, each answered, and then the end: one request for each"
     );
     let last = sent.last().expect("the last request");
-    assert!(
-        last_tool_text(&last.body).starts_with(
-            "too_many_images: the request already carries 19 images and one request carries at most 20, so the images this call returned were not kept"
-        ),
-        "the call is answered by name, with the count that was over: {}",
-        last_tool_text(&last.body)
-    );
+    assert_eq!(last_tool_text(&last.body), "snapped both");
     assert_eq!(
         last.images.len(),
-        19,
-        "the request after it carries the nineteen of the path, and neither of the call's two"
+        10,
+        "the request after it carries the call's two and the newest eight of the nineteen"
     );
     assert_eq!(
-        store.blobs(&session.id()).await?,
-        [fixture("px_green_6x8.png").sha256()],
-        "one blob: the green one the nineteen name; the call's red picture was never written"
+        store.blobs(&session.id()).await?.len(),
+        2,
+        "one blob for the green picture the nineteen name, and one for the red"
     );
     Ok(())
 }

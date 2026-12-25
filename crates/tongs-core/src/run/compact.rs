@@ -109,6 +109,24 @@ impl Run<'_, '_> {
         trigger: CompactTrigger,
         cancel: &CancellationToken,
     ) -> Result<Summarized, RunError> {
+        let taken = self.state.journal.take_back_images(cut.tail_start).await;
+        let ended = match taken {
+            Ok(()) => self.summary_written(cut, limit, trigger, cancel).await,
+            Err(error) => Err(error.into()),
+        };
+        if !matches!(ended, Ok(Summarized::Written(_))) {
+            self.state.journal.release_refused_move();
+        }
+        ended
+    }
+
+    async fn summary_written(
+        &mut self,
+        cut: Cut,
+        limit: Option<Tokens>,
+        trigger: CompactTrigger,
+        cancel: &CancellationToken,
+    ) -> Result<Summarized, RunError> {
         if cancel.is_cancelled() {
             return Ok(Summarized::Cancelled);
         }

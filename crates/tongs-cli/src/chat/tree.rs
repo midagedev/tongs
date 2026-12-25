@@ -4,7 +4,9 @@ use std::sync::Arc;
 use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Origin, ToolResult, Why};
 use tongs_core::events::Event;
 use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::image::images_carried;
 use tongs_core::outcome::Reused;
+use tongs_core::projection::projected_from;
 use tongs_core::run::{Price, Session, SessionError, Snapshot};
 use tongs_core::speed::Ledger;
 use tongs_core::text::{first_line, fit_chars};
@@ -124,6 +126,13 @@ impl PathImages {
         }
     }
 
+    pub(crate) fn carrying(self, sent: usize) -> Self {
+        Self {
+            sent,
+            uncounted: self.uncounted.min(sent),
+        }
+    }
+
     pub(crate) const fn counted(self) -> Self {
         Self {
             sent: self.sent,
@@ -157,43 +166,7 @@ fn images_of(entry: &Entry) -> usize {
 }
 
 pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
-    let sent_from = path
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(at, entry)| match &entry.body {
-            EntryBody::Header(header) => match &header.why {
-                Why::Compaction(compaction) => path
-                    .iter()
-                    .position(|kept| kept.id == compaction.tail_start)
-                    .or(Some(at)),
-                Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
-            },
-            EntryBody::User(_)
-            | EntryBody::Assistant(_)
-            | EntryBody::Tool(_)
-            | EntryBody::Command(_)
-            | EntryBody::Cut(_)
-            | EntryBody::Note(_)
-            | EntryBody::Partial(_)
-            | EntryBody::Refused(_)
-            | EntryBody::Empty(_)
-            | EntryBody::Head(_)
-            | EntryBody::Started(_)
-            | EntryBody::Fact(_)
-            | EntryBody::Engine(_)
-            | EntryBody::Inbox(_)
-            | EntryBody::Todo(_)
-            | EntryBody::HookEffect(_)
-            | EntryBody::Policy(_)
-            | EntryBody::Hook(_) => None,
-        })
-        .unwrap_or(0);
-    let sent: usize = path
-        .iter()
-        .skip(sent_from)
-        .map(|entry| images_of(entry))
-        .sum();
+    let sent = images_carried(&projected_from(path));
     let mut after = 0;
     let mut counted = false;
     for entry in path.iter().rev() {

@@ -6,7 +6,7 @@ use tongs_core::compaction::{Again, Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::entry::{NoteKind, Reask, note_said};
 use tongs_core::events::{
-    CallOutcome, Event, HookOutcome, Refusal, RetryCause, TurnEnd, Wait, counted_text,
+    CallOutcome, Event, HookOutcome, Refusal, RetryCause, TurnEnd, Wait, counted_text, let_go_text,
 };
 use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::inbox::Sender;
@@ -399,6 +399,9 @@ impl Mapper {
                 out.push(Self::run_ended(running, *stop, *turns));
             }
             Event::CompactionStopped { refusal } => out.push(refusal_of(refusal)),
+            Event::ImagesLetGo { count, carried } => out.push(UiEvent::Noted {
+                text: let_go_text(*count, *carried),
+            }),
             Event::ContextOverflow { overflow } => {
                 out.push(refusal_of(&Refusal::of(&overflow.text())));
             }

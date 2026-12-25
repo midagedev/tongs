@@ -98,6 +98,7 @@ pub(crate) struct SentShape {
     pub(crate) settings: Option<PrefixDigest>,
     pub(crate) reasoning_rule: ReasoningRule,
     pub(crate) last_compaction: Option<EntryId>,
+    pub(crate) let_go: usize,
     pub(crate) fields: FieldsShape,
     pub(crate) items: Vec<ItemMark>,
 }
@@ -191,6 +192,7 @@ impl FieldDiff {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LocalWhy {
     Compaction,
+    ImagesLetGo,
     Branched,
     ReasoningRule,
 }
@@ -200,6 +202,7 @@ impl LocalWhy {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Compaction => "compaction",
+            Self::ImagesLetGo => "images_let_go",
             Self::Branched => "branched",
             Self::ReasoningRule => "reasoning_rule",
         }
@@ -294,6 +297,7 @@ impl CacheBreak {
 const fn why_suffix(why: Option<LocalWhy>) -> &'static str {
     match why {
         Some(LocalWhy::Compaction) => " (compaction)",
+        Some(LocalWhy::ImagesLetGo) => " (images let go)",
         Some(LocalWhy::Branched) => " (branched)",
         Some(LocalWhy::ReasoningRule) => " (reasoning rule)",
         None => "",
@@ -628,6 +632,9 @@ fn local_why(prev: &PrevSent<'_>, curr: &SentShape, role: ItemRole) -> Option<Lo
     if curr.last_compaction.is_some() && curr.last_compaction != prev.shape.last_compaction {
         return Some(LocalWhy::Compaction);
     }
+    if curr.let_go != prev.shape.let_go {
+        return Some(LocalWhy::ImagesLetGo);
+    }
     if prev.shape.reasoning_rule != curr.reasoning_rule && role == ItemRole::Assistant {
         return Some(LocalWhy::ReasoningRule);
     }
@@ -729,6 +736,7 @@ mod tests {
             settings: None,
             reasoning_rule: ReasoningRule::Send,
             last_compaction: None,
+            let_go: 0,
             fields: FieldsShape::of(&RequestFields::model(ModelName::new("m"))),
             items,
         }

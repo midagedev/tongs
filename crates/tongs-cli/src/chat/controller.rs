@@ -1405,6 +1405,9 @@ impl Controller {
             self.here.images = self.here.images.grown(images.len());
             self.show_context();
         }
+        if let Event::ImagesLetGo { carried, .. } = event {
+            self.here.images = self.here.images.carrying(*carried);
+        }
         if let Event::Compacted { .. } = event {
             self.measured(None);
         }

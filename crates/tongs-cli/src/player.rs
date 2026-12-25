@@ -190,6 +190,7 @@ impl<'a> Printer<'a> {
             | Event::SummaryAgain { .. }
             | Event::Compacted { .. }
             | Event::CompactionStopped { .. }
+            | Event::ImagesLetGo { .. }
             | Event::ContextCounted { .. }
             | Event::ContextOverflow { .. } => {}
         }

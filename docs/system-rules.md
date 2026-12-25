@@ -540,11 +540,11 @@ measured, or that the journals show the model citing and acting on; C, style and
 ### S-image-refusal — A refusal's next step must be one the run can take
 - class: D
 - status: carried elsewhere
-- where: a tool-result text to fix, not a system rule: the `too_many_images` refusal's next step in `crates/tongs-core/src/image.rs`, which reads "ask the user to send one more message and then run /compact … or to branch back before an earlier image"
+- where: a tool-result text, not a system rule: the `too_many_images` refusal's next step in `crates/tongs-core/src/image.rs`, which since 2026-12-25 reads "go on with the images you get now, then read these in your next answer"
 - rule: What a refusal tells the model to do next is something the model can do in the session it is in. In an unattended run nobody can be asked and no `/compact` can be typed: there the step is the model's own (go on without the image, or read it another way), and S-unattended already says not to ask.
 - prevents: A model sent to wait for a person who is not there, or to report a step it cannot take as the way forward.
 - evidence: The refusal's own text [d]; how many runs met it was not counted [u].
-- enforced: Nothing yet: the refusal's text is the same in a chat and in a run.
+- enforced: The step is the model's own in a chat and in a run: `pictures_the_model_has_not_seen_are_never_let_go` (`crates/tongs-core/tests/vision.rs`).
 
 ### S-question-only — A request that is only a question is answered, not worked on
 - class: D
