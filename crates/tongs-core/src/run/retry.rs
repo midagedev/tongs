@@ -190,9 +190,11 @@ impl Earlier {
 }
 
 // PIN(2026-12-13): design value, from a scripted overload frame (a z.ai-style `1305`) and the HTTP statuses of
-// design §6.3's first row; no other provider's code list was read, so a code that is not here ends the run, as every
+// design §6.3's first row, with the 520 to 524 and 530 of a Cloudflare proxy added 2026-12-26; no other provider's code list was read, so a code that is not here ends the run, as every
 // in-stream error did before, and one line adds it.
-const TRANSIENT_CODES: [&str; 6] = ["429", "502", "503", "504", "529", "1305"];
+const TRANSIENT_CODES: [&str; 12] = [
+    "429", "502", "503", "504", "520", "521", "522", "523", "524", "529", "530", "1305",
+];
 const TRANSIENT_TYPES: [&str; 2] = ["rate_limit_error", "overloaded_error"];
 
 pub(crate) fn transient(error: &ServerError) -> bool {
@@ -306,7 +308,7 @@ pub(crate) fn next(
         }
         EngineError::Http { .. } if spent(error) => return Next::Fail,
         EngineError::Http {
-            status: status @ (429 | 502..=504 | 529),
+            status: status @ (429 | 502..=504 | 520..=524 | 529 | 530),
             retry_after,
             ..
         } => (RetryCause::Status(*status), *retry_after),

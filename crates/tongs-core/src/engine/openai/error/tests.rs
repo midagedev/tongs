@@ -223,6 +223,16 @@ fn each_http_failure_has_the_class_design_6_3_gives_it() {
             },
         ),
         (
+            "520 is transient: a proxy whose service failed",
+            http(520, None, "", None),
+            Retry::Transient { retry_after: None },
+        ),
+        (
+            "525 is final: a certificate no wait repairs",
+            http(525, None, "", None),
+            Retry::Final,
+        ),
+        (
             "529 is transient: an overloaded server",
             http(529, None, "", None),
             Retry::Transient { retry_after: None },

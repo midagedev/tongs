@@ -12,6 +12,13 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## Unreleased
+
+- **A run no longer ends at one `520` of a hosted service.** `520` to `524` and `530` are what a Cloudflare proxy answers
+  when the service behind it failed. They are now waited for and asked again as `502` to `504` are: up to five times,
+  after 1, 2, 4, 8 and 16 seconds, each wait a `retry` event. Before, a single one ended an unattended run, exit 75, with
+  its work half done: 3 of 59 runs in one evening of measurements.
+
 ## 0.1.9 — 2026-12-25
 
 - **The 21st image of a request is no longer refused: the oldest ones are let go.** A request carries at most 20 images.
