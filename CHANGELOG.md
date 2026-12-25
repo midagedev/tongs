@@ -12,7 +12,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## Unreleased
+## 0.1.9 — 2026-12-25
 
 - **The 21st image of a request is no longer refused: the oldest ones are let go.** A request carries at most 20 images.
   When one more would take it over, the oldest go until ten are left, and a note stands in the place of each. The model can
@@ -21,6 +21,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   moves from the first image let go on, each time with an `images_let_go { count, carried }` event, a row in the chat and
   a line on stderr of `tongs run`. No request of an earlier session changes, as none carries more than 20.
   `tongs-core`: `Event::ImagesLetGo`, `image::{IMAGES_KEPT, images_carried}` and `events::let_go_text` are new.
+- **The binary for x86_64 Linux is about 400 KB smaller.** `tongs-tui` is now built for size. A usual frame of the chat
+  takes 11 µs in place of 10 (`docs/size.md`).
 
 ## 0.1.8 — 2026-12-25
 

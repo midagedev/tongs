@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "tongs-cli"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "crossterm",
  "nix",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "tongs-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bytes",
  "close_fds",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "tongs-fake"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -1374,7 +1374,7 @@ dependencies = [
 
 [[package]]
 name = "tongs-tui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "crossterm",
  "insta",

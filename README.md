@@ -111,8 +111,8 @@ a server address to a first useful session.
 
 The model needs the memory; the harness should not.
 
-- **On disk.** The 0.1.8 binary is 7,838,816 bytes on Apple silicon, 8,525,792 on aarch64 Linux, 9,129,376 on an Intel
-  Mac and 9,866,344 on x86_64 Linux. A release gate stops any of them at 10,000,000.
+- **On disk.** The 0.1.9 binary is 7,625,472 bytes on Apple silicon, 8,263,648 on aarch64 Linux, 8,749,008 on an Intel
+  Mac and 9,463,976 on x86_64 Linux. A release gate stops any of them at 10,000,000.
 - **Idle.** On an M4 Pro a waiting 0.1.6 chat holds 12.8 MB (2026-12-17). Eight other agent programs on the same machine
   held 69.6 to 559.6 MB on their first screens (2026-12-10; [`docs/compared.md`](docs/compared.md) has each with its
   version and conditions).
@@ -142,7 +142,7 @@ conditions, the failures by cause and the ideas that did not work are in
 
 ## Status
 
-The current release is 0.1.8. Before 1.0 a minor version may change the journal format, the bytes a request sends and
+The current release is 0.1.9. Before 1.0 a minor version may change the journal format, the bytes a request sends and
 the API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)); a session that used hooks does not open in 0.1.1 or earlier.
 
 tongs was run against `llama-server` at llama.cpp commit `59b7165` and `bloomery-serve` 0.4.6 on 2026-12-12, against
