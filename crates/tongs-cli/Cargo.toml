@@ -23,9 +23,9 @@ path = "src/main.rs"
 # bump edits both (cargo refuses a path whose version differs).
 [dependencies]
 # tongs-core: the workspace's own (MIT). The harness, the `OpenAi` adapter, the journal and the events the line is made of.
-tongs-core = { path = "../tongs-core", version = "0.1.7" }
+tongs-core = { path = "../tongs-core", version = "0.1.8" }
 # tongs-tui: the workspace's own (MIT). `tongs chat` is its runtime: the pure UI takes messages and returns terminal bytes.
-tongs-tui = { path = "../tongs-tui", version = "0.1.7" }
+tongs-tui = { path = "../tongs-tui", version = "0.1.8" }
 # crossterm: MIT. `tongs chat`'s terminal: raw mode and the input events (keys, bracketed paste, resize, focus). The
 # drawing is tongs-tui's own bytes, so no drawing feature is taken. `use-dev-tty` reads the terminal with poll(2), which
 # reports a ready descriptor again until it is read: the default mio source is edge-triggered and returns after the

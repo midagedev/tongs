@@ -142,7 +142,7 @@ conditions, the failures by cause and the ideas that did not work are in
 
 ## Status
 
-The current release is 0.1.7. Before 1.0 a minor version may change the journal format, the bytes a request sends and
+The current release is 0.1.8. Before 1.0 a minor version may change the journal format, the bytes a request sends and
 the API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)); a session that used hooks does not open in 0.1.1 or earlier.
 
 tongs was run against `llama-server` at llama.cpp commit `59b7165` and `bloomery-serve` 0.4.6 on 2026-12-12, against

@@ -12,7 +12,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## 0.1.8 — unreleased
+## 0.1.8 — 2026-12-25
 
 - **The `shell` description says where temporary files go: `${TMPDIR:-/tmp}`, since `/tmp` itself may be read-only.** In one
   run the model wrote a 6 KB script to `/tmp` twice, was refused by the sandbox each time and wrote it again under
@@ -53,6 +53,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **`tongs-tui`: the module `program_status`, `State::program_status`, `State::takes_letters`, `Ui::take_worked`,
   `UiEvent::Letter` and `UiEvent::UpkeepStarted` are new, and `base64` is public.** The last event starts the run of a
   compaction nobody asked for, whose end leaves the status of the turn before it.
+- **The install script names a release that is not there again.** With curl 8.14.1, which macOS 27 has, `--version` with a
+  version that does not exist ended in an `awk` error, exit 2, in place of `no_release`, exit 70. Nothing was installed
+  then either. The script is read from `main`, so the fix needs no new `tongs`.
 
 ## 0.1.7 — 2026-12-21
 
