@@ -88,6 +88,7 @@ fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().collect();
     let arguments: Vec<OsString> = argv.iter().skip(1).cloned().collect();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
+    let invoked = argv.first().cloned().unwrap_or_default();
     let environment = std::env::current_exe()
         .map_err(|error| launch::LaunchError::Exec {
             program: PathBuf::from("the running program"),
@@ -116,6 +117,7 @@ fn main() -> ExitCode {
                 attached(),
                 stdout(),
                 environment.person(),
+                invoked,
             ),
             &mut out,
             &mut err,

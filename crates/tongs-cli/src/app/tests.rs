@@ -38,6 +38,7 @@ fn process() -> Process {
         Attached::Elsewhere,
         Stdout::Elsewhere,
         HeldEnv::default(),
+        OsString::from("tongs"),
     )
 }
 

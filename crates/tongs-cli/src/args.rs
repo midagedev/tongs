@@ -14,6 +14,7 @@ use crate::completions::Shell;
 use crate::config::{Flags, Skills, normalize_sha256};
 use crate::effort::Effort;
 use crate::language::Language;
+use crate::launch::RESUME_TOKEN;
 use crate::system;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1779,6 +1780,13 @@ fn count<T: std::str::FromStr>(
 
 fn shell_env_of(given: &Given) -> Result<Vec<String>, ArgError> {
     let names = given.texts("--shell-env")?;
+    if let Some(token) = names.iter().find(|name| *name == RESUME_TOKEN) {
+        return Err(ArgError::BadValue {
+            flag: "--shell-env",
+            given: token.clone(),
+            expected: "a variable other than the terminal's own token, which no command is given",
+        });
+    }
     match names
         .iter()
         .find(|name| EnvName::new(name.as_str()).is_err())

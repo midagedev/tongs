@@ -36,6 +36,7 @@ use super::resolve::Pick;
 use super::skills::Skills;
 use super::todo::{TodoListing, TodoNudge};
 use crate::language::Language;
+use crate::launch::RESUME_TOKEN;
 use crate::system;
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
@@ -1829,6 +1830,12 @@ impl Reader<'_> {
                     return Err(self.bad(
                         &at,
                         "is not a variable name: it is empty, too long or holds `=` or NUL",
+                    ));
+                }
+                if name == RESUME_TOKEN {
+                    return Err(self.bad(
+                        &at,
+                        "is the terminal's own token, which no command is given",
                     ));
                 }
                 Ok(name)

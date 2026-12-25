@@ -1062,6 +1062,14 @@ fn shell_env_is_an_array_of_variable_names_and_a_bad_item_is_named_by_its_place(
         assert!(why.starts_with("is not a variable name"), "{text}: {why}");
     }
     assert!(
+        matches!(
+            refused(r#"{"shell_env": ["OK", "OSC7577_TOKEN"]}"#),
+            Error::BadValue { key, why, .. }
+                if key.as_str() == "shell_env[1]" && why.contains("the terminal's own token")
+        ),
+        "the token that signs what the terminal runs again is no command's"
+    );
+    assert!(
         matches!(refused(r#"{"shell_env": "PATH"}"#), Error::WrongType { .. }),
         "a string is not a list of names"
     );

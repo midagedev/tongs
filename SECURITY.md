@@ -53,7 +53,7 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   (the signing step sets it and the release workflow's `verify-mac` job checks that the flag is on), and whether that keeps
   a debugger of the same user out was not tested here; tongs does not set `PT_DENY_ATTACH`); swap and a hibernation image; and
   **every other process that holds your environment**: the shell you started tongs from, your terminal, and the programs
-  you start from inside tongs yourself (a `!` line, `$EDITOR`), which get your whole environment. A command of the model can
+  you start from inside tongs yourself (a `!` line, `$EDITOR`), which get your whole environment but `OSC7577_TOKEN`. A command of the model can
   read such a process's environment while it runs, as it can read any file of yours. An environment that the system's
   memory or socket buffers cannot take (more than the 8 MiB macOS allows a socket, far over what one `exec` can start
   with) is refused by name (`launch_environment_too_large`), never cut, and a `TONGS_LAUNCH` that you set by hand is

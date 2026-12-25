@@ -44,6 +44,7 @@ use super::engines::{self, Connected, Engines, Placed};
 use super::listing::{Listing, listing};
 use super::map::Now;
 use super::memory::shown;
+use super::program_resume::ProgramResume;
 use super::restore::{self, Replay};
 #[cfg(debug_assertions)]
 use super::term::Seam;
@@ -390,6 +391,7 @@ pub(crate) struct Live<'a> {
     pub(crate) asks: mpsc::Receiver<Ask>,
     pub(crate) look: Look,
     pub(crate) editing: Editing,
+    pub(crate) program_resume: Option<ProgramResume>,
     #[cfg(debug_assertions)]
     pub(crate) seam: Seam,
     pub(crate) opening: Opening,
@@ -533,11 +535,13 @@ pub(crate) async fn run(live: Live<'_>) -> Ended {
         opening,
         mut saved,
         editing,
+        program_resume,
     } = live;
     let mut sources = Sources {
         signals,
         session,
         asks,
+        program_resume,
     };
     #[cfg(debug_assertions)]
     let (exit, history) = chat(&mut sources, look, seam, opening, &mut saved, &editing).await;
@@ -555,6 +559,7 @@ struct Sources<'a> {
     signals: &'a mut Signals,
     session: Session,
     asks: mpsc::Receiver<Ask>,
+    program_resume: Option<ProgramResume>,
 }
 
 fn controller_for(
@@ -675,6 +680,7 @@ async fn chat(
         signals,
         session,
         asks,
+        program_resume,
     } = sources;
     let mut events = session.events();
     let (workspace, opening) = match signals.or_exit(workspace_of(saved, opening)).await {
@@ -714,10 +720,15 @@ async fn chat(
             break Err(error);
         }
         let now = clock.now();
-        if let Some(bytes) = controller.frame(now.mono)
-            && let Err(error) =
-                write_terminal(&mut terminal, &bytes, &mut controller, &mut reading, now)
-        {
+        if let Err(error) = draw(
+            &mut controller,
+            &mut terminal,
+            &mut reading,
+            &hand,
+            program_resume.as_mut(),
+            (session.id(), saved.placed.chosen()),
+            now,
+        ) {
             break Err(error);
         }
         if let Some(exit) = controller.ending() {
@@ -778,11 +789,31 @@ async fn chat(
         &mut events,
         &mut controller,
         &clock,
-        terminal,
+        (terminal, program_resume.as_ref()),
         keys,
         input,
     )
     .await
+}
+
+fn draw(
+    controller: &mut Controller,
+    terminal: &mut Terminal,
+    reading: &mut Inputs,
+    hand: &Hand,
+    program_resume: Option<&mut ProgramResume>,
+    (open, engine): (SessionId, Option<&str>),
+    now: Now,
+) -> Result<(), ChatError> {
+    let mut bytes = controller.frame(now.mono).unwrap_or_default();
+    // WHY: while an editor has the terminal, what the chat writes lands in the editor's screen.
+    if let (Hand::None, Some(resume)) = (hand, program_resume) {
+        bytes.extend(resume.changed(open, engine, now.unix).unwrap_or_default());
+    }
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    write_terminal(terminal, &bytes, controller, reading, now)
 }
 
 #[expect(
@@ -796,7 +827,7 @@ async fn finish_chat(
     events: &mut EventStream,
     controller: &mut Controller,
     clock: &Clock,
-    terminal: Terminal,
+    (terminal, program_resume): (Terminal, Option<&ProgramResume>),
     mut keys: mpsc::Receiver<Read>,
     input: Input,
 ) -> (Result<Exit, ChatError>, Flushed) {
@@ -811,7 +842,12 @@ async fn finish_chat(
         clock.now(),
     )
     .await;
-    let last = controller.finish();
+    let mut last = controller.finish();
+    if let (Ok(exit), Some(resume)) = (&ended, program_resume)
+        && !exit.by_signal()
+    {
+        last.extend(resume.cleared(clock.now().unix));
+    }
     let given = terminal.give_back(&last).map_err(ChatError::Terminal);
     keys.close();
     input.stop();

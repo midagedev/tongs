@@ -17,6 +17,8 @@ pub(crate) use self::handoff::HandoffError;
 
 pub(crate) const MARKER: &str = "TONGS_LAUNCH";
 
+pub(crate) const RESUME_TOKEN: &str = "OSC7577_TOKEN";
+
 // PIN(2026-12-12): derived by searching the locked dependencies' sources for `env::var`, `var_os` and `getenv` (the
 // tree as of this change: `crossterm` 0.29, `rustls-native-certs` 0.8, `openssl-probe` 0.2, `std`); a new dependency
 // that reads the environment is a reason to add its name here.
@@ -58,8 +60,14 @@ impl Environment {
             .map(|(_, value)| value.clone())
     }
 
+    // WHY: a program with the token can replace the command the terminal restores this session with.
     pub(crate) fn person(&self) -> HeldEnv {
-        HeldEnv::new(self.vars.iter().cloned())
+        HeldEnv::new(
+            self.vars
+                .iter()
+                .filter(|(name, _)| name != RESUME_TOKEN)
+                .cloned(),
+        )
     }
 }
 

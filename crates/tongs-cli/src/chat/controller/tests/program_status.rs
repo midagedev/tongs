@@ -7,7 +7,7 @@ use tongs_tui::{Show, ShowKey};
 
 const IDLE: &str = "state=idle:app=tongs";
 const WORKING: &str = "state=working:app=tongs";
-const BLOCKED: &str = "state=blocked:kind=permission:app=tongs";
+const BLOCKED: &str = "state=blocked:kind=permission:app=tongs:msg=c2hlbGw=";
 const DONE: &str = "state=done:app=tongs";
 const FAILED: &str = "state=error:app=tongs";
 

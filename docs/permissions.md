@@ -313,7 +313,8 @@ key `shell_env` add named ones, for the shell and the MCP servers alike; the jou
 never a value. A secret the model's command can read is a secret it can print, so name only what the job needs. A command
 cannot get the others by reading tongs's own environment from the system either: tongs holds them in memory and its own
 process is started with a small environment (`SECURITY.md`, "The environment"). The processes you start yourself, a `!` line
-and `$EDITOR`, get your whole environment, and a command of the model can read theirs while they run.
+and `$EDITOR`, get your whole environment without `OSC7577_TOKEN` (the terminal's, `docs/chat.md`; `--shell-env` and
+`shell_env` refuse that name), and a command of the model can read theirs while they run.
 
 ## Protected paths
 

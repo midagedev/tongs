@@ -517,11 +517,13 @@ impl State {
 
     #[must_use]
     pub fn program_status(&self) -> ProgramStatus {
-        use crate::title::Attention;
-        match self.attention() {
-            Attention::Asking => ProgramStatus::AwaitingApproval,
-            Attention::Working => ProgramStatus::Working,
-            Attention::Idle => ProgramStatus::Resting(self.rest),
+        match &self.mode {
+            Mode::Running(run) => run.card().map_or(ProgramStatus::Working, |(card, _)| {
+                ProgramStatus::AwaitingApproval {
+                    tool: card.tool.clone(),
+                }
+            }),
+            Mode::Idle { .. } => ProgramStatus::Resting(self.rest),
         }
     }
 

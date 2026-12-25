@@ -84,6 +84,7 @@ pub(crate) struct Process {
     pub(crate) stdout: Stdout,
     pub(crate) today: Today,
     pub(crate) person: HeldEnv,
+    pub(crate) invoked: OsString,
 }
 
 impl Process {
@@ -93,6 +94,7 @@ impl Process {
         attached: Attached,
         stdout: Stdout,
         person: HeldEnv,
+        invoked: OsString,
     ) -> Self {
         Self {
             os,
@@ -101,6 +103,7 @@ impl Process {
             stdout,
             today: Today::CLOCK,
             person,
+            invoked,
         }
     }
 }

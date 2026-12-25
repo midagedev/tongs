@@ -2513,8 +2513,9 @@ impl Controller {
         let now = self.ui.state().program_status();
         let mut bytes = Vec::new();
         for status in worked.into_iter().chain([now]) {
-            if self.reported.replace(status) != Some(status) {
+            if self.reported.as_ref() != Some(&status) {
                 bytes.extend(status.report());
+                self.reported = Some(status);
             }
         }
         bytes

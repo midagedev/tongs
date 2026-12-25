@@ -33,17 +33,42 @@ is built.
 - **The chat tells the terminal what it does.** A terminal or a runtime that hosts the chat can read its state from
   OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), instead of
   guessing it from the title or from silence. The report is `ESC ] 7501 ; state=<state>:app=tongs ESC \`: `working`
-  while a run works, `blocked` with `kind=permission` while an approval waits for you, `done` when a run ended by itself,
+  while a run works, `blocked` with `kind=permission` while an approval waits for you (its `msg` is the name of the tool
+  that asks, in base64: `shell`, `edit`, an MCP server's), `done` when a run ended by itself,
   `error` when it was cut or failed, and `idle` before the first run, after a run you stopped, after your editor closes
   (a run that ended while it was open is told as it ended) and in a session just opened. A `!` line, `/compact` and `/model` are runs too; a `!` command that ran to its end is
   `done` whatever its exit code. A compaction that starts by itself is `working`, and however it ends the turn before it
   stays `done`. A report is written when the state changes, never per token, a run too short for a frame of its own is
-  still `working` and then its end, and none holds text of the session. `state=clear` is written where the terminal is
+  still `working` and then its end, and none holds text of the session: not the command, the path or the diff that waits. `state=clear` is written where the terminal is
   given back (exit, a signal, a panic, the editor's hand-over); the protocol has no narrower one, so it removes every
   record of that terminal, other programs' too. The chat reports
   without asking first whether the terminal reads it, which the protocol allows; a terminal that does not know the
   sequence is to ignore it. A background job has no report of its own: `done` can stand while one still runs. `tongs run`
   writes none, and `show.title` does not change it.
+- **The chat tells the terminal how to open it again.** A terminal that restores its sessions after a restart gives its
+  first program a token in `OSC7577_TOKEN`; where it is set, the chat writes OSC 7577, the
+  [Program Resume protocol](https://www.superlogical.com/rex/docs/build/program-resume), with the command that opens
+  this session (`tongs chat --session ID …`) and the folder the chat was started in. It is written at the start and when
+  the session or the engine changes (`/new`, `/sessions`, `/model`), and withdrawn (`clear=1`) when you quit. A signal, a
+  hang-up or a `kill -9` leaves it, since that is how a restart ends the chat. A restore may run with nobody watching, so
+  the command says more than the row the chat ends with and never grants more than the chat had:
+  - It repeats what places the session (`--work`, `--config`, `--state-dir`, `--here`), what chose the server
+    (`--engine` with the engine the chat is on, and while it is on the one it started on `--endpoint`, `--model`,
+    `--key-env`, `--reuse` and `--exclusive`), and what held the chat back (`--no-tools`, `--no-mcp`, `--no-memory`,
+    `--no-skills`, `--no-hooks`, `--no-project-file`, `--sandbox work-folder`, `--freeze`). An address or a config file
+    that came from `TONGS_ENDPOINT` or `TONGS_CONFIG` is written out as its flag; a place that came from an `XDG_`
+    variable is not, so that variable has to be set where the terminal restores.
+  - It repeats `--add-dir`: the session's journal holds those folders and grants them again on any reopen.
+  - It leaves out what gives a chat more: `--allow-all`, `--mode`, `--sandbox off`, `--shell-env`, `--freeze-detect-only`
+    and `--trust-project-hooks`, `--trust-folder-config`. The session's own mode comes back from its journal, and a session
+    left in `all` opens in `ask`. `--inbox`, `--outbox`, `--effort`, `--language`, `--system` and the flags of the look are
+    left out too.
+  - It holds no key: `--key-env` is the name of a variable, and an address with credentials in it is refused at the start.
+  - A command the protocol cannot carry (over 2,048 bytes or 64 arguments, a path with a control character or not UTF-8)
+    is not cut: the chat withdraws the last one instead.
+
+  The token itself is never written, and nothing tongs starts gets it: not the `shell`, a hook or an MCP server, nor your
+  `!` lines and editor. `--shell-env` and `shell_env` refuse its name.
 - **A row leads with words; its name ends it.** What the chat says to a person is a sentence that tells what happened
   and what to do, then `—` and the next step, and the internal name last and dim in parentheses (`nothing to compact
   yet: … — keep talking, or compact later (nothing_to_compact)`). The name is what the journal, `--json` and the lines
