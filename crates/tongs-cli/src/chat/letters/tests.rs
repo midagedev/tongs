@@ -312,7 +312,8 @@ async fn a_letter_the_journal_never_took_comes_again_with_the_next_prompt_and_on
     let folder = Folder::new("again");
     let letters = folder.letters(
         r#"cat > /dev/null; [ "$2" = tools ] || exit 0
-sleep 0.1
+: > "$HERE/began"
+until [ -e "$HERE/go" ]; do :; done
 echo '{"hookSpecificOutput":{"additionalContext":"the letter"}}'"#,
     );
     let hooks = letters.around(Arc::new(NoHooks));
@@ -320,8 +321,15 @@ echo '{"hookSpecificOutput":{"additionalContext":"the letter"}}'"#,
     let cancel = CancellationToken::new();
     let asked = letters.told("tools", json!({}), &cancel);
     let (failures, ()) = tokio::join!(asked, async {
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        let began = async {
+            while !folder.0.join("began").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let is_begun = tokio::time::timeout(PATIENCE, began).await.is_ok();
+        assert!(is_begun, "the program runs");
         cancel.cancel();
+        fs::write(folder.0.join("go"), "").expect("a sign to go on");
     });
     assert_eq!(failures, []);
     assert!(
