@@ -128,7 +128,7 @@ Works today ([`chat.md`](chat.md) describes each part):
   `all`), allow and deny rules in the config file ([`permissions.md`](permissions.md)).
 - **The conversation is a tree** in an append-only journal on disk. Edit an earlier message to branch, reopen a session
   where it stopped, and see how much a move would make the server read again before you make it.
-- **The reuse meter and a speed line** after each turn: tokens the server reused and read again, decode and prompt rates
+- **The reuse meter and a speed line** after each turn: the share of the prompt the server reused (the counts in `/stats`), decode and prompt rates
   and first-token time, each with a named source.
 - **A server that says "not now" is waited for:** `429`, `529` and `502` to `504` are retried with backoff and shown; a
   server that is still loading its model is told apart from a dead one ([`servers.md`](servers.md)).

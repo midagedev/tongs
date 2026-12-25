@@ -106,7 +106,7 @@ true.
 From now on `tongs chat` uses the file's `default` engine, and `tongs chat --engine hosted` the other.
 
 The same file chooses what the chat and a run draw. `show` has seven keys: `speed` (all, off, or a list of `decode`, `prompt`
-and `first_token`), `meter`, `thinking`, `notes`, `splash`, `eyes` (Gleed's eyes at the left of the status rule) and `endpoint` (the line that says the engine is not on this machine). Each default draws what tongs always drew, and `/stats` and
+and `first_token`), `meter`, `thinking`, `notes`, `splash`, `eyes` (Gleed's eyes at the left of the status rule) and `endpoint` (the line that says the engine is not on this machine). Every default but `meter`, which is off, draws what tongs always drew, and `/stats` and
 `--json` keep every figure whatever you choose. You can edit the file by hand, or let tongs do it without touching the
 rest of it, comments included:
 
@@ -160,16 +160,15 @@ Type a question and press Enter.
 
 It turns a comma separated string such as "1, 2, 3" into a list of numbers. It panics when a part is not a number, and
 an empty string is one of those parts.
-
-███████████████████░  93% warm · 1.3k reused · 90 re-read · last of 2 requests
 ```
 
 - The `· note:` row is a note tongs wrote for the model, once, about the place it works in (section 14).
 - `✓ read src/lib.rs` is a tool call: a mark, the tool, its argument and the time. `read`, `list` and `grep` inside the
   work folder run without asking.
-- The line with the bar is the reuse meter. After every run it says how many prompt tokens the server reused and how
-  many it read again, as the server reported them; here the last two requests made one run. The tokens after
-  `re-read` are the ones the server had to process again.
+- The reuse meter is the share at the right end of the key row, `93% warm`: how much of the last prompt the server
+  reused, as it reported. When a turn reused less than it should have, a row under the answer has the counts
+  (`61% warm · 3.2k reused · 2.0k re-read`, where `re-read` is what the server had to process again).
+  `/set meter true` draws that row after every turn, and `/stats` lists the counts of each request.
 - The status line at the right of the key row shows the prompt the server counted for the last request, and with its
   window known the share of the window that is used: `1.4k/33k ctx (4%)`. When the share gets high, `/compact` summarizes
   the earlier turns, and with the window known the chat does it by itself (`docs/chat.md`: "Compaction and
