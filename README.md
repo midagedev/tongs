@@ -111,8 +111,8 @@ a server address to a first useful session.
 
 The model needs the memory; the harness should not.
 
-- **On disk.** The 0.1.7 binary is 7,756,192 bytes on Apple silicon, 8,394,720 on aarch64 Linux, 9,029,872 on an Intel
-  Mac and 9,753,128 on x86_64 Linux. A release gate stops any of them at 10,000,000.
+- **On disk.** The 0.1.8 binary is 7,838,816 bytes on Apple silicon, 8,525,792 on aarch64 Linux, 9,129,376 on an Intel
+  Mac and 9,866,344 on x86_64 Linux. A release gate stops any of them at 10,000,000.
 - **Idle.** On an M4 Pro a waiting 0.1.6 chat holds 12.8 MB (2026-12-17). Eight other agent programs on the same machine
   held 69.6 to 559.6 MB on their first screens (2026-12-10; [`docs/compared.md`](docs/compared.md) has each with its
   version and conditions).
