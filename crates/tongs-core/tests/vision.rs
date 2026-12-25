@@ -19,7 +19,7 @@ use tongs_core::engine::image_words::NO_IMAGE_WORDS;
 use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
 use tongs_core::engine::{CancellationToken, Engine as _, EngineError};
 use tongs_core::entry::{EntryBody, HeadName, Kind};
-use tongs_core::events::{CallOutcome, Event};
+use tongs_core::events::{CallOutcome, Event, EventStream};
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{EntryId, RandomIds, SessionId};
 use tongs_core::image::{BlobHash, ImageMedia, Unavailability};
@@ -1434,7 +1434,8 @@ async fn a_summary_and_a_compaction_after_pictures_were_let_go_send_and_reopen()
 }
 
 #[tokio::test]
-async fn a_compaction_takes_back_the_pictures_of_the_turn_it_keeps() -> Res<()> {
+async fn a_compaction_of_a_reopened_session_takes_back_the_pictures_of_the_turn_it_keeps() -> Res<()>
+{
     let read = |n: usize| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png")));
     let mut replies: Vec<Reply> = (0..8).map(read).collect();
     replies.push(Reply::text("Eight."));
@@ -1464,6 +1465,11 @@ async fn a_compaction_takes_back_the_pictures_of_the_turn_it_keeps() -> Res<()> 
         11,
         "ten at the twenty-first, and one more: three of the fourteen were let go"
     );
+    let id = session.id();
+    drop(session);
+    drop(harness);
+    let (harness, _store) = seeing(dir.path(), &server, 2, Some(true)).await?;
+    let session = harness.open_session(&id).await?;
     session.compact(None, CancellationToken::new()).await?;
     ask(&session, "Go on.").await?;
     let sent = chats(&server);
@@ -1521,6 +1527,160 @@ async fn pictures_the_model_has_not_seen_are_never_let_go() -> Res<()> {
         last_text(&last.body, "tool"),
         "too_many_images: 20 images you have not seen yet are waiting and one request carries at most 20, so the images this call returned were not kept — go on with the images you get now, then read these in your next answer"
     );
+    Ok(())
+}
+
+fn let_go_of(events: &mut EventStream) -> Vec<(usize, usize)> {
+    let mut let_go = Vec::new();
+    while let Some(event) = events.try_next() {
+        if let Event::ImagesLetGo { count, carried } = event {
+            let_go.push((count, carried));
+        }
+    }
+    let_go
+}
+
+#[tokio::test]
+async fn a_compaction_whose_kept_pictures_are_lost_is_refused_by_name_before_a_summary_is_asked()
+-> Res<()> {
+    let read = |n: usize| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png")));
+    let mut replies: Vec<Reply> = (0..8).map(read).collect();
+    replies.push(Reply::text("Eight."));
+    replies.extend((8..22).map(read));
+    replies.push(Reply::text("Fourteen more."));
+    let server = serve(Profile::Bloomery, ImageInput::Read, replies).await?;
+    let dir = TempDir::new();
+    let work = work_in(dir.path())?;
+    seed_pictures(dir.path(), 22)?;
+    let mut lost = fs::read(fixture_path("px_red_8x6.png"))?;
+    let end = lost.len() - 12;
+    lost.splice(end..end, text_chunk(8));
+    fs::write(dir.path().join("work").join("r8.png"), &lost)?;
+    let (harness, _store) = seeing(dir.path(), &server, 1, Some(true)).await?;
+    let session = harness.new_session(spec(work)).await?;
+    ask(&session, "Read eight.").await?;
+    ask(&session, "Read fourteen more.").await?;
+    let asked = chats(&server).len();
+    let id = session.id();
+    drop(session);
+    drop(harness);
+    let name = hex(&lost);
+    fs::remove_file(session_dir(dir.path(), id).join("blobs").join(&name))?;
+    let (harness, _store) = seeing(dir.path(), &server, 2, Some(true)).await?;
+    let session = harness.open_session(&id).await?;
+    let refused = session
+        .compact(None, CancellationToken::new())
+        .await
+        .expect_err("the turn it keeps holds a picture that cannot be had")
+        .to_string();
+    assert!(
+        refused.starts_with("image_unavailable: entry ") && refused.contains(&name),
+        "by name: {refused}"
+    );
+    assert_eq!(chats(&server).len(), asked, "no summary was asked for");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_answer_that_reads_five_pictures_lets_go_once() -> Res<()> {
+    let mut replies: Vec<Reply> = (0..20)
+        .map(|n| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png"))))
+        .collect();
+    replies.push(Reply::Answer(
+        (20..25).fold(Answer::default(), |answer, n| {
+            answer.with_call(read_call(&format!("d{n}"), &format!("r{n}.png")))
+        }),
+    ));
+    replies.push(Reply::text("Done."));
+    let server = serve(Profile::Bloomery, ImageInput::Read, replies).await?;
+    let dir = TempDir::new();
+    let work = work_in(dir.path())?;
+    seed_pictures(dir.path(), 25)?;
+    let (harness, _store) = seeing(dir.path(), &server, 1, Some(true)).await?;
+    let session = harness.new_session(spec(work)).await?;
+    let mut events = session.events();
+    ask(&session, "Look.").await?;
+    let sent = chats(&server);
+    server.shutdown().await?;
+    assert_eq!(let_go_of(&mut events), [(15, 10)]);
+    assert_eq!(sent.last().expect("a request").images.len(), 10);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_compaction_that_lets_go_of_pictures_of_the_turn_it_keeps_names_them() -> Res<()> {
+    let read = |n: usize| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png")));
+    let mut replies: Vec<Reply> = (0..5).map(read).collect();
+    replies.push(Reply::text("Five."));
+    replies.extend((5..26).map(read));
+    replies.extend([
+        Reply::text("Twenty-one more."),
+        Reply::text(
+            "Summary of the first turn: five pictures were read, all of them red, and nothing else is open.",
+        ),
+        Reply::text("Here."),
+    ]);
+    let server = serve(Profile::Bloomery, ImageInput::Read, replies).await?;
+    let dir = TempDir::new();
+    let work = work_in(dir.path())?;
+    seed_pictures(dir.path(), 26)?;
+    let (harness, _store) = seeing(dir.path(), &server, 1, Some(true)).await?;
+    let session = harness.new_session(spec(work)).await?;
+    ask(&session, "Read five.").await?;
+    ask(&session, "Read twenty-one more.").await?;
+    let mut events = session.events();
+    session.compact(None, CancellationToken::new()).await?;
+    ask(&session, "Go on.").await?;
+    let sent = chats(&server);
+    server.shutdown().await?;
+    let images = |back: usize| sent[sent.len() - back].images.len();
+    assert_eq!((images(3), images(1)), (15, 10));
+    assert_eq!(
+        let_go_of(&mut events),
+        [(11, 10), (5, 10)],
+        "the break of the reads, and the one of the compaction"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn entries_after_a_break_are_priced_as_a_price_alone_prices_them() -> Res<()> {
+    let mut replies: Vec<Reply> = (0..22)
+        .map(|n| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png"))))
+        .collect();
+    replies.extend([Reply::text("Enough."), Reply::text("Early.")]);
+    let server = serve(Profile::Bloomery, ImageInput::Read, replies).await?;
+    let dir = TempDir::new();
+    let work = work_in(dir.path())?;
+    seed_pictures(dir.path(), 22)?;
+    let store = Arc::new(DirStore::new(dir.path().join("sessions"), Holder::fixed(1)));
+    let (harness, _) = harness(
+        dir.path(),
+        &server,
+        1,
+        Seats {
+            vision: Some(true),
+            blobs: Some(store as Arc<dyn BlobStore>),
+            reuse: Some(REUSE),
+        },
+    )
+    .await?;
+    let session = harness.new_session(spec(work)).await?;
+    ask(&session, "Read every picture.").await?;
+    let path = session.tree().await?.tree().path();
+    let early = path
+        .iter()
+        .filter(|entry| entry.kind() == Kind::Tool)
+        .nth(17)
+        .expect("the eighteenth read")
+        .id;
+    session.branch(early, HeadName::new("early")?).await?;
+    ask(&session, "Stop here.").await?;
+    let listed = session.prices().await?;
+    let alone = priced_one_by_one(&session).await?;
+    server.shutdown().await?;
+    assert_eq!(listed, alone);
     Ok(())
 }
 

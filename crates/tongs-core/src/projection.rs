@@ -7,11 +7,11 @@ use crate::engine::CallId;
 use crate::entry::{Class, Entry, EntryBody, Folder, HeaderEntry, Kind, Why};
 use crate::ids::EntryId;
 use crate::image::{
-    BlobHash, ImageRef, ImageSource, ImageUnavailable, LET_GO_NOTE, Room, SentImage, ToolImage,
-    Unavailability,
+    BlobHash, ImageRef, ImageRoom, ImageSource, ImageUnavailable, LET_GO_NOTE, SentImage,
+    ToolImage, Unavailability, images_of,
 };
 use crate::outcome::{FieldsShape, ItemMark, ItemRole, SentShape};
-use crate::tree::{ActiveWindow, images_named_by};
+use crate::tree::ActiveWindow;
 use crate::units::Bytes;
 use crate::wire::{
     ChatRequest, ReasoningRule, RequestFields, UserPart, WireHeader, WireMessage, WireProfile,
@@ -429,7 +429,7 @@ impl Projection {
         }
 
         let mut projection = Self::init_from(&path, None, 1)?;
-        projection.let_go = Room::of(&path).let_go().max(reading.let_go);
+        projection.let_go = ImageRoom::of(&path).let_go().max(reading.let_go);
         for entry in path.get(1..).unwrap_or_default() {
             projection.absorb(entry, reading)?;
         }
@@ -460,7 +460,7 @@ impl Projection {
             }),
             0,
         )?;
-        projection.let_go = Room::of(&entries).let_go().max(reading.let_go);
+        projection.let_go = ImageRoom::of(&entries).let_go().max(reading.let_go);
         for entry in entries.get(..tail).unwrap_or_default() {
             projection.absorb(entry, reading)?;
         }
@@ -570,11 +570,11 @@ impl Projection {
             *self = Self::build(path, reading)?;
             return Ok(());
         }
-        if !images_named_by(std::slice::from_ref(&entry)).is_empty() {
+        if !images_of(&entry).is_empty() {
             let mut window = Vec::with_capacity(self.path.len() + 1);
             window.extend(self.path.iter().cloned());
             window.push(Arc::clone(&entry));
-            if Room::of(&window).let_go() > self.let_go {
+            if ImageRoom::of(&window).let_go() > self.let_go {
                 *self = match &self.compacted {
                     Some(cw) => Self::build_compacted(
                         window,
@@ -1017,6 +1017,7 @@ impl Projection {
             settings: self.settings_digest,
             reasoning_rule: self.profile.reasoning,
             last_compaction: self.last_compaction,
+            let_go: self.let_go,
             fields: FieldsShape::of(fields),
             items,
         }

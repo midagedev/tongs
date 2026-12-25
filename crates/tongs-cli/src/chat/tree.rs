@@ -126,8 +126,7 @@ impl PathImages {
         }
     }
 
-    pub(crate) fn less(self, let_go: usize) -> Self {
-        let sent = self.sent.saturating_sub(let_go);
+    pub(crate) fn carrying(self, sent: usize) -> Self {
         Self {
             sent,
             uncounted: self.uncounted.min(sent),

@@ -16,7 +16,7 @@ use crate::hex::hex_type;
 use crate::units::Bytes;
 
 pub use room::{IMAGES_KEPT, images_carried};
-pub(crate) use room::{LET_GO_NOTE, Room};
+pub(crate) use room::{ImageRoom, LET_GO_NOTE, images_of};
 
 // PIN(2026-12-11): 2048 px, the long-side bound the vision design takes from Codex (`MAX_DIMENSION: u32 = 2048`,
 // `utils/image/src/lib.rs`, design §b "한도"); a design value, not measured here. tongs refuses what is larger instead of

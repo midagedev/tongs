@@ -30,6 +30,7 @@ use crate::hooks::{
     SessionEndReason, SessionStartSource, head_line,
 };
 use crate::ids::{CacheKey, EntryId, Ids, SessionId};
+use crate::image::ImageRoom;
 use crate::inbox::{Inbox, Start};
 use crate::journal::{Journal, JournalError, Repair};
 use crate::projection::{PathImages, Projection, ProjectionError};
@@ -87,6 +88,7 @@ pub(crate) struct State {
     pub(crate) checks: check::Record,
     pub(crate) start_hook: Option<SessionStartSource>,
     pub(crate) cache_key: CacheKey,
+    pub(crate) shown: ImageRoom,
 }
 
 impl State {
@@ -112,6 +114,7 @@ impl State {
         let todo = TodoTracker::from_active(journal.tree());
         let checks = check::Record::from_active(journal.tree());
         let cache_key = CacheKey::of(journal.session(), journal.tree().root_id());
+        let shown = ImageRoom::answered(projection.path());
         journal.shed_inactive();
         Ok(Self {
             journal,
@@ -134,6 +137,7 @@ impl State {
             checks,
             start_hook: Some(start_hook),
             cache_key,
+            shown,
         })
     }
 

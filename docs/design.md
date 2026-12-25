@@ -147,14 +147,17 @@ not answered to yet is never let go, so a call whose images would make more than
 computed from the path (`image/room.rs`: walked from its start, or from what the last compaction kept, answer by
 answer), so it is no journal line, and a session read back sends the same bytes. It changes the request from the first
 image let go on, which a server that caches prefixes reads again; that is why ten go at a time and not one a read, and
-each time is an `images_let_go { count, carried }` event. The files stay with the session: a branch from before that
-point shows them again, a compaction that keeps a turn reads the turn's images back, and the request that asks for a
-summary lets go of the same ones as the request before it. A path that holds an image whose blob is missing, damaged,
-not loaded or over the bound below is refused when a request for it is built (`image_unavailable`, naming the image and
-why: `missing` is a blob the store looked for and did not find, `not_loaded` one this process has not read or has let
-go); the session stays open and a branch from before the image sends. A path over the bound cannot be compacted either
-(a compaction renders what it summarizes, and cannot render images that are not held), so for that case the advice is to
-branch from before the entry or to start a new session. An engine that takes no images is not sent a path that holds one
+the first request without them is preceded by one `images_let_go { count, carried }` event. After a reopen only the
+images carried are read, so an entry from before that point has no price (`image_unavailable`), and a session closed
+between the break and its request has no floor for that request. The files stay with the session: a branch from before
+that point shows them again, a compaction that keeps a turn reads the turn's images back before it asks for the summary
+(one that cannot be had refuses the compaction there, by name), and the request that asks for a summary lets go of the
+same ones as the request before it. A path that holds an image whose blob is missing, damaged, not loaded or over the
+bound below is refused when a request for it is built (`image_unavailable`, naming the image and why: `missing` is a
+blob the store looked for and did not find, `not_loaded` one this process has not read or has let go); the session stays
+open and a branch from before the image sends. A path over the bound cannot be compacted either (a compaction renders
+what it summarizes, and cannot render images that are not held), so for that case the advice is to branch from before
+the entry or to start a new session. An engine that takes no images is not sent a path that holds one
 (`images_need_sight`, §4.2): the refusal comes before anything is written or sent and names the entry at which the first
 image joins, so a branch before it can go on.
 
