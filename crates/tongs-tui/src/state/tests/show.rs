@@ -363,10 +363,10 @@ fn a_ui_told_nothing_and_a_ui_told_the_defaults_draw_the_same_rows_and_all_of_th
         ("the splash's header or drawing", "qwen"),
         ("the context note", "note: the work folder is work"),
         ("the thought row", "thought for"),
-        ("the meter row", "warm"),
     ] {
         assert!(all.contains(needle), "the default draws {what}: {all}");
     }
+    assert!(!all.contains("warm"), "and no meter row: {all}");
     let rule = untold.rule.unwrap_or_default();
     assert!(
         rule.starts_with("done in 17s · ~142 tok/s · pp 2.1k tok/s · first token 0.4s"),
@@ -448,13 +448,13 @@ fn a_turn_under_a_second_that_measured_a_rate_says_its_time_alone_when_the_speed
 }
 
 #[test]
-fn the_meter_hidden_removes_its_row_and_nothing_else() {
-    let shown = scenario(None, Some(UiVerdict::Met), 17_000);
-    let hidden = scenario(
-        Some(with(Show::default(), ShowKey::Meter, "false")),
+fn the_meter_asked_for_adds_its_row_and_nothing_else() {
+    let shown = scenario(
+        Some(with(Show::default(), ShowKey::Meter, "true")),
         Some(UiVerdict::Met),
         17_000,
     );
+    let hidden = scenario(None, Some(UiVerdict::Met), 17_000);
     assert_eq!(
         words(&hidden.transcript),
         minus(&shown, |row| row.contains("warm")),
@@ -464,7 +464,7 @@ fn the_meter_hidden_removes_its_row_and_nothing_else() {
         words(&shown.transcript)
             .iter()
             .any(|row| row.contains("warm")),
-        "the control: the default draws a meter row"
+        "the control: a meter row is drawn where it is asked for"
     );
     assert!(
         no_double_blank(&hidden.transcript),
@@ -761,11 +761,9 @@ fn thinking_hidden_shows_the_turn_as_working_with_the_elapsed_time_still_countin
 
 #[test]
 fn the_meter_hidden_leaves_the_row_that_reads_a_move_of_the_conversation() {
-    let run = |show: Option<Show>| -> Vec<String> {
+    let run = |show: Show| -> Vec<String> {
         let mut s = settled();
-        if let Some(show) = show {
-            event(&mut s, UiEvent::ShowIs { show });
-        }
+        event(&mut s, UiEvent::ShowIs { show });
         type_text(&mut s, "q");
         enter(&mut s);
         committed(&mut s);
@@ -788,12 +786,12 @@ fn the_meter_hidden_leaves_the_row_that_reads_a_move_of_the_conversation() {
         event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
         committed(&mut s)
     };
-    let shown = run(None);
-    let hidden = run(Some(with(Show::default(), ShowKey::Meter, "false")));
+    let shown = run(with(Show::default(), ShowKey::Meter, "true"));
+    let hidden = run(Show::default());
     let move_row = "↪ the switch re-read 21 · quoted up to 874";
     assert!(
         words(&shown).contains(&move_row),
-        "the control: the default draws the move's row: {shown:?}"
+        "the control: the move's row is drawn: {shown:?}"
     );
     assert!(
         words(&shown)

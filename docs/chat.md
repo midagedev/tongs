@@ -210,14 +210,16 @@ is built.
   when more lines were changed. Failed, rejected, or interrupted writes show no diff. The journal format is unchanged
   and does not store the before-bytes or applied diff, so a resumed session shows the edit row as before, with no size
   and no diff.
-- **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the
-  server reported them. Each request also gets a verdict, which `tongs run` prints by name: `met`, `missed`,
+- **The reuse meter.** How many prompt tokens of the last request the server reused and how many it read again, as the
+  server reported them. After every run the status line has the share kept (`99% warm`). The row with a bar and both
+  counts is drawn under the answer only when reuse fell below its floor; `show.meter` `true` in the config file, or
+  `/set meter true` for one chat, draws it after every run. `/stats` has the counts of each request. Each request also gets a verdict, which `tongs run` prints by name: `met`, `missed`,
   `displaced` or `unknown` when a stated reuse rule (`--reuse`) backs a floor; `no_floor` when none does, and
   `not_reported` when the server sent no counts. The chat's meter shows a request that fell below its floor with the
   cause.
 - **The conversation is a tree.** `Ctrl-T` opens it. Edit an earlier message and the conversation branches there;
   `r` asks for an answer again; `Enter` switches to another branch. Each place shows the most the next request would
-  read again ("re-read up to 889"), and the meter of the next run shows what it really was.
+  read again ("re-read up to 889"), and a row under the next run says what its first request really read again.
 - **Sessions.** Every session is an append-only journal on disk, and it belongs to the folder it was started in.
   `Ctrl-O` lists this folder's sessions and `tongs sessions` lists all of them with their folder,
   `tongs chat --session ID` opens one again where it stopped, and `tongs chat -c` (`--continue`) opens the one of this

@@ -255,7 +255,7 @@ choices! {
     Speed: "speed", Parts,
         "all (the default), off, or a list of decode, prompt and first_token: which parts of the speed figures stand after `done in` on the end-of-turn line and in the summary of tongs run; /stats and --json always carry every figure";
     Meter: "meter", Row,
-        "true (the default) or false: the reuse meter row after a turn; a turn whose reuse fell below the floor is drawn whatever this says";
+        "true or false (the default): the reuse meter row after every turn; a turn whose reuse fell below the floor is drawn whatever this says, and the status row has the share after each turn";
     Thinking: "thinking", Thinking,
         "full (the default), line or off (true and false are line and off): the model's reasoning, whole while it is thought and in the scrollback after under `thought for 3s`; one row a thought; or none";
     Notes: "notes", Row,
@@ -336,7 +336,7 @@ impl Default for Show {
         Self {
             speed: SpeedParts::default(),
             whole: true,
-            hidden: Hidden::default(),
+            hidden: Hidden(ShowKey::Meter.bit()),
         }
     }
 }
@@ -414,7 +414,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_shows_everything_and_every_value_prints_as_the_word_that_sets_it() {
+    fn the_default_hides_the_meter_alone_and_every_value_prints_as_the_word_that_sets_it() {
         let shown = Show::default();
         for key in ShowKey::ALL {
             let printed = shown.value(key);
@@ -426,7 +426,8 @@ mod tests {
             );
         }
         assert_eq!(shown.value(ShowKey::Speed), "all");
-        assert_eq!(shown.value(ShowKey::Meter), "true");
+        assert_eq!(shown.value(ShowKey::Meter), "false");
+        assert_eq!(shown.hidden, Hidden(ShowKey::Meter.bit()));
     }
 
     #[test]
@@ -542,7 +543,12 @@ mod tests {
         let old_shown: Show =
             serde_json::from_str(r#"{"speed":["decode","prompt","first_token"],"hidden":[]}"#)
                 .unwrap_or_default();
-        assert_eq!(old_shown, Show::default(), "no figure: the default, whole");
+        let all = Show::default().set(ShowKey::Meter, "true");
+        assert_eq!(
+            Ok(old_shown),
+            all,
+            "no figure: whole, and the meter that log drew"
+        );
         let whole = serde_json::to_string(&Show::default()).unwrap_or_default();
         assert!(
             !whole.contains("whole"),
@@ -565,7 +571,10 @@ mod tests {
             hidden.draws_meter(Some(&UiVerdict::Missed)),
             "a miss is a failure"
         );
-        assert!(Show::default().draws_meter(None));
+        let shown = Show::default()
+            .set(ShowKey::Meter, "true")
+            .unwrap_or_default();
+        assert!(shown.draws_meter(None));
     }
 
     #[test]
@@ -615,7 +624,7 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(hidden.row(ShowKey::Notes), Row::Hidden);
         assert_eq!(hidden.row(ShowKey::Splash), Row::Hidden);
-        assert_eq!(hidden.row(ShowKey::Meter), Row::Shown);
+        assert_eq!(hidden.row(ShowKey::Eyes), Row::Shown);
         let back = hidden.set(ShowKey::Notes, "true").unwrap_or_default();
         assert_eq!(back.row(ShowKey::Notes), Row::Shown);
         assert_eq!(

@@ -16,7 +16,7 @@ update the docs next.
 
 todo: 3 left
 
-███████████████████░  99% warm · 41k reused · 312 re-read
+
 
 
 
@@ -40,7 +40,6 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  8: [0..2) ok [2..6) bold [6..39) ash
 10: [19..29) code
 13: [0..12) ash
-15: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
 21: [0..10) ash [11..80) faint
 22: [0..2) accent+bold
 23: [4..12) ash [17..21) ash [25..29) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash
@@ -57,7 +56,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  8: [0..2) ok [2..6) bold [6..39) ash
 10: [19..29) code
 13: [0..12) ash
-15: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
 21: [0..10) ash [11..80) faint
 22: [0..2) accent+bold
 23: [4..12) ash [17..21) ash [25..29) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash

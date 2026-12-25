@@ -15,7 +15,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 The parser fails on the empty input case: parse("") returns Err before the loop starts.
 
-██████████████░░░░░░  68% warm · 30k reused · 14k re-read · last of 3 requests
+
 
 
 
@@ -47,7 +47,6 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  9: [0..2) ok [2..6) bold [7..21) code [21..28) ash
 10: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
 12: [24..35) bold [42..51) code [60..63) code
-14: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
 29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [54..68) ash [68..71) faint [74..75) faint [75..89) ash [89..92) faint [95..100) ash
@@ -65,7 +64,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  9: [0..2) ok [2..6) bold [7..21) code [21..28) ash
 10: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
 12: [24..35) bold [42..51) code [60..63) code
-14: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
 29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [54..68) ash [68..71) faint [74..75) faint [75..89) ash [89..92) faint [95..100) ash

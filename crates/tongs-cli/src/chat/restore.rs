@@ -20,7 +20,8 @@ use tongs_core::tools::{
 };
 use tongs_core::tree::Tree;
 use tongs_tui::{
-    Mono, MoveKind, Msg, Reason, SETTLE_MS, ShellEnd, Stop, TodoChange, ToolOutcome, UiEvent,
+    LONGEST_MOTION_MS, Mono, MoveKind, Msg, Reason, ShellEnd, Stop, TodoChange, ToolOutcome,
+    UiEvent,
 };
 
 use super::map::{
@@ -789,7 +790,7 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
     }
     player.close(Stop::Done);
     if !player.out.messages.is_empty() {
-        let settled = Mono(player.out.end.0.saturating_add(SETTLE_MS));
+        let settled = Mono(player.out.end.0.saturating_add(LONGEST_MOTION_MS));
         player.out.messages.push(Msg::Tick { at: settled });
         player.out.end = settled;
     }

@@ -30,6 +30,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `tongs-core`: `Effect::ReadOutside`, `KeyPart::ReadOutside`, `OutsideReads` and `Toolset::outside_reads` are new, and a
   host that does not set it refuses as before.
 
+- **The reuse meter no longer fills up after every answer.** Its bar took a second to fill after each turn, and said what
+  the status line already says (`99% warm`). The animation is gone, and the row is drawn only when reuse fell below the
+  floor the engine promised. `show.meter` `true` draws it after every turn as before, at its final value at once.
+  `tongs-tui`: `SETTLE_MS` is gone, `LONGEST_MOTION_MS` is new, and `Show::default()` hides `ShowKey::Meter`.
+
 - **The chat reports its state to the terminal (#90).** `tongs chat` writes OSC 7501, the Program Status Protocol, when
   its state changes: `working`, `blocked` with `kind=permission` while an approval waits, `done`, `error`, `idle`, and
   `clear` where the terminal is given back. A runtime that hosts the chat can wait for a turn to end without reading the

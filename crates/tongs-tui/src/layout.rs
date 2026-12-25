@@ -56,7 +56,6 @@ pub(crate) struct Wants {
     pub(crate) tools: u16,
     pub(crate) reasoning: u16,
     pub(crate) queued: u16,
-    pub(crate) settle: u16,
     pub(crate) menu: Option<MenuWant>,
     pub(crate) popup: u16,
     pub(crate) answers: bool,
@@ -93,7 +92,6 @@ pub(crate) struct Shares {
     pub(crate) tools: u16,
     pub(crate) reasoning: u16,
     pub(crate) queued: u16,
-    pub(crate) settle: u16,
     pub(crate) note: u16,
     pub(crate) hint: u16,
     pub(crate) menu: MenuShare,
@@ -134,7 +132,6 @@ pub(crate) fn share(wants: &Wants) -> Shares {
     shares.note = take(u16::from(wants.above > 0));
     shares.tools = take(wants.tools.min(TOOL_ROWS));
     shares.queued = take(wants.queued.min(QUEUED_ROWS));
-    shares.settle = take(wants.settle);
     if let Some(menu) = menu {
         let more = take(menu.options.saturating_sub(selected));
         let options = selected + more;

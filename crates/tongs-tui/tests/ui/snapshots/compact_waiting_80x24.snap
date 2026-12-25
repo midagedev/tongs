@@ -11,7 +11,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 Updated the docs to say so.
 
-███████████████████░  99% warm · 41k reused · 312 re-read
+
 
 
 
@@ -37,7 +37,6 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..15) bg:badge
-10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
 21: [0..2) accent [3..4) Rgb(255, 196, 107) [4..10) accent [10..12) faint [20..24) ash [25..27) Rgb(232, 98, 44) [27..29) Rgb(194, 65, 42) [29..31) Rgb(160, 64, 42) [31..69) faint [69..72) Rgb(160, 64, 42) [72..74) Rgb(194, 65, 42) [74..76) Rgb(232, 98, 44) [76..78) accent [78..79) Rgb(255, 196, 107) [79..80) Rgb(255, 235, 200)
 22: [0..2) faint
 23: [6..10) ash [15..19) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash
@@ -51,7 +50,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..15) bg:badge
-10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
 21: [0..2) accent [3..4) Rgb(156, 58, 0) [4..10) accent [10..12) faint [20..24) ash [25..27) Rgb(186, 82, 26) [27..29) Rgb(194, 94, 53) [29..31) Rgb(196, 122, 94) [31..69) faint [69..72) Rgb(196, 122, 94) [72..74) Rgb(194, 94, 53) [74..76) Rgb(186, 82, 26) [76..78) accent [78..79) Rgb(156, 58, 0) [79..80) hot
 22: [0..2) faint
 23: [6..10) ash [15..19) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [72..75) accent [75..80) ash

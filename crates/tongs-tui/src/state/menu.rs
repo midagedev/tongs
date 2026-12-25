@@ -117,7 +117,6 @@ impl State {
     pub(super) fn open_menu(&mut self, kind: Kind) {
         self.flush_menu();
         let lead_blank = self.last == Last::Prose && self.ends_with_text();
-        self.commit_settle();
         self.before_menu = Some((self.last, self.tail));
         self.tail = Tail::Blank;
         if self.last == Last::Card {

@@ -1228,7 +1228,7 @@ idle_timeout 300
 idle_timeout_source -
 show.speed all
 show.speed_source -
-show.meter true
+show.meter false
 show.meter_source -
 show.thinking full
 show.thinking_source -

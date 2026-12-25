@@ -69,6 +69,19 @@ impl Rig {
         }
     }
 
+    fn metered() -> Self {
+        let mut rig = Self::new();
+        rig.ask_meter();
+        rig
+    }
+
+    fn ask_meter(&mut self) {
+        let show = tongs_tui::Show::default()
+            .set(tongs_tui::ShowKey::Meter, "true")
+            .unwrap();
+        self.chat.shown(show, Vec::new());
+    }
+
     fn at(&self) -> Now {
         Now {
             mono: Mono(self.now),
@@ -251,7 +264,7 @@ fn cancelled_turn() -> Event {
 
 #[test]
 fn enter_sends_and_the_answer_and_its_meter_reach_the_scrollback() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::metered();
     rig.send("hello");
     rig.core(&delta("Hi there, "));
     rig.core(&delta("friend."));
@@ -575,7 +588,7 @@ fn a_burst_of_deltas_is_one_frame_and_the_next_waits_for_the_frame_cap() {
 
 #[test]
 fn a_run_of_two_requests_draws_one_meter_and_sends_the_queued_message_once() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::metered();
     rig.send("first");
     rig.typed("second");
     rig.key(Key::plain(KeyCode::Enter));
@@ -1160,6 +1173,7 @@ fn unreported() -> Usage {
 #[test]
 fn the_first_request_after_a_switch_is_drawn_beside_the_bound_its_line_quoted_never_the_last() {
     let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.ask_meter();
     rig.choose(1, Key::plain(KeyCode::Enter));
     let actions = rig.chat.actions();
     assert!(

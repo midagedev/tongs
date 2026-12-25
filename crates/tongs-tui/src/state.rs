@@ -39,7 +39,6 @@ use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
 use crate::permission::{ModeShown, SandboxShown, cycles_mode};
 use crate::program_status::{ProgramStatus, Rest};
 use crate::sessions::SessionsModel;
-use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
 use crate::show::{Row, Show, ShowKey, Thinking};
 use crate::slash;
@@ -135,6 +134,8 @@ pub(crate) const QUIT_WINDOW_MS: u64 = 1_000;
 const SHELL_TOOL: &str = "shell";
 
 pub(crate) const CRUMB_GLOW_TICKS: u64 = 12;
+
+pub const LONGEST_MOTION_MS: u64 = CRUMB_GLOW_TICKS * TICK_MS;
 
 pub(crate) const THEME_PULSE_TICKS: u64 = 8;
 
@@ -415,7 +416,6 @@ pub struct State {
     earlier: Earlier,
     pub(crate) tree: TreeModel,
     pub(crate) inspect: InspectLog,
-    pub(crate) settle: Option<Settle>,
     pub(crate) crumb: Crumb,
     pub(crate) theme_pulse: ThemePulse,
     last: Last,
@@ -474,7 +474,6 @@ impl State {
             tree: TreeModel::default(),
             inspect: InspectLog::default(),
             thought_all: false,
-            settle: None,
             crumb: Crumb::Cool,
             theme_pulse: ThemePulse::Still,
             last: Last::Spaced,
@@ -555,8 +554,7 @@ impl State {
     }
 
     fn animating(&self) -> bool {
-        self.settle.is_some()
-            || self.crumb_heat().is_some()
+        self.crumb_heat().is_some()
             || self.mode.cooling()
             || self.theme_pulse.is_active()
             || self.quit_armed.is_some()
@@ -583,13 +581,6 @@ impl State {
         if self.quit_armed.is_some() && !self.quit_pending(self.now) {
             self.quit_armed = None;
         }
-        if self
-            .settle
-            .as_ref()
-            .is_some_and(|settle| settle.is_done(self.now))
-        {
-            self.commit_settle();
-        }
         if moving || self.tick_interval().is_some() {
             Ticked::Changed
         } else {
@@ -598,7 +589,6 @@ impl State {
     }
 
     pub(crate) fn end_motion(&mut self) {
-        self.commit_settle();
         self.crumb = Crumb::Cool;
         self.theme_pulse = ThemePulse::Still;
         self.mode.cooled();
@@ -709,11 +699,6 @@ impl State {
         if self.stream.is_dirty() {
             self.settle_stream();
         }
-        self.push_lines_settled(lines);
-    }
-
-    fn push_lines_settled(&mut self, lines: impl IntoIterator<Item = Line>) {
-        self.commit_settle();
         self.put(lines);
     }
 
@@ -731,33 +716,7 @@ impl State {
     }
 
     fn ends_with_text(&self) -> bool {
-        let slot = self.settle.as_ref().and_then(|settle| {
-            settle
-                .rows(None, self.cols, self.palette)
-                .last()
-                .map(Tail::of)
-        });
-        slot.unwrap_or(self.tail) == Tail::Text
-    }
-
-    fn commit_settle(&mut self) {
-        if let Some(settle) = self.settle.take() {
-            let rows = settle.rows(None, self.cols, self.palette);
-            self.put(rows);
-        }
-    }
-
-    fn settle(&mut self, what: Settling) {
-        self.commit_settle();
-        let settle = Settle {
-            what,
-            since: self.now,
-        };
-        if self.motion == Motion::Full {
-            self.settle = Some(settle);
-        } else {
-            self.put(settle.rows(None, self.cols, self.palette));
-        }
+        self.tail == Tail::Text
     }
 
     pub(crate) fn settle_stream(&mut self) {
@@ -767,18 +726,17 @@ impl State {
         let layout = self.stream_layout();
         let lines = self.stream.relayout(layout);
         if !lines.is_empty() {
-            self.push_lines_settled(lines);
+            self.put(lines);
         }
     }
 
     fn flush_stream(&mut self) {
         if self.stream.is_empty() {
-            self.commit_settle();
             return;
         }
         let layout = self.stream_layout();
         let lines = self.stream.finish(layout);
-        self.push_lines_settled(lines);
+        self.put(lines);
     }
 
     pub(super) fn close_fold(&mut self) {
@@ -1361,14 +1319,19 @@ impl State {
         self.last = Last::Spaced;
         match (usage, read) {
             (Some(reuse), read) if self.show.draws_meter(reuse.verdict.as_ref()) => {
-                self.last_usage = Some(reuse.clone());
-                self.settle(Settling::Meter {
-                    reused: reuse.reused,
-                    reread: reuse.reread,
-                    verdict: reuse.verdict,
+                let mut rows = vec![Line::new()];
+                rows.extend(meter_rows(
+                    reuse.reused,
+                    reuse.reread,
+                    reuse.verdict.as_ref(),
                     requests,
-                    read,
-                });
+                    self.cols,
+                    self.palette,
+                ));
+                rows.extend(read.map(|read| move_read_row(read, self.cols, self.palette)));
+                rows.push(Line::new());
+                self.push_lines(rows);
+                self.last_usage = Some(reuse);
             }
             (kept, read) => {
                 if let Some(reuse) = kept {
@@ -1649,7 +1612,6 @@ impl State {
     }
 
     fn open(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
-        self.commit_settle();
         let mut place = folder.to_owned();
         if let Some(branch) = &self.git_branch {
             place.push_str(" (");
@@ -2503,6 +2465,17 @@ mod tests {
         })
     }
 
+    fn metered(cols: u16, rows: u16) -> State {
+        let mut s = state(cols, rows);
+        ask_meter(&mut s);
+        s
+    }
+
+    fn ask_meter(s: &mut State) {
+        let show = s.show.set(ShowKey::Meter, "true").unwrap_or_default();
+        event(s, UiEvent::ShowIs { show });
+    }
+
     pub(super) fn event(state: &mut State, event: UiEvent) -> Vec<Effect> {
         reduce(state, Msg::Event(event))
     }
@@ -2592,7 +2565,7 @@ mod tests {
         event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
         assert!(
             s.tick_interval().is_some(),
-            "the meter settles and the turn's words wait out their ticks: the clock is asked for"
+            "the turn's words wait out their ticks: the clock is asked for"
         );
         assert_eq!(
             reduce(&mut s, Msg::Tick { at: Mono(10_000) }),
@@ -2612,34 +2585,6 @@ mod tests {
     }
 
     #[test]
-    fn what_settles_in_the_slot_is_the_last_row_put_while_it_settles() {
-        let mut s = state(60, 12);
-        type_text(&mut s, "q");
-        enter(&mut s);
-        event(&mut s, delta("Hi."));
-        assert!(
-            !s.ends_with_text(),
-            "the answer's words are still in the open block: nothing is put after the echo's blank"
-        );
-        event(
-            &mut s,
-            UiEvent::Usage {
-                reused: Some(Tokens(8_800)),
-                reread: Some(Tokens(1_200)),
-                verdict: None,
-            },
-        );
-        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
-        assert!(s.settle.is_some(), "the meter settles in its slot");
-        assert!(
-            !s.ends_with_text(),
-            "the slot's last row, a blank, is the last row put: the words before it are not"
-        );
-        drop(commit(&mut s));
-        assert!(!s.ends_with_text(), "and the same once it has left");
-    }
-
-    #[test]
     fn the_blank_row_that_ends_a_turn_is_there_whichever_frame_each_of_its_events_arrived_in() {
         let tool_started = UiEvent::ToolStarted {
             id: 1,
@@ -2656,10 +2601,10 @@ mod tests {
             read: None,
         };
         let ended = UiEvent::TurnEnded { stop: Stop::Done };
-        for (what, settling, tool) in [
+        for (what, answered, tool) in [
             ("a tool", false, true),
-            ("a tool, a meter settling", true, true),
-            ("no tool, a meter settling", true, false),
+            ("a tool after an answer", true, true),
+            ("an answer", true, false),
         ] {
             let rows = |frames: bool| {
                 let mut s = state(60, 12);
@@ -2672,7 +2617,7 @@ mod tests {
                         all.extend(committed(s));
                     }
                 };
-                if settling {
+                if answered {
                     frame(&mut s, &mut all, delta("Hi."));
                     frame(
                         &mut s,
@@ -3845,8 +3790,8 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_ends_with_the_reuse_meter() {
-        let mut s = state(60, 12);
+    fn the_meter_asked_for_ends_a_turn_at_its_final_value() {
+        let mut s = metered(60, 12);
         type_text(&mut s, "q");
         enter(&mut s);
         committed(&mut s);
@@ -3865,26 +3810,49 @@ mod tests {
         assert!(!s.is_running(), "the turn is over");
         assert_eq!(
             committed(&mut s),
-            ["Done."],
-            "the answer is final; the meter is still filling in the region"
-        );
-        assert_eq!(
-            s.tick_interval(),
-            Some(80),
-            "an idle UI with a filling meter still wants the clock"
-        );
-        at(&mut s, crate::meter::SETTLE_TICKS * TICK_MS);
-        assert_eq!(
-            committed(&mut s),
             [
+                "Done.",
                 "",
                 "███████████░  88% warm",
                 "8.8k reused · 1.2k re-read — branch switch",
                 ""
             ],
-            "on the tick after its last frame: a blank, the meter, a blank"
+            "the answer, a blank, the meter at its final value, a blank"
         );
-        assert_eq!(s.tick_interval(), None, "and then the clock can stop");
+    }
+
+    #[test]
+    fn a_turn_ends_without_the_meter_unless_its_reuse_fell_below_the_floor() {
+        let after = |verdict| {
+            let mut s = state(60, 12);
+            type_text(&mut s, "q");
+            enter(&mut s);
+            committed(&mut s);
+            event(&mut s, delta("Done."));
+            event(
+                &mut s,
+                UiEvent::Usage {
+                    reused: Some(Tokens(8_800)),
+                    reread: Some(Tokens(1_200)),
+                    verdict,
+                },
+            );
+            event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+            (committed(&mut s), screen(&s).0.join("\n"))
+        };
+        for verdict in [None, Some(UiVerdict::Met)] {
+            let (rows, live) = after(verdict);
+            assert_eq!(rows, ["Done.", ""], "the answer and a blank");
+            assert!(
+                live.contains("88% warm"),
+                "the status row has the share: {live}"
+            );
+        }
+        let (rows, _) = after(Some(UiVerdict::Missed));
+        assert!(
+            rows.iter().any(|row| row.contains("below floor")),
+            "a miss is told: {rows:?}"
+        );
     }
 
     #[test]
@@ -4122,36 +4090,6 @@ mod tests {
                 verdict: Some(UiVerdict::Met),
             },
         );
-    }
-
-    #[test]
-    fn a_settling_meter_is_committed_before_whatever_comes_next() {
-        let mut s = state(100, 20);
-        type_text(&mut s, "q");
-        enter(&mut s);
-        event(&mut s, delta("Done."));
-        usage(&mut s);
-        ended(&mut s, Stop::Done);
-        committed(&mut s);
-        at(&mut s, 160);
-        assert!(
-            screen(&s).0.iter().any(|r| r.contains("warm · 41k reused")),
-            "the meter fills in the region first"
-        );
-        type_text(&mut s, "next");
-        enter(&mut s);
-        let lines = committed(&mut s);
-        assert_eq!(
-            lines.get(1).map(String::as_str),
-            Some("███████████████████░  99% warm · 41k reused · 312 re-read"),
-            "a prompt sent mid-fill commits the meter first, settled: {lines:?}"
-        );
-        assert_eq!(
-            lines.get(3).map(String::as_str),
-            Some("› next"),
-            "then the prompt: {lines:?}"
-        );
-        assert!(s.settle.is_none(), "nothing is left settling");
     }
 
     fn reduced(cols: u16, rows: u16) -> State {
@@ -4458,6 +4396,7 @@ mod tests {
     #[test]
     fn a_move_s_first_request_is_drawn_under_the_meter_of_the_last() {
         let mut s = reduced(100, 20);
+        ask_meter(&mut s);
         type_text(&mut s, "q");
         enter(&mut s);
         committed(&mut s);
@@ -4558,6 +4497,7 @@ mod tests {
     #[test]
     fn one_meter_per_run_with_the_last_request_and_their_count() {
         let mut s = reduced(100, 20);
+        ask_meter(&mut s);
         type_text(&mut s, "q");
         enter(&mut s);
         committed(&mut s);
@@ -4860,6 +4800,7 @@ mod tests {
     #[test]
     fn one_blank_between_groups_and_none_inside_one() {
         let mut s = reduced(80, 24);
+        ask_meter(&mut s);
         type_text(&mut s, "fix the parser");
         enter(&mut s);
         let mut all = committed(&mut s);
@@ -4955,6 +4896,7 @@ mod tests {
             ],
             "the opening is final at once, settled"
         );
+        ask_meter(&mut s);
         type_text(&mut s, "q");
         enter(&mut s);
         committed(&mut s);

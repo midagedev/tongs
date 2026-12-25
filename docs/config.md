@@ -88,7 +88,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `trusted_project_hooks` | per-folder SHA-256 trust decisions for repository hook files (`docs/hooks.md`) | structured |
 | `trusted_folder_configs` | per-folder SHA-256 trust decisions for a folder's `.tongs/config.json` ([a folder's config file](#a-folders-config-file)) | structured |
 | `show.speed` | `all`, `off` or a list of `decode`, `prompt` and `first_token` | shown |
-| `show.meter` | `true` or `false`: the reuse meter row after a turn | shown |
+| `show.meter` | `true` or `false`: the reuse meter row after every turn | hidden |
 | `show.thinking` | `full`, `line` or `off` (`true` and `false` are `line` and `off`): how the model's reasoning is drawn | shown |
 | `show.notes` | `true` or `false`: the dim rows that say what tongs told the model | shown |
 | `show.splash` | `true` or `false`: the drawing that opens a chat | shown |
@@ -225,13 +225,13 @@ line (`passed`), and so does a fix (`no findings now; N were open`). The check i
 
 `show` is a closed table: a key or a value it does not list is refused by name, with the keys and values it does. Every
 key defaults to showing what has always been shown, so a file without `show` draws what it did before it existed, with
-one change of 0.1.1: the model's reasoning is drawn whole by default (`show.thinking` `full`; `line` is the one row a
+two changes. Since 0.1.8 the reuse meter row is hidden (`show.meter` `false`). Since 0.1.1 the model's reasoning is drawn whole by default (`show.thinking` `full`; `line` is the one row a
 thought that was always shown, `true` in an older file).
 
 | key | what it removes when it is off | what it never removes |
 |---|---|---|
 | `speed` | the parts of the speed figures after `done in` on the end-of-turn line and in the summary of `tongs run`: `off` leaves `done in 17s`; a list keeps the parts it names | the time itself; `/stats` and `--json` carry every figure whatever this says |
-| `meter` | the reuse meter row after a turn | a turn whose reuse fell below the floor the engine promised is drawn as `missed` whatever this says, and the row that reads a move of the conversation |
+| `meter` | the reuse meter row after a turn; off is the default | the share kept, on the status line; a turn whose reuse fell below the floor the engine promised is drawn as `missed` whatever this says, and the row that reads a move of the conversation |
 | `thinking` | the model's reasoning: `full` (the default) draws its text as it arrives, in dim rows under a head row (`· thinking 12s`), and folds it to one summary row (`· thought for 3s`) when it ends, `^E` keeping every row in the scrollback; `line` is one row a thought; `off` none | the answer; the elapsed time on the status rule keeps counting; the whole of every thought is in `/inspect` |
 | `notes` | the dim `note:` rows that say what tongs told the model | the model is still told: a note is journaled whether it is drawn or not |
 | `splash` | the drawing that opens a chat: it opens with the one-row header instead | the header |
@@ -494,7 +494,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | key | what it is |
 |---|---|
 | `speed` | `all` (the default), `off`, or a list of `decode`, `prompt` and `first_token`: which parts of the speed figures stand after `done in` on the end-of-turn line and in the summary of `tongs run`; `/stats` and `--json` always carry every figure |
-| `meter` | `true` (the default) or `false`: the reuse meter row after a turn; a turn whose reuse fell below the floor is drawn whatever this says |
+| `meter` | `true` or `false` (the default): the reuse meter row after every turn; the status line has the share kept either way, and a turn whose reuse fell below the floor is drawn whatever this says |
 | `thinking` | `full` (the default), `line` or `off` (`true` and `false` in a file written before `full` existed are `line` and `off`): the model's reasoning, whole while it is thought and one summary row (`thought for 3s`) in the scrollback after, all its rows if `^E` opened them; one row a thought; or none. `/thinking` moves to the next for this chat only |
 | `notes` | `true` (the default) or `false`: the dim rows that say what tongs told the model |
 | `splash` | `true` (the default) or `false`: the drawing that opens a chat; `false` opens it with the one-row header |

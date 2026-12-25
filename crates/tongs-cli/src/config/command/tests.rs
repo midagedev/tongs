@@ -195,7 +195,7 @@ idle_timeout 300
 idle_timeout_source -
 show.speed all
 show.speed_source -
-show.meter true
+show.meter false
 show.meter_source -
 show.thinking full
 show.thinking_source -
@@ -545,7 +545,7 @@ idle_timeout 300
 idle_timeout_source -
 show.speed all
 show.speed_source -
-show.meter true
+show.meter false
 show.meter_source -
 show.thinking full
 show.thinking_source -
@@ -1594,7 +1594,7 @@ fn set_get_and_unset_change_the_file_by_one_key_and_get_names_what_set_the_value
     );
     assert_eq!(
         (out.as_str(), err.as_str()),
-        ("true\n", "show.meter: not set: the default holds\n")
+        ("false\n", "show.meter: not set: the default holds\n")
     );
 
     let (exit, _, _) = edit_run(
