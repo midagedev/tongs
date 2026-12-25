@@ -8,8 +8,8 @@ server (`llama-server`, `bloomery-serve`, Strata), and it works with any OpenAI-
 
 - **It is small.** One binary of 7.8 to 9.8 MB, no runtime to install, about 13 MB of memory while it waits for you, and
   a system text of 2,450 bytes. Your machine's memory is for the model ([below](#small)).
-- **It shows what the server's cache kept.** Each turn ends with the prompt tokens the server reused and the ones it
-  read again, and `tongs doctor` checks a server's usage counts, cache reuse and tool calls before your first session.
+- **It shows what the server's cache kept.** After each turn the status line says how much of the prompt the server
+  had kept (`99% warm`), and `tongs doctor` checks a server's usage counts, cache reuse and tool calls before your first session.
 - **It asks first.** By default every write shows its line-numbered diff and every command shows itself before it
   runs, and an OS sandbox keeps a command's writes inside the work folder.
 - **Hooks and skills.** Your own commands can run at eight points of a session, and a hook can never widen what a call

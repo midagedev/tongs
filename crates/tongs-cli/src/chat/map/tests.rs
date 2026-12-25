@@ -1049,6 +1049,10 @@ fn a_meter_with_no_floor_shows_the_measured_counts_and_no_word() {
         motion: Motion::Reduced,
         keys: Keys::Disambiguated,
     });
+    let show = tongs_tui::Show::default()
+        .set(tongs_tui::ShowKey::Meter, "true")
+        .unwrap();
+    drop(ui.apply(Msg::Event(UiEvent::ShowIs { show })));
     for event in events {
         drop(ui.apply(Msg::Event(event)));
     }

@@ -1919,7 +1919,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   inline span. Streamed in any chunking, the rows written to the scrollback equal the rows of the finished text rendered
   at once, and a test asserts it after every delta. A marker whose closer has not arrived (`**`, a backtick) is hidden
   from the tail and its row is not committed before it closes, so raw markup never flashes.
-- **What only tongs shows.** A reuse meter on every turn (reused against re-read tokens, with the verdict's name as
+- **What only tongs shows.** A reuse meter: the share on the status line, and a row when a turn fell below its floor (reused against re-read tokens, with the verdict's name as
   the cause); a branch as a visible fork rule in the transcript; the tree as a breadcrumb at every width and an overlay
   where each node carries the price of switching to it (tokens to re-read; seconds once the engine's rate is a fact);
   a resume card that says what was restored, what the engine keeps and what it will re-read, and from the two whether it

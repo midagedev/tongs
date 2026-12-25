@@ -37,7 +37,6 @@ use crate::width::{clean, display_width};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
-    pub(crate) settle: u16,
     pub(crate) tail: u16,
     pub(crate) reasoning: u16,
     pub(crate) tools: u16,
@@ -67,12 +66,6 @@ const MIN_KEYS: usize = 2;
 // first keys.
 pub const IDLE_HINT: &str = "/ commands  ^D quit";
 
-fn settle_rows(state: &State) -> Vec<Line> {
-    state.settle.as_ref().map_or_else(Vec::new, |settle| {
-        settle.rows(Some(state.now), state.cols, state.palette)
-    })
-}
-
 fn wants(state: &State) -> Wants {
     let run = state.mode.run();
     let count = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
@@ -90,7 +83,6 @@ fn wants(state: &State) -> Wants {
         ),
         reasoning: thought_want(state),
         queued: count(queued(state).len()),
-        settle: count(settle_rows(state).len()),
         menu: state
             .menu
             .filter(|_| state.menu_len() > 0)
@@ -178,7 +170,6 @@ pub(crate) fn plan(state: &State) -> Plan {
     let (_, caret_row) = state.composer.caret(state.cols);
     let composer_first = (caret_row + 1).saturating_sub(usize::from(shares.composer));
     Plan {
-        settle: shares.settle,
         tail: shares.tail,
         reasoning: shares.reasoning,
         tools: shares.tools,
@@ -1153,18 +1144,6 @@ fn streaming(state: &State) -> bool {
     }
 }
 
-fn settle_shown(settling: &[Line], plan: Plan) -> Vec<&Line> {
-    if usize::from(plan.settle) >= settling.len() {
-        settling.iter().collect()
-    } else {
-        settling
-            .iter()
-            .filter(|line| !line.is_empty())
-            .take(usize::from(plan.settle))
-            .collect()
-    }
-}
-
 fn tail_len(state: &State) -> usize {
     usize::from(state.stream.lead_blank()) + state.stream.shown().len()
 }
@@ -1175,9 +1154,8 @@ fn bottom_rows(plan: Plan) -> u16 {
 
 pub(crate) fn needed(state: &State) -> u16 {
     let plan = plan(state);
-    let settle = settle_shown(&settle_rows(state), plan).len();
     let tail = tail_len(state).min(usize::from(plan.tail));
-    u16::try_from(settle + tail)
+    u16::try_from(tail)
         .unwrap_or(u16::MAX)
         .saturating_add(
             plan.reasoning
@@ -1196,11 +1174,6 @@ pub(crate) fn needed(state: &State) -> u16 {
 fn draw_top(state: &State, buf: &mut Buffer, plan: Plan) -> u16 {
     let width = state.cols;
     let mut y = 0u16;
-    let settling = settle_rows(state);
-    for line in settle_shown(&settling, plan) {
-        buf.put_line(0, y, line, width);
-        y += 1;
-    }
     let preview;
     let (lead_blank, rows) = if state.stream.is_dirty() {
         preview = state.stream.preview_tail(crate::stream::Layout {

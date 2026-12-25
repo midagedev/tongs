@@ -95,17 +95,7 @@ fn cause(verdict: Option<&UiVerdict>) -> Option<String> {
     }
 }
 
-pub(crate) const FILL_TICKS: u64 = 8;
-pub(crate) const SETTLE_TICKS: u64 = FILL_TICKS + 4;
-const GLOW_PERCENT: u8 = 90;
-
-#[derive(Clone, Copy, Debug)]
-struct Fill {
-    cells: u16,
-    percent: u8,
-    body: u8,
-    edge: bool,
-}
+const STRONG_PERCENT: u8 = 90;
 
 struct Meter<'a> {
     reused: Tokens,
@@ -137,66 +127,27 @@ impl Meter<'_> {
         percent_warm(self.reused.0, self.reread.0)
     }
 
-    fn fill_at(&self, cells: u16, tick: Option<u64>) -> Fill {
-        let filled = filled_cells(self.reused.0, self.reread.0, cells);
-        let percent = self.percent();
-        let Some(tick) = tick else {
-            return Fill {
-                cells: filled,
-                percent,
-                body: EMBER_HEAT,
-                edge: false,
-            };
-        };
-        if tick < FILL_TICKS {
-            let step = tick + 1;
-            let shown = u64::from(filled) * step;
-            let shown = u16::try_from(shown.div_ceil(FILL_TICKS)).unwrap_or(filled);
-            let pct = u64::from(percent) * step / FILL_TICKS;
-            return Fill {
-                cells: shown,
-                percent: u8::try_from(pct).unwrap_or(percent),
-                body: EMBER_HEAT,
-                edge: shown > 0,
-            };
-        }
-        let glow = self.met() && percent >= GLOW_PERCENT && tick < FILL_TICKS + 2;
-        Fill {
-            cells: filled,
-            percent,
-            body: if glow { EMBER_HEAT + 1 } else { EMBER_HEAT },
-            edge: false,
-        }
-    }
-
-    fn bar(&self, line: &mut Line, cells: u16, fill: Fill) {
+    fn bar(&self, line: &mut Line, cells: u16) {
         let palette = self.palette;
+        let filled = filled_cells(self.reused.0, self.reread.0, cells);
         for cell in 0..cells {
-            if cell < fill.cells {
-                let level = if fill.edge && cell + 1 == fill.cells {
-                    6
-                } else if fill.edge && cell + 2 == fill.cells {
-                    5
-                } else {
-                    fill.body
-                };
-                line.push_text("█", palette.heat(level));
+            if cell < filled {
+                line.push_text("█", palette.heat(EMBER_HEAT));
             } else {
                 line.push_text("░", palette.style(Role::Cold));
             }
         }
     }
 
-    fn headline(&self, line: &mut Line, fill: Fill) {
+    fn headline(&self, line: &mut Line) {
         let palette = self.palette;
-        let strong = self.met() && self.percent() >= GLOW_PERCENT;
+        let strong = self.met() && self.percent() >= STRONG_PERCENT;
         let number = if strong {
             palette.style(Role::Hot)
         } else {
             palette.style(Role::Text).bold()
         };
-        let digits = self.percent().to_string().len();
-        line.push_text(&format!("{:>digits$}%", fill.percent), number);
+        line.push_text(&format!("{}%", self.percent()), number);
         let word = if strong { Role::Accent } else { Role::Dim };
         line.push_text(" warm", palette.style(word));
     }
@@ -220,17 +171,17 @@ impl Meter<'_> {
         }
     }
 
-    fn row_head(&self, cells: u16, tick: Option<u64>) -> Line {
+    fn row_head(&self, cells: u16) -> Line {
         let mut line = Line::new();
         if cells > 0 {
-            self.bar(&mut line, cells, self.fill_at(cells, tick));
+            self.bar(&mut line, cells);
             line.push_text("  ", Style::DEFAULT);
         }
-        self.headline(&mut line, self.fill_at(cells, tick));
+        self.headline(&mut line);
         line
     }
 
-    fn rows(&self, width: u16, tick: Option<u64>) -> Vec<Line> {
+    fn rows(&self, width: u16) -> Vec<Line> {
         let palette = self.palette;
         let mut tail = Line::new();
         self.counts(&mut tail);
@@ -250,7 +201,7 @@ impl Meter<'_> {
             palette.style(self.reread_role()),
         );
         short_tail.push_text(" re-read", palette.style(Role::Dim));
-        let head = self.row_head(bar_cells(width), tick);
+        let head = self.row_head(bar_cells(width));
         if head.width() <= width {
             for whole in tail_all.iter().chain(std::iter::once(&tail_cause)) {
                 let mut one = head.clone();
@@ -268,9 +219,8 @@ impl Meter<'_> {
                 return vec![head, second.clone()];
             }
         }
-        let fill = self.fill_at(0, tick);
         let mut short = Line::new();
-        self.headline(&mut short, fill);
+        self.headline(&mut short);
         short.push_text(" · ", palette.style(Role::Faint));
         short.push_text(
             &format_tokens(self.reread),
@@ -313,26 +263,7 @@ pub(crate) fn meter_rows(
         requests,
         palette,
     }
-    .rows(width, None)
-}
-
-pub(crate) fn meter_frame(
-    reused: Tokens,
-    reread: Tokens,
-    verdict: Option<&UiVerdict>,
-    requests: u32,
-    tick: u64,
-    width: u16,
-    palette: Palette,
-) -> Vec<Line> {
-    let meter = Meter {
-        reused,
-        reread,
-        verdict,
-        requests,
-        palette,
-    };
-    meter.rows(width, (tick < SETTLE_TICKS).then_some(tick))
+    .rows(width)
 }
 
 #[cfg(test)]
@@ -530,82 +461,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_fill_grows_to_the_settled_meter() {
-        let plain = |lines: Vec<Line>| lines.iter().map(Line::plain).collect::<Vec<_>>();
-        let at = |tick| {
-            meter_frame(
-                Tokens(41_200),
-                Tokens(312),
-                Some(&UiVerdict::Met),
-                1,
-                tick,
-                100,
-                palette(),
-            )
-        };
-        let settled = meter_rows(
-            Tokens(41_200),
-            Tokens(312),
-            Some(&UiVerdict::Met),
-            1,
-            100,
-            palette(),
-        );
-        assert_eq!(
-            at(SETTLE_TICKS),
-            settled,
-            "the last frame is the settled meter, styles and all"
-        );
-        assert_eq!(
-            plain(at(0)),
-            ["███░░░░░░░░░░░░░░░░░  12% warm · 41k reused · 312 re-read"],
-            "the first frame has a sliver of bar and a small number"
-        );
-        assert_eq!(
-            plain(at(FILL_TICKS)),
-            plain(settled.clone()),
-            "the fill ends on the settled text"
-        );
-        for tick in 0..SETTLE_TICKS {
-            assert_eq!(
-                at(tick).iter().map(Line::width).collect::<Vec<_>>(),
-                settled.iter().map(Line::width).collect::<Vec<_>>(),
-                "tick {tick}: every frame has the settled meter's shape, so nothing jumps"
-            );
-        }
-        let edge = at(3);
-        let hot = palette().heat(6);
-        assert!(
-            edge.first()
-                .is_some_and(|line| line.spans().iter().any(|span| span.style() == hot)),
-            "the growing edge is white-hot"
-        );
-        let glow = at(FILL_TICKS);
-        assert!(
-            glow.first()
-                .is_some_and(|line| line.spans().first().map(crate::text::Span::style)
-                    == Some(palette().heat(EMBER_HEAT + 1))),
-            "a turn that kept nearly everything glows once when full"
-        );
-        let honest = meter_frame(
-            Tokens(8_800),
-            Tokens(5_400),
-            Some(&UiVerdict::Missed),
-            1,
-            FILL_TICKS,
-            100,
-            palette(),
-        );
-        assert!(
-            honest
-                .first()
-                .is_some_and(|line| line.spans().first().map(crate::text::Span::style)
-                    == Some(palette().heat(EMBER_HEAT))),
-            "a turn that re-read does not glow"
-        );
     }
 
     #[test]

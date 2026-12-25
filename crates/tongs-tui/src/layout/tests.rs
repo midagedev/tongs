@@ -40,7 +40,6 @@ fn total(shares: &Shares) -> u16 {
         + shares.tools
         + shares.reasoning
         + shares.queued
-        + shares.settle
         + shares.note
         + shares.hint
         + shares.menu.rows()
@@ -98,7 +97,6 @@ fn under_three_rows_the_input_line_stands_alone() {
                 tools: 2,
                 reasoning: 9,
                 queued: 2,
-                settle: 3,
                 menu: menu(4).menu,
                 ..Wants::default()
             },
@@ -158,7 +156,6 @@ fn nothing_but_a_menu_changes_what_the_other_parts_get() {
         tools: 5,
         reasoning: 9,
         queued: 5,
-        settle: 1,
         ..Wants::default()
     };
     let shares = at(24, wants);
@@ -169,9 +166,8 @@ fn nothing_but_a_menu_changes_what_the_other_parts_get() {
             composer: COMPOSER_MAX_ROWS,
             card: 10,
             tools: TOOL_ROWS,
-            reasoning: 2,
+            reasoning: 3,
             queued: QUEUED_ROWS,
-            settle: 1,
             note: 0,
             hint: 1,
             menu: MenuShare::default(),
@@ -232,7 +228,6 @@ fn no_height_hands_out_more_rows_than_the_terminal_has() {
             tools: next(4),
             reasoning: u16::from(next(2) == 1) * (1 + next(9)),
             queued: next(4),
-            settle: next(5),
             menu: (next(3) > 0).then(|| MenuWant {
                 options: 1 + next(30),
                 title: next(2) == 1,

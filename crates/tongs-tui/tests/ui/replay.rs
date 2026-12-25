@@ -259,7 +259,7 @@ fn each_todo_log_is_the_script_of_its_scene() {
 fn reduced_motion_shows_every_animation_in_its_end_state() {
     for (name, msgs) in [
         ("header", scenes::header()),
-        ("meter_settling", scenes::meter_settling()),
+        ("meter_good", scenes::meter_good()),
     ] {
         let mut settled = msgs.clone();
         let last = last_tick(&msgs);

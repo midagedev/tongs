@@ -16,9 +16,6 @@ case: parse("")
 returns Err before
 the loop starts.
 
-████░░  68% warm
-14k re-read
-
 done in 2s ─────────
 ›
 --

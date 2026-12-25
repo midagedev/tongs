@@ -116,20 +116,20 @@ fn the_chat_lists_each_setting_with_its_source_and_names_this_chat_for_what_set_
         },
         Listed {
             key: "show.meter",
-            value: "false".to_owned(),
+            value: "true".to_owned(),
             source: Some("show.meter".to_owned()),
         },
     ];
     let made = Show::default().set(ShowKey::Speed, "off").unwrap();
     assert_eq!(
         chat_text(&entries, made, &[ShowKey::Speed]),
-        "memory off  (flag)\nshow.speed off  (this chat)\nshow.meter true  (show.meter)\n",
+        "memory off  (flag)\nshow.speed off  (this chat)\nshow.meter false  (show.meter)\n",
         "a setting set by a flag says flag; one `/set` changed says this chat and its new value; one the file set says its \
          key; the value of a show choice is what the chat draws now (the entry's own words are the start's)"
     );
     assert_eq!(
         chat_text(&entries, Show::default(), &[]),
-        "memory off  (flag)\nshow.speed all  (default)\nshow.meter true  (show.meter)\n",
+        "memory off  (flag)\nshow.speed all  (default)\nshow.meter false  (show.meter)\n",
         "a setting nothing set says default"
     );
 }

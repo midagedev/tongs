@@ -307,22 +307,25 @@ async fn a_reopened_session_shows_its_prompts_its_calls_and_its_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_replayed_meter_is_drawn_at_its_final_value_never_filling_from_zero() {
+async fn a_replayed_share_of_reuse_is_drawn_the_same_with_motion_and_without() {
     let dir = Dir::new("replay-meter");
     let (id, store, _fake) = written(&dir.0).await;
     let tree = Journal::view(&*store, id).await.unwrap();
     let meter = |text: &str| {
         text.lines()
-            .find(|line| line.contains(" reused"))
+            .find(|line| line.contains("% warm"))
             .map(str::to_owned)
     };
     let still = drawn_in(&tree, Motion::Reduced);
-    assert!(meter(&still).is_some(), "the replay has a meter:\n{still}");
+    assert!(
+        meter(&still).is_some(),
+        "the status row has the share:\n{still}"
+    );
     let moving = drawn_in(&tree, Motion::Full);
     assert_eq!(
         meter(&moving),
         meter(&still),
-        "with motion, the first frame after the replay shows the meter as it ended:\n{moving}"
+        "with motion, the first frame after the replay shows it as it ended:\n{moving}"
     );
 }
 

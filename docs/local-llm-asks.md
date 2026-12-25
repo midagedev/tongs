@@ -42,7 +42,7 @@ Caused by the server, on hybrid and sliding-window models:
 
 Harness-tracker volume: about 11 issues, 51 reactions, 64 comments.
 
-tongs today: a prefix that does not move, a reuse meter on every turn, the doctor's reuse probe. Not there: naming
+tongs today: a prefix that does not move, a reuse meter, the doctor's reuse probe. Not there: naming
 where a prefix first changed and why, compaction that keeps the cache, slot pinning, use of a server's cache files.
 
 ### 2. The harness does not know the window the server really loaded

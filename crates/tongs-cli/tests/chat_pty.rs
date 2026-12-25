@@ -887,9 +887,7 @@ fn a_tall_card_leaves_the_conversation_on_screen_when_it_is_answered() -> Res<()
     let open = chat.screen();
     chat.keys(b"y")?;
     chat.expect("Wrote it.")?;
-    chat.until("the run's meter", |text| {
-        text.matches(" reused").count() >= 2
-    })?;
+    chat.until_turn_over("start › hello › write a long file")?;
     let after = chat.screen();
     assert!(
         after.iter().any(|row| row == "› write a long file"),
@@ -1867,6 +1865,8 @@ fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_scr
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
     chat.expect("send")?;
+    chat.command("/set meter true")?;
+    chat.expect("in this chat only")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.keys(b"two\r")?;
@@ -9006,6 +9006,8 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
     chat.expect("send")?;
+    chat.command("/set meter true")?;
+    chat.expect("in this chat only")?;
     chat.keys(b"one\r")?;
     chat.expect("Hello from the fake.")?;
     chat.until_turn_over("one")?;
@@ -9159,7 +9161,7 @@ fn set_draws_a_show_choice_at_once_for_this_chat_alone_and_config_says_where_eac
         "a value the file holds names its key as the source: {listed}"
     );
     assert!(
-        listed.contains("show.meter true (default)"),
+        listed.contains("show.meter false (default)"),
         "a value nothing set is the default: {listed}"
     );
     chat.keys(b"two\r")?;

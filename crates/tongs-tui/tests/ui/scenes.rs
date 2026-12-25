@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 use tongs_tui::{
     ApprovalMode, Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mark, Mono,
     MoveKind, Msg, NodeId, Price, Reason, SessionCard, SessionId, ShadowedSkillRow, ShellEnd, Show,
-    SkillListing, SkillRow, SkippedSkillRow, Stop, TodoChange, TodoItem, TodoList, TodoSwitch,
-    Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
+    ShowKey, SkillListing, SkillRow, SkippedSkillRow, Stop, TodoChange, TodoItem, TodoList,
+    TodoSwitch, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -18,6 +18,16 @@ impl Script {
             msgs: Vec::new(),
             t: 0,
         }
+    }
+
+    fn metered() -> Script {
+        let mut s = Script::new();
+        s.ev(UiEvent::ShowIs {
+            show: Show::default()
+                .set(ShowKey::Meter, "true")
+                .unwrap_or_default(),
+        });
+        s
     }
 
     pub(crate) fn now(&self) -> u64 {
@@ -378,7 +388,7 @@ pub(crate) fn turn_done() -> Vec<Msg> {
 }
 
 pub(crate) fn meter_good() -> Vec<Msg> {
-    let mut s = Script::new();
+    let mut s = Script::metered();
     s.typed("and the docs?").enter().wait(160);
     s.stream("Updated the docs to say so.", 40)
         .usage(41_200, 312, UiVerdict::Met)
@@ -387,18 +397,8 @@ pub(crate) fn meter_good() -> Vec<Msg> {
     s.msgs
 }
 
-pub(crate) fn meter_settling() -> Vec<Msg> {
-    let mut s = Script::new();
-    s.typed("and the docs?").enter().wait(160);
-    s.stream("Updated the docs to say so.", 40)
-        .usage(41_200, 312, UiVerdict::Met)
-        .ended(Stop::Done)
-        .wait(320);
-    s.msgs
-}
-
 pub(crate) fn meter_switch() -> Vec<Msg> {
-    let mut s = Script::new();
+    let mut s = Script::metered();
     s.typed("and the docs?").enter().wait(160);
     s.ev(UiEvent::Wait {
         kind: WaitKind::Engine {
@@ -421,7 +421,7 @@ pub(crate) fn meter_switch() -> Vec<Msg> {
 }
 
 pub(crate) fn meter_move() -> Vec<Msg> {
-    let mut s = Script::new();
+    let mut s = Script::metered();
     s.typed("and the tests?").enter().wait(160);
     s.usage(3_163, 21, UiVerdict::Met);
     s.ev(UiEvent::MoveRead {
@@ -802,7 +802,6 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("thought_done", thought_done()),
         ("turn_done", turn_done()),
         ("meter_good", meter_good()),
-        ("meter_settling", meter_settling()),
         ("meter_switch", meter_switch()),
         ("meter_move", meter_move()),
         ("waiting_engine", waiting_engine()),
@@ -2311,7 +2310,7 @@ fn mode_barred_rows() -> Vec<Msg> {
 }
 
 pub(crate) fn meter_no_window() -> Vec<Msg> {
-    let mut s = Script::new();
+    let mut s = Script::metered();
     opened(&mut s).wait(SETTLED_MS);
     s.ev(UiEvent::Context {
         used: Tokens(44_000),
