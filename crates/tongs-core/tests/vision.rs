@@ -30,8 +30,8 @@ use tongs_core::store::{BlobStore, DirStore, Holder, Put, Store, StoreError};
 use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{
-    FakeServer, ImageInput, Profile, PropsRoute, RecordedRequest, Reply, SeenImage, StatusCode,
-    ToolCallReply,
+    Answer, FakeServer, ImageInput, Profile, PropsRoute, RecordedRequest, Reply, SeenImage,
+    StatusCode, ToolCallReply,
 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -552,7 +552,7 @@ async fn a_host_with_nowhere_to_keep_an_image_gets_a_named_result_and_the_run_go
 }
 
 #[tokio::test]
-async fn the_twenty_first_picture_a_session_reads_is_refused_by_name_whatever_is_configured()
+async fn the_twenty_first_picture_a_session_reads_is_sent_and_the_oldest_are_let_go_by_name()
 -> Res<()> {
     let mut replies: Vec<Reply> = (0..21)
         .map(|n| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png"))))
@@ -580,21 +580,22 @@ async fn the_twenty_first_picture_a_session_reads_is_refused_by_name_whatever_is
     assert_eq!(sent.len(), 22, "one request per read, and the answer's");
     let counts: Vec<usize> = sent.iter().map(|request| request.images.len()).collect();
     assert_eq!(
-        counts.iter().copied().max(),
-        Some(20),
-        "no request carried more than twenty pictures: {counts:?}"
+        counts,
+        (0..=20).chain([10]).collect::<Vec<_>>(),
+        "one more a read up to twenty, then the newest ten"
     );
-    let after_the_last = sent
-        .last()
-        .expect("the request after the twenty-first read");
-    let result = last_text(&after_the_last.body, "tool");
-    // RE-PIN(2026-12-11): (the second review of image input, item 5): the advice names what can succeed. A compaction
-    // keeps the last turn whole, so right after the reads it frees nothing; `tests/vision.rs` measures the order it
-    // says (`after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room`).
+    let last = sent.last().expect("the request after the last read");
+    assert!(
+        last_text(&last.body, "tool").starts_with("r20.png: png image"),
+        "the twenty-first read is answered with its picture: {}",
+        last_text(&last.body, "tool")
+    );
     assert_eq!(
-        result,
-        "too_many_images: the request already carries 20 images and one request carries at most 20, so the images this call returned were not kept — ask the user to send one more message and then run /compact (it keeps the last turn whole, so it frees only the images of earlier turns), or to branch back before an earlier image; then read the image again",
-        "named, so the model and the person read what to do"
+        last.body
+            .matches("This image was let go to make room for newer ones")
+            .count(),
+        11,
+        "each picture let go leaves a note where it was"
     );
     Ok(())
 }
@@ -1362,64 +1363,184 @@ fn seed_pictures(dir: &Path, n: usize) -> Res<()> {
 }
 
 #[tokio::test]
-async fn after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room()
--> Res<()> {
-    let mut replies: Vec<Reply> = (0..20)
-        .map(|n| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png"))))
-        .collect();
+async fn a_summary_and_a_compaction_after_pictures_were_let_go_send_and_reopen() -> Res<()> {
+    let read = |n: usize| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png")));
+    let mut replies: Vec<Reply> = (0..15).map(read).collect();
+    replies.push(Reply::text("Fifteen."));
+    replies.extend((15..24).map(read));
     replies.extend([
-        Reply::text("Twenty."),
-        Reply::tool_call(read_call("c20", "r20.png")),
-        Reply::text("It was refused."),
-        Reply::text("Summary of the first turn: twenty pictures were read, one was refused, and nothing else is open."),
-        Reply::tool_call(read_call("c21", "r20.png")),
-        Reply::text("Seen."),
+        Reply::text("Nine more."),
+        Reply::text(
+            "Summary of the first turn: fifteen pictures were read, all of them red, and nothing else is open.",
+        ),
+        Reply::text("Here."),
+        Reply::text("Still here."),
     ]);
     let server = serve(Profile::Bloomery, ImageInput::Read, replies).await?;
+    let dir = TempDir::new();
+    let work = work_in(dir.path())?;
+    seed_pictures(dir.path(), 24)?;
+    for n in 0..24 {
+        let mut png = fs::read(fixture_path("px_red_8x6.png"))?;
+        let end = png.len() - 12;
+        png.splice(end..end, text_chunk(n));
+        fs::write(dir.path().join("work").join(format!("r{n}.png")), png)?;
+    }
+    let (harness, _store) = seeing(dir.path(), &server, 1, Some(true)).await?;
+    let session = harness.new_session(spec(work.clone())).await?;
+    ask(&session, "Read fifteen.").await?;
+    ask(&session, "Read nine more.").await?;
+    let before = chats(&server).last().expect("a request").clone();
+    assert_eq!(
+        before.images.len(),
+        13,
+        "ten were kept at the twenty-first, and three came after"
+    );
+    session.compact(None, CancellationToken::new()).await?;
+    let sent = chats(&server);
+    let summary = sent.last().expect("the summary's request");
+    assert_eq!(
+        summary.images.len(),
+        4,
+        "eleven of the fifteen pictures of the first turn were let go, and stay so in the request that summarizes it"
+    );
+    let shared = raw_messages(&before.body)
+        .iter()
+        .zip(&raw_messages(&summary.body))
+        .take_while(|(was, is)| was == is)
+        .count();
+    assert_eq!(
+        shared + 1,
+        raw_messages(&summary.body).len(),
+        "the summary's request extends what the server already holds, but for its instruction"
+    );
+    ask(&session, "Go on.").await?;
+    let after = chats(&server).last().expect("a request").clone();
+    assert_eq!(
+        after.images.len(),
+        9,
+        "the turn a compaction keeps has all its pictures"
+    );
+    let id = session.id();
+    drop(session);
+    drop(harness);
+    let (harness, _store) = seeing(dir.path(), &server, 2, Some(true)).await?;
+    let session = harness.open_session(&id).await?;
+    ask(&session, "And now?").await?;
+    let sent = chats(&server);
+    server.shutdown().await?;
+    every_request_extends_the_one_before(&sent[sent.len() - 2..], "a session opened again");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_compaction_takes_back_the_pictures_of_the_turn_it_keeps() -> Res<()> {
+    let read = |n: usize| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png")));
+    let mut replies: Vec<Reply> = (0..8).map(read).collect();
+    replies.push(Reply::text("Eight."));
+    replies.extend((8..22).map(read));
+    replies.extend([
+        Reply::text("Fourteen more."),
+        Reply::text(
+            "Summary of the first turn: eight pictures were read, all of them red, and nothing else is open.",
+        ),
+        Reply::text("Here."),
+    ]);
+    let server = serve(Profile::Bloomery, ImageInput::Read, replies).await?;
+    let dir = TempDir::new();
+    let work = work_in(dir.path())?;
+    for n in 0..22 {
+        let mut png = fs::read(fixture_path("px_red_8x6.png"))?;
+        let end = png.len() - 12;
+        png.splice(end..end, text_chunk(n));
+        fs::write(dir.path().join("work").join(format!("r{n}.png")), png)?;
+    }
+    let (harness, _store) = seeing(dir.path(), &server, 1, Some(true)).await?;
+    let session = harness.new_session(spec(work)).await?;
+    ask(&session, "Read eight.").await?;
+    ask(&session, "Read fourteen more.").await?;
+    assert_eq!(
+        chats(&server).last().expect("a request").images.len(),
+        11,
+        "ten at the twenty-first, and one more: three of the fourteen were let go"
+    );
+    session.compact(None, CancellationToken::new()).await?;
+    ask(&session, "Go on.").await?;
+    let sent = chats(&server);
+    server.shutdown().await?;
+    assert_eq!(
+        sent.last().expect("a request").images.len(),
+        14,
+        "the turn that is kept fits, so its pictures are read from their files again and sent"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pictures_the_model_has_not_seen_are_never_let_go() -> Res<()> {
+    let calls = (0..21).fold(Answer::default(), |answer, n| {
+        answer.with_call(read_call(&format!("d{n}"), &format!("r{n}.png")))
+    });
+    let server = serve(
+        Profile::Bloomery,
+        ImageInput::Read,
+        [
+            Reply::tool_call(read_call("c0", "green.png")),
+            Reply::Answer(calls),
+            Reply::text("Twenty."),
+        ],
+    )
+    .await?;
     let dir = TempDir::new();
     let work = work_in(dir.path())?;
     seed_pictures(dir.path(), 21)?;
     let (harness, _store) = seeing(dir.path(), &server, 1, Some(true)).await?;
     let session = harness.new_session(spec(work)).await?;
-
-    ask(&session, "Read twenty.").await?;
-    let early = session
-        .compact(None, CancellationToken::new())
-        .await
-        .expect_err(
-            "one turn, which a compaction keeps whole: there is nothing before it to summarize",
-        );
-    assert!(
-        early.to_string().starts_with("nothing_to_compact: "),
-        "right after the twenty reads `/compact` frees nothing: {early}"
+    let mut events = session.events();
+    ask(&session, "Look.").await?;
+    let mut let_go = Vec::new();
+    while let Some(event) = events.try_next() {
+        if let Event::ImagesLetGo { count, carried } = event {
+            let_go.push((count, carried));
+        }
+    }
+    assert_eq!(
+        let_go,
+        [(1, 20)],
+        "the event counts the pictures of the calls that are answered, before all of them are"
     );
-
-    ask(&session, "Read one more.").await?;
-    let refused = last_text(&chats(&server).last().expect("a request").body, "tool");
-    assert!(
-        refused.starts_with("too_many_images: the request already carries 20 images"),
-        "the twenty-first picture is refused by name: {refused}"
-    );
-
-    session
-        .compact(None, CancellationToken::new())
-        .await
-        .expect("after one more message the first turn is summarized and its pictures are before the cut");
-    ask(&session, "Read it again.").await?;
     let sent = chats(&server);
     server.shutdown().await?;
     let last = sent.last().expect("the last request");
-    assert!(
-        last_text(&last.body, "tool").starts_with("r20.png: png image"),
-        "the read after the compaction was refused, so the room is not counted from the cut: {}",
-        last_text(&last.body, "tool")
-    );
     assert_eq!(
         last.images.len(),
-        1,
-        "the request carries the one picture of the turn after the cut, and none of the twenty before it"
+        20,
+        "the twenty of the one answer are sent, and the green one seen before them is let go"
+    );
+    assert_eq!(
+        last_text(&last.body, "tool"),
+        "too_many_images: 20 images you have not seen yet are waiting and one request carries at most 20, so the images this call returned were not kept — go on with the images you get now, then read these in your next answer"
     );
     Ok(())
+}
+
+fn text_chunk(n: usize) -> Vec<u8> {
+    let mut body = b"tEXt".to_vec();
+    body.extend_from_slice(format!("n\0{n:03}").as_bytes());
+    let mut crc = u32::MAX;
+    for byte in &body {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    let mut chunk = u32::try_from(body.len() - 4)
+        .expect("a short chunk")
+        .to_be_bytes()
+        .to_vec();
+    chunk.extend_from_slice(&body);
+    chunk.extend_from_slice(&(!crc).to_be_bytes());
+    chunk
 }
 
 fn raw_messages(body: &str) -> Vec<String> {
@@ -1493,30 +1614,40 @@ async fn across_three_turns_with_pictures_every_request_extends_the_one_before_b
 }
 
 #[tokio::test]
-async fn across_twenty_one_reads_every_request_extends_the_one_before_byte_for_byte() -> Res<()> {
-    let mut replies: Vec<Reply> = (0..21)
+async fn across_thirty_one_reads_the_prefix_breaks_twice_and_each_break_is_an_event() -> Res<()> {
+    let mut replies: Vec<Reply> = (0..32)
         .map(|n| Reply::tool_call(read_call(&format!("c{n}"), &format!("r{n}.png"))))
         .collect();
     replies.push(Reply::text("Enough."));
     let server = serve(Profile::Bloomery, ImageInput::Read, replies).await?;
     let dir = TempDir::new();
     let work = work_in(dir.path())?;
-    seed_pictures(dir.path(), 21)?;
+    seed_pictures(dir.path(), 32)?;
     let (harness, _store) = seeing(dir.path(), &server, 1, Some(true)).await?;
     let session = harness.new_session(spec(work)).await?;
+    let mut events = session.events();
     ask(&session, "Read every picture.").await?;
     let sent = chats(&server);
     server.shutdown().await?;
-    assert_eq!(
-        sent.len(),
-        22,
-        "a request for each of the 21 reads, and the end"
-    );
-    assert_eq!(
-        sent.iter().map(|request| request.images.len()).max(),
-        Some(20),
-        "twenty pictures at most in any request: the twenty-first is refused"
-    );
-    every_request_extends_the_one_before(&sent, "twenty-one reads");
+    let mut let_go = Vec::new();
+    while let Some(event) = events.try_next() {
+        if let Event::ImagesLetGo { count, carried } = event {
+            let_go.push((count, carried));
+        }
+    }
+    assert_eq!(let_go, [(11, 10), (11, 10)], "two breaks, each named");
+    assert_eq!(sent.len(), 33, "a request for each read, and the first");
+    every_request_extends_the_one_before(&sent[..21], "up to twenty pictures");
+    every_request_extends_the_one_before(&sent[21..32], "between the two breaks");
+    let unlike = sent
+        .windows(2)
+        .filter(|pair| {
+            raw_messages(&pair[0].body)
+                .iter()
+                .zip(&raw_messages(&pair[1].body))
+                .any(|(was, is)| was != is)
+        })
+        .count();
+    assert_eq!(unlike, 2, "and no other request moves the prefix");
     Ok(())
 }

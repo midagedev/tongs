@@ -5,8 +5,8 @@ use std::sync::Arc;
 use crate::entry::{Entry, EntryBody, Folder, HeaderEntry, Origin, Why};
 use crate::hooks::HookEvent;
 use crate::ids::EntryId;
-use crate::image::ImageSource;
-use crate::projection::{Projection, ProjectionError};
+use crate::image::{ImageSource, Room};
+use crate::projection::{Projection, ProjectionError, projected_from};
 use crate::tree::opens_turn;
 use crate::units::Tokens;
 use crate::wire::{ChatRequest, RequestFields};
@@ -310,7 +310,8 @@ impl Cut {
         let before = path.get(..at).ok_or_else(off_path)?;
         let after = path.get(at..).ok_or_else(off_path)?;
         let instruction = summary_instruction(attempt, extra);
-        let request = Projection::with_images(before_cut(before, after), images)?
+        let let_go = Room::of(&projected_from(path)).let_go();
+        let request = Projection::with_images_after(before_cut(before, after), images, let_go)?
             .request_ending_with(fields, &instruction)?;
         Ok(attempt.shaped(request))
     }

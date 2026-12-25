@@ -152,6 +152,10 @@ pub enum Event {
     CompactionStopped {
         refusal: Refusal,
     },
+    ImagesLetGo {
+        count: usize,
+        carried: usize,
+    },
     ContextCounted {
         counted: Counted,
     },
@@ -243,6 +247,13 @@ impl Overflow {
             self.remedy.words()
         )
     }
+}
+
+#[must_use]
+pub fn let_go_text(count: usize, carried: usize) -> String {
+    format!(
+        "images_let_go: {count} earlier image(s) are no longer sent, to make room; the newest {carried} are"
+    )
 }
 
 #[must_use]

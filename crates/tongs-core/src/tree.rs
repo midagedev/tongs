@@ -14,7 +14,7 @@ use crate::entry::{
 };
 use crate::hooks::HookEvent;
 use crate::ids::EntryId;
-use crate::image::{BlobHash, ImageSource};
+use crate::image::{BlobHash, ImageSource, Room};
 use crate::inbox::{Ledger as InboxLedger, Offset as InboxOffset};
 use crate::outcome::Verdict;
 use crate::run::requests::Tally;
@@ -1529,9 +1529,10 @@ fn is_check_tool(name: &str) -> bool {
 
 #[must_use]
 pub fn hashes_of(entries: &[Arc<Entry>]) -> Vec<BlobHash> {
-    let mut hashes: Vec<BlobHash> = images_named_by(entries)
-        .into_iter()
-        .map(|(hash, _)| hash)
+    let mut hashes: Vec<BlobHash> = Room::of(entries)
+        .carried()
+        .iter()
+        .map(|&(hash, _)| hash)
         .collect();
     crate::sort::ord(&mut hashes);
     hashes.dedup();

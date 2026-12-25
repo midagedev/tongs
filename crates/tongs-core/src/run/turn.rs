@@ -39,6 +39,7 @@ use crate::hooks::{
     SessionStartSource, UserPromptInput, UserPromptVerdict, format_hook_entry_text, head_line,
 };
 use crate::ids::EntryId;
+use crate::image::images_carried;
 use crate::journal::JournalError;
 use crate::outcome::{Prior, Reused, Usage, Verdict};
 use crate::projection::ProjectionError;
@@ -1569,9 +1570,18 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Arc<Entry>, JournalError> {
         let entry = self.entry(body);
         let entry = self.state.journal.append(entry, durability).await?;
+        let let_go = self.state.projection.let_go();
         self.state
             .projection
             .push_with(Arc::clone(&entry), self.state.journal.tree().images())?;
+        if let Some(count) = self.state.projection.let_go().checked_sub(let_go)
+            && count > 0
+        {
+            self.ctx.events.send(Event::ImagesLetGo {
+                count,
+                carried: images_carried(self.state.projection.path()),
+            });
+        }
         let tail_depth = match &entry.body {
             EntryBody::Header(header) => match &header.why {
                 crate::entry::Why::Compaction(compaction) => self

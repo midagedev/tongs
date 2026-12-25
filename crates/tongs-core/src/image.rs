@@ -1,5 +1,6 @@
 mod base64;
 mod header;
+mod room;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,6 +14,9 @@ pub use header::{Damage, Ending, Format, Sniffed, sniff};
 
 use crate::hex::hex_type;
 use crate::units::Bytes;
+
+pub use room::{IMAGES_KEPT, images_carried};
+pub(crate) use room::{LET_GO_NOTE, Room};
 
 // PIN(2026-12-11): 2048 px, the long-side bound the vision design takes from Codex (`MAX_DIMENSION: u32 = 2048`,
 // `utils/image/src/lib.rs`, design §b "한도"); a design value, not measured here. tongs refuses what is larger instead of
@@ -34,9 +38,10 @@ pub const MAX_BYTES: Bytes = Bytes::new(3_932_160);
 pub const HEAD_BYTES: Bytes = Bytes::new(1024 * 1024);
 
 // PIN(2026-12-11): 20, the bound Anthropic's documentation puts on a request ("keep the request to 20 or fewer image and
-// document blocks", the vision design §b "한도"); a design value, not measured here. A call whose images would take the
-// request past it is answered by name (`too_many_images`) and its images are not kept; the chat's compaction policy arms at
-// this many images on the path; and [`HELD_BYTES`] derives from it.
+// document blocks", the vision design §b "한도"); a design value, not measured here. Images that would take the request past
+// it push the oldest ones the model has seen out of it, down to [`IMAGES_KEPT`]; a call whose images would take those the
+// model has not seen past it is answered by name (`too_many_images`) and its images are not kept; the chat's compaction
+// policy arms at this many images on the path; and [`HELD_BYTES`] derives from it.
 pub const IMAGES_PER_REQUEST: usize = 20;
 
 // PIN(2026-12-12): 78 643 200 B = [`IMAGES_PER_REQUEST`] × [`MAX_BYTES`], derived: the image bytes one request carries
@@ -54,11 +59,12 @@ pub const IMAGES_PER_REQUEST: usize = 20;
 // next call's images came on top: 3 × this less what the request carries;
 // (2) a call's images, from the write of their blobs until its `tool` entry is appended:
 // [`crate::journal::Journal::check_room`] admits them only while they, counted together and before the first blob is
-// written, and the request's carry at most this, so they are at most this less what the request carries. Only one call's
+// written, and what the request keeps beside them carry at most this. The images they push out of the request are held
+// until the entry is appended, so the two together are less than 2 × this. Only one call's
 // images are pending at a time (the calls of one answer are answered one at a time, and each call's `tool` entry, which
 // puts its images on the path, is appended before the next call's images are judged), and a head does not move while a
 // run is on, so every move has ended, made or refused, and left at most this held before a call's images are pending: they
-// come on top of at most this.
+// come on top of at most this. A compaction that keeps a turn whose images were let go reads them first, as a move does.
 // So a session holds at most 2 × this = 157 286 400 B of file bytes [d]: the move's reading (1) is that much, and a call's
 // images with the request they join (2) at most this plus this less what the request carries. The one case this does not
 // cover is a move whose future is dropped between its reading and its line by a host that goes on with the session (the
@@ -362,7 +368,7 @@ fn too_large(width: u32, height: u32, size: Bytes, limits: &ImageLimits) -> Opti
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ImagesFull {
     #[error(
-        "the request already carries {carried} images and one request carries at most {limit}, so the images this call returned were not kept"
+        "{carried} images you have not seen yet are waiting and one request carries at most {limit}, so the images this call returned were not kept"
     )]
     Count { carried: usize, limit: usize },
     #[error(
@@ -378,6 +384,9 @@ pub enum ImagesFull {
 impl ImagesFull {
     #[must_use]
     pub const fn next_step(self) -> &'static str {
+        if let Self::Count { .. } = self {
+            return "go on with the images you get now, then read these in your next answer";
+        }
         "ask the user to send one more message and then run /compact (it keeps the last turn whole, so it frees only the images of earlier turns), or to branch back before an earlier image; then read the image again"
     }
 }

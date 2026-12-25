@@ -97,8 +97,7 @@ async fn an_image_past_the_byte_bound_is_refused_before_its_blob_is_written() {
         "{refused}"
     );
     // RE-PIN(2026-12-11): (the second review of image input, item 5): the advice names what can succeed. A compaction
-    // keeps the last turn whole, so right after the reads it frees nothing; `tests/vision.rs` measures the order it
-    // says (`after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room`).
+    // keeps the last turn whole, so right after the reads it frees nothing.
     assert_eq!(
         refused.to_string(),
         "too_many_images: the request's images are 148 B and the ones this call returned are 667 B more, past the 150 B a request carries — ask the user to send one more message and then run /compact (it keeps the last turn whole, so it frees only the images of earlier turns), or to branch back before an earlier image; then read the image again"

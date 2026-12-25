@@ -483,6 +483,14 @@ fn session_cases() -> Vec<Case> {
             repaired,
         ),
         (
+            "images_let_go",
+            Event::ImagesLetGo {
+                count: 11,
+                carried: 10,
+            },
+            Vec::new(),
+        ),
+        (
             "compaction_stopped",
             Event::CompactionStopped {
                 refusal: Refusal::of(&format!("summary_failed: {HAZARD} — the run goes on")),

@@ -801,23 +801,15 @@ async fn a_session_never_holds_more_image_bytes_than_the_bound_by_any_way_an_ima
     );
     assert_eq!(
         refused.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-        vec![20, 21],
-        "the 21st and the 22nd image of the request are refused, the first twenty kept"
+        Vec::<u8>::new(),
+        "none is refused: the 21st lets the oldest go"
     );
-    assert!(
-        refused.iter().all(|(_, error)| matches!(
-            error,
-            JournalError::ImagesFull(ImagesFull::Count {
-                carried: 20,
-                limit: 20
-            })
-        )),
-        "by name, with the count: {refused:?}"
-    );
-    println!(
-        "E6 live: {} B held after 22 puts, 2 refused",
-        held(&journal)
-    );
+    let carried = Projection::with_images(journal.tree().path(), journal.tree().images())
+        .unwrap()
+        .images()
+        .count;
+    assert_eq!(carried, 11, "the ten kept at the 21st, and the 22nd");
+    println!("E6 live: {} B held after 22 puts", held(&journal));
     let projection =
         Projection::with_images(journal.tree().path(), journal.tree().images()).unwrap();
     let closed: usize = projection
@@ -831,8 +823,8 @@ async fn a_session_never_holds_more_image_bytes_than_the_bound_by_any_way_an_ima
     );
     assert_eq!(
         store.blobs(&journal.session()).await.unwrap().len(),
-        20,
-        "a refused image's blob is not written"
+        22,
+        "the blob of an image let go stays, for a branch from before it"
     );
 }
 
@@ -973,9 +965,8 @@ async fn a_path_whose_images_alone_are_over_the_bound_is_not_held_and_is_refused
         tool_images.push(ToolImage::new(format!("Image {n}"), image.image_ref()));
     }
     let entries = turn_entries(&ids, &clock, &root, tool_images);
-    let second = turn_entries(&ids, &clock, entries.last().unwrap(), Vec::new());
     let mut lines = Vec::new();
-    for entry in entries.iter().chain(&second) {
+    for entry in &entries {
         entry.write_line(&mut lines).unwrap();
     }
     store
@@ -1008,8 +999,7 @@ async fn a_path_whose_images_alone_are_over_the_bound_is_not_held_and_is_refused
         "{refused}"
     );
     // RE-PIN(2026-12-11): (the second review of image input, item 5): the advice names what can succeed in this state.
-    // It used to say "compact", and a compaction cannot run here: it renders the turns it summarizes, the pictures are
-    // before the turn it keeps, and none of them is held (measured below).
+    // It used to say "compact", and a compaction cannot run here: the pictures are in the one turn there is.
     assert!(
         refused.to_string().contains("is over_bound")
             && refused.to_string().ends_with(
@@ -1017,27 +1007,31 @@ async fn a_path_whose_images_alone_are_over_the_bound_is_not_held_and_is_refused
             ),
         "named, with the way on: {refused}"
     );
+    drop(journal);
+    let mut lines = Vec::new();
+    for entry in turn_entries(&ids, &clock, entries.last().unwrap(), Vec::new()) {
+        entry.write_line(&mut lines).unwrap();
+    }
+    store
+        .append(&session, &lines, Durability::Synced)
+        .await
+        .unwrap();
+    let blobs: Arc<dyn BlobStore> = Arc::clone(&store) as _;
+    let (journal, _) = reopen(&store, Some(blobs), session).await;
     let path = journal.tree().path();
-    let cut = tongs_core::compaction::cut(&path).expect(
-        "two turns: the second is kept and the first, which holds the pictures, is summarized",
-    );
-    let compacted = cut
+    let carried = Projection::with_images(path.clone(), journal.tree().images())
+        .expect("once an answer came after them, the oldest are let go and the path sends")
+        .images()
+        .count;
+    assert_eq!(carried, 10);
+    tongs_core::compaction::cut(&path)
+        .expect("two turns: the first, which holds the pictures, is summarized")
         .request_with_images(
             &path,
             journal.tree().images(),
             tongs_core::wire::RequestFields::model(tongs_core::engine::ModelName::new("m")),
         )
-        .unwrap_err();
-    assert!(
-        matches!(
-            &compacted,
-            ProjectionError::ImageUnavailable {
-                why: Unavailability::OverBound,
-                ..
-            }
-        ),
-        "the summary request of the compaction renders the pictures it summarizes and is refused by name, so compaction is no way out: {compacted}"
-    );
+        .expect("and the summary's request lets go of the same ones");
 }
 
 #[tokio::test]
@@ -1120,7 +1114,7 @@ async fn the_images_before_a_compactions_cut_are_not_read_when_the_session_opens
 }
 
 #[tokio::test]
-async fn a_request_that_carries_twenty_images_has_no_room_for_one_more() {
+async fn twenty_images_the_model_has_not_seen_leave_no_room_for_one_more() {
     let store = Arc::new(MemStore::new());
     let blobs: Arc<dyn BlobStore> = Arc::clone(&store) as _;
     let (mut journal, ids, clock, entries) = journal_with(&store, Some(blobs)).await;
@@ -1167,12 +1161,9 @@ async fn a_request_that_carries_twenty_images_has_no_room_for_one_more() {
         matches!(&refused, JournalError::ImagesFull(room) if *room == full),
         "{refused}"
     );
-    // RE-PIN(2026-12-11): (the second review of image input, item 5): the advice names what can succeed. A compaction
-    // keeps the last turn whole, so right after the reads it frees nothing; `tests/vision.rs` measures the order it
-    // says (`after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room`).
     assert_eq!(
         refused.to_string(),
-        "too_many_images: the request already carries 20 images and one request carries at most 20, so the images this call returned were not kept — ask the user to send one more message and then run /compact (it keeps the last turn whole, so it frees only the images of earlier turns), or to branch back before an earlier image; then read the image again"
+        "too_many_images: 20 images you have not seen yet are waiting and one request carries at most 20, so the images this call returned were not kept — go on with the images you get now, then read these in your next answer"
     );
     assert_eq!(
         store.blobs(&journal.session()).await.unwrap(),
