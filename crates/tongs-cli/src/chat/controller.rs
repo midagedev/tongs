@@ -47,6 +47,7 @@ use super::context::Context;
 use super::editor::{CommandLine, Editor, Outcome, Passed, Word};
 use super::engines::Connected;
 use super::keys::{self, Facts, Picked, Route, TreeKey};
+use super::letters::{Letters, Post};
 use super::listing::Listing;
 use super::map::{
     Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
@@ -335,6 +336,7 @@ pub(crate) enum Wake {
     Memory(Result<String, MemoryError>),
     Server(String),
     Said(String),
+    Letter,
     Tail {
         number: u64,
         lines: Vec<String>,
@@ -369,6 +371,7 @@ impl Wake {
             | Wake::Memory(_)
             | Wake::Server(_)
             | Wake::Said(_)
+            | Wake::Letter
             | Wake::Tail { .. }
             | Wake::Todo(_)
             | Wake::History(_)
@@ -417,6 +420,7 @@ pub(crate) struct Controller {
     jobs_shown: Vec<JobLine>,
     jobs_told: bool,
     woken_for: u64,
+    post: Post,
 }
 
 #[derive(Debug, Default)]
@@ -463,6 +467,7 @@ impl Controller {
             jobs_shown: Vec::new(),
             jobs_told: false,
             woken_for: 0,
+            post: Post::default(),
         }
     }
 
@@ -481,6 +486,7 @@ impl Controller {
 
     pub(crate) fn hook_manager(&mut self, manager: crate::hooks::project::HookManager) {
         self.hooks = manager.listing();
+        self.post = manager.letters().map(Letters::post).unwrap_or_default();
         self.hook_manager = Some(manager);
     }
 
@@ -806,7 +812,7 @@ impl Controller {
         match wake {
             Wake::Input { message, at } => self.apply(Typed { message, at }),
             Wake::Signal(exit) => self.signal(exit),
-            Wake::Timer => {}
+            Wake::Timer | Wake::Letter => {}
             Wake::Core(event) => self.core(&event, now),
             Wake::Ask(ask) => self.ask(ask),
             Wake::Run(finish) => self.run_done(finish),
@@ -1291,6 +1297,7 @@ impl Controller {
             ..now
         };
         self.note_run_and_hooks(event);
+        self.post.told(event);
         if let Event::TurnEnded {
             end: TurnEnd::Answered { .. } | TurnEnd::Empty { kept: true, .. },
             usage,
@@ -1468,6 +1475,10 @@ impl Controller {
             Finish::Returned(Ok(end)) => Some(end.stop),
             Finish::Returned(Err(_)) | Finish::Dropped => None,
         };
+        self.post.run_ended(matches!(
+            &finish,
+            Finish::Returned(Err(RunError::PromptBlocked { .. }))
+        ));
         let compaction = match doing {
             Doing::Compaction(by) => Some((by, Unworked::of(&finish))),
             Doing::Turn => None,
@@ -2088,6 +2099,16 @@ impl Controller {
             next_step: next_step.to_owned(),
         });
         true
+    }
+
+    pub(crate) fn letter_due(&mut self) {
+        if self.free()
+            && !self.terminal.is_lent()
+            && self.ui.state().takes_letters()
+            && let Some(text) = self.post.next()
+        {
+            self.show(UiEvent::Letter { text });
+        }
     }
 
     // WHY: one woken turn for each piece of news: a turn that failed before it told the note does not start again.

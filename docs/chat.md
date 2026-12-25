@@ -69,6 +69,31 @@ is built.
 
   The token itself is never written, and nothing tongs starts gets it: not the `shell`, a hook or an MCP server, nor your
   `!` lines and editor. `--shell-env` and `shell_env` refuse its name.
+- **Inside battle the chat takes letters from the other sessions.** [battle](https://github.com/midagedev/battle) runs
+  coding agents side by side, and they write to each other with its `battle` command. The chat takes part by itself, with
+  nothing to configure, when it runs in one of battle's sessions: `TERM_PROGRAM` is `tarae` (battle's runtime) or `battle`,
+  `TARAE_SESSION` is set and `battle` is on `PATH`. A start row says so. Under Claude Code (`CLAUDECODE` is set) it does
+  not, since the letters of that session are Claude Code's.
+  - A letter that comes while the chat is idle is sent as a prompt and starts a turn. battle holds a letter back while you
+    type; one that comes over a draft all the same leaves the draft in the composer. One that comes while a turn runs
+    reaches the model after the tool calls of that answer, or starts the next turn. While you edit an earlier message or an
+    editor is open, letters wait.
+  - battle counts a letter as read when tongs takes it. So one that a stop or a refusal kept out of the session comes again:
+    with your next prompt, or after the next turn that gets through. If the chat ends first, a line at the exit says so
+    (`battle_letters_unread`), and `battle mail` still has the letter. A stop at the moment a letter is written can bring
+    it twice, under the same number. A prompt your own `user_prompt` hook blocks is not
+    sent again, a letter either.
+  - The turn runs in the mode the chat is in, and an approval waits for you as in any other turn. The session starts with a
+    short note that tells the model how to reach the others and that a letter is never your approval.
+  - The model writes to the others with the `battle` command in its `shell`, which takes a chat with `--sandbox off`. The
+    default sandbox still takes letters in, but refuses `battle tell`, `ask` and `reply`: they write in `~/.tarae`, outside
+    the work folder. `--sandbox off` lifts the limit for every command, not for `battle` alone.
+  - tongs runs `battle hook wait` while the chat is open, and `battle hook start`, `prompt`, `tools` and `stop` at those
+    points of a turn, with your whole environment without `OSC7577_TOKEN`; they get the session's id, your prompt and the
+    model's last answer. battle does not promise this interface to other programs. When a call fails or gives no answer
+    in 10 s, one row names it (`battle_letters_off`), nothing is called again in this chat, and battle pastes its letters
+    into the composer, as it does for any program.
+  - `--no-hooks` and `"hooks": "off"` turn it off. `tongs run` takes no letters.
 - **A row leads with words; its name ends it.** What the chat says to a person is a sentence that tells what happened
   and what to do, then `—` and the next step, and the internal name last and dim in parentheses (`nothing to compact
   yet: … — keep talking, or compact later (nothing_to_compact)`). The name is what the journal, `--json` and the lines

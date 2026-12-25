@@ -39,10 +39,15 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   OSC 7577, the Program Resume protocol: the command that opens the open session, at the start and after `/new`,
   `/sessions` and `/model`, and its withdrawal when you quit. The command repeats what chose the server and what held the
   chat back, and none of the flags that give it more (`docs/chat.md`). No byte of a request changes.
+- **Inside battle, letters from the other sessions arrive in the chat.** `tongs chat` recognises a session of battle, the
+  terminal app, by itself: a letter starts a turn, or reaches the model after the tool calls of an answer, instead of being pasted
+  into the composer. `--no-hooks` turns it off, and the default sandbox still refuses the model's answers (`docs/chat.md`).
+  Requests change only there: a note at the start of the session, and the letters.
 - **`OSC7577_TOKEN` reaches no program tongs starts**, a `!` line and `$EDITOR` included, and `--shell-env` and `shell_env`
   refuse the name: a program with the token could replace the command the terminal runs again.
-- **`tongs-tui`: the module `program_status`, `State::program_status`, `Ui::take_worked` and `UiEvent::UpkeepStarted`
-  are new, and `base64` is public.** The last one starts the run of a compaction nobody asked for, whose end leaves the status of the turn before it.
+- **`tongs-tui`: the module `program_status`, `State::program_status`, `State::takes_letters`, `Ui::take_worked`,
+  `UiEvent::Letter` and `UiEvent::UpkeepStarted` are new, and `base64` is public.** The last event starts the run of a
+  compaction nobody asked for, whose end leaves the status of the turn before it.
 
 ## 0.1.7 — 2026-12-21
 

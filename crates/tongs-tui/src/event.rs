@@ -654,6 +654,11 @@ pub enum UiEvent {
         #[serde(default, skip_serializing_if = "LeftOut::is_none")]
         left_out: LeftOut,
     },
+    // WHY: a message from another program, sent as one the person typed: the host gives it only to a chat that
+    // `takes_letters`.
+    Letter {
+        text: String,
+    },
     TurnStarted,
     UpkeepStarted,
     TurnRestored,

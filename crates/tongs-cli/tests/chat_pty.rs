@@ -4021,6 +4021,61 @@ fn the_terminals_token_reaches_no_command_of_the_person_and_no_screen() -> Res<(
     Ok(())
 }
 
+const BATTLE: &str = r#"#!/bin/sh
+here=${0%/*}
+echo "$2" >> "$here/told"
+[ "$2" = wait ] || { cat > "$here/$2.json"; exit 0; }
+until [ -f "$here/letter" ]; do sleep 0.05; done
+cat "$here/letter" >&2
+rm "$here/letter"
+exit 2
+"#;
+
+#[test]
+fn inside_battle_a_letter_starts_a_turn_over_the_draft_and_no_hooks_leaves_it_alone() -> Res<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Tmp::new("letters")?;
+    let program = dir.0.join("battle");
+    fs::write(&program, BATTLE)?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let path = format!("{}:/usr/bin:/bin", dir.0.display());
+    let env = [
+        ("TERM_PROGRAM", "tarae"),
+        ("TARAE_SESSION", "7"),
+        ("PATH", path.as_str()),
+    ];
+    let inside = Start { env: &env, ..PLAIN };
+    let (_runtime, server) = fake(vec![Reply::text("The letter is read.")])?;
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &inside)?;
+    chat.expect("letters from its other sessions")?;
+    chat.keys(b"half")?;
+    chat.expect("half")?;
+    let coming = dir.0.join("coming");
+    fs::write(&coming, "[battle mail] 1 letter: look at the build")?;
+    fs::rename(&coming, dir.0.join("letter"))?;
+    chat.expect("look at the build")?;
+    chat.expect("The letter is read.")?;
+    assert!(
+        fs::read_to_string(dir.0.join("prompt.json"))?.contains("[battle mail] 1 letter"),
+        "battle sees its own letter in the prompt, which marks it as delivered"
+    );
+    assert!(chat.text().contains("› half"), "{}", chat.text());
+    chat.keys(b"\x15\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    fs::remove_file(dir.0.join("told"))?;
+    let off = Start {
+        more: &["--no-hooks"],
+        ..inside
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &off)?;
+    chat.expect("send")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert!(!dir.0.join("told").exists(), "battle was never called");
+    Ok(())
+}
+
 #[test]
 fn ctrl_g_hands_the_terminal_to_a_real_editor_and_puts_what_it_saved_back_for_enter_to_send()
 -> Res<()> {

@@ -7,6 +7,9 @@ waits for you.
 
 Hooks come from your user config file (`hooks`) and, only after explicit per-folder SHA-256 trust, from a repository's
 hooks file. They cost zero processes and zero request bytes when unused or disabled (`--no-hooks` or `"hooks": "off"`).
+Inside a session of battle, `tongs chat` also calls `battle hook` at four of them with nothing configured
+(`docs/chat.md`). At `user_prompt` it does so before your own hooks run, so battle, a program on your machine, sees a
+prompt that your hook then blocks. The same two switches turn that off, and `/hooks` does not list it.
 
 ## Trust model
 
