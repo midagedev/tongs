@@ -3766,8 +3766,19 @@ const HANDED_OVER: &[u8] = b"\x1b[J\x1b[?25h\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[
 const SET_AGAIN: &[u8] = b"\x1b[?2004h\x1b[?1004h";
 
 fn exists(chat: &mut Chat, path: &Path) -> Res<()> {
+    appears(chat, path, Path::exists)
+}
+
+// WHY: a shell makes the file of a redirection before it writes to it.
+fn is_written(chat: &mut Chat, path: &Path) -> Res<()> {
+    appears(chat, path, |path| {
+        path.metadata().is_ok_and(|meta| meta.len() > 0)
+    })
+}
+
+fn appears(chat: &mut Chat, path: &Path, is_there: fn(&Path) -> bool) -> Res<()> {
     let until = Instant::now() + STEP;
-    while !path.exists() {
+    while !is_there(path) {
         if Instant::now() >= until {
             return Err(format!("{} never appeared:\n{}", path.display(), chat.text()).into());
         }
@@ -4389,7 +4400,7 @@ fn an_editor_that_does_not_end_on_the_first_signal_is_killed_by_the_second_and_n
     let (mut chat, _holding) = chat_with_editor_out(&dir, &server.url(), TRAPPING, "draft")?;
     let path = fs::read_to_string(dir.0.join("path.txt"))?;
     kill_process(Pid::from_child(&chat.child), Signal::TERM)?;
-    exists(&mut chat, &dir.0.join("signals"))?;
+    is_written(&mut chat, &dir.0.join("signals"))?;
     assert!(
         chat.child.try_wait()?.is_none(),
         "the chat waits for an editor that has not ended"

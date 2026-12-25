@@ -153,7 +153,9 @@ fetch() {
             file://*) proto="=https,file" ;;
         esac
         curl --fail --silent --show-error --location --proto "$proto" --proto-redir "=https" \
-            --retry 2 --connect-timeout 20 --output "$dest" "$url"
+            --retry 2 --connect-timeout 20 --output "$dest" "$url" || return
+        # With --retry, curl 8.14.1 exits 0 after an error that it does not try again, such as a 404.
+        [ -s "$dest" ]
     elif command -v wget > /dev/null 2>&1; then
         case "$url" in
             https://*) ;;
