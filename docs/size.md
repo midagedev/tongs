@@ -922,3 +922,40 @@ this branch, `B` against `N`, 20 rounds, load average 53 to 56: the cpu's `alt /
 was 0.932, 0.996, 1.015, 0.952 and 1.030, against 1.001, 0.972, 1.003, 0.975 and 1.039 (single wall times reached 5.1 s
 for `grep` under that load); its `https`
 scenario did not start on macOS (the platform verifier refused the certificate the script makes), so it was not timed.
+
+## 2026-12-25 — The UI crate at `"s"`
+
+The released 0.1.8 for x86_64 Linux was 9,866,344 bytes, 133,656 under the limit (R43), and 0.1.8 alone had added about
+113 KB to that file. `tongs-tui` at `"s"` was the first lever this file named "if room is needed" (2026-12-13), and was
+left out twice while there was room. It is taken now: the override `opt-level = 3` on `tongs-tui` is gone.
+
+Conditions: tag `v0.1.8`, rustc 1.93.1, one build per row, the level given with `--config`. x86_64 was cross-built on
+Debian 12 with its GCC (the base is 1,984 bytes under the released file, which is built on another system); aarch64
+natively. "Sections" is the sum `size -A` prints.
+
+| Build | x86_64 file | x86_64 sections | aarch64 file | aarch64 sections |
+|---|---:|---:|---:|---:|
+| `v0.1.8` | 9,864,360 | 9,858,652 | 8,393,744 | 8,388,440 |
+| **`tongs-tui` `"s"` (taken)** | **9,454,760 (−409,600)** | 9,449,908 (−408,744) | 8,197,136 | 8,145,080 (−243,360) |
+| `tongs-tui` `2` | not built | | 8,393,744 | 8,350,128 (−38,312) |
+| six TLS crates (`rustls` and those around it) `"z"` | 9,856,168 (−8,192) | 9,849,532 (−9,120) | 8,393,744 | 8,348,872 (−39,568) |
+| `tongs-tui` `"s"` and the TLS crates `"z"` | 9,446,568 (−417,792) | 9,441,368 (−417,284) | not built | |
+
+The TLS row is not worth its line. The duplicate budget of aarch64 reads 593,064 bytes, 54,544 under its pin.
+
+**What it costs.** The frame-time mode of the `demo` example on one Cortex-X925 core, 14 rounds of the two builds and a copy of the first, the
+first seat changing every round; medians in µs. The copy read the same as its original in every row but one (12 and
+12.5 for the session list).
+
+| | `3` | `"s"` |
+|---|---:|---:|
+| 100,000 tokens: view / frame | 7 / 10 | 9 / 11 |
+| 100,000 tokens: one event applied and drawn | 13.05 | 14.61 (+12 %) |
+| 200-turn session at work: frame | 13 | 16 |
+| `/model` menu, 12 engines: frame | 16 | 19 |
+| tree of 200 nodes: frame | 51 | 58 (+14 %) |
+| session list, 50 cards: view | 12 | 14 |
+
+This is over the 3 % at which a cut has to be named. It is taken because the slowest row is 58 µs, and a screen that
+draws 60 times a second has 16,700 µs for each frame. The speed was not measured on x86_64 here; the 2026-12-14 row `P2`
+read 15 to 17 µs for the frame there.
