@@ -29,8 +29,8 @@ use crate::launch::person_command;
 
 const HOST: &str = "battle";
 
-// PIN(2026-12-24): battle 0.2.0 runs its sessions in the runtime tarae, which names itself as their terminal.
-const TERMINAL: &str = "tarae";
+// PIN(2026-12-25): sessions of battle 0.3.1 say tarae, its runtime; its own source also sets battle.
+const TERMINALS: [&str; 2] = ["tarae", "battle"];
 
 pub(crate) const ROW: &str =
     "battle: letters from its other sessions arrive in this chat (--no-hooks turns this off)";
@@ -159,7 +159,8 @@ pub(crate) struct Letters {
 
 impl Letters {
     pub(crate) fn of(env: Env<'_>, person: &HeldEnv) -> Option<Self> {
-        let is = |name: &str, wanted: &str| env(name).is_some_and(|value| value == wanted);
+        let is_terminal = env("TERM_PROGRAM")
+            .is_some_and(|value| TERMINALS.into_iter().any(|name| value == name));
         let is_session = env("TARAE_SESSION")
             .and_then(|id| id.into_string().ok())
             .is_some_and(|id| {
@@ -167,7 +168,7 @@ impl Letters {
             });
         // WHY: under another agent the session, and so its letters, are that agent's.
         let is_inside_another = env("CLAUDECODE").is_some();
-        if !is("TERM_PROGRAM", TERMINAL) || !is_session || is_inside_another {
+        if !is_terminal || !is_session || is_inside_another {
             return None;
         }
         Some(Self::by(find(HOST, &env("PATH")?)?, person.clone()))

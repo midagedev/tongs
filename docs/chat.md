@@ -71,7 +71,7 @@ is built.
   `!` lines and editor. `--shell-env` and `shell_env` refuse its name.
 - **Inside battle the chat takes letters from the other sessions.** [battle](https://github.com/midagedev/battle) runs
   coding agents side by side, and they write to each other with its `battle` command. The chat takes part by itself, with
-  nothing to configure, when it runs in one of battle's sessions: `TERM_PROGRAM` is `tarae` (battle's runtime),
+  nothing to configure, when it runs in one of battle's sessions: `TERM_PROGRAM` is `tarae` (battle's runtime) or `battle`,
   `TARAE_SESSION` is set and `battle` is on `PATH`. A start row says so. Under Claude Code (`CLAUDECODE` is set) it does
   not, since the letters of that session are Claude Code's.
   - A letter that comes while the chat is idle is sent as a prompt and starts a turn. battle holds a letter back while you

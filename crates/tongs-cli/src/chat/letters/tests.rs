@@ -85,7 +85,13 @@ fn battle_is_recognised_by_its_terminal_its_session_and_its_program_together() {
         ("TARAE_SESSION", "31"),
         ("PATH", path.as_str()),
     ];
-    assert!(recognised(&whole), "a session of battle");
+    for terminal in ["tarae", "battle"] {
+        let mut vars = whole;
+        if let Some(var) = vars.first_mut() {
+            var.1 = terminal;
+        }
+        assert!(recognised(&vars), "a session of battle: {vars:?}");
+    }
     for (at, other) in [
         (0, "iTerm.app"),
         (1, ""),
