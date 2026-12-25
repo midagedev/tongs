@@ -44,11 +44,25 @@ fn what_a_person_starts_gets_every_variable_but_the_terminals_token() {
     );
 }
 
+pub(crate) fn in_a_child(name: &str) {
+    let program = std::env::current_exe().expect("the test binary's own path");
+    let ran = std::process::Command::new(program)
+        .args(["--exact", name, "--ignored", "--nocapture"])
+        .output()
+        .expect("start the test binary again");
+    let out = String::from_utf8_lossy(&ran.stdout);
+    let err = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        ran.status.success() && out.contains("1 passed"),
+        "{name} in its own process: {:?}\n{out}\n{err}",
+        ran.status
+    );
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod images {
     use std::os::fd::IntoRawFd;
     use std::path::PathBuf;
-    use std::process::Command;
 
     use super::super::{carrier, image};
     use super::*;
@@ -96,9 +110,17 @@ mod images {
         }
     }
 
+    // WHY: a failed `exec` swaps the environment of the whole process while it runs, and a test that starts a program
+    // at that moment reads a bad address.
     #[test]
     fn a_program_that_cannot_be_started_again_is_a_named_refusal_and_not_a_quiet_run_with_the_big_environment()
      {
+        in_a_child("launch::tests::images::refused_start_in_a_process_of_its_own");
+    }
+
+    #[test]
+    #[ignore = "started by its parent test, in a process of its own"]
+    fn refused_start_in_a_process_of_its_own() {
         let refused = image::first(&[pair("A", "1")], &start("/nonexistent/tongs-launch-test"));
         match refused {
             Err(LaunchError::Exec { program, error }) => {
@@ -119,21 +141,6 @@ mod images {
         assert!(
             matches!(refused, Err(LaunchError::TooLarge { .. })),
             "the size is named, the environment is never cut: {refused:?}"
-        );
-    }
-
-    fn in_a_child(name: &str) {
-        let program = std::env::current_exe().expect("the test binary's own path");
-        let ran = Command::new(program)
-            .args(["--exact", name, "--ignored", "--nocapture"])
-            .output()
-            .expect("start the test binary again");
-        let out = String::from_utf8_lossy(&ran.stdout);
-        let err = String::from_utf8_lossy(&ran.stderr);
-        assert!(
-            ran.status.success() && out.contains("1 passed"),
-            "{name} in its own process: {:?}\n{out}\n{err}",
-            ran.status
         );
     }
 

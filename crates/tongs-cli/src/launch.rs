@@ -201,3 +201,5 @@ fn handoff_text(error: HandoffError) -> String {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::in_a_child;
