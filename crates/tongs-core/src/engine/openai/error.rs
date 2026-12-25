@@ -315,7 +315,7 @@ impl OpenAiError {
                 error,
                 retry_after,
             } => match *status {
-                429 | 502..=504 | 529 => Retry::Transient {
+                429 | 502..=504 | 520..=524 | 529 | 530 => Retry::Transient {
                     retry_after: *retry_after,
                 },
                 400 if error.is_context_full() => Retry::ContextFull,

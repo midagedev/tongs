@@ -1152,7 +1152,7 @@ fn the_run_help_says_what_a_retry_shows_and_where_it_is_not_shown() {
     let (missing, _) = disagreements(
         &text,
         &[
-            "one row for each wait before a retry (a request refused with 429, 529, 502, 503 or 504, or whose \
+            "one row for each wait before a retry (a request refused with 429, 529, 502, 503, 504, 520 to 524 or 530, or whose \
              connection was refused or reset after the server had answered this run before, is sent again: a \
              request-rate 429 up to 15 times, after 1, 2, 4, 8 and 16 s then 30 s for each of ten more (331 s in \
              all), and under --timeout on every 30 s while the wait and 30 s more fit in the time left; the rest up \
