@@ -280,22 +280,21 @@ fn a_session_lock_is_let_go_at_the_drop_while_a_child_still_holds_a_copy_of_its_
     }
 
     let scratch = Scratch::new("lock-copy");
-    let path = scratch.0.join("lock");
-    let open = || {
+    let open = |name: &str| {
         OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(&path)
+            .open(scratch.0.join(name))
             .expect("the lock file opens")
     };
 
-    let file = open();
+    let file = open("closed");
     file.try_lock().expect("the lock is free");
     let mut child = holding(file.try_clone().expect("a copy of the descriptor"));
     drop(file);
-    let held = open().try_lock();
+    let held = open("closed").try_lock();
     child.kill().expect("the child ends");
     child.wait().expect("the child is reaped");
     assert!(
@@ -303,11 +302,12 @@ fn a_session_lock_is_let_go_at_the_drop_while_a_child_still_holds_a_copy_of_its_
         "a plain close leaves the lock with the child's copy, or this test proves nothing: {held:?}"
     );
 
-    let file = open();
-    file.try_lock().expect("the lock is free again");
+    // WHY: a program another test starts can hold a copy of the first lock too, so the second one is a file of its own.
+    let file = open("dropped");
+    file.try_lock().expect("the lock is free");
     let mut child = holding(file.try_clone().expect("a copy of the descriptor"));
     drop(super::SessionLock(file));
-    let taken = open().try_lock();
+    let taken = open("dropped").try_lock();
     child.kill().expect("the child ends");
     child.wait().expect("the child is reaped");
     assert!(
