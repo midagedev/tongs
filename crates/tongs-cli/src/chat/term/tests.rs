@@ -472,9 +472,18 @@ fn a_thread_blocked_sending_to_a_full_queue_answers_once_the_loop_takes_a_messag
     thread.join().expect("the thread ends");
 }
 
+// WHY: a program another test starts holds copies of these descriptors until it execs or ends, and a pty whose master is
+// still held has not hung up.
 #[cfg(unix)]
 #[test]
 fn fd_ended_detects_hung_up_pty_and_pipe_eof_without_eating_queued_input() {
+    crate::launch::in_a_child("chat::term::tests::fd_ended_in_a_process_of_its_own");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "started by its parent test, in a process of its own"]
+fn fd_ended_in_a_process_of_its_own() {
     let open_pty = || -> (OwnedFd, OwnedFd) {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("master");
         grantpt(&master).expect("grantpt");
