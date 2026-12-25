@@ -361,6 +361,15 @@ for shell_name in "${shells[@]}"; do
     expect "no release at all (latest): exit code" "$rc" "70"
     contains "no release at all (latest): name" "$err" "no_release"
 
+    # a curl that says 0 after a download that failed, as 8.14.1 does with --retry
+    quiet_curl="$work/quiet-curl-$shell_name"
+    mkdir -p "$quiet_curl"
+    printf '#!/bin/sh\nexit 0\n' > "$quiet_curl/curl"
+    chmod 755 "$quiet_curl/curl"
+    run "PATH=$quiet_curl:$PATH" "${seams[@]}" "TONGS_INSTALL_DIR=$work/bin-$shell_name/none" -- --version "$version"
+    expect "curl says 0 and wrote nothing: exit code" "$rc" "70"
+    contains "curl says 0 and wrote nothing: name" "$err" "no_release"
+
     # the binary in a correctly summed archive does not run
     broken="$work/broken-$shell_name"
     make_release "$broken" "$version" 'echo "cannot run" >&2; exit 1' "${targets[@]}"
