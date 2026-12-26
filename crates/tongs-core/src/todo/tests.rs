@@ -260,6 +260,10 @@ fn an_item_sent_without_a_state_is_pending() {
         list(&[("a", "pending"), ("b", "doing")]),
         "a first plan often names only its steps"
     );
+    assert!(
+        serde_json::from_str::<TodoItem>(r#"{"text":"a"}"#).is_err(),
+        "a journal's item always has its state, so one without is damage"
+    );
 }
 
 #[test]

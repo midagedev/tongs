@@ -34,7 +34,6 @@ pub enum Progress {
 #[serde(deny_unknown_fields)]
 pub struct TodoItem {
     pub text: String,
-    #[serde(default)]
     pub state: Progress,
 }
 
@@ -224,7 +223,24 @@ enum Shape {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
-    items: Vec<TodoItem>,
+    items: Vec<SentItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentItem {
+    text: String,
+    #[serde(default)]
+    state: Progress,
+}
+
+impl From<SentItem> for TodoItem {
+    fn from(sent: SentItem) -> Self {
+        Self {
+            text: sent.text,
+            state: sent.state,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,7 +257,8 @@ impl TodoList {
         let args: Args = serde_json::from_str(arguments).map_err(|error| TodoParse::Shape {
             detail: error.to_string(),
         })?;
-        Ok(Self::from_items(&args.items)?)
+        let items: Vec<TodoItem> = args.items.into_iter().map(TodoItem::from).collect();
+        Ok(Self::from_items(&items)?)
     }
 
     pub fn from_items(items: &[TodoItem]) -> Result<Self, TodoError> {

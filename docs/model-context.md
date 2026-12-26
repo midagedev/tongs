@@ -82,7 +82,7 @@ there is.
 When the config file's `todo` is on (the default), a session with tools lists one more, `todo`, with which the model keeps
 a short checklist (`docs/chat.md`, "The todo list").
 
-- **The definition.** `{"type":"function","function":{"name":"todo","description":…,"parameters":…}}`: 723 bytes as
+- **The definition.** `{"type":"function","function":{"name":"todo","description":…,"parameters":…}}`: 715 bytes as
   the wire sends it [m: `tests/todo_switch.rs`, read off the request the fake received], about 181 tokens at four bytes a
   token [d]. It stands in the header's `tools` array after `tell` (in a session that has it) and before the servers'
   tools, so it is in the cached prefix of every request of the session: the server reads it once, and its tokens are

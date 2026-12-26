@@ -21,7 +21,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **A `todo` item without a `state` is `pending`, not a refused call.** DeepSeek V4.1 Flash often sends a first plan as
   texts alone: in 75 runs of DeepSWE tasks it was refused for that 18 times in 73 calls, and each time spent a turn on
   sending the list again. The tool's schema now requires only `text`, so the request of a new session differs in that
-  one place.
+  one place; an older session keeps the definitions it was made with, so nothing is re-read.
 
 ## 0.1.9 — 2026-12-25
 
