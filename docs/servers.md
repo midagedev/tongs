@@ -109,7 +109,7 @@ says; tongs does not start or stop one.
     again. It never fails a start that asked for no effort, which asks once and waits for nothing more.
 
   **A start that was asked for an effort**, by `--effort` or by the `effort` of its engine's entry, cannot go on without an
-  answer. So a server that is only busy (429, 502, 503, 504, 529 or a lost connection) is asked again by the rule a run's
+  answer. So a server that is only busy (429, 502, 503, 504, 520 to 524, 529, 530 or a lost connection) is asked again by the rule a run's
   requests have (the bullet on a server that says "not now", below): after 1, 2, 4, 8 and 16 seconds and for a `429` once
   more after 30, or after the server's `Retry-After`, the last time within 75 seconds, and each is given 10. `tongs run`
   says each wait on standard error (`rate limited · retry 1 of 6 in 1s`; not with `--json` or `--quiet`) and `tongs chat`
@@ -171,7 +171,8 @@ says; tongs does not start or stop one.
   the model list and `http_401` when it refuses a request, exit 77 either way, and says to pass the variable's name with
   `--key-env`.
 - **A server that says "not now" is waited for.** A request answered before any output with `429` or `529` (a hosted
-  service limiting its clients) or `502`, `503` or `504` is sent again: a request-rate `429` up to 15 times, after 1, 2,
+  service limiting its clients) or `502`, `503`, `504`, `520` to `524` or `530` (the last six are
+  a proxy's word for a service that failed behind it) is sent again: a request-rate `429` up to 15 times, after 1, 2,
   4, 8 and 16 seconds, then a fixed 30 seconds for each of ten more (331 seconds in all), and the rest up to five times
   after 1, 2, 4, 8 and 16 seconds (each moved up to 20 % either way), or after the `Retry-After` the server gave, in
   seconds or as a date, when that is 60 seconds or less; past the fifth retry of a request-rate `429` a `Retry-After`
@@ -183,7 +184,7 @@ says; tongs does not start or stop one.
   message names (`1308`, `1310`, `1316` to `1321`) ends the same way, and says to run again after the time the server
   names. A lost connection is retried the same way once the run has been answered; a server that was never
   reached fails at once (`connect`, exit 69). A stream that began is sent again in two cases: it ends in an `error` event
-  that names a load (code `429`, `502`, `503`, `504`, `529` or `1305`, or type `rate_limit_error` or `overloaded_error`), or it
+  that names a load (code `429`, `502`, `503`, `504`, `520` to `524`, `529`, `530` or `1305`, or type `rate_limit_error` or `overloaded_error`), or it
   says nothing for `idle_timeout` seconds (300; `--idle-timeout` on `tongs run PROMPT`) after its first piece; a keep-alive comment, an empty chunk or a usage chunk is the server speaking and counts as something. The text
   the failed attempt streamed is dropped, the request is the same bytes, and no call runs twice, since a call runs only
   from an answer the journal holds. A cut connection and any other error in a stream end the run, the session saved up to

@@ -73,7 +73,7 @@ pub(crate) const RESULT: [(&str, &str); 23] = [
     ("cache", "how many requests each cache verdict named got"),
     (
         "retries",
-        "how many times a refused request (429, 502, 503, 504, 529, or a lost connection after an answer) was sent again; 0 when none",
+        "how many times a refused request (429, 502, 503, 504, 520 to 524, 529, 530, or a lost connection after an answer) was sent again; 0 when none",
     ),
     (
         "retry_wait_ms",

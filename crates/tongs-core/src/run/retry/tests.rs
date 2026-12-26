@@ -73,7 +73,7 @@ fn asked(ms: u64, retries: u32) -> Next {
 #[test]
 fn a_refusal_before_any_stream_is_waited_out_on_the_schedule_and_then_given_up() {
     let schedule = [1_000, 2_000, 4_000, 8_000, 16_000];
-    for status in [502, 503, 504, 529] {
+    for status in [502, 503, 504, 520, 521, 522, 523, 524, 529, 530] {
         for (made, wait) in schedule.into_iter().enumerate() {
             let retried = u32::try_from(made).unwrap_or(u32::MAX);
             assert_eq!(
@@ -278,6 +278,7 @@ fn a_429_that_names_a_spent_quota_is_not_retried_and_any_other_429_is() {
         ("a code nobody read", body(None, Some("9999"))),
         ("z.ai code 1302, a request rate", body(None, Some("1302"))),
         ("z.ai code 1305, an overload", body(None, Some("1305"))),
+        ("a proxy's 520 in a stream", body(None, Some("520"))),
         ("no type and no code", body(None, None)),
     ] {
         assert_eq!(
