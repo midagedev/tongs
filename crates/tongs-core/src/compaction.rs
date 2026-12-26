@@ -97,6 +97,15 @@ impl Line {
         Tokens::new(u64::try_from(cap).unwrap_or(u64::MAX))
     }
 
+    // PIN(2026-12-26): design value: four more tries at most between the line and the window. A run whose one failed summary
+    // was its last filled a 131,072-token window from 101,564 tokens on and ended there [m: Qwen4-35B-A3B, one run].
+    #[must_use]
+    pub fn again_after(self, prompt: Tokens) -> Tokens {
+        let past = u128::from(self.window.get()) * u128::from(100_u8.saturating_sub(self.share));
+        let step = u64::try_from(past / 400).unwrap_or(u64::MAX).max(1);
+        Tokens::new(prompt.get().saturating_add(step))
+    }
+
     #[must_use]
     pub fn room(self, prompt: Tokens) -> Option<Tokens> {
         let instruction = u64::try_from(LONGEST_INSTRUCTION).unwrap_or(u64::MAX);
@@ -730,6 +739,24 @@ mod tests {
                 "window {window} at {share} %"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_summary_is_tried_at_most_four_times_more_before_the_window() {
+        for (window, share) in [(8_192, 75), (131_072, 75), (1_000_000, 60), (10_000, 100)] {
+            let line = line(window, share);
+            let mut at = Tokens::new(window * u64::from(share) / 100);
+            let mut tries = 0;
+            while at < line.window() && tries < 9 {
+                at = line.again_after(at);
+                tries += 1;
+            }
+            assert!(tries <= 5, "{window} at {share} %: {tries} steps");
+        }
+        assert_eq!(
+            line(131_072, 75).again_after(Tokens::new(101_564)),
+            Tokens::new(109_756)
+        );
     }
 
     #[test]

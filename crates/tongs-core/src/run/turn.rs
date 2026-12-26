@@ -280,6 +280,7 @@ enum Rounds {
     Armed(Line),
     Short(Line),
     Compacted(Line),
+    Failed { line: Line, again: Tokens },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,14 +301,25 @@ impl Rounds {
     const fn line(self) -> Option<Line> {
         match self {
             Self::Off => None,
-            Self::Armed(line) | Self::Short(line) | Self::Compacted(line) => Some(line),
+            Self::Armed(line)
+            | Self::Short(line)
+            | Self::Compacted(line)
+            | Self::Failed { line, .. } => Some(line),
         }
     }
 
     const fn countable(self) -> Option<Line> {
         match self {
             Self::Off | Self::Compacted(_) => None,
-            Self::Armed(line) | Self::Short(line) => Some(line),
+            Self::Armed(line) | Self::Short(line) | Self::Failed { line, .. } => Some(line),
+        }
+    }
+
+    fn rests_at(self, prompt: Tokens) -> bool {
+        match self {
+            Self::Short(_) => true,
+            Self::Failed { again, .. } => prompt < again,
+            Self::Off | Self::Armed(_) | Self::Compacted(_) => false,
         }
     }
 
@@ -319,9 +331,20 @@ impl Rounds {
             (Self::Short(line), Some(prompt)) if line.due(prompt) => {
                 Due::Nothing(Self::Short(line))
             }
-            (Self::Armed(line) | Self::Short(line) | Self::Compacted(line), _) => {
-                Due::Nothing(Self::Armed(line))
+            (Self::Failed { line, .. }, Some(prompt)) if line.due(prompt) => {
+                if self.rests_at(prompt) {
+                    Due::Nothing(self)
+                } else {
+                    Due::Compact(line)
+                }
             }
+            (
+                Self::Armed(line)
+                | Self::Short(line)
+                | Self::Compacted(line)
+                | Self::Failed { line, .. },
+                _,
+            ) => Due::Nothing(Self::Armed(line)),
         }
     }
 }
@@ -1137,7 +1160,7 @@ impl<'s, 'c> Run<'s, 'c> {
         let Some(tokens) = size.tokens() else {
             return Ok(Some(size));
         };
-        if *rounds == Rounds::Short(line) || !line.due(tokens) {
+        if rounds.rests_at(tokens) || !line.due(tokens) {
             return Ok(Some(size));
         }
         match self
@@ -1336,7 +1359,11 @@ impl<'s, 'c> Run<'s, 'c> {
                     Over::Retry { rounds: next, tip }
                 }
                 Upkept::Goes(
-                    Rounds::Off | Rounds::Armed(_) | Rounds::Short(_) | Rounds::Compacted(_),
+                    Rounds::Off
+                    | Rounds::Armed(_)
+                    | Rounds::Short(_)
+                    | Rounds::Compacted(_)
+                    | Rounds::Failed { .. },
                     _,
                 ) => Over::Spent,
                 Upkept::Cancelled => Over::Cancelled,
@@ -1379,13 +1406,21 @@ impl<'s, 'c> Run<'s, 'c> {
             Ok(Summarized::Cancelled) => Ok(Upkept::Cancelled),
             Err(
                 error @ (RunError::SummaryFailed { .. }
-                | RunError::QuotaSpent { .. }
-                | RunError::SummaryTooLong { .. }
                 | RunError::SummaryCalled { .. }
                 | RunError::SummaryEmpty
                 | RunError::SummaryShort { .. }
                 | RunError::SummaryCut),
-            ) => stopped(self, Refusal::of_run(&error), Rounds::Off),
+            ) => {
+                let again = line.again_after(prompt);
+                stopped(
+                    self,
+                    Refusal::of_run(&error),
+                    Rounds::Failed { line, again },
+                )
+            }
+            Err(error @ (RunError::QuotaSpent { .. } | RunError::SummaryTooLong { .. })) => {
+                stopped(self, Refusal::of_run(&error), Rounds::Off)
+            }
             Err(error) => Err(error),
         }
     }

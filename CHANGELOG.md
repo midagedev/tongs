@@ -18,6 +18,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   when the service behind it failed. They are now waited for and asked again as `502` to `504` are: up to five times,
   after 1, 2, 4, 8 and 16 seconds, each wait a `retry` event. Before, a single one ended an unattended run, exit 75, with
   its work half done: 3 of 59 runs in one evening of measurements.
+- **One failed summary no longer leaves a run to fill its context and die there.** When the model answered the summary
+  request with a tool call, or the summary was cut, empty or not given, the run stopped compacting for good and ended at
+  the window with `context_full`, its work uncommitted: seen once with Qwen4-35B-A3B in a 131,072-token window. The
+  summary is now asked for again each time the context has grown by a quarter of the way from the line to the window.
+  `tongs-core`: `Line::again_after` is new.
 
 ## 0.1.9 — 2026-12-25
 

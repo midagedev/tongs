@@ -274,14 +274,57 @@ async fn a_reopened_session_sends_what_the_compacted_run_sent_and_a_later_compac
 }
 
 #[tokio::test]
-async fn a_summary_that_fails_stops_the_runs_compactions_and_the_run_goes_on() {
+async fn a_summary_that_fails_is_asked_for_again_once_the_context_has_grown() {
+    let dir = TempDir::new("rounds-failed-again");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 1000),
+        round("r2", 7000),
+        Step::reply(&[]).calls(&[("c8", "read")]).usage(7100, 7000),
+        Step::reply(&[]).calls(&[("c9", "read")]).usage(7100, 7000),
+        round("r3", 7900),
+        round("r4", 8000),
+        summary(),
+        Step::reply(&["Done."]).usage(3000, 0),
+    ]);
+    let session = session(&rig, &dir).await;
+    let mut events = session.events();
+    let end = session
+        .prompt(
+            UserInput::typed("<task> read them"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+    assert_eq!(
+        rig.engine.left(),
+        0,
+        "nothing is asked at 7,900, a quarter of the way from the line to the window is 1,000 more than 7,000"
+    );
+    let seen: Vec<&'static str> = drain(&mut events)
+        .iter()
+        .filter_map(|event| match event {
+            Event::Compacted { .. } => Some("compacted"),
+            Event::CompactionStopped { .. } => Some("stopped"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        ["stopped", "compacted"],
+        "one summary that was a call does not leave the run to fill its window"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_that_fails_writes_nothing_and_the_run_goes_on() {
     let dir = TempDir::new("rounds-failed");
     let rig = rig().tools(Arc::new(AllowAll)).build(vec![
         round("r1", 1000),
         round("r2", 8000),
         Step::reply(&["Read r1 and"]).finish("length"),
         Step::reply(&["Read r1 and"]).finish("length"),
-        round("r3", 9000),
+        round("r3", 8900),
         Step::reply(&["Done."]).usage(9500, 9000),
     ]);
     let session = session(&rig, &dir).await;
@@ -297,7 +340,7 @@ async fn a_summary_that_fails_stops_the_runs_compactions_and_the_run_goes_on() {
     assert_eq!(
         rig.engine.left(),
         0,
-        "one summary request and its second ask, and none after r3 although it is over the line"
+        "one summary request and its second ask, and none after r3, which is over the line and has grown too little"
     );
     let entries = rig.entries(session.id()).await;
     assert!(

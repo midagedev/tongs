@@ -334,9 +334,11 @@ and owned there, and the chat adds nothing to it.
   opening (its notes and the prompt as you wrote it) and the round the model has not read yet, and the next request sends
   the opening, the summary and that round, in that order. It is the same summary request, header and `compacted` event
   (`kept: round`), and the run goes on. Nothing is summarized while the turn has only one round and no earlier turn is
-  sent. A summary that cannot be had, a window that leaves it no room, or a compaction after which the next request is
-  still at the line stops the run's compactions for the rest of the run, with one `compaction_stopped` row that says why;
-  a request that is then too long for the context is refused by the engine, by name, as before.
+  sent. A summary that the model answers with a call, cuts short or leaves empty, or that the server fails to give, is
+  asked for again each time the context has grown by a quarter of the way from the line to the window, with a
+  `compaction_stopped` row for each failure. A spent quota, a window that leaves a summary no room, or a compaction after
+  which the next request is still at the line stops the run's compactions for the rest of the run, with one such row that
+  says why; a request that is then too long for the context is refused by the engine, by name, as before.
 - **In `tongs run`.** A script has no compaction, and neither has `-p`. `tongs run PROMPT` does what the chat does by itself: inside the run as above, and after a whole answer, when the window is known (the file's `context`, else what the server declares at `/props`) and the last prompt is at least `compact_at` percent of the window, it compacts before it exits. A compaction that gives no summary is in the `result`'s `compaction` field and does not change the exit.
 
 ## Context notes
