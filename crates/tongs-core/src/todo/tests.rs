@@ -254,6 +254,23 @@ fn every_limit_is_a_named_error_that_states_the_limit_and_nothing_is_cut() {
 }
 
 #[test]
+fn a_refusal_for_length_names_every_item_over_the_bound() {
+    let long = "x".repeat(TEXT_MAX + 1);
+    let longer = "x".repeat(TEXT_MAX + 40);
+    let error = TodoList::parse(&args(&[
+        (&long, "doing"),
+        ("ok", "pending"),
+        (&longer, "pending"),
+    ]))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("item 1 is 121 characters, item 3 is 160 characters and"),
+        "one refusal is enough to mend the list: {error}"
+    );
+}
+
+#[test]
 fn an_item_sent_without_a_state_is_pending() {
     assert_eq!(
         TodoList::parse(r#"{"items":[{"text":"a"},{"text":"b","state":"doing"}]}"#).unwrap(),

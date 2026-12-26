@@ -87,6 +87,27 @@ pub enum TodoEdit {
     Clear,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LongText {
+    pub item: usize,
+    pub chars: usize,
+}
+
+impl LongText {
+    fn of(item: usize, text: &str) -> Option<Self> {
+        let chars = text.trim().chars().count();
+        (chars > TEXT_MAX).then_some(Self { item, chars })
+    }
+}
+
+fn lengths(items: &[LongText]) -> String {
+    items
+        .iter()
+        .map(|LongText { item, chars }| format!("item {item} is {chars} characters"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum TodoError {
     #[error(
@@ -96,9 +117,10 @@ pub enum TodoError {
     #[error("todo_text_empty: item {item} has no text — write what is to be done")]
     TextEmpty { item: usize },
     #[error(
-        "todo_text_too_long: item {item} is {chars} characters and an item holds at most {TEXT_MAX} — say it shorter"
+        "todo_text_too_long: {} and an item holds at most {TEXT_MAX} — say it shorter",
+        lengths(.items)
     )]
-    TextTooLong { item: usize, chars: usize },
+    TextTooLong { items: Vec<LongText> },
     #[error(
         "todo_text_not_one_line: item {item} holds a line break or a control character — write each item as one plain line"
     )]
@@ -136,8 +158,9 @@ impl TodoError {
             Self::TextEmpty { item } => format!(
                 "{name}: item {item} has no text; the list was not changed, send it again with text in every item."
             ),
-            Self::TextTooLong { item, chars } => format!(
-                "{name}: item {item} is {chars} characters and an item holds at most {TEXT_MAX}; the list was not changed, send it again with that item shorter."
+            Self::TextTooLong { items } => format!(
+                "{name}: {} and an item holds at most {TEXT_MAX}; the list was not changed, send it again with every item well under that.",
+                lengths(items)
             ),
             Self::TextNotOneLine { item } => format!(
                 "{name}: item {item} holds a line break or a control character; the list was not changed, send it again with each item on one plain line."
@@ -174,9 +197,8 @@ impl ItemText {
         if text.chars().any(char::is_control) {
             return Err(TodoError::TextNotOneLine { item });
         }
-        let chars = text.chars().count();
-        if chars > TEXT_MAX {
-            return Err(TodoError::TextTooLong { item, chars });
+        if let Some(long) = LongText::of(item, text) {
+            return Err(TodoError::TextTooLong { items: vec![long] });
         }
         Ok(Self(text.to_owned()))
     }
@@ -264,6 +286,14 @@ impl TodoList {
     pub fn from_items(items: &[TodoItem]) -> Result<Self, TodoError> {
         if items.len() > ITEMS_MAX {
             return Err(TodoError::TooMany { count: items.len() });
+        }
+        let long: Vec<LongText> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(at, raw)| LongText::of(at + 1, &raw.text))
+            .collect();
+        if !long.is_empty() {
+            return Err(TodoError::TextTooLong { items: long });
         }
         let mut before = Vec::new();
         let mut after = Vec::new();
