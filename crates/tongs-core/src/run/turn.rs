@@ -280,7 +280,7 @@ enum Rounds {
     Armed(Line),
     Short(Line),
     Compacted(Line),
-    Failed { line: Line, again: Tokens },
+    Failed { line: Line, again: Option<Tokens> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,8 +318,23 @@ impl Rounds {
     fn rests_at(self, prompt: Tokens) -> bool {
         match self {
             Self::Short(_) => true,
-            Self::Failed { again, .. } => prompt < again,
+            Self::Failed { again, .. } => again.is_none_or(|again| prompt < again),
             Self::Off | Self::Armed(_) | Self::Compacted(_) => false,
+        }
+    }
+
+    // WHY: the round a summary failed in has results no prompt has counted yet, so the size to grow from is the next one measured.
+    fn measured(self, prompt: Tokens) -> Self {
+        match self {
+            Self::Failed { line, again: None } => Self::Failed {
+                line,
+                again: Some(line.again_after(prompt)),
+            },
+            Self::Off
+            | Self::Armed(_)
+            | Self::Short(_)
+            | Self::Compacted(_)
+            | Self::Failed { .. } => self,
         }
     }
 
@@ -332,8 +347,9 @@ impl Rounds {
                 Due::Nothing(Self::Short(line))
             }
             (Self::Failed { line, .. }, Some(prompt)) if line.due(prompt) => {
-                if self.rests_at(prompt) {
-                    Due::Nothing(self)
+                let measured = self.measured(prompt);
+                if measured.rests_at(prompt) {
+                    Due::Nothing(measured)
                 } else {
                     Due::Compact(line)
                 }
@@ -1160,6 +1176,9 @@ impl<'s, 'c> Run<'s, 'c> {
         let Some(tokens) = size.tokens() else {
             return Ok(Some(size));
         };
+        if let Size::Counted(counted) = size {
+            *rounds = rounds.measured(counted);
+        }
         if rounds.rests_at(tokens) || !line.due(tokens) {
             return Ok(Some(size));
         }
@@ -1410,14 +1429,11 @@ impl<'s, 'c> Run<'s, 'c> {
                 | RunError::SummaryEmpty
                 | RunError::SummaryShort { .. }
                 | RunError::SummaryCut),
-            ) => {
-                let again = line.again_after(prompt);
-                stopped(
-                    self,
-                    Refusal::of_run(&error),
-                    Rounds::Failed { line, again },
-                )
-            }
+            ) => stopped(
+                self,
+                Refusal::of_run(&error),
+                Rounds::Failed { line, again: None },
+            ),
             Err(error @ (RunError::QuotaSpent { .. } | RunError::SummaryTooLong { .. })) => {
                 stopped(self, Refusal::of_run(&error), Rounds::Off)
             }
@@ -2524,6 +2540,38 @@ mod tests {
         assert_eq!(Ask::Retry(Retry::Noted).note(), Some(UNREADABLE_NOTE));
         assert_eq!(Ask::Retry(Retry::Forced).note(), None);
         assert_eq!(Ask::Fresh.note(), None);
+    }
+
+    #[test]
+    fn a_failed_summary_is_due_again_a_step_past_the_first_size_measured_after_it() {
+        let line = Line::new(Tokens::new(10_000), 60).unwrap();
+        let failed = Rounds::Failed { line, again: None };
+        let grown = Tokens::new(8_500);
+        let counted = failed.measured(grown);
+        assert!(
+            counted.rests_at(grown),
+            "a big result in the round it failed in is not growth"
+        );
+        assert_eq!(
+            counted.after(Some(grown)),
+            Due::Nothing(counted),
+            "nor is the answer to that request"
+        );
+        assert_eq!(
+            failed.after(Some(grown)),
+            Due::Nothing(counted),
+            "a server that counts nothing measures by its next answer"
+        );
+        assert_eq!(
+            counted.after(Some(Tokens::new(9_500))),
+            Due::Compact(line),
+            "a quarter of the way from the line to the window later it is asked for"
+        );
+        assert_eq!(
+            counted.after(Some(Tokens::new(3_000))),
+            Due::Nothing(Rounds::Armed(line)),
+            "under the line it starts afresh"
+        );
     }
 
     #[test]

@@ -281,8 +281,8 @@ async fn a_summary_that_fails_is_asked_for_again_once_the_context_has_grown() {
         round("r2", 7000),
         Step::reply(&[]).calls(&[("c8", "read")]).usage(7100, 7000),
         Step::reply(&[]).calls(&[("c9", "read")]).usage(7100, 7000),
-        round("r3", 7900),
-        round("r4", 8000),
+        round("r3", 7500),
+        round("r4", 8500),
         summary(),
         Step::reply(&["Done."]).usage(3000, 0),
     ]);
@@ -299,7 +299,7 @@ async fn a_summary_that_fails_is_asked_for_again_once_the_context_has_grown() {
     assert_eq!(
         rig.engine.left(),
         0,
-        "nothing is asked at 7,900, a quarter of the way from the line to the window is 1,000 more than 7,000"
+        "7,500 is the first size known after the failure, and 1,000 more is a quarter of the way from the line to the window"
     );
     let seen: Vec<&'static str> = drain(&mut events)
         .iter()
@@ -387,7 +387,7 @@ async fn a_thought_that_does_not_fit_is_not_kept_after_a_compaction_failed_and_s
     assert_eq!(
         kinds(&rig.entries(session.id()).await)[6..],
         ["tool", "empty", "note", "assistant"],
-        "the window is known though nothing compacts any more"
+        "the window is known while the next summary waits for the context to grow"
     );
 }
 

@@ -743,16 +743,18 @@ mod tests {
 
     #[test]
     fn a_failed_summary_is_tried_at_most_four_times_more_before_the_window() {
-        for (window, share) in [(8_192, 75), (131_072, 75), (1_000_000, 60), (10_000, 100)] {
+        for (window, share) in [(8_192, 75), (131_072, 75), (1_000_000, 60), (100, 99)] {
             let line = line(window, share);
-            let mut at = Tokens::new(window * u64::from(share) / 100);
+            let mut at = line.again_after(Tokens::new(window * u64::from(share) / 100));
             let mut tries = 0;
             while at < line.window() && tries < 9 {
-                at = line.again_after(at);
                 tries += 1;
+                at = line.again_after(at);
             }
-            assert!(tries <= 5, "{window} at {share} %: {tries} steps");
+            assert!(tries <= 4, "{window} at {share} %: {tries} tries");
         }
+        let full = Tokens::new(10_000);
+        assert_eq!(line(10_000, 100).again_after(full), Tokens::new(10_001));
         assert_eq!(
             line(131_072, 75).again_after(Tokens::new(101_564)),
             Tokens::new(109_756)

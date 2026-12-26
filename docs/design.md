@@ -1747,7 +1747,8 @@ reads such a journal and sends the summary without the opening: no refusal, a di
 one enum (`Rounds`: `Armed`, `Short`, `Compacted`, `Failed`, `Off`) moved once a round: nothing to summarize yet (the turn's first round,
 with no earlier turn sent) leaves it armed; a summary the model or the server did not give (`summary_failed`,
 `summary_called`, `summary_empty`, `summary_short`, `summary_cut`) puts it `Failed`, which asks again once the prompt has
-grown by a quarter of the way from the line to the window (`Line::again_after`), with one `compaction_stopped` event each
+grown by a quarter of the way from the line to the window (`Line::again_after`) from the first size measured after the
+failure, a count or the next answer's prompt, since the round it failed in may hold a large result no size covers yet; with one `compaction_stopped` event each
 time, and which keeps the line, so a refusal as too long still has its one compaction and retry; a request for it that is
 itself too long or meets a spent quota (`summary_too_long`, `quota_spent`), a window that leaves it no room (`summary_no_room`), or a compaction
 after which the next request is still at the line (`compaction_short`) puts it `Off` for the rest of the run, with one
