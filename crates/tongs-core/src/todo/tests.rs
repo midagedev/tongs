@@ -254,11 +254,45 @@ fn every_limit_is_a_named_error_that_states_the_limit_and_nothing_is_cut() {
 }
 
 #[test]
+fn a_refusal_for_length_names_every_item_over_the_bound() {
+    let long = "x".repeat(TEXT_MAX + 1);
+    let longer = "x".repeat(TEXT_MAX + 40);
+    let error = TodoList::parse(&args(&[
+        (&long, "doing"),
+        ("ok", "pending"),
+        (&longer, "pending"),
+    ]))
+    .unwrap_err();
+    let TodoParse::Refused(refusal) = &error else {
+        panic!("a length is a refusal by name: {error}");
+    };
+    for text in [error.to_string(), refusal.for_model()] {
+        assert!(
+            text.contains("item 1 is 121 characters, item 3 is 160 characters and"),
+            "one refusal is enough to mend the list: {text}"
+        );
+    }
+}
+
+#[test]
+fn an_item_sent_without_a_state_is_pending() {
+    assert_eq!(
+        TodoList::parse(r#"{"items":[{"text":"a"},{"text":"b","state":"doing"}]}"#).unwrap(),
+        list(&[("a", "pending"), ("b", "doing")]),
+        "a first plan often names only its steps"
+    );
+    assert!(
+        serde_json::from_str::<TodoItem>(r#"{"text":"a"}"#).is_err(),
+        "a journal's item always has its state, so one without is damage"
+    );
+}
+
+#[test]
 fn arguments_that_are_not_the_tools_shape_are_refused_as_such() {
     for arguments in [
         "not json",
         r#"{"items":[{"text":"a","state":"started"}]}"#,
-        r#"{"items":[{"text":"a"}]}"#,
+        r#"{"items":[{"state":"pending"}]}"#,
         r#"{"items":[{"text":"a","state":"pending","extra":1}]}"#,
         r#"{"list":[]}"#,
     ] {

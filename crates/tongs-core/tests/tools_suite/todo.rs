@@ -9,9 +9,9 @@ use tongs_core::tools::{
 
 use crate::support::{TempDir, cx_over};
 
-const DESCRIPTION: &str = "Keep a short checklist for work of three or more steps, or when the user asks; not for one step or a question. Use a few checkable, outcome-sized steps, not one per file, command or error. Send the whole list each call, one item doing. Mark an item done only when done and checked. Drop items that no longer apply. Send an empty list when the task changes.";
+const DESCRIPTION: &str = "Keep a short checklist for work of three or more steps, or when the user asks; not for one step or a question. Use a few checkable, outcome-sized steps of at most 120 characters, not one per file, command or error. Send the whole list each call, one item doing. Mark an item done only when done and checked. Drop items that no longer apply. Send an empty list when the task changes.";
 
-const WORDS_MAX: usize = 70;
+const WORDS_MAX: usize = 73;
 
 fn toolbox(dir: &TempDir, approver: Arc<dyn Approver>) -> Toolbox {
     let work = dir.dir("work");

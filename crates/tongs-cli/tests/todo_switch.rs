@@ -193,7 +193,7 @@ async fn with_the_tool_on_the_request_is_the_golden_and_the_definition_and_nothi
         "todo definition on the wire: {bytes} bytes, about {} tokens at four bytes a token; {definition}",
         bytes.div_ceil(4)
     );
-    // PIN(2026-12-13): the definition's bytes as the wire sends it, measured by this test when the tool was added. The
+    // PIN(2026-12-26): the definition's bytes as the wire sends it, measured by this test. The
     // description is bounded in words (`tools_suite`'s todo tests) and the schema is the tool's; a byte more is seen here.
     assert_eq!(
         bytes, TODO_DEFINITION_BYTES,
@@ -202,5 +202,5 @@ async fn with_the_tool_on_the_request_is_the_golden_and_the_definition_and_nothi
     Ok(())
 }
 
-// PIN(2026-12-13): measured by the test above when the tool was added, the same 723 `tools_suite`'s
-const TODO_DEFINITION_BYTES: usize = 723;
+// PIN(2026-12-26): measured by the test above; 715 before the description stated the bound of a text
+const TODO_DEFINITION_BYTES: usize = 741;

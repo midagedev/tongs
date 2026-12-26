@@ -2302,7 +2302,7 @@ fn todo_failure_reason_uses_plain_words_without_internal_identifier() {
     assert_eq!(
         super::reason_of_refusal(&refusal),
         Reason::Said {
-            line: "the todo item was too long, the model was told to shorten it".to_owned(),
+            line: "a todo item was too long, the model was told to shorten it".to_owned(),
         },
         "todo failure reason renders plain words with no todo_text_too_long identifier"
     );

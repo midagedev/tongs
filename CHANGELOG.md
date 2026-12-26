@@ -18,6 +18,13 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   when the service behind it failed. They are now waited for and asked again as `502` to `504` are: up to five times,
   after 1, 2, 4, 8 and 16 seconds, each wait a `retry` event. Before, a single one ended an unattended run, exit 75, with
   its work half done: 3 of 59 runs in one evening of measurements.
+- **A `todo` item without a `state` is `pending`, not a refused call.** DeepSeek V4.1 Flash often sends a first plan as
+  texts alone: in 75 runs of DeepSWE tasks it was refused for that 18 times in 73 calls, and each time spent a turn on
+  sending the list again. The tool's schema now requires only `text`, so the definition in the
+  request of a new session differs; an older session keeps the definitions it was made with, so nothing is re-read.
+- **A `todo` list with items that are too long is refused once, not once for each.** The refusal names every text over 120
+  characters, and the tool's description, which a new session sends, now states that bound. Before, it named the first alone: one run of
+  Qwen4-35B-A3B was refused 14 times before its lists were taken, and 8 of its 18 runs met this refusal.
 
 ## 0.1.9 — 2026-12-25
 
