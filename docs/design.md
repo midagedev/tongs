@@ -1555,7 +1555,7 @@ there is, and the person sees what is planned and what is done. The list is the 
 dependencies, and no file of its own.
 
 - **The tool.** `todo {"items": [{"text", "state"}]}`: the whole list each call, which replaces the one before it;
-  `state` is `pending`, `doing` or `done`. A list holds at most 20 items (`ITEMS_MAX`) and a text at most 120 characters
+  `state` is `pending`, `doing` or `done`, and an item without one is `pending`. A list holds at most 20 items (`ITEMS_MAX`) and a text at most 120 characters
   (`TEXT_MAX`, after its white space is trimmed, one plain line), and at most one item is `doing`, which the list's type
   holds (`TodoList`): there is no place in it for a second. A call over a bound is a named tool error that states the
   limit (`todo_too_many_items`, `todo_text_too_long`, `todo_two_doing`, …) and nothing is cut. An empty list clears. The

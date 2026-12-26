@@ -21,9 +21,10 @@ pub const ITEMS_MAX: usize = 20;
 // refused by name so the model says it shorter.
 pub const TEXT_MAX: usize = 120;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Progress {
+    #[default]
     Pending,
     Doing,
     Done,
@@ -33,6 +34,7 @@ pub enum Progress {
 #[serde(deny_unknown_fields)]
 pub struct TodoItem {
     pub text: String,
+    #[serde(default)]
     pub state: Progress,
 }
 

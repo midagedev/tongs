@@ -254,11 +254,20 @@ fn every_limit_is_a_named_error_that_states_the_limit_and_nothing_is_cut() {
 }
 
 #[test]
+fn an_item_sent_without_a_state_is_pending() {
+    assert_eq!(
+        TodoList::parse(r#"{"items":[{"text":"a"},{"text":"b","state":"doing"}]}"#).unwrap(),
+        list(&[("a", "pending"), ("b", "doing")]),
+        "a first plan often names only its steps"
+    );
+}
+
+#[test]
 fn arguments_that_are_not_the_tools_shape_are_refused_as_such() {
     for arguments in [
         "not json",
         r#"{"items":[{"text":"a","state":"started"}]}"#,
-        r#"{"items":[{"text":"a"}]}"#,
+        r#"{"items":[{"state":"pending"}]}"#,
         r#"{"items":[{"text":"a","state":"pending","extra":1}]}"#,
         r#"{"list":[]}"#,
     ] {

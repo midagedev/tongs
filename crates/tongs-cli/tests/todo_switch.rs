@@ -202,5 +202,5 @@ async fn with_the_tool_on_the_request_is_the_golden_and_the_definition_and_nothi
     Ok(())
 }
 
-// PIN(2026-12-13): measured by the test above when the tool was added, the same 723 `tools_suite`'s
-const TODO_DEFINITION_BYTES: usize = 723;
+// PIN(2026-12-26): measured by the test above, 723 while the schema required an item's `state` too
+const TODO_DEFINITION_BYTES: usize = 715;
