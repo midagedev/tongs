@@ -262,12 +262,16 @@ fn a_refusal_for_length_names_every_item_over_the_bound() {
         ("ok", "pending"),
         (&longer, "pending"),
     ]))
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("item 1 is 121 characters, item 3 is 160 characters and"),
-        "one refusal is enough to mend the list: {error}"
-    );
+    .unwrap_err();
+    let TodoParse::Refused(refusal) = &error else {
+        panic!("a length is a refusal by name: {error}");
+    };
+    for text in [error.to_string(), refusal.for_model()] {
+        assert!(
+            text.contains("item 1 is 121 characters, item 3 is 160 characters and"),
+            "one refusal is enough to mend the list: {text}"
+        );
+    }
 }
 
 #[test]

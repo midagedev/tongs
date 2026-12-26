@@ -1259,9 +1259,7 @@ pub(crate) fn reason_of_said(said: &Said) -> Reason {
 
 fn todo_reason(name: &str) -> Option<&'static str> {
     match name {
-        "todo_text_too_long" => {
-            Some("the todo item was too long, the model was told to shorten it")
-        }
+        "todo_text_too_long" => Some("a todo item was too long, the model was told to shorten it"),
         "todo_too_many_items" => Some("too many todo items, the model was told to send fewer"),
         "todo_text_empty" => Some("a todo item was empty, the model was told to fill it in"),
         "todo_text_not_one_line" => {

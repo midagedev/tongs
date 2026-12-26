@@ -86,7 +86,7 @@ a short checklist (`docs/chat.md`, "The todo list").
   the wire sends it [m: `tests/todo_switch.rs`, read off the request the fake received], about 186 tokens at four bytes a
   token [d]. It stands in the header's `tools` array after `tell` (in a session that has it) and before the servers'
   tools, so it is in the cached prefix of every request of the session: the server reads it once, and its tokens are
-  counted in every prompt. The description is under 70 words [m: `tools_suite`'s `todo_has_one_argument_and_a_description_under_the_word_bound`].
+  counted in every prompt. The description is at most 73 words [m: `tools_suite`'s `todo_has_one_argument_and_a_description_under_the_word_bound`].
   `"todo": "off"` leaves it out, and the request is then the one a session without the feature sends, byte for byte
   (`tests/golden/tools/`).
 - **The answer.** One line of counts (`3 items: 1 done, 1 doing, 1 pending`), `unchanged:` before it when the call sent
