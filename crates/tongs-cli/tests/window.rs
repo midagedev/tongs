@@ -1411,6 +1411,42 @@ async fn a_tool_loop_that_grows_past_the_window_twice_in_a_turn_is_compacted_twi
 }
 
 #[tokio::test]
+async fn a_run_whose_summary_failed_still_compacts_when_the_next_request_is_over_the_window()
+-> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::InputTokens,
+        vec![
+            round(1),
+            round(2),
+            empty_at_length(),
+            empty_at_length(),
+            Reply::text(SUMMARY),
+            Reply::text("Done."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let files: Vec<String> = (1..=2).flat_map(round_files).collect();
+    rig.files(&files.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let ran = rig
+        .run(&config, &["--json"], "Read the files of both rounds.")
+        .await?;
+    let lines = objects(&ran.stdout)?;
+    assert_eq!(ran.code, Some(OK), "{lines:?}\n{}", ran.stderr);
+    assert_eq!(
+        (
+            of_kind(&lines, "compaction_stopped").len(),
+            of_kind(&lines, "compacted").len(),
+        ),
+        (1, 1),
+        "{lines:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_request_counted_over_the_window_with_nothing_to_compact_ends_the_turn_unsent() -> Res<()>
 {
     let server = llama(

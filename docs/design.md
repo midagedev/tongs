@@ -1745,9 +1745,13 @@ and the longest instruction a try sends when smaller. The header is the same ent
 and the projection sends the opening, the summary (one user message with the opening) and the kept tail; a header whose
 `tail_start` is an answer is this kind, read from the path, so the journal format is unchanged. A build older than this
 reads such a journal and sends the summary without the opening: no refusal, a different list. The run's own state is
-one enum (`Rounds`: `Armed`, `Short`, `Compacted`, `Off`) moved once a round: nothing to summarize yet (the turn's first round,
-with no earlier turn sent) leaves it armed; a summary that cannot be had (`summary_failed`, `summary_too_long`,
-`summary_called`, `summary_empty`, `summary_short`, `summary_cut`), a window that leaves it no room (`summary_no_room`), or a compaction
+one enum (`Rounds`: `Armed`, `Short`, `Compacted`, `Failed`, `Off`) moved once a round: nothing to summarize yet (the turn's first round,
+with no earlier turn sent) leaves it armed; a summary the model or the server did not give (`summary_failed`,
+`summary_called`, `summary_empty`, `summary_short`, `summary_cut`) puts it `Failed`, which asks again once the prompt has
+grown by a quarter of the way from the line to the window (`Line::again_after`) from the first size measured after the
+failure, a count or the next answer's prompt, since the round it failed in may hold a large result no size covers yet; with one `compaction_stopped` event each
+time, and which keeps the line, so a refusal as too long still has its one compaction and retry; a request for it that is
+itself too long or meets a spent quota (`summary_too_long`, `quota_spent`), a window that leaves it no room (`summary_no_room`), or a compaction
 after which the next request is still at the line (`compaction_short`) puts it `Off` for the rest of the run, with one
 `compaction_stopped` event, and the run goes on. A request then too long for the context is refused by the engine as
 before (`context_full`); a compaction and a retry on that refusal is not built. One `compaction_short` (2026-12-14,

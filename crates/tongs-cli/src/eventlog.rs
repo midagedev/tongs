@@ -102,7 +102,7 @@ pub(crate) const EVENTS: [(&str, &str); 34] = [
     ),
     (
         "compaction_stopped",
-        "refusal (the text after `tongs: `), name; a run stopped compacting its own tool loop (its summary could not be had, the window left it no room, or the next request was still at the line) and goes on",
+        "refusal (the text after `tongs: `), name; a run did not compact its own tool loop and goes on: after a summary that could not be had it asks again when the context has grown, so the event may come more than once; after a spent quota, a window that left it no room or a next request still at the line it compacts no more",
     ),
     (
         "images_let_go",
