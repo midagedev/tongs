@@ -12,7 +12,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## Unreleased
+## 0.1.10 — 2026-12-27
 
 - **`write` and `edit` reach the temp folder.** Models put a scratch script in `/tmp`, and `write` refused it: in 20 of 87
   Terminal-Bench runs with Qwen4-35B-A3B, each a turn lost, the script then sent again or left in the work folder. In
