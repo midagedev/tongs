@@ -20,7 +20,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   any other place names it. With no sandbox they can write below the machine's temp folder (`$TMPDIR`, else `/tmp`):
   `--mode all` runs it, `ask` and `edits` ask, and an allow rule for `write` does not grant it. Everything else outside
   the work folder is refused as before. `tongs-core`: `Toolset::shared_temp` is new and off by default,
-  `WorkFolder::with_ephemeral_read_only` is `with_session_temp`, `WorkPath::{is_temp, is_shared_temp}` are new, and `WorkFolderError::Outside` has a `temp`.
+  `WorkFolder::with_ephemeral_read_only` is `with_session_temp`, `WorkFolder::with_shared_temp` is new, `WorkPath::{is_temp, is_shared_temp}` are new, and `WorkFolderError::Outside` has a `temp`.
 - **A thought that fills the context window no longer ends the run.** When the server cut an answer that was one thought
   up to the end of the window, the run sent the whole thought back, was refused as too long, had nothing to compact and
   ended with `context_full`: 2 of 87 Terminal-Bench runs with Qwen4-35B-A3B in a 262,144-token window. Such a thought is
@@ -28,7 +28,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `length`.
 - **One failed summary no longer leaves a run to fill its context and die there.** When the model answered the summary
   request with a tool call, or the summary was cut, empty or not given, the run stopped compacting for good and ended at
-  the window with `context_full`, its work uncommitted: seen once with Qwen4-35B-A3B in a 131,072-token window. The
+  the window with `context_full`, its work uncommitted: 2 of 30 DeepSWE runs with Qwen4-35B-A3B in a 131,072-token window. The
   summary is now asked for again each time the context has grown by a quarter of the way from the line to the window.
   `tongs-core`: `Line::again_after` is new.
 - **A run no longer ends at one `520` of a hosted service.** `520` to `524` and `530` are what a Cloudflare proxy answers
@@ -42,6 +42,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **A `todo` list with items that are too long is refused once, not once for each.** The refusal names every text over 120
   characters, and the tool's description, which a new session sends, now states that bound. Before, it named the first alone: one run of
   Qwen4-35B-A3B was refused 14 times before its lists were taken, and 8 of its 18 runs met this refusal.
+  `tongs-core`: `TodoError::TextTooLong` holds `items`, a list of the new `LongText`, in place of `item` and `chars`.
 
 ## 0.1.9 — 2026-12-25
 
