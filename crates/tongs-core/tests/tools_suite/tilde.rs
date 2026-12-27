@@ -73,6 +73,7 @@ async fn every_file_tool_refuses_a_tilde_path_outside_the_work_folder_and_create
                 requested: requested.to_owned(),
                 resolved: leads_to,
                 roots: vec![dir.join("proj").to_string_lossy().into_owned()],
+                temp: None,
             },
             "{tool} {args}: the refusal names the home folder's place, not the work folder's"
         );

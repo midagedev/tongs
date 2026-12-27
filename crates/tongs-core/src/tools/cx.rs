@@ -317,5 +317,5 @@ fn with_sandbox_temp(work: WorkFolder, shell: &ShellConfig) -> WorkFolder {
     let Some(temp) = shell.sandbox.temp() else {
         return work;
     };
-    work.with_ephemeral_read_only(temp)
+    work.with_session_temp(temp)
 }

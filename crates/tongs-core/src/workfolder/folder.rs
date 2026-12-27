@@ -27,12 +27,29 @@ pub struct WorkPath {
     case: CaseRule,
     access: Access,
     outside: bool,
+    temp: Option<Temp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Temp {
+    Session,
+    Shared,
 }
 
 impl WorkPath {
     #[must_use]
     pub const fn is_outside(&self) -> bool {
         self.outside
+    }
+
+    #[must_use]
+    pub const fn is_shared_temp(&self) -> bool {
+        matches!(self.temp, Some(Temp::Shared))
+    }
+
+    #[must_use]
+    pub const fn is_temp(&self) -> bool {
+        self.temp.is_some()
     }
 
     #[must_use]
@@ -160,6 +177,7 @@ pub enum GrantOutcome {
 pub struct WorkFolder {
     roots: Vec<Root>,
     ephemeral: Option<Box<Root>>,
+    shared_temp: Option<Box<Root>>,
     logs: Option<PathBuf>,
     home: Option<Lexical>,
     outside_reads: OutsideReads,
@@ -178,6 +196,7 @@ impl WorkFolder {
         Self {
             roots: Vec::new(),
             ephemeral: None,
+            shared_temp: None,
             logs: None,
             home: None,
             outside_reads: OutsideReads::Refused,
@@ -228,6 +247,7 @@ impl WorkFolder {
         Ok(Self {
             roots: granted,
             ephemeral: None,
+            shared_temp: None,
             logs: None,
             home: None,
             outside_reads: OutsideReads::Refused,
@@ -265,6 +285,7 @@ impl WorkFolder {
             folder: Self {
                 roots,
                 ephemeral: self.ephemeral.clone(),
+                shared_temp: self.shared_temp.clone(),
                 logs: self.logs.clone(),
                 home: self.home.clone(),
                 outside_reads: self.outside_reads,
@@ -274,13 +295,13 @@ impl WorkFolder {
     }
 
     #[must_use]
-    pub fn with_ephemeral_read_only(self, dir: &Path) -> Self {
+    pub fn with_session_temp(self, dir: &Path) -> Self {
         if self.roots.is_empty() {
             return self;
         }
         // WHY: the sandbox temp folder may not exist in unit tests with synthetic paths, or may already lie under
         // or overlap an existing root; leave `self` unchanged rather than failing context construction.
-        let Ok(root) = grant_here(dir, Access::ReadOnly) else {
+        let Ok(root) = grant_here(dir, Access::ReadWrite) else {
             return self;
         };
         if self.roots.iter().any(|held| root.overlaps(held)) {
@@ -288,6 +309,14 @@ impl WorkFolder {
         }
         Self {
             ephemeral: Some(Box::new(root)),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_shared_temp(self, dir: &Path) -> Self {
+        Self {
+            shared_temp: grant_here(dir, Access::ReadWrite).ok().map(Box::new),
             ..self
         }
     }
@@ -372,18 +401,67 @@ impl WorkFolder {
     }
 
     pub fn resolve_for_write(&self, requested: &str) -> Result<WorkPath, WorkFolderError> {
-        let path = self.resolve(requested)?;
+        let path = match self.resolve(requested) {
+            Err(WorkFolderError::Outside {
+                requested: asked,
+                resolved,
+                roots,
+                ..
+            }) => {
+                if let Some(path) = self.in_shared_temp(requested) {
+                    return Ok(path);
+                }
+                let temp = self.ephemeral.as_ref().or(self.shared_temp.as_ref());
+                return Err(WorkFolderError::Outside {
+                    requested: asked,
+                    resolved,
+                    roots,
+                    temp: temp.map(|root| root.canonical.render()),
+                });
+            }
+            done => done?,
+        };
         path.ensure_writable()?;
         Ok(path)
+    }
+
+    // WHY: only a write reaches the shared temp folder here; a read there is judged as any read outside is.
+    fn in_shared_temp(&self, requested: &str) -> Option<WorkPath> {
+        let temp = self.shared_temp.as_deref()?;
+        if self.ephemeral.is_some() {
+            return None;
+        }
+        let first = self.roots.first()?;
+        let beside = Beside {
+            temp: Some(temp),
+            logs: None,
+        };
+        let path = resolve_with_ephemeral(
+            &StdProbe,
+            std::slice::from_ref(first),
+            beside,
+            self.home.as_ref(),
+            requested,
+        )
+        .ok()?;
+        Some(WorkPath {
+            temp: Some(Temp::Shared),
+            ..path
+        })
     }
 
     pub fn recheck(&self, planned: &WorkPath) -> Result<WorkPath, WorkFolderError> {
         let now = if planned.outside {
             self.resolve_for_read(&planned.requested)?
+        } else if planned.is_shared_temp() {
+            self.resolve_for_write(&planned.requested)?
         } else {
             self.resolve(&planned.requested)?
         };
-        if now.resolved == planned.resolved && now.outside == planned.outside {
+        if now.resolved == planned.resolved
+            && now.outside == planned.outside
+            && now.temp == planned.temp
+        {
             Ok(now)
         } else {
             Err(WorkFolderError::Changed {
@@ -488,17 +566,17 @@ fn place<P: Probe>(
         WalkError::Probe(ProbeError { kind, at }) => WorkFolderError::Unreadable { at, kind },
     })?;
     let logs;
-    let (root, held, beside_roots) = if let Some((idx, held)) = roots
+    let (root, held, temp, beside_roots) = if let Some((idx, held)) = roots
         .iter()
         .enumerate()
         .find(|(_, held)| resolved.is_within(&held.canonical, held.case))
     {
-        (idx, held, false)
+        (idx, held, None, false)
     } else if let Some(temp) = beside
         .temp
         .filter(|held| resolved.is_within(&held.canonical, held.case))
     {
-        (roots.len(), temp, true)
+        (roots.len(), temp, Some(Temp::Session), true)
     } else if let Some(found) = beside
         .logs
         .and_then(|dir| logs_root(probe, dir))
@@ -511,12 +589,13 @@ fn place<P: Probe>(
         })
     {
         logs = found;
-        (roots.len().saturating_add(1), &logs, true)
+        (roots.len().saturating_add(1), &logs, None, true)
     } else {
         return Err(WorkFolderError::Outside {
             requested: requested.to_owned(),
             resolved: resolved.render(),
             roots: roots.iter().map(|held| held.canonical.render()).collect(),
+            temp: None,
         });
     };
     let below = resolved.below(&held.canonical);
@@ -536,6 +615,7 @@ fn place<P: Probe>(
         case: held.case,
         access: held.access,
         outside: false,
+        temp,
     })
 }
 
@@ -566,6 +646,7 @@ fn outside_file<P: Probe>(probe: &P, requested: &str, resolved: &str) -> Option<
         case: detect_case(&resolved),
         access: Access::ReadOnly,
         outside: true,
+        temp: None,
         resolved,
     })
 }
@@ -1140,6 +1221,7 @@ mod tests {
                     requested: text.to_owned(),
                     resolved: resolved.to_owned(),
                     roots: vec!["/work/proj".to_owned()],
+                    temp: None,
                 }),
                 "{text:?} with a home outside the work folder is outside_work_folder, and means the home folder's {resolved}"
             );
@@ -1277,6 +1359,7 @@ mod tests {
                     requested: text.to_owned(),
                     resolved: "C:\\Users\\u\\x".to_owned(),
                     roots: vec!["C:\\Work\\proj".to_owned()],
+                    temp: None,
                 }),
                 "{text:?}"
             );

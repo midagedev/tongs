@@ -220,3 +220,24 @@ fn the_tools_this_reads_by_name_are_built_in_tools() {
         );
     }
 }
+
+#[test]
+fn a_temporary_file_is_no_change_of_the_work_folder() {
+    let (dir, _) = folder();
+    let (inner, temp) = (dir.path().join("work"), dir.path().join("temp"));
+    std::fs::create_dir_all(&inner).expect("made");
+    std::fs::create_dir_all(&temp).expect("made");
+    let work = WorkFolder::new([&inner])
+        .expect("a work folder")
+        .with_session_temp(&temp);
+    let scratch = temp.join("a.py").display().to_string();
+    assert_eq!(
+        super::Step::of(
+            "write",
+            &[Effect::Write(
+                work.resolve(&scratch).expect("in the temp folder")
+            )]
+        ),
+        Vec::new()
+    );
+}

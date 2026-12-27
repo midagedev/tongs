@@ -15,6 +15,7 @@ mod registry;
 #[cfg(unix)]
 mod sandbox;
 mod seat;
+mod shared_temp;
 mod shell;
 #[cfg(unix)]
 mod special_files;

@@ -6657,9 +6657,16 @@ async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_
         Reply::text("understood"),
     ])
     .await?;
-    let human = rig
-        .run(&human_server.url(), &["--mode", "all"], "inspect outside")
-        .await?;
+    let temp = rig.tmp.path().join("machine-temp");
+    fs::create_dir(&temp)?;
+    let human = run_with_vars(
+        &rig,
+        &human_server.url(),
+        &["--mode", "all"],
+        "inspect outside",
+        &[("TMPDIR", &temp.display().to_string())],
+    )
+    .await?;
     assert_eq!(human.code, Some(OK), "stderr: {}", human.stderr);
     let note_lines: Vec<&str> = human
         .stderr
@@ -6749,6 +6756,43 @@ async fn a_read_outside_the_work_folder_runs_under_all_and_under_ask_names_the_w
         )) && refused.contains(&format!("run with --mode all or --add-dir {folder}:ro")),
         "{refused}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_temp_file_written_with_no_sandbox_lands_under_all_and_is_refused_under_edits() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let temp = rig.tmp.path().join("machine-temp");
+    fs::create_dir(&temp)?;
+    let file = fs::canonicalize(&temp)?.join("check.py");
+    for (mode, code, lands) in [("edits", REFUSED, false), ("all", OK, true)] {
+        let server = fake(vec![
+            call(
+                "c1",
+                "write",
+                &json!({"path": file.display().to_string(), "content": "print(1)\n"}),
+            ),
+            Reply::text("done"),
+        ])
+        .await?;
+        let ran = run_with_vars(
+            &rig,
+            &server.url(),
+            &["--mode", mode, "--sandbox", "off"],
+            "check it",
+            &[("TMPDIR", &temp.display().to_string())],
+        )
+        .await?;
+        assert_eq!(ran.code, Some(code), "{mode}: {}", ran.stderr);
+        let said = tool_result(&server, 1)?;
+        assert_eq!(file.exists(), lands, "{mode}: {said}");
+        assert_eq!(
+            said.contains("run with --mode all") && !said.contains("allow rule"),
+            !lands,
+            "{mode}: the refusal names the one way that works: {said}"
+        );
+    }
     Ok(())
 }
 

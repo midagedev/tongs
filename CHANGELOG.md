@@ -14,6 +14,13 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+- **`write` and `edit` reach the temp folder.** Models put a scratch script in `/tmp`, and `write` refused it: in 20 of 87
+  Terminal-Bench runs with Qwen4-35B-A3B, each a turn lost, the script then sent again or left in the work folder. In
+  the sandbox the two tools can now write in the session's own temp folder, `$TMPDIR`, as commands do, and a refusal of
+  any other place names it. With no sandbox they can write below the machine's temp folder (`$TMPDIR`, else `/tmp`):
+  `--mode all` runs it, `ask` and `edits` ask, and an allow rule for `write` does not grant it. Everything else outside
+  the work folder is refused as before. `tongs-core`: `Toolset::shared_temp` is new and off by default,
+  `WorkFolder::with_ephemeral_read_only` is `with_session_temp`, `WorkPath::{is_temp, is_shared_temp}` are new, and `WorkFolderError::Outside` has a `temp`.
 - **A thought that fills the context window no longer ends the run.** When the server cut an answer that was one thought
   up to the end of the window, the run sent the whole thought back, was refused as too long, had nothing to compact and
   ended with `context_full`: 2 of 87 Terminal-Bench runs with Qwen4-35B-A3B in a 262,144-token window. Such a thought is

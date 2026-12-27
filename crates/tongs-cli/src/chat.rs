@@ -1096,6 +1096,7 @@ pub(crate) struct Served {
 
 pub(crate) struct Tools {
     shell: ShellConfig,
+    shared_temp: Option<PathBuf>,
     checks: CheckTable,
     stop_checks: StopChecks,
     all: AllPermit,
@@ -1154,6 +1155,7 @@ pub(crate) fn tools_of(
     };
     let tools = Tools {
         shell,
+        shared_temp: sandbox.shared_temp(env),
         checks: CheckTable::builtin().overridden_by(&settings.checks),
         stop_checks: settings.stop_checks.clone(),
         all,
@@ -1245,6 +1247,7 @@ pub(crate) fn with_tools(
 ) -> Result<(HarnessConfig, Vec<String>, Arc<ModeSeat>), Failure> {
     let Tools {
         shell,
+        shared_temp,
         checks,
         stop_checks,
         all,
@@ -1303,7 +1306,8 @@ pub(crate) fn with_tools(
         .rules(rules)
         .protected(protected)
         .frozen_mode(frozen_mode)
-        .outside_reads(OutsideReads::Judged);
+        .outside_reads(OutsideReads::Judged)
+        .shared_temp(shared_temp);
     let toolset = match home {
         Some(home) => toolset.home(home),
         None => toolset,

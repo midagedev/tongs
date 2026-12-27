@@ -214,9 +214,19 @@ fn stays_where_the_model_asked(
     rewritten: &Plan,
 ) -> Result<(), WorkFolderError> {
     for effect in rewritten.effects() {
-        if let Effect::ReadOutside(path) = effect
-            && !original.effects().contains(effect)
-        {
+        let path = match effect {
+            Effect::ReadOutside(path) => path,
+            Effect::Write(path) if path.is_shared_temp() => path,
+            Effect::Read(_)
+            | Effect::Write(_)
+            | Effect::Network { .. }
+            | Effect::Process { .. }
+            | Effect::Host { .. }
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. }
+            | Effect::Skill { .. } => continue,
+        };
+        if !original.effects().contains(effect) {
             return match work.resolve(path.requested()) {
                 Err(outside) => Err(outside),
                 Ok(_) => Err(WorkFolderError::Changed {

@@ -51,7 +51,8 @@ impl ApprovalMode {
             Self::Ask | Self::Plan => true,
             Self::All => false,
             Self::Edits => match effect {
-                Effect::Write(_) | Effect::Memory { .. } | Effect::Skill { .. } => false,
+                Effect::Write(path) => path.is_shared_temp(),
+                Effect::Memory { .. } | Effect::Skill { .. } => false,
                 Effect::Read(_)
                 | Effect::ReadOutside(_)
                 | Effect::Network { .. }

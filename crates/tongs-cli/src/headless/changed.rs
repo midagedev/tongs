@@ -39,6 +39,7 @@ impl Step {
                     | Effect::Memory { .. }
                     | Effect::Skill { .. },
                 ) => continue,
+                (WRITE | EDIT, Effect::Write(path)) if path.is_temp() => continue,
                 (WRITE, Effect::Write(path)) => Self::Writes(path.shown().to_owned()),
                 (EDIT, Effect::Write(path)) => Self::Edits(path.shown().to_owned()),
                 (

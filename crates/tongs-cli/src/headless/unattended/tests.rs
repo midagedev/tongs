@@ -124,6 +124,21 @@ fn a_read_outside_is_told_the_folder_to_add_quoted_when_a_shell_would_split_it()
 }
 
 #[test]
+fn a_write_in_the_shared_temp_folder_is_told_mode_all_and_no_rule_since_none_covers_it() {
+    let dir = TestDir::new("unattended-temp");
+    let (work, temp) = (dir.path().join("work"), dir.path().join("temp"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let path = WorkFolder::new([&work])
+        .unwrap()
+        .with_shared_temp(&temp)
+        .resolve_for_write(temp.join("a.py").to_str().unwrap())
+        .unwrap();
+    let text = refusal(&asked("write", vec![Effect::Write(path)]));
+    assert!(text.ends_with("run with --mode all"), "{text}");
+}
+
+#[test]
 fn a_call_with_no_rule_that_can_cover_it_is_told_the_mode_alone() {
     let request = asked(
         "host_act",

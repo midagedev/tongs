@@ -137,6 +137,7 @@ pub struct Toolset {
     stop: StopChecks,
     home: Option<String>,
     outside_reads: OutsideReads,
+    shared_temp: Option<PathBuf>,
     frozen_mode: FrozenMode,
     frozen_bounds: FrozenBounds,
     jobs: Arc<Jobs>,
@@ -162,6 +163,7 @@ impl Toolset {
             stop: StopChecks::default(),
             home: None,
             outside_reads: OutsideReads::default(),
+            shared_temp: None,
             frozen_mode: FrozenMode::default(),
             frozen_bounds: FrozenBounds::default(),
             jobs: Arc::new(Jobs::default()),
@@ -228,6 +230,12 @@ impl Toolset {
     }
 
     #[must_use]
+    pub fn shared_temp(mut self, dir: Option<PathBuf>) -> Self {
+        self.shared_temp = dir;
+        self
+    }
+
+    #[must_use]
     pub const fn frozen_mode(mut self, mode: FrozenMode) -> Self {
         self.frozen_mode = mode;
         self
@@ -260,6 +268,10 @@ impl Toolset {
             None => work,
         }
         .with_outside_reads(self.outside_reads);
+        let work = match &self.shared_temp {
+            Some(dir) => work.with_shared_temp(dir),
+            None => work,
+        };
         ToolCx::new(work, Arc::clone(&self.executor))
             .with_file_limits(self.files.clone())
             .with_shell(self.shell.clone())
