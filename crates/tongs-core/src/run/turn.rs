@@ -107,6 +107,15 @@ fn length_note() -> String {
     )
 }
 
+// PIN(2026-12-27): design value, design §6.3 (a cut thought the window has no room for). Two of 87 runs ended on such a
+// thought, of 97,203 and 192,862 tokens in a window of 262,144 [m: journals, local Qwen4-35B-A3B, 2026-12-27].
+fn overlong_note() -> String {
+    format!(
+        "{NOTE_LEAD}your last answer was one thought so long that it was cut at the end of the context window, before \
+         any text or tool call. It is not kept. Think briefly, take one small step, and call a tool or answer in text."
+    )
+}
+
 // PIN(2026-12-09): design value, design §6.3 ("else with one context note").
 const UNREADABLE_NOTE: &str = "Your last answer held a tool call the server could not read. Call the tool again, \
      with its arguments as one JSON object that matches its schema.";
@@ -189,6 +198,17 @@ fn fits(completion: &Completion, sent: usize, window: Option<Tokens>) -> bool {
         .is_some_and(|edge| edge < window)
 }
 
+fn cut_thought(answer: &Answer) -> bool {
+    answer.finish.as_deref() == Some(LENGTH)
+        && answer.text.trim().is_empty()
+        && !answer.reasoning.trim().is_empty()
+        && answer.calls.is_empty()
+}
+
+fn cut_off_the_path(entry: &Entry) -> bool {
+    matches!(&entry.body, EntryBody::Empty(empty) if cut_thought(&empty.answer))
+}
+
 fn most_tokens(bytes: usize) -> Tokens {
     Tokens::new(
         u64::try_from(bytes)
@@ -211,6 +231,7 @@ struct Asked {
     ask: Ask,
     room: Room,
     held: Held,
+    overfills: bool,
 }
 
 impl Ask {
@@ -551,6 +572,9 @@ enum Then {
 impl Then {
     fn of(answer: &Answer, asked: Asked) -> Self {
         match TurnCalls::of(answer.calls.clone()) {
+            None if asked.overfills && cut_thought(answer) => {
+                Self::Empty(asked.ask.after_empty(asked.room, Held::Nothing))
+            }
             calls if answer.finish.as_deref() == Some(LENGTH) => Self::Cut(calls),
             Some(calls) => Self::Calls(calls),
             None if answer.held_nothing() => {
@@ -1248,15 +1272,15 @@ impl<'s, 'c> Run<'s, 'c> {
         self.earlier = self.earlier.after(&sending);
         Ok(match sending {
             Sending::Answered(heard) => {
+                let rule = self.state.projection.profile().reasoning;
+                let (bytes, window) = (bytes_of(request), self.state.window());
                 let asked = Asked {
                     ask,
                     room: Room::after(turns, max_turns, cancel.is_cancelled()),
-                    held: Held::of(
-                        &heard.0,
-                        bytes_of(request),
-                        self.state.projection.profile().reasoning,
-                        self.state.window(),
-                    ),
+                    held: Held::of(&heard.0, bytes, rule, window),
+                    overfills: self.ctx.seats.limits.cuts > 0
+                        && rule == ReasoningRule::Send
+                        && !fits(&heard.0, bytes, window),
                 };
                 let decided = self.answered(turns, request, sent, *heard, asked).await?;
                 if empty_at_length(&decided.entry) {
@@ -1896,11 +1920,18 @@ impl<'s, 'c> Run<'s, 'c> {
         last: &mut Arc<Entry>,
     ) -> Result<Next, JournalError> {
         let Some(next) = ask.after_reask(reask) else {
-            return Ok(Next::Stop(Stop::EndTurn));
+            return Ok(Next::Stop(if cut_off_the_path(last) {
+                Stop::Length
+            } else {
+                Stop::EndTurn
+            }));
         };
-        *last = self
-            .append_note(NoteEntry::of(NoteKind::Empty, empty_note()))
-            .await?;
+        let note = if cut_off_the_path(last) {
+            NoteEntry::of(NoteKind::Length, overlong_note())
+        } else {
+            NoteEntry::of(NoteKind::Empty, empty_note())
+        };
+        *last = self.append_note(note).await?;
         Ok(Next::Ask(next))
     }
 
@@ -2495,6 +2526,7 @@ mod tests {
                 ask: Ask::Fresh,
                 room: Room::Left,
                 held: Held::Nothing,
+                overfills: false,
             },
         )
     }

@@ -14,6 +14,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+- **A thought that fills the context window no longer ends the run.** When the server cut an answer that was one thought
+  up to the end of the window, the run sent the whole thought back, was refused as too long, had nothing to compact and
+  ended with `context_full`: 2 of 87 Terminal-Bench runs with Qwen4-35B-A3B in a 262,144-token window. Such a thought is
+  now left out of the next request, a note asks for a brief one, and the run goes on; a second in a row ends it as
+  `length`.
 - **One failed summary no longer leaves a run to fill its context and die there.** When the model answered the summary
   request with a tool call, or the summary was cut, empty or not given, the run stopped compacting for good and ended at
   the window with `context_full`, its work uncommitted: seen once with Qwen4-35B-A3B in a 131,072-token window. The

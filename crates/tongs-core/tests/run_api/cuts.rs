@@ -12,6 +12,7 @@ use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
 use tongs_core::events::Event;
 use tongs_core::run::{Limits, SessionSpec, Stop, UserInput};
 use tongs_core::tools::AllowAll;
+use tongs_core::units::Tokens;
 
 use super::support::{Rig, Step, TempDir, drain, kinds, result_of, rig, tool_spec};
 
@@ -192,5 +193,88 @@ async fn a_call_the_cut_reached_mid_arguments_is_not_run_and_the_run_goes_on() {
         name.as_str(),
         "cut_call",
         "the cut is named, not the arguments' slip"
+    );
+}
+
+const OVERLONG: &str = "Context from tongs, not from the user: your last answer was one thought so long that it was cut \
+                        at the end of the context window, before any text or tool call. It is not kept. Think briefly, \
+                        take one small step, and call a tool or answer in text.";
+const THOUGHT: &str = "Wait, let me reconsider.";
+
+fn overlong() -> Step {
+    Step::reply(&[])
+        .reasoning(&[THOUGHT])
+        .usage(20_000, 0)
+        .completion(80_000)
+        .finish("length")
+}
+
+async fn path_after(rig: &Rig, window: u64) -> (Stop, u32, Vec<&'static str>) {
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    session.set_window(Some(Tokens::new(window))).unwrap();
+    let end = session
+        .prompt(UserInput::typed("Win."), CancellationToken::new())
+        .await
+        .unwrap();
+    let kinds = kinds(&rig.entries(session.id()).await);
+    (end.stop, end.turns, kinds)
+}
+
+#[tokio::test]
+async fn a_cut_thought_the_window_has_no_room_for_is_left_out_and_asked_for_in_brief() {
+    let rig = rig().build(vec![overlong(), Step::reply(&["Done."])]);
+    assert_eq!(
+        path_after(&rig, 100_000).await,
+        (
+            Stop::EndTurn,
+            2,
+            vec!["header", "user", "empty", "note", "assistant"]
+        ),
+        "sent back, the thought would be refused as too long, with nothing before it to compact"
+    );
+    let seen = rig.engine.seen();
+    assert!(seen[1].last.contains(OVERLONG), "{}", seen[1].last);
+    let body = String::from_utf8(seen[1].body.clone()).unwrap();
+    assert!(!body.contains(THOUGHT), "{body}");
+}
+
+#[tokio::test]
+async fn a_cut_thought_the_window_has_room_for_stays_on_the_path() {
+    let rig = rig().build(vec![overlong(), Step::reply(&["Done."])]);
+    assert_eq!(
+        path_after(&rig, 200_000).await,
+        (
+            Stop::EndTurn,
+            2,
+            vec!["header", "user", "assistant", "note", "assistant"]
+        )
+    );
+    assert!(rig.engine.seen()[1].last.contains(NOTE));
+}
+
+#[tokio::test]
+async fn a_second_overlong_thought_in_a_row_ends_the_run() {
+    let rig = rig().build(vec![overlong(), overlong(), Step::reply(&["never"])]);
+    assert_eq!(
+        path_after(&rig, 100_000).await,
+        (
+            Stop::Length,
+            2,
+            vec!["header", "user", "empty", "note", "empty"]
+        )
+    );
+    assert_eq!(rig.engine.left(), 1);
+}
+
+#[tokio::test]
+async fn an_overlong_thought_is_the_length_stop_where_no_go_on_is_granted() {
+    let limits = Limits {
+        cuts: 0,
+        ..Limits::default()
+    };
+    let rig = rig().limits(limits).build(vec![overlong()]);
+    assert_eq!(
+        path_after(&rig, 100_000).await,
+        (Stop::Length, 1, vec!["header", "user", "assistant"])
     );
 }
