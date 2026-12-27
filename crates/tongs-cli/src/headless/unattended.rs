@@ -56,7 +56,11 @@ fn folder_to_add(request: &ApprovalRequest) -> Option<String> {
 }
 
 fn rule_for(request: &ApprovalRequest) -> Option<String> {
-    if request.guard().is_some() {
+    let writes_shared_temp = request
+        .effects()
+        .iter()
+        .any(|effect| matches!(effect, Effect::Write(path) if path.is_shared_temp()));
+    if request.guard().is_some() || writes_shared_temp {
         return None;
     }
     let text = if request.tool().as_str() == "shell" {

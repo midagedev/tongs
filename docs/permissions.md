@@ -22,7 +22,7 @@ tool's commands run in a sandbox that limits where they can write ("The sandbox"
 
 "More than a read" is the tool's own declared effect (`Effect`), never a list of tool names: a write, a move, a
 network call, a process, a page opened in a browser, a host effect and an MCP call are each more than a read. A path outside the work folder is
-refused as `outside_work_folder` in every mode, before any of this, with one exception: `read` of one existing file.
+refused as `outside_work_folder` in every mode, before any of this, with two exceptions: `read` of one existing file, and `write` or `edit` of a temporary file.
 
 **`read` of a file outside the work folder** is judged as `cat` in the shell would be, since a command can read that file
 anyway. `ask` and `edits` ask, and the card names the place the path leads to, links followed; `all` reads it; `plan`
@@ -37,6 +37,16 @@ model whether a file outside exists, in every mode, though not what it holds. To
 
 In `plan` mode the call gets a named refusal as its result, `plan_mode`, which tells the model to describe what it
 would do and wait. The turn goes on; the transcript row for the call reads `plan mode`.
+
+**`write` and `edit` of a temporary file.** In the sandbox, the session's own temp folder (`$TMPDIR` of its commands) is
+written as the work folder is: `edits` and `all` run it, `ask` asks. The refusal of any other place outside names that
+folder. With no sandbox (`--sandbox off`, or a machine that cannot enforce one), the two tools reach the machine's temp
+folder, `$TMPDIR` (else `/tmp`) where that folder exists, since a command can write there anyway. Other programs use that folder, so `ask` and `edits` ask;
+`all` runs it; `plan` refuses it; `tongs run PROMPT` with nobody to ask refuses it as `needs_approval`. An allow rule for
+`write` or `edit` does not grant it. A link there that leads elsewhere is refused, and a state directory or config file of tongs's in
+it is protected as in the work folder: `ask` and `edits` ask with no "always", `all` does not ask. An "always" for such a write covers
+that tool in the whole temp folder. Frozen patterns speak of the work folder and do not hold there, a hook cannot move a
+write there, and a run's `changed` list and its stop checks leave temporary files out. Reading there is a read outside the work folder, above.
 
 ## Notes: `remember` and `forget`
 
@@ -60,7 +70,7 @@ removed, and the modes judge it as a file write:
   run's summary or result; the events carry it as an effect of kind `memory` (`act`, `scope`, `file`, `text`).
 - **Who can write the files.** The model's commands cannot: the sandbox lets a command write the work folder and its
   temp folder only (and the folders `--add-dir` grants for writing), and the state directory is not in either; the file
-  tools reach only the work folder and the folders `--add-dir` names (`outside_work_folder`). Where the state directory lies inside the work folder it is a protected place (`tongs
+  tools write only the work folder, the folders `--add-dir` grants for writing and the temp folder (above). Where the state directory lies inside the work folder it is a protected place (`tongs
   state`), and the sandbox cannot keep a place there read-only (`sandbox_protected_inside_write_root`, below). The
   notes are read once, when a session is created: a line a model saves reaches the next session, not its own.
 
@@ -181,7 +191,7 @@ A rule is one string, at most 200 characters:
 
 | rule | matches |
 |---|---|
-| `read`, `list`, `grep`, `write`, `edit` | every call of that tool |
+| `read`, `list`, `grep`, `write`, `edit` | every call of that tool in the work folder; a deny rule, every call |
 | `shell` | every `shell` call (a deny rule only: as an allow rule it is refused, since it would allow every command) |
 | `shell(PROGRAM ARG ARG)` | a command that is exactly those words |
 | `shell(PROGRAM ARG *)` | a command that starts with those words, anything after them |
@@ -330,8 +340,8 @@ A call that changes a file a later command reads as instructions is a way past t
   and a bare repository (a folder with `HEAD`, `refs` and `objects` and no `.git`) is not protected, because nothing
   there carries the name. If following the link fails (a link loop, an unreadable `.git` file), the chat does not start
   and says why.
-- **The config file of tongs in force** (it holds the allow rules), when it lies inside the work folder.
-- **The state directory of tongs** (the journals hold the grants and the modes), when it lies inside the work folder.
+- **The config file of tongs in force** (it holds the allow rules), when it lies inside the work folder or the temp folder `write` reaches.
+- **The state directory of tongs** (the journals hold the grants and the modes), when it lies there too.
 - **Frozen paths** (`permissions.frozen` in the config file and repeatable `--freeze GLOB` flags, appended in order):
   globs relative to the work folder (`tests/**`, `*.lock`) where a leading `!` carves a path back out and the last
   match wins (`protected: frozen path`). The rule *"a frozen path is not changed by a run without a person saying yes"*

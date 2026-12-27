@@ -135,6 +135,7 @@ impl FrozenRules {
 pub struct Protected {
     config: Option<WorkPath>,
     state: Option<WorkPath>,
+    away: Vec<(Guard, WorkPath)>,
     git: Vec<WorkPath>,
     frozen: Vec<GlobOverride>,
 }
@@ -145,6 +146,7 @@ impl Protected {
         Self {
             config: None,
             state: None,
+            away: Vec::new(),
             git: Vec::new(),
             frozen: Vec::new(),
         }
@@ -155,9 +157,23 @@ impl Protected {
         config: Option<&Path>,
         state: Option<&Path>,
     ) -> Result<Self, WorkFolderError> {
+        let placed = |path: Option<&Path>| -> Result<Option<WorkPath>, WorkFolderError> {
+            Ok(path.map(|path| place(work, path)).transpose()?.flatten())
+        };
+        let (config_place, state_place) = (placed(config)?, placed(state)?);
+        // WHY: a place outside the work folder can still be in the shared temp folder, where the file tools may write.
+        let away = [
+            (Guard::Config, config, &config_place),
+            (Guard::State, state, &state_place),
+        ]
+        .into_iter()
+        .filter(|(_, _, held)| held.is_none())
+        .filter_map(|(guard, path, _)| Some((guard, placed_alone(path?)?)))
+        .collect();
         Ok(Self {
-            config: config.map(|path| place(work, path)).transpose()?.flatten(),
-            state: state.map(|path| place(work, path)).transpose()?.flatten(),
+            config: config_place,
+            state: state_place,
+            away,
             git: git_targets(work)?,
             frozen: Vec::new(),
         })
@@ -230,7 +246,8 @@ impl Protected {
         let config = self.config.iter().map(|place| (Guard::Config, place));
         let state = self.state.iter().map(|place| (Guard::State, place));
         let git = self.git.iter().map(|place| (Guard::Git, place));
-        config.chain(state).chain(git)
+        let away = self.away.iter().map(|(guard, place)| (*guard, place));
+        config.chain(state).chain(away).chain(git)
     }
 
     fn of(&self, path: &WorkPath) -> Option<Guard> {
@@ -292,7 +309,7 @@ impl Protected {
         may_contain_frozen
     }
     fn matches_frozen_path(&self, path: &WorkPath) -> bool {
-        if self.frozen.is_empty() {
+        if self.frozen.is_empty() || path.is_temp() {
             return false;
         }
         let rel = path.below().join("/");
@@ -314,10 +331,30 @@ fn place(work: &WorkFolder, path: &Path) -> Result<Option<WorkPath>, WorkFolderE
     }
 }
 
+fn placed_alone(path: &Path) -> Option<WorkPath> {
+    match placed_below_its_parent(path)? {
+        // WHY: a last part that is a link leads out of its parent, to a place that is already resolved.
+        Err(WorkFolderError::Outside { resolved, .. }) => {
+            placed_below_its_parent(Path::new(&resolved))?.ok()
+        }
+        placed => placed.ok(),
+    }
+}
+
+fn placed_below_its_parent(path: &Path) -> Option<Result<WorkPath, WorkFolderError>> {
+    let above = path
+        .ancestors()
+        .skip(1)
+        .find_map(|above| WorkFolder::new([above]).ok())?;
+    Some(above.resolve(path.to_str()?))
+}
+
 fn git_targets(work: &WorkFolder) -> Result<Vec<WorkPath>, WorkFolderError> {
     let mut found = Vec::new();
     for root in work.roots() {
-        let Some(dot_git) = place(work, Path::new(&format!("{root}/{GIT}")))? else {
+        let named = format!("{root}/{GIT}");
+        let Some(dot_git) = place(work, Path::new(&named))? else {
+            found.extend(placed_alone(Path::new(&named)));
             continue;
         };
         if !dot_git.has_name(GIT) {
@@ -325,7 +362,7 @@ fn git_targets(work: &WorkFolder) -> Result<Vec<WorkPath>, WorkFolderError> {
         }
         if let Some(line) = gitdir_line(&dot_git)? {
             let named = dot_git.as_path().with_file_name(line);
-            if let Some(placed) = place(work, &named)?
+            if let Some(placed) = place(work, &named)?.or_else(|| placed_alone(&named))
                 && !placed.has_name(GIT)
             {
                 found.push(placed);

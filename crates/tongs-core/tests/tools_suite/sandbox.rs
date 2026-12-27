@@ -804,8 +804,73 @@ async fn a_remote_permission_denied_in_ssh_output_does_not_get_the_sandbox_hint(
 }
 
 #[tokio::test]
-async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write_it() {
-    use tongs_core::tools::{EditTool, GrepTool, ListTool, ReadTool, Tool, ToolError, WriteTool};
+async fn write_and_edit_reach_the_session_temp_folder_and_a_refusal_elsewhere_names_it() {
+    use tongs_core::tools::{EditTool, Tool, ToolError, WriteTool};
+
+    let Some(rig) = Rig::confined("sandbox_temp_writable") else {
+        return;
+    };
+    let cancel = CancellationToken::new();
+    let write = WriteTool::new().expect("write tool");
+    let scratch = rig.temp().join("scratch.txt");
+    let write_args = serde_json::json!({
+        "path": scratch.to_str().expect("utf-8"),
+        "content": "hello\n"
+    })
+    .to_string();
+    let write_plan = write
+        .plan(&write_args, &rig.cx)
+        .expect("write plans inside $TMPDIR");
+    write
+        .run(write_plan, &rig.cx, &cancel)
+        .await
+        .expect("write lands inside $TMPDIR");
+
+    let edit = EditTool::new().expect("edit tool");
+    let edit_args = serde_json::json!({
+        "path": scratch.to_str().expect("utf-8"),
+        "old_text": "hello",
+        "new_text": "bye"
+    })
+    .to_string();
+    let edit_plan = edit
+        .plan(&edit_args, &rig.cx)
+        .expect("edit plans inside $TMPDIR");
+    edit.run(edit_plan, &rig.cx, &cancel)
+        .await
+        .expect("edit lands inside $TMPDIR");
+    assert_eq!(
+        fs::read_to_string(&scratch).ok().as_deref(),
+        Some("bye\n"),
+        "the session's own temp folder is as writable to the file tools as to its commands"
+    );
+
+    let placed = rig
+        .cx
+        .work()
+        .resolve_for_write(scratch.to_str().expect("utf-8"))
+        .expect("the scratch file resolves");
+    assert!(placed.is_temp() && !placed.is_shared_temp());
+
+    let shared_args =
+        serde_json::json!({ "path": "/tmp/tongs-shared-scratch.txt", "content": "no" });
+    let Err(ToolError::WorkFolder(refused)) = write.plan(&shared_args.to_string(), &rig.cx) else {
+        panic!("a confined session's write under the shared temp folder is refused");
+    };
+    assert_eq!(refused.name(), "outside_work_folder");
+    assert!(
+        refused.for_model().contains(&format!(
+            "write a temporary file below {}",
+            rig.temp().display()
+        )),
+        "the refusal names the folder that works: {}",
+        refused.for_model()
+    );
+}
+
+#[tokio::test]
+async fn file_tools_can_read_list_and_grep_the_session_temp_folder() {
+    use tongs_core::tools::{GrepTool, ListTool, ReadTool, Tool, ToolError};
     use tongs_core::workfolder::WorkFolderError;
 
     let Some(rig) = Rig::confined("sandbox_temp_readable") else {
@@ -874,35 +939,6 @@ async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write
         grep_out.text().contains("out.diff") && grep_out.text().contains("hello from temp"),
         "grep finds match in $TMPDIR: {}",
         grep_out.text()
-    );
-
-    let write = WriteTool::new().expect("write tool");
-    let write_args = serde_json::json!({
-        "path": rig.temp().join("nope.txt").to_str().expect("utf-8"),
-        "content": "no"
-    })
-    .to_string();
-    assert!(
-        matches!(
-            write.plan(&write_args, &rig.cx),
-            Err(ToolError::WorkFolder(WorkFolderError::ReadOnly { .. }))
-        ),
-        "write into $TMPDIR stays refused as read_only"
-    );
-
-    let edit = EditTool::new().expect("edit tool");
-    let edit_args = serde_json::json!({
-        "path": temp_file,
-        "old_text": "hello",
-        "new_text": "bye"
-    })
-    .to_string();
-    assert!(
-        matches!(
-            edit.plan(&edit_args, &rig.cx),
-            Err(ToolError::WorkFolder(WorkFolderError::ReadOnly { .. }))
-        ),
-        "edit inside $TMPDIR stays refused as read_only"
     );
 
     assert_eq!(

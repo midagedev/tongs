@@ -69,6 +69,14 @@ impl Held {
         self.state.clone()
     }
 
+    // WHY: unconfined, a command writes in the machine's temp folder anyway, so the file tools may too.
+    pub(crate) fn shared_temp(&self, env: Env<'_>) -> Option<PathBuf> {
+        match self.state {
+            SandboxState::Off | SandboxState::NoSandbox(_) => Some(base_of(env)),
+            SandboxState::Enforced { .. } | SandboxState::Refused(_) => None,
+        }
+    }
+
     pub(crate) fn row(&self) -> Option<String> {
         self.row.clone()
     }

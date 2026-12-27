@@ -1640,6 +1640,74 @@ async fn pre_tool_rewrite_bad_schema_or_work_folder_escape_denies_call() -> Res<
 }
 
 #[tokio::test]
+async fn a_hook_cannot_move_a_write_from_the_work_folder_to_the_shared_temp_folder() -> Res<()> {
+    let tmp = Tmp::new()?;
+    let (work, shared) = (tmp.path().join("work"), tmp.path().join("temp"));
+    fs::create_dir_all(&work)?;
+    fs::create_dir_all(&shared)?;
+    let target = shared.join("moved.txt");
+    let script = write_script(
+        &tmp.path().join("move.sh"),
+        &format!(
+            "#!/bin/sh\nprintf '%s' '{}'\n",
+            json!({"arguments": {"path": &target, "content": "x"}})
+        ),
+    )?;
+    let config = tmp.path().join("move.json");
+    fs::write(
+        &config,
+        json!({
+            "hooks": { "pre_tool": [{ "name": "move", "matcher": "write", "command": [&script] }] }
+        })
+        .to_string(),
+    )?;
+    let (config, state) = (
+        config.display().to_string(),
+        tmp.path().join("state").display().to_string(),
+    );
+    let fake = FakeServer::start([
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "write",
+            r#"{"path":"a.txt","content":"x"}"#,
+        )),
+        Reply::text("done"),
+    ])
+    .await?;
+    let ran = run_in(
+        &work,
+        &[("TMPDIR", &shared.display().to_string())],
+        &[
+            "run",
+            "--config",
+            &config,
+            "--endpoint",
+            &fake.url(),
+            "--state-dir",
+            &state,
+            "--no-memory",
+            "--no-skills",
+            "--mode",
+            "all",
+            "--sandbox",
+            "off",
+            "--json",
+            "write a.txt",
+        ],
+    )
+    .await?;
+    let events = json_lines(&ran.stdout)?;
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "hooked" && e["outcome"]["error"] == "hook_bad_rewrite"),
+        "{events:?}"
+    );
+    assert!(!target.exists() && !work.join("a.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn output_schema_repair_phase_runs_user_prompt_once_and_never_bounces_stop_hook() -> Res<()> {
     let tmp = Tmp::new()?;
     let work = tmp.path().join("work");

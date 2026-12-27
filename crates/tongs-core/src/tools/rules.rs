@@ -341,8 +341,10 @@ fn parse_shape(text: &str, allow_bare_shell: bool, known: &[&str]) -> Result<Sha
 fn shape_matches(shape: &Shape, sense: Sense, plan: &Plan) -> bool {
     match shape {
         Shape::Tool(name) => {
-            // WHY: a rule for `read` was written when a read ended at the work folder, so it does not grant one outside.
-            plan.tool() == name && (sense == Sense::Deny || read_outside(plan).is_none())
+            // WHY: a rule that names a file tool speaks of the work folder, so it does not grant a file outside it.
+            plan.tool() == name
+                && (sense == Sense::Deny
+                    || (read_outside(plan).is_none() && !writes_shared_temp(plan)))
         }
         Shape::Server(server) => plan
             .effects()
@@ -352,6 +354,12 @@ fn shape_matches(shape: &Shape, sense: Sense, plan: &Plan) -> bool {
             plan.tool().as_str() == "shell" && admits_commands(sense, pattern, plan.effects())
         }
     }
+}
+
+fn writes_shared_temp(plan: &Plan) -> bool {
+    plan.effects()
+        .iter()
+        .any(|effect| matches!(effect, Effect::Write(path) if path.is_shared_temp()))
 }
 
 fn read_outside(plan: &Plan) -> Option<&WorkPath> {

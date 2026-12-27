@@ -328,7 +328,7 @@ async fn due_now(
             .into_iter()
             .filter_map(|requested| {
                 let place = work.resolve(&requested).ok()?;
-                Some((requested, place))
+                (!place.is_temp()).then_some((requested, place))
             })
             .collect();
         record.commands_due(&places, &checks)

@@ -998,7 +998,12 @@ Every path in a plan is resolved, symlinks followed, and must lie under a root t
 host set `Toolset::outside_reads(OutsideReads::Judged)`, as the `tongs` command does (the default is `Refused`): its plan
 holds `Effect::ReadOutside`, which the gate judges as it judges a command that reads (`docs/permissions.md`, "The four
 modes"). The file is opened from `/` through the same `Dir`, no link followed, and `/proc` and `/dev` stay refused,
-because the tool reads as tongs and not as a child of it (`tools_suite/outside_reads.rs`). A path whose first component is exactly `~` is
+because the tool reads as tongs and not as a child of it (`tools_suite/outside_reads.rs`). The other exception is a
+temporary file of `write` and `edit` (2026-12-27): the sandbox's temp folder is a root beside the granted ones,
+read-write, and where commands are unconfined the host may name the machine's (`Toolset::shared_temp`, off by default),
+which only `resolve_for_write` reaches; its path says `is_shared_temp`, and the gate asks for it in `edits` and past an
+allow rule (`tools_suite/shared_temp.rs`). `Protected` keeps the state directory and the config file as places also when
+they lie outside the work folder, for that folder's sake. A path whose first component is exactly `~` is
 the person's home folder, read once, in the resolver (`resolve_homed`) and in no tool: the host gives the home folder
 (`Toolset::home`; the `tongs` command gives `$HOME`, the one source it has of it, and `tongs-core` reads no environment),
 the rest of the path is placed under it, and the result is judged as any absolute path is. `~name` is `other_home` (no
@@ -1399,7 +1404,7 @@ that must be used, the trap. Memory keeps those as **plain text the person owns*
   set), and `/memory` in a chat draws the same listing in the transcript.
 - **Who can write the files.** The model's `shell` commands cannot: the sandbox lets a command write the work folder and
   its temp folder only (permissions, "The sandbox"), and the state directory is in neither unless the person put it inside
-  the work folder, where it is a protected place; the file tools reach only the work folder and the folders `--add-dir` names. A note is not a change of
+  the work folder, where it is a protected place; the file tools write only that folder, the folders `--add-dir` grants for writing and the temp folder (§7.4). A note is not a change of
   the work folder, so `changed` does not list it.
 - **A line is data, and the risk that stays.** tongs follows no instruction in a line, and the note names its lines as
   notes that may be out of date. A model that has read a hostile file can still ask `remember` to save a line that says

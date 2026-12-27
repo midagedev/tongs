@@ -53,6 +53,7 @@ pub enum WorkFolderError {
         requested: String,
         resolved: String,
         roots: Vec<String>,
+        temp: Option<String>,
     },
     #[error(
         "no_home: {requested} starts with ~, the home folder, which this session does not know — use a path inside the work folder (a folder named ~ there is written ./~)"
@@ -119,6 +120,15 @@ impl WorkFolderError {
         match self {
             Self::NotGranted => format!(
                 "{name}: no folder is available to this session; tell the user a folder must be granted."
+            ),
+            Self::Outside {
+                requested,
+                roots,
+                temp: Some(temp),
+                ..
+            } => format!(
+                "{name}: {requested} is outside the work folder ({}); write a temporary file below {temp}, any other file inside the work folder, or tell the user the folder must be granted with `--add-dir PATH`.",
+                roots.join(", ")
             ),
             Self::Outside {
                 requested, roots, ..
