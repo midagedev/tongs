@@ -12,6 +12,14 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## Unreleased
+
+- **The nudge no longer asks for a `shell` call the tool refuses.** A run told that a job of its own still runs was
+  offered "start it again with keep", and `keep` without `run_in_background` is `bad_arguments`: 2 of 87
+  Terminal-Bench runs followed the line and lost a turn [m: the runs' journals, 2026-12-28]. The nudge now says "start
+  it again with run_in_background and keep", and the refusal says what to send. Only a job started fresh can outlive
+  tongs: a group a foreground call hands over writes into tongs's pipe and its group is killed at the exit.
+
 ## 0.1.10 — 2026-12-27
 
 - **`write` and `edit` reach the temp folder.** Models put a scratch script in `/tmp`, and `write` refused it: in 20 of 87

@@ -876,7 +876,8 @@ impl Tool for ShellTool {
         }
         if args.keep && !args.run_in_background {
             return Err(bad(
-                "keep applies only to a job started with run_in_background",
+                "keep applies to a job run_in_background starts; send run_in_background with it, and the job stays \
+                 running after tongs ends",
             ));
         }
         let cwd = cx.work().resolve(args.cwd.as_deref().unwrap_or("."))?;

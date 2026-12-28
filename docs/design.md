@@ -1228,7 +1228,7 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   (`Session::wake`: no user entry, the note is the request's last entry) once the chat is free and its composer empty,
   so a draft or a card holds it back; a person's job (`!cmd &`) gets its transcript row only and never wakes the model.
   An unattended run (`tongs run`, `Session::nudge_jobs`) that answers while jobs it started still run is told once,
-  `[N] still running: wait for it, stop it with stop, or start it again with keep …`, through the todo nudge's
+  `[N] still running: wait for it, stop it with stop, or start it again with run_in_background and keep …`, through the todo nudge's
   once-a-run slot, and its next answer ends the run, which stops them. **`stop: "N"`, `"%N"` or `"all"`** stops jobs
   of the session (the model's own; a person's `/jobs kill` takes any, and its end is told at the model's next request
   without waking it). A stop has no effect to approve, so it runs in every mode, `plan` included: `SIGTERM` to the
@@ -1239,7 +1239,12 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   returns `JobsLeft { stopped, kept }` beside the end hooks' result; `tongs run`'s result has them as `jobs`. A harness
   dropped without it (a panic, a second signal) kills them, as a dropped foreground command is. **`keep: true`** (with
   `run_in_background`) is a job that outlives tongs: its output is the log file's own descriptor, tongs never signals
-  its group, and it is still told when it ends while tongs runs, with no last lines. **How a call runs is part of its
+  its group, and it is still told when it ends while tongs runs, with no last lines. **`keep` without
+  `run_in_background` is `bad_arguments`**, and its refusal names what to send (2026-12-28): only a job started fresh
+  can outlive tongs, since its group is spawned with no pgid of tongs's to signal, while a group handed over by a
+  foreground call writes into tongs's pipe and `Group::drop` kills it at the exit. The nudge above said "start it again
+  with keep", which the tool then refused: in 2 of 87 Terminal-Bench runs the model followed that line and lost the
+  turn `[m: journals, local Qwen4-35B-A3B, 2026-12-28]`. **How a call runs is part of its
   approval**: `Effect::Process` carries `runs` (foreground, background, kept), an "always" for one covers neither other
   (`process:CMD`, `background:CMD`, `kept:CMD`), and an allow rule covers a background job, which the session's end
   stops as it stops `CMD &`, but never a kept one. **An ended job leaves the table** once its end was told and eight
