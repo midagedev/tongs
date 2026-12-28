@@ -1101,6 +1101,7 @@ fn tongs_own(work: &Path) -> Vec<Kept> {
     Kept::of(&protected)
 }
 
+#[cfg(target_os = "linux")]
 fn tongs_state(work: &Path) -> Vec<Kept> {
     fs::create_dir_all(work.join("state")).expect("the state directory");
     let folder = WorkFolder::new([work]).expect("the work folder");
@@ -1569,16 +1570,14 @@ async fn seatbelt_blocks_all_eight_shell_roads_onto_frozen_globs_while_allowing_
         let report = rig.run(cmd).await;
         assert!(
             matches!(report.ended, Ended::Exited { code } if code != 0),
-            "{label}: expected non-zero exit under Seatbelt, got {:?}",
-            report
+            "{label}: expected non-zero exit under Seatbelt, got {report:?}"
         );
     }
     if work.join("TESTS/spec.txt").exists() {
         let report = rig.run("echo x > TESTS/spec.txt").await;
         assert!(
             matches!(report.ended, Ended::Exited { code } if code != 0),
-            "case_alias: expected non-zero exit under Seatbelt, got {:?}",
-            report
+            "case_alias: expected non-zero exit under Seatbelt, got {report:?}"
         );
     }
     assert_eq!(
