@@ -1231,20 +1231,31 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   `[N] still running: wait for it, stop it with stop, or start it again with run_in_background and keep …`, through the todo nudge's
   once-a-run slot, and its next answer ends the run, which stops them. **`stop: "N"`, `"%N"` or `"all"`** stops jobs
   of the session (the model's own; a person's `/jobs kill` takes any, and its end is told at the model's next request
-  without waking it). A stop has no effect to approve, so it runs in every mode, `plan` included: `SIGTERM` to the
-  group, `SIGKILL` after the executor's grace, from tongs itself, so the macOS sandbox, which lets a confined process signal only its own sandbox, no longer
+  without waking it). A stop alone has no effect to approve, so it runs in
+  every mode, `plan` included: `SIGTERM` to the group, `SIGKILL` after the executor's grace, from tongs itself, so the macOS sandbox, which lets a confined process signal only its own sandbox, no longer
   stands in the way. At most 8 jobs run at once (`MOST_JOBS`); a ninth `run_in_background` is `too_many_jobs`, and a
-  foreground call past the eighth stops what it leaves, as before. **The end of a session** (`Session::end_session`,
+  foreground call past the eighth stops what it leaves, as before. **A `stop` may carry a command** (2026-12-28): the
+  jobs are stopped first, then the command runs as any does, and the result is the stop's line and the command's own.
+  The stop comes after the work folder and the sandbox are read, so a call refused there stops no job, and before the
+  job table is, so `stop: "all"` with a `run_in_background` command makes room for the job that call starts. What can
+  still fail after it is the launch: then the result is that error alone, and the stop is told at the next request as
+  any job's end is (`[N] was stopped after T`). A `stop` whose command is blank is a stop alone, as it was. Such a call
+  carries the command's effect, so it is approved as that command is, and `plan` mode refuses the whole of it and stops
+  nothing; the card names the stop (`stops job 3 first`, `stops every job of the session first`). Until 2026-12-28 a
+  `stop` with a command was `bad_arguments`: in 5 of 2,072 Terminal-Bench runs the model sent that shape (four of them
+  with a filler command, `true` or `echo ok`), and 3 of those runs ended at `slip_limit`, two refusals in a row, with
+  14 to 24 minutes of their time left `[m: journals, local Qwen4-35B-A3B and a hosted Qwen4, 2026-12-28]`. **The end of a session** (`Session::end_session`,
   which `tongs run` calls at its end and the chat calls when it quits or moves to another session) stops its jobs and
   returns `JobsLeft { stopped, kept }` beside the end hooks' result; `tongs run`'s result has them as `jobs`. A harness
   dropped without it (a panic, a second signal) kills them, as a dropped foreground command is. **`keep: true`** (with
   `run_in_background`) is a job that outlives tongs: its output is the log file's own descriptor, tongs never signals
-  its group, and it is still told when it ends while tongs runs, with no last lines. **`keep` without
-  `run_in_background` is `bad_arguments`**, and its refusal names what to send (2026-12-28): only a job started fresh
-  can outlive tongs, since its group is spawned with no pgid of tongs's to signal, while a group handed over by a
-  foreground call writes into tongs's pipe and `Group::drop` kills it at the exit. The nudge above said "start it again
-  with keep", which the tool then refused: in 2 of 87 Terminal-Bench runs the model followed that line and lost the
-  turn `[m: journals, local Qwen4-35B-A3B, 2026-12-28]`. **How a call runs is part of its
+  its group, and it is still told when it ends while tongs runs, with no last lines. **`keep` without `run_in_background`
+  is still `bad_arguments`**, and its refusal now names what to send (2026-12-28): only a job started fresh can outlive
+  tongs, since its group is spawned with no pgid of tongs's to signal and its output is the log file's own descriptor,
+  while a group handed over by a foreground call writes into tongs's pipe and is killed by `Group::drop` at the exit.
+  The nudge a run gets while a job of its own runs said "start it again with keep", which the tool then refused: in 2 of
+  87 Terminal-Bench runs the model followed that line and lost the turn `[m: journals, local Qwen4-35B-A3B,
+  2026-12-28]`. The nudge now says "start it again with run_in_background and keep". **How a call runs is part of its
   approval**: `Effect::Process` carries `runs` (foreground, background, kept), an "always" for one covers neither other
   (`process:CMD`, `background:CMD`, `kept:CMD`), and an allow rule covers a background job, which the session's end
   stops as it stops `CMD &`, but never a kept one. **An ended job leaves the table** once its end was told and eight

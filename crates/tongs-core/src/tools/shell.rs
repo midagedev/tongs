@@ -54,7 +54,7 @@ fn description() -> String {
     )
 }
 
-const SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line, run with sh -c."},"cwd":{"type":"string","description":"The folder to run in. Default: the work folder."},"timeout_s":{"type":"integer","description":"Seconds before the command is ended. There is a default and a limit."},"run_in_background":{"type":"boolean","description":"Return at once and keep the command running as a job."},"keep":{"type":"boolean","description":"With run_in_background, leave the job running after tongs ends."},"stop":{"type":"string","description":"A job number, or all: stop those jobs instead of running a command."}},"additionalProperties":false}"#;
+const SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line, run with sh -c."},"cwd":{"type":"string","description":"The folder to run in. Default: the work folder."},"timeout_s":{"type":"integer","description":"Seconds before the command is ended. There is a default and a limit."},"run_in_background":{"type":"boolean","description":"Return at once and keep the command running as a job."},"keep":{"type":"boolean","description":"With run_in_background, leave the job running after tongs ends."},"stop":{"type":"string","description":"A job number, or all: stop those jobs. With a command, they are stopped before it runs."}},"additionalProperties":false}"#;
 
 const NAME: &str = "shell";
 
@@ -119,6 +119,16 @@ const LEFT_RUNNING: &str = "note: a background process was still running when th
 pub const STOPPED_BACKGROUND_NOTICE: &str =
     "a background process was still running when the command ended and was stopped";
 
+const STOPPED_NOTHING: &str = "no running job of yours to stop";
+
+// WHY: a call that stops jobs and runs a command says both, the stop first, as it happened.
+fn after_stopping(stopped: Option<String>, mut job: JobStarted) -> JobStarted {
+    if let Some(said) = stopped {
+        job.line = format!("{said}\n{}", job.line);
+    }
+    job
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
     Default { ceiling: Millis },
@@ -162,6 +172,7 @@ impl Limit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellReport {
+    pub stopped: Option<String>,
     pub ended: Ended,
     pub output: Captured,
     pub output_end: OutputEnd,
@@ -184,7 +195,10 @@ pub struct JobStarted {
 impl ShellReport {
     #[must_use]
     pub fn render(&self) -> String {
-        let mut out = format!("{}\n", self.end().status());
+        let mut out = match &self.stopped {
+            Some(said) => format!("{said}\n{}\n", self.end().status()),
+            None => format!("{}\n", self.end().status()),
+        };
         if let Some(asked) = self.clamped_from {
             push_fmt(
                 &mut out,
@@ -576,20 +590,14 @@ impl ShellTool {
         cancel: &CancellationToken,
     ) -> Result<Ran, ToolError> {
         let args: Args = parse_args(plan.tool(), plan.arguments())?;
-        if let Some(which) = args.stop() {
-            let session = cx.site().ok_or(ToolError::JobOutsideRun)?.session;
-            let stopped = cx
-                .jobs()
-                .stop(session, which, self.whose == Whose::Person)
-                .await;
-            let text = Jobs::said_stopped(&stopped);
-            return Ok(Ran::Job(JobStarted {
-                line: text.unwrap_or_else(|| String::from("no running job of yours to stop")),
-                row: String::new(),
-            }));
-        }
         let [Effect::Process { command, cwd, .. }] = plan.effects() else {
-            return Err(plan.foreign());
+            return match args.stop() {
+                Some(which) => Ok(Ran::Job(JobStarted {
+                    line: self.stopping(which, cx).await?,
+                    row: String::new(),
+                })),
+                None => Err(plan.foreign()),
+            };
         };
         let config = cx.shell();
         let (timeout, clamped_from, limit) = Limit::settle(
@@ -605,12 +613,19 @@ impl ShellTool {
             env: self.whose.env(config),
             confine,
         };
+        // WHY: the stop comes after the work folder and the sandbox are read, so a call refused there stops no job, and
+        // before the job table is, so stopping jobs makes room for the one this call starts.
+        let stopped = match args.stop() {
+            Some(which) => Some(self.stopping(which, cx).await?),
+            None => None,
+        };
         let mut spool = Spool::waiting(cx.work());
         let home = job_home(cx);
         let person = self.whose == Whose::Person;
         if args.run_in_background {
+            let session = home?;
             let job = Job {
-                session: home?,
+                session,
                 command,
                 kept: args.keep,
                 person,
@@ -618,7 +633,7 @@ impl ShellTool {
             return job
                 .start(cx, &request, spool, Handed::Fresh, Vec::new(), cancel)
                 .await
-                .map(Ran::Job);
+                .map(|job| Ran::Job(after_stopping(stopped, job)));
         }
         let cap = usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX);
         let kills = self.kill_count.so_far(cancel).await;
@@ -642,7 +657,9 @@ impl ShellTool {
             };
             let handed = Handed::Moved(running, ticket);
             let started = job.start(cx, &request, spool, handed, printed(&output), cancel);
-            return started.await.map(Ran::Job);
+            return started
+                .await
+                .map(|job| Ran::Job(after_stopping(stopped, job)));
         };
         let (job, log) = match home {
             Ok(session)
@@ -668,6 +685,7 @@ impl ShellTool {
         let memory_kill = self.kill_count.since(kills, cancel).await;
         let denial_hint = denial_hint(command, request.confine.level(), done.ended, &output);
         Ok(Ran::Report(ShellReport {
+            stopped,
             ended: done.ended,
             output,
             output_end: done.output_end,
@@ -680,6 +698,15 @@ impl ShellTool {
             log,
             job,
         }))
+    }
+
+    async fn stopping(&self, which: Which, cx: &ToolCx) -> Result<String, ToolError> {
+        let session = cx.site().ok_or(ToolError::JobOutsideRun)?.session;
+        let stopped = cx
+            .jobs()
+            .stop(session, which, self.whose == Whose::Person)
+            .await;
+        Ok(Jobs::said_stopped(&stopped).unwrap_or_else(|| STOPPED_NOTHING.to_owned()))
     }
 
     fn confinement(&self, cx: &ToolCx) -> Result<Confine, ToolError> {
@@ -862,13 +889,15 @@ impl Tool for ShellTool {
             tool: self.spec.name().to_string(),
             detail: detail.to_owned(),
         };
+        let alone = args.command.trim().is_empty();
         if args.stop.is_some() {
-            if args.stop().is_some() && args.command.is_empty() {
+            if args.stop().is_none() {
+                return Err(bad("stop takes a job number or all"));
+            }
+            if alone {
                 return Ok(Plan::new(self.spec.name().clone(), arguments, Vec::new()));
             }
-            return Err(bad("stop takes a job number or all, and no command"));
-        }
-        if args.command.trim().is_empty() {
+        } else if alone {
             return Err(bad("command is empty; send the command line to run"));
         }
         if args.timeout_s == Some(0) {
@@ -1593,6 +1622,7 @@ mod tests {
 
     fn report(output: Captured, output_end: OutputEnd) -> ShellReport {
         ShellReport {
+            stopped: None,
             ended: Ended::Exited { code: 0 },
             output,
             output_end,

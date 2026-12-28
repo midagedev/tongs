@@ -2030,6 +2030,7 @@ fn reason_of(events: &[UiEvent]) -> &Reason {
 
 fn shell_result(output: &str, denial_hint: Option<Sandbox>) -> (ShellReport, CallOutcome) {
     let report = ShellReport {
+        stopped: None,
         ended: ShellEnded::Exited { code: 1 },
         output: Captured {
             head: output.to_owned(),
@@ -2718,6 +2719,23 @@ fn a_shell_cards_guard_says_plainly_that_the_call_runs_on_as_a_job_and_whether_i
         guard_of(r#"{"command":"npm run dev","run_in_background":true,"keep":true}"#).as_deref(),
         Some("runs on as a job that keeps running after the chat ends"),
         "and a kept one that it outlives the chat"
+    );
+    assert_eq!(
+        guard_of(r#"{"command":"npm run dev","stop":"3"}"#).as_deref(),
+        Some("stops job 3 first"),
+        "a stop that rides with a command is on the card: it is in no effect of the plan"
+    );
+    assert_eq!(
+        guard_of(r#"{"command":"npm run dev","stop":"%3"}"#).as_deref(),
+        Some("stops job 3 first"),
+        "the job's number is said as the rows say it"
+    );
+    assert_eq!(
+        guard_of(r#"{"command":"npm run dev","stop":"all","run_in_background":true}"#).as_deref(),
+        Some(
+            "stops every job of the session first · runs on as a job past this call, stopped when the session ends"
+        ),
+        "all is said in words, and each part of the guard is there"
     );
     let mcp = asked_mcp("docs", "search", r#"{"run_in_background":true}"#);
     assert!(
