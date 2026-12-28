@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use tongs_core::tools::{
     Engine, Kept, Probe, Protected, Sandbox, SandboxChoice, SandboxState, Unavailable,
 };
+#[cfg(target_os = "linux")]
 use tongs_core::workfolder::WorkFolder;
 
 use tongs_tui::SandboxShown;

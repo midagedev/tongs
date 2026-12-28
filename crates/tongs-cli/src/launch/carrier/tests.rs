@@ -1,4 +1,4 @@
-use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::fd::OwnedFd;
 
 use rustix::io::{Errno, read};
 
@@ -54,6 +54,8 @@ fn a_regular_file_is_not_the_pair() {
 
 #[cfg(target_os = "linux")]
 mod memory_file {
+    use std::os::fd::AsRawFd as _;
+
     use rustix::fs::{MemfdFlags, memfd_create};
 
     use super::*;

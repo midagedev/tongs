@@ -119,6 +119,10 @@ fn harden() -> Result<(), LaunchError> {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the shape is the Linux one's, where hardening can fail"
+)]
 fn harden() -> Result<(), LaunchError> {
     Ok(())
 }
