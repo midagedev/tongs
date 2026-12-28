@@ -365,6 +365,119 @@ async fn keep_without_background_is_a_bad_argument_that_says_what_to_send() {
 }
 
 #[tokio::test]
+async fn a_stop_whose_command_the_work_folder_refuses_stops_no_job() {
+    let (dir, work) = two("jobs-stop-refused");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call("c1", "shell", &job("exec sleep 300")),
+            Step::reply(&[]).call(
+                "c2",
+                "shell",
+                &json!({ "command": "echo x", "cwd": "../outside", "stop": "1" }),
+            ),
+            Step::reply(&["Refused."]),
+        ],
+    )
+    .await;
+    let pgid = group_of(&output_of(&rig, &session, "c1").await);
+    match result_of(&rig.entries(session.id()).await, "c2") {
+        ToolResult::Error { name, .. } => assert_eq!(
+            name.as_str(),
+            "outside_work_folder",
+            "the folder refuses the call"
+        ),
+        other => panic!("a cwd outside the work folder is refused, not {other:?}"),
+    }
+    assert!(alive(pgid), "and the job it named still runs");
+    let (left, hooked) =
+        within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
+    hooked.unwrap();
+    assert_eq!(left.stopped, vec!["shell-1".to_owned()], "the end stops it");
+}
+
+#[tokio::test]
+async fn a_stop_with_a_background_command_makes_room_for_the_job_it_starts() {
+    let (dir, work) = two("jobs-stop-for-room");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    let mut filling = Step::reply(&[]);
+    for name in ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"] {
+        filling = filling.call(name, "shell", &job("exec sleep 300"));
+    }
+    prompt(
+        &rig,
+        &session,
+        vec![
+            filling,
+            Step::reply(&[]).call(
+                "c1",
+                "shell",
+                &json!({ "command": "exec sleep 300", "run_in_background": true, "stop": "all" }),
+            ),
+            Step::reply(&["Swapped."]),
+        ],
+    )
+    .await;
+    let text = output_of(&rig, &session, "c1").await;
+    assert!(
+        text.starts_with(
+            "stopped [1] [2] [3] [4] [5] [6] [7] [8]\n[9] running in the background: pid "
+        ),
+        "the eight are stopped and the ninth starts: {text}"
+    );
+    let (left, hooked) =
+        within(session.end_session(SessionEndReason::Done, CancellationToken::new())).await;
+    hooked.unwrap();
+    assert_eq!(
+        left.stopped,
+        vec!["shell-9".to_owned()],
+        "only the new job runs at the end"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_with_a_command_stops_the_jobs_first_and_the_result_says_both() {
+    let (dir, work) = two("jobs-stop-and-run");
+    let rig = dir_rig(&dir);
+    let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
+    prompt(
+        &rig,
+        &session,
+        vec![
+            Step::reply(&[]).call("c1", "shell", &job("exec sleep 300")),
+            Step::reply(&[]).call(
+                "c2",
+                "shell",
+                &json!({ "command": "echo after", "stop": "1" }),
+            ),
+            Step::reply(&[]).call(
+                "c3",
+                "shell",
+                &json!({ "command": "echo again", "stop": "all" }),
+            ),
+            Step::reply(&["Done."]),
+        ],
+    )
+    .await;
+    let pgid = group_of(&output_of(&rig, &session, "c1").await);
+    assert_eq!(
+        output_of(&rig, &session, "c2").await,
+        "stopped [1]\nexit_code: 0\nafter\n",
+        "the stop is said first, then the command's own result"
+    );
+    assert_eq!(
+        output_of(&rig, &session, "c3").await,
+        "no running job of yours to stop\nexit_code: 0\nagain\n",
+        "a stop that found nothing says so and the command still runs"
+    );
+    assert!(gone_within_5s(pgid).await, "the job's group is gone");
+}
+
+#[tokio::test]
 async fn a_job_that_ends_while_the_run_goes_on_is_told_in_the_same_run() {
     let (dir, work) = two("jobs-mid-run");
     let rig = dir_rig(&dir);

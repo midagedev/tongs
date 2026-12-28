@@ -14,11 +14,22 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+- **A `shell` call may stop jobs and run a command.** `stop` with a `command` was `bad_arguments`, and two refusals in a
+  row end an unattended run at `slip_limit`: of 2,072 Terminal-Bench runs 5 sent that shape (four with a filler command,
+  `true` or `echo ok`), and 3 of them ended there with 14 to 24 minutes of their time left, one while restarting the
+  server its task is graded on [m: the runs' journals, 2026-12-28]. The jobs are now stopped first and the command runs
+  as any does; the result is the stop's line and the command's own. A call the work folder or the sandbox refuses stops
+  no job, `stop: "all"` with a `run_in_background` command makes room for the job it starts, and the chat's approval
+  card names the stop. A launch that fails after the stop answers with that error alone; the stop is told at the next
+  request, as any job's end is. In `plan` mode the whole call is refused and nothing is stopped, where a stop alone has
+  nothing to approve.
 - **The nudge no longer asks for a `shell` call the tool refuses.** A run told that a job of its own still runs was
   offered "start it again with keep", and `keep` without `run_in_background` is `bad_arguments`: 2 of 87
   Terminal-Bench runs followed the line and lost a turn [m: the runs' journals, 2026-12-28]. The nudge now says "start
   it again with run_in_background and keep", and the refusal says what to send. Only a job started fresh can outlive
   tongs: a group a foreground call hands over writes into tongs's pipe and its group is killed at the exit.
+- The `shell` schema's `stop` says it (20 bytes; the first request of `tests/golden/tools` is 9,094 bytes, 9,114 after
+  [m: `wc -c`, 2026-12-28]). `tongs-core`: `ShellReport` has a `stopped`.
 
 ## 0.1.10 — 2026-12-27
 
