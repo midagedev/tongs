@@ -416,7 +416,7 @@ impl Jobs {
             told = true;
             push_fmt(&mut text, format_args!("[{}]", view.number));
         }
-        text.push_str(" still running: wait for it, stop it with stop, or start it again with keep to leave it running on purpose; what still runs when the run ends is stopped.");
+        text.push_str(" still running: wait for it, stop it with stop, or start it again with run_in_background and keep to leave it running on purpose; what still runs when the run ends is stopped.");
         told.then_some(text)
     }
 

@@ -339,7 +339,7 @@ async fn a_ninth_job_at_once_is_refused_by_name() {
 }
 
 #[tokio::test]
-async fn keep_without_background_is_a_bad_argument() {
+async fn keep_without_background_is_a_bad_argument_that_says_what_to_send() {
     let (dir, work) = two("jobs-keep-alone");
     let rig = dir_rig(&dir);
     let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
@@ -353,7 +353,13 @@ async fn keep_without_background_is_a_bad_argument() {
     )
     .await;
     match result_of(&rig.entries(session.id()).await, "c1") {
-        ToolResult::Error { name, .. } => assert_eq!(name.as_str(), "bad_arguments", "keep alone"),
+        ToolResult::Error { name, message } => {
+            assert_eq!(name.as_str(), "bad_arguments", "keep alone");
+            assert!(
+                message.contains("send run_in_background with it"),
+                "the refusal says what to send instead: {message}"
+            );
+        }
         other => panic!("keep alone is refused, not {other:?}"),
     }
 }
@@ -807,7 +813,7 @@ async fn an_unattended_run_that_answers_with_a_job_running_is_told_once_and_goes
     let notes = job_notes(&rig, &session).await;
     assert_eq!(
         notes,
-        vec!["Context from tongs, not from the user: [1] still running: wait for it, stop it with stop, or start it again with keep to leave it running on purpose; what still runs when the run ends is stopped.".to_owned()],
+        vec!["Context from tongs, not from the user: [1] still running: wait for it, stop it with stop, or start it again with run_in_background and keep to leave it running on purpose; what still runs when the run ends is stopped.".to_owned()],
         "the first answer is told once, and the second ends the run"
     );
     assert_eq!(
