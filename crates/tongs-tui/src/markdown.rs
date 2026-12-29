@@ -1640,6 +1640,7 @@ mod tests {
             ("[song](/abs/a.mp3 'a title')", "song (/abs/a.mp3)"),
             ("[song](my song.mp3 \"a title\")", "song (my song.mp3)"),
             ("[s](don't.mp3 'a title')", "s (don't.mp3)"),
+            ("[x](https://e.com (a title))", "x (https://e.com)"),
             ("[r](report (1).pdf)", "r (report (1).pdf)"),
             ("[r](\"quoted\".md)", "r (\"quoted\".md)"),
         ] {

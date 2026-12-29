@@ -28,6 +28,7 @@ pub(crate) fn target(destination: &str) -> Option<Arc<str>> {
     let has_line_anchor = line.is_some() && whole.as_bytes().get(path.len()) == Some(&b'#');
     let is_cut = path.len() < whole.len() && !has_line_anchor;
     let is_address = first.contains(':') || (is_cut && !path.contains('/') && !is_file(path));
+    let is_address = is_address || first.starts_with("www.");
     if path.is_empty() || (dotted.is_none() && is_address) {
         return None;
     }
@@ -230,6 +231,8 @@ mod tests {
             "data:text/html,hi",
             "vscode://file/a",
             "tel:112",
+            "www.example.com",
+            "www.example.com/a.html",
             "tongs#115",
             "localhost:3000",
             "localhost:3000/a",

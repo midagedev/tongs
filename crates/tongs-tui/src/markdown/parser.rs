@@ -1580,6 +1580,9 @@ fn parse_bracket_link(text: &str, open_bracket: usize) -> Option<((&str, String)
 }
 
 fn without_title(raw: &str) -> &str {
+    if raw.starts_with("https://") || raw.starts_with("http://") {
+        return raw.split_whitespace().next().unwrap_or(raw);
+    }
     ['"', '\'']
         .into_iter()
         .find_map(|mark| {

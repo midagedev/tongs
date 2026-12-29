@@ -19,9 +19,12 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   relative, with its line as `#L12`; the path after the label is part of the link, so a long one that wraps can be
   clicked on every row. `![a chart](p.png)` showed `[image: a chart]` alone and now shows `(p.png)` after it, linked the
   same way, and one in a table stays in its cell. A path with a blank in it, `[song](my song.mp3)`, is
-  no longer cut at the blank. Bytes outside ASCII are written `%XX`, as the sequence asks. A path
-  that starts with `~` and a scheme such as `javascript:` have no link. `tongs-tui`:
-  `Ui::work_folder` and `Presenter::work_folder` are new, and a relative path has no link without them.
+  no longer cut at the blank. Bytes outside ASCII are written `%XX`, as the sequence asks. The address after a web link's
+  label is part of the link too. No link: a path that starts with `~` or `//`, a bare `#anchor`, `www.example.com`,
+  `localhost:3000` and `Makefile:12`, which look alike, a scheme such as `javascript:`, and more than 2,048 bytes. An
+  anchor that is no line is left out: `a.md#usage` opens `a.md`. `tongs-tui`: `Ui::work_folder` and
+  `Presenter::work_folder` are new, and a relative path has no link without them; `Span::href` of a line that `commit`
+  returns can be `file:docs/a.md`, which only `Presenter` completes.
 - **`tongs run` keeps its answer when it is told of a job it left running.** A run that answered while its own jobs still
   ran is told so once and asked again, and only that second answer was the final text: "all lab processes are stopped"
   in place of the report. In 11 of 124 runs of one benchmark of questions on code the final text had lost the answer
