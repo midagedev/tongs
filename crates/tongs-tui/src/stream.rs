@@ -156,6 +156,23 @@ fn shows_open_markup(text: &str) -> bool {
     false
 }
 
+fn destination_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut at = start;
+    loop {
+        match bytes.get(at)? {
+            b'\\' => at += 1,
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        at += 1;
+        if depth == 0 {
+            return Some(at);
+        }
+    }
+}
+
 fn hide_open_markers(src: &str) -> Option<String> {
     let lead = src.trim_start_matches([' ', '\n']);
     if lead.starts_with("```") || lead.starts_with("~~~") {
@@ -201,6 +218,14 @@ fn hide_open_markers(src: &str) -> Option<String> {
             }
             cut.push((i, end));
             break;
+        }
+        if b == b']' && bytes.get(i + 1) == Some(&b'(') {
+            // WHY: a `*` or `_` of a destination is part of its path, and one still arriving may hold more of them.
+            let Some(after) = destination_end(bytes, i + 2) else {
+                break;
+            };
+            i = after;
+            continue;
         }
         if b == b'*' || b == b'_' {
             let end = run_end(i, b);
@@ -507,6 +532,21 @@ mod tests {
     }
     use crate::style::{Depth, Style, Theme};
     use crate::testutil::Lcg;
+
+    #[test]
+    fn a_marker_inside_a_destination_stays_while_the_text_after_it_arrives() {
+        for src in [
+            "see [cfg](src/_private.md) and",
+            "see [cfg](src/_priv",
+            "![p](/a/*b(_c).png) then",
+        ] {
+            assert_eq!(super::hide_open_markers(src), None, "{src}");
+        }
+        assert_eq!(
+            super::hide_open_markers("[cfg](src/_private.md) and **bold").as_deref(),
+            Some("[cfg](src/_private.md) and bold")
+        );
+    }
 
     const CORPUS: &str = "Here is a plan for the change, written long enough that it wraps on a narrow terminal and keeps going for a while.\n\n- first item has quite a few words in it so that it wraps too\n- second item\n\n```rust\nfn main() {\n    let long_line = \"this code line is longer than a narrow terminal can show\";\n\n    println!(\"{}\", long_line);\n}\n```\n\n한글로 쓴 문장도 줄바꿈이 되어야 합니다. 두 글자씩 넓은 칸을 차지하는 글자가 섞여 있습니다.\n\nlast paragraph";
 

@@ -882,14 +882,16 @@ mod tests {
         let written = |root: &str| {
             let mut pres = Presenter::new(20, 5);
             pres.work_folder(root);
-            let mut out = Vec::new();
-            pres.commit_line(&mut out, &line);
-            String::from_utf8(out).unwrap()
+            let mut screen = Buffer::new(20, 5);
+            screen.put_line(0, 0, &line, 20);
+            let bytes = pres.present(std::slice::from_ref(&line), &screen, frame(1, false));
+            String::from_utf8(bytes).unwrap()
         };
-        assert!(
-            written("/work/tongs")
-                .contains("\x1b]8;;file:///work/tongs/docs/a.md#L3\x1b\\a.md\x1b]8;;\x1b\\"),
-            "{:?}",
+        let opened = "\x1b]8;;file:///work/tongs/docs/a.md#L3\x1b\\a.md\x1b]8;;\x1b\\";
+        assert_eq!(
+            written("/work/tongs").matches(opened).count(),
+            2,
+            "in the scrollback and in the live rows: {:?}",
             written("/work/tongs")
         );
         assert!(!written("").contains("\x1b]8;;file:"), "{:?}", written(""));

@@ -1574,7 +1574,10 @@ fn parse_bracket_link(text: &str, open_bracket: usize) -> Option<((&str, String)
     let dest = if let Some(rest) = raw_dest.strip_prefix('<') {
         rest.split_once('>').map_or(raw_dest, |(u, _)| u)
     } else {
-        raw_dest.split_whitespace().next().unwrap_or("")
+        match raw_dest.split_once(char::is_whitespace) {
+            Some((dest, title)) if title.trim_start().starts_with(['"', '\'', '(']) => dest,
+            Some(_) | None => raw_dest,
+        }
     };
     Some(((label, unescape_url(dest)), label_start, k + 1))
 }
