@@ -56,7 +56,7 @@ with every exit but 0 of a run that began: here a call was refused, so the run s
 - **Structured final output (`--output-schema FILE`).** Validates the final answer of `tongs run PROMPT` against a
   UTF-8 JSON Schema file (up to 256 KiB, checked before the first request; a missing, unreadable, oversized, or invalid
   schema file fails before any request with exit 78). Tools run unconstrained in phase 1, and when the model ends its
-  turn tongs checks the final answer (stripping a surrounding Markdown code fence when present) against the schema. If
+  turn tongs checks the final answer, the last turn's alone (stripping a surrounding Markdown code fence when present) against the schema. If
   it does not match, tongs sends at most one bounded repair turn naming the validation error; if the answer still fails
   validation, the run exits 79 (`incomplete`) as `schema_mismatch`. When validation succeeds, stdout holds the validated
   JSON (and `--json` carries it in `result.text`).

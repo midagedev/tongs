@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tongs_core::entry::NoteKind;
-use tongs_core::events::{CallOutcome, Event, HookOutcome, TurnEnd, Wait};
+use tongs_core::events::{CallOutcome, Event, HookOutcome, RunStart, TurnEnd, Wait};
 use tongs_core::outcome::{Reused, Usage};
 use tongs_core::run::StopCheck;
 use tongs_core::speed::Totals;
@@ -299,10 +299,28 @@ impl Tally {
     fn keep_an_answer_the_run_goes_on_from(&mut self, event: &Event) {
         self.turn = match (self.turn, event) {
             (Turn::Answered, Event::Noted { note, .. }) => {
-                let text = self.answer.text().trim_end();
-                if *note == NoteKind::Job && !text.is_empty() {
-                    self.answered_before = Some(joined(self.answered_before.as_deref(), text));
+                if *note == NoteKind::Job {
+                    let answer = std::mem::take(&mut self.answer);
+                    let text = answer.text().trim_end();
+                    if !text.is_empty() {
+                        self.answered_before = Some(joined(self.answered_before.as_deref(), text));
+                    }
                 }
+                Turn::Open
+            }
+            (
+                _,
+                Event::RunStarted {
+                    how: RunStart::Prompt | RunStart::Resume,
+                    ..
+                },
+            ) => {
+                self.answered_before = None;
+                Turn::Open
+            }
+            (Turn::Answered, Event::Checked { check, .. })
+                if matches!(**check, StopCheck::Returned { .. }) =>
+            {
                 Turn::Open
             }
             (
