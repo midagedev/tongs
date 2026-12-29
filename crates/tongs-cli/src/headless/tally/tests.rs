@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use tongs_core::engine::{CallId, ToolName};
+use tongs_core::engine::{CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::NoteKind;
-use tongs_core::events::{CallOutcome, Event, RetryCause, TurnEnd, Wait};
+use tongs_core::events::{CallOutcome, Event, RetryCause, RunStart, TurnEnd, Wait};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::run::StopCheck;
 use tongs_core::tools::{Millis, Said};
 use tongs_core::units::{Tokens, UnixMillis};
 
@@ -466,13 +467,70 @@ fn a_job_note_after_a_turn_with_calls_or_a_cut_turn_keeps_no_answer() {
 }
 
 #[test]
-fn an_answer_returned_by_a_check_or_a_todo_note_is_replaced_by_the_next_as_before() {
-    for kind in [NoteKind::Check, NoteKind::TodoNudge] {
-        let mut tally = Tally::default();
-        turn(&mut tally, 1, &["Done."]);
-        tally.see(&noted(kind));
-        tally.see(&noted(NoteKind::Job));
-        turn(&mut tally, 2, &["Fixed and done."]);
-        assert_eq!(tally.text(), "Fixed and done.", "{kind:?}");
-    }
+fn an_answer_a_stop_check_returned_is_replaced_by_the_next_though_a_job_ended_meanwhile() {
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["Done."]);
+    tally.see(&Event::Checked {
+        entry: Some(EntryId::from_bytes([4; 16])),
+        check: Arc::new(StopCheck::Returned {
+            nth: 1,
+            lines: vec!["lint: a.txt:1 bad".to_owned()],
+        }),
+    });
+    tally.see(&noted(NoteKind::Job));
+    turn(&mut tally, 2, &["Fixed and done."]);
+    assert_eq!(tally.text(), "Fixed and done.");
+}
+
+#[test]
+fn an_answer_with_open_todos_is_replaced_by_the_next() {
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["Done."]);
+    tally.see(&noted(NoteKind::TodoNudge));
+    tally.see(&noted(NoteKind::Job));
+    turn(&mut tally, 2, &["Now all of it is done."]);
+    assert_eq!(tally.text(), "Now all of it is done.");
+}
+
+#[test]
+fn a_run_cut_right_after_the_note_on_its_jobs_holds_its_answer_once() {
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["The answer."]);
+    tally.see(&noted(NoteKind::Job));
+    assert_eq!(tally.text(), "The answer.");
+}
+
+#[test]
+fn an_answer_sent_again_after_an_empty_cut_in_its_own_turn_is_kept_once() {
+    let mut tally = Tally::default();
+    tally.see(&Event::TurnStarted { turn: 1 });
+    tally.see(&noted(NoteKind::Length));
+    tally.see(&delta("The answer."));
+    tally.see(&turn_ended(None, None, Verdict::NotReported));
+    tally.see(&noted(NoteKind::Job));
+    turn(&mut tally, 2, &["Stopped."]);
+    assert_eq!(tally.text(), "The answer.\n\nStopped.");
+    assert_eq!(tally.last_text(), "Stopped.");
+}
+
+#[test]
+fn a_new_prompt_starts_with_no_answer_kept_and_a_compaction_takes_none_away() {
+    let started = |how| Event::RunStarted {
+        how,
+        engine: EngineId {
+            backend: "llama.cpp".to_owned(),
+            served_model: ModelName::new("m"),
+            fingerprint: "ab".repeat(32),
+        },
+    };
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["The answer."]);
+    tally.see(&noted(NoteKind::Job));
+    turn(&mut tally, 2, &["Stopped."]);
+    tally.see(&started(RunStart::Compaction));
+    assert_eq!(tally.text(), "The answer.\n\nStopped.");
+    tally.see(&started(RunStart::Prompt));
+    tally.see(&noted(NoteKind::Job));
+    turn(&mut tally, 3, &["{}"]);
+    assert_eq!(tally.text(), "{}", "the repair of a schema stands alone");
 }
