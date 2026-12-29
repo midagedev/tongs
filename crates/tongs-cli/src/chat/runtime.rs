@@ -583,6 +583,7 @@ fn controller_for(
     if look.scheme != Scheme::Forge {
         controller.scheme(look.scheme);
     }
+    controller.work_folder(&saved.fixed.root);
     controller.workspace(workspace.clone());
     controller.engines(
         saved.fixed.engines.clone(),

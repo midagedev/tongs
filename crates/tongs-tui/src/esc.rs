@@ -235,7 +235,7 @@ pub(crate) fn sgr(out: &mut Vec<u8>, style: Style) {
     out.push(b'm');
 }
 
-const MAX_HREF_BYTES: usize = 2048;
+pub(crate) const MAX_HREF_BYTES: usize = 2048;
 
 #[must_use]
 pub(crate) fn safe_href(url: &str) -> bool {
@@ -249,7 +249,10 @@ pub(crate) fn safe_href(url: &str) -> bool {
     allowed && url.chars().all(|c| !c.is_control() && !c.is_whitespace())
 }
 
-pub(crate) fn osc8_open(out: &mut Vec<u8>, url: &str) {
+pub(crate) fn osc8_open(out: &mut Vec<u8>, url: &str, root: &str) {
+    let Some(url) = crate::link::written(url, root) else {
+        return;
+    };
     out.extend_from_slice(b"\x1b]8;;");
     out.extend_from_slice(url.as_bytes());
     out.extend_from_slice(b"\x1b\\");
@@ -472,7 +475,7 @@ mod tests {
             assert!(!safe_href(bad), "{bad:?} must be rejected");
         }
         let mut out = Vec::new();
-        osc8_open(&mut out, "https://example.com");
+        osc8_open(&mut out, "https://example.com", "");
         osc8_close(&mut out);
         assert_eq!(out, b"\x1b]8;;https://example.com\x1b\\\x1b]8;;\x1b\\");
     }
