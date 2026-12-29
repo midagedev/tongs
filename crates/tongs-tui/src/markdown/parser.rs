@@ -1583,8 +1583,11 @@ fn without_title(raw: &str) -> &str {
     ['"', '\'']
         .into_iter()
         .find_map(|mark| {
-            let open = raw.strip_suffix(mark)?.split_once(mark)?.0;
-            open.ends_with(char::is_whitespace).then(|| open.trim_end())
+            let body = raw.strip_suffix(mark)?;
+            body.match_indices(mark)
+                .filter_map(|(at, _)| body.get(..at))
+                .find(|before| before.ends_with(char::is_whitespace))
+                .map(str::trim_end)
         })
         .unwrap_or(raw)
 }

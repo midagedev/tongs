@@ -25,8 +25,9 @@ pub(crate) fn target(destination: &str) -> Option<Arc<str>> {
     }
     let (path, line) = split_line(whole);
     let first = path.split('/').next().unwrap_or(path);
-    let after_colon = whole.as_bytes().get(path.len()) == Some(&b':');
-    let is_address = first.contains(':') || (after_colon && !path.contains('/') && !is_file(path));
+    let has_line_anchor = line.is_some() && whole.as_bytes().get(path.len()) == Some(&b'#');
+    let is_cut = path.len() < whole.len() && !has_line_anchor;
+    let is_address = first.contains(':') || (is_cut && !path.contains('/') && !is_file(path));
     if path.is_empty() || (dotted.is_none() && is_address) {
         return None;
     }
@@ -75,6 +76,13 @@ fn is_file(name: &str) -> bool {
         .is_some_and(|(_, extension)| extension.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
+fn anchor_line(anchor: &str) -> Option<&str> {
+    anchor
+        .starts_with('L')
+        .then(|| first_line(anchor))
+        .flatten()
+}
+
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -82,14 +90,15 @@ fn name_of(path: &str) -> &str {
 fn split_line(path: &str) -> (&str, Option<&str>) {
     if let Some((file, anchor)) = path.split_once('#')
         && is_file(name_of(file))
+        && !anchor.contains('/')
     {
-        return (file, first_line(anchor));
+        return (file, anchor_line(anchor));
     }
     if let Some((file, anchor)) = path.rsplit_once('#')
         && !anchor.is_empty()
         && !anchor.contains(['/', '.'])
     {
-        return (file, first_line(anchor));
+        return (file, anchor_line(anchor));
     }
     let Some((head, line)) = path
         .rsplit_once(':')
@@ -179,6 +188,10 @@ mod tests {
             ),
             ("docs/a.md#section-1.2", "file:///work/my%20repo/docs/a.md"),
             ("docs/a.md#", "file:///work/my%20repo/docs/a.md"),
+            (
+                "src/My.App.C#/Program.cs",
+                "file:///work/my%20repo/src/My.App.C%23/Program.cs",
+            ),
             ("src/C#", "file:///work/my%20repo/src/C%23"),
             ("a.rs:7", "file:///work/my%20repo/a.rs#L7"),
             (
@@ -217,6 +230,7 @@ mod tests {
             "data:text/html,hi",
             "vscode://file/a",
             "tel:112",
+            "tongs#115",
             "localhost:3000",
             "localhost:3000/a",
             "127.0.0.1:8080",
