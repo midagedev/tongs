@@ -190,6 +190,7 @@ enum Turn {
     Open,
     Called,
     Answered,
+    Compacting,
 }
 
 #[derive(Debug, Default)]
@@ -255,7 +256,7 @@ impl Tally {
             } => {
                 self.retries = self.retries.saturating_add(1);
                 self.retry_wait = Millis::new(self.retry_wait.get().saturating_add(after.get()));
-                if cause.discards() {
+                if cause.discards() && self.turn != Turn::Compacting {
                     self.answer.retried();
                 }
             }
@@ -318,6 +319,13 @@ impl Tally {
                 self.answered_before = None;
                 Turn::Open
             }
+            (
+                _,
+                Event::RunStarted {
+                    how: RunStart::Compaction,
+                    ..
+                },
+            ) => Turn::Compacting,
             (Turn::Answered, Event::Checked { check, .. })
                 if matches!(**check, StopCheck::Returned { .. }) =>
             {
@@ -333,7 +341,7 @@ impl Tally {
             )
             | (_, Event::TurnStarted { .. }) => Turn::Open,
             (
-                _,
+                Turn::Open | Turn::Called | Turn::Answered,
                 Event::Waiting {
                     wait: Wait::Retry { cause, .. },
                     ..
