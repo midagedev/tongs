@@ -1,8 +1,9 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tongs_core::entry::NoteKind;
-use tongs_core::events::{CallOutcome, Event, Wait};
+use tongs_core::events::{CallOutcome, Event, HookOutcome, TurnEnd, Wait};
 use tongs_core::outcome::{Reused, Usage};
 use tongs_core::run::StopCheck;
 use tongs_core::speed::Totals;
@@ -183,6 +184,14 @@ impl Answer {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Turn {
+    #[default]
+    Open,
+    Called,
+    Answered,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Tally {
     turns: u32,
@@ -194,6 +203,8 @@ pub(crate) struct Tally {
     last_prompt: Option<Tokens>,
     verdicts: BTreeMap<&'static str, u32>,
     answer: Answer,
+    turn: Turn,
+    answered_before: Option<String>,
     calls_changed: Ledger,
     retries: u32,
     retry_wait: Millis,
@@ -204,6 +215,7 @@ pub(crate) struct Tally {
 impl Tally {
     pub(crate) fn see(&mut self, event: &Event) -> Option<Refusal> {
         self.calls_changed.see(event);
+        self.keep_an_answer_the_run_goes_on_from(event);
         match event {
             Event::TurnStarted { .. } => {
                 self.turns = self.turns.saturating_add(1);
@@ -283,6 +295,44 @@ impl Tally {
         refusal
     }
 
+    // WHY: a run told of a job it left running has given its answer; what it says next is about the job.
+    fn keep_an_answer_the_run_goes_on_from(&mut self, event: &Event) {
+        self.turn = match (self.turn, event) {
+            (Turn::Answered, Event::Noted { note, .. }) => {
+                let text = self.answer.text().trim_end();
+                if *note == NoteKind::Job && !text.is_empty() {
+                    self.answered_before = Some(joined(self.answered_before.as_deref(), text));
+                }
+                Turn::Open
+            }
+            (
+                Turn::Answered,
+                Event::Hooked {
+                    outcome: HookOutcome::Continued { .. },
+                    ..
+                }
+                | Event::Received { .. },
+            )
+            | (_, Event::TurnStarted { .. }) => Turn::Open,
+            (
+                _,
+                Event::Waiting {
+                    wait: Wait::Retry { cause, .. },
+                    ..
+                },
+            ) if cause.discards() => Turn::Open,
+            (_, Event::CallStart { .. } | Event::CallPlanned { .. }) => Turn::Called,
+            (
+                Turn::Open,
+                Event::TurnEnded {
+                    end: TurnEnd::Answered { .. },
+                    ..
+                },
+            ) => Turn::Answered,
+            (turn, _) => turn,
+        };
+    }
+
     fn usage(&mut self, usage: &Usage) {
         if let Reused::Reported { prompt, cached } = usage.reused {
             self.prompt.add(prompt);
@@ -346,7 +396,14 @@ impl Tally {
         &self.speed
     }
 
-    pub(crate) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> Cow<'_, str> {
+        match self.answered_before.as_deref() {
+            Some(before) => Cow::Owned(joined(Some(before), self.answer.text())),
+            None => Cow::Borrowed(self.answer.text()),
+        }
+    }
+
+    pub(crate) fn last_text(&self) -> &str {
         self.answer.text()
     }
 
@@ -364,6 +421,14 @@ impl Tally {
 
     pub(crate) fn changed(&self) -> Changed {
         self.calls_changed.changed()
+    }
+}
+
+fn joined(before: Option<&str>, text: &str) -> String {
+    match before {
+        Some(before) if text.trim().is_empty() => before.to_owned(),
+        Some(before) => format!("{before}\n\n{text}"),
+        None => text.to_owned(),
     }
 }
 

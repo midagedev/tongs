@@ -14,6 +14,12 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+- **`tongs run` keeps its answer when it is told of a job it left running.** A run that answered while its own jobs still
+  ran is told so once and asked again, and only that second answer was the final text: "all lab processes are stopped"
+  in place of the report. In 11 of 124 runs of one benchmark of questions on code the final text had lost the answer
+  this way, one of them empty at `slip_limit` [m: the runs' events, 2026-12-29]. Stdout and `result.text` now hold the
+  answer it had given, a blank line, and what it said about the jobs. `--output-schema` still checks the last turn
+  alone. No byte of a request changes.
 - **A `shell` call may stop jobs and run a command.** `stop` with a `command` was `bad_arguments`, and two refusals in a
   row end an unattended run at `slip_limit`: of 2,072 Terminal-Bench runs 5 sent that shape (four with a filler command,
   `true` or `echo ok`), and 3 of them ended there with 14 to 24 minutes of their time left, one while restarting the

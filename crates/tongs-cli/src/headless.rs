@@ -1253,7 +1253,7 @@ async fn validate_or_repair(
     whole: &mut Result<(), Incomplete>,
     failed: &mut Option<Failure>,
 ) -> Result<Option<String>, PlayError> {
-    let first_err = match schema.validate_text(driver.tally.text()) {
+    let first_err = match schema.validate_text(driver.tally.last_text()) {
         Ok(value) => return Ok(Some(value.to_string())),
         Err(error) => error,
     };
@@ -1273,7 +1273,7 @@ async fn validate_or_repair(
     if !is_clean_turn(failed.as_ref(), driver.cause, *ended, whole) {
         return Ok(None);
     }
-    match schema.validate_text(driver.tally.text()) {
+    match schema.validate_text(driver.tally.last_text()) {
         Ok(value) => Ok(Some(value.to_string())),
         Err(second_err) => {
             *whole = Err(Incomplete::SchemaMismatch(second_err.summary()));
@@ -1455,7 +1455,7 @@ fn finish(
             let text = report.text();
             if !text.is_empty() {
                 let end = if text.ends_with('\n') { "" } else { "\n" };
-                write!(sink.out, "{}{end}", sink.stdout.text(text))
+                write!(sink.out, "{}{end}", sink.stdout.text(&text))
                     .and_then(|()| sink.out.flush())
                     .map_err(PlayError::Output)?;
             }

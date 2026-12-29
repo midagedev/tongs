@@ -7045,8 +7045,8 @@ async fn a_run_stops_its_background_job_at_its_end_and_lists_a_kept_one_that_out
     let result = lines.last().ok_or("no lines")?;
     assert_eq!(
         result["text"],
-        json!("Left to be stopped."),
-        "an answer with a job running is told once, and the run goes on to the next: {result}"
+        json!("Started.\n\nLeft to be stopped."),
+        "an answer with a job running is told once, and what the run says next follows it: {result}"
     );
     assert_eq!(result["jobs"]["stopped"], json!(["shell-1"]), "{result}");
     let kept_row = &result["jobs"]["kept"][0];

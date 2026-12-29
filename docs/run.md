@@ -47,7 +47,8 @@ with every exit but 0 of a run that began: here a call was refused, so the run s
   (`no sandbox: …`, with `--quiet` too: it is not progress) and goes on, and the `result` of `--json` has it in its
   `sandbox` key; with `work-folder` asked for by name the run ends before its first request with exit 78. The network,
   reads and the MCP servers are not confined. `tongs run -p` and `--script` have no tools, so nothing is confined there.
-- **Output.** Stdout is the final text and nothing else. Stderr is one row a tool call, a row for an MCP server that
+- **Output.** Stdout is the final text and nothing else: the last turn's, and where the run answered while jobs it
+  started still ran and was told so, that answer first, then a blank line and what the model said about the jobs. Stderr is one row a tool call, a row for an MCP server that
   did not start or whose tools were left out, the named line of a failure, a timeout or an answer that is not whole
   (`tongs: …`), and a last line of totals. `--json` makes stdout one JSON object a line, the events of the run and a
   last `result` object (`tongs run --help` lists its keys); `--quiet` prints the final text alone, and only the named
