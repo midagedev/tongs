@@ -161,6 +161,7 @@ fn destination_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut at = start;
     loop {
         match bytes.get(at)? {
+            b'\n' => return Some(start),
             b'\\' => at += 1,
             b'(' => depth += 1,
             b')' => depth -= 1,
@@ -545,6 +546,11 @@ mod tests {
         assert_eq!(
             super::hide_open_markers("[cfg](src/_private.md) and **bold").as_deref(),
             Some("[cfg](src/_private.md) and bold")
+        );
+        assert_eq!(
+            super::hide_open_markers("see [a](b\n**bold").as_deref(),
+            Some("see [a](b\nbold"),
+            "a destination ends with its line, so this is no link"
         );
     }
 

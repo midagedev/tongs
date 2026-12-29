@@ -25,8 +25,8 @@ pub(crate) fn target(destination: &str) -> Option<Arc<str>> {
     }
     let (path, line) = split_line(whole);
     let first = path.split('/').next().unwrap_or(path);
-    let is_address =
-        first.contains(':') || (path.len() < whole.len() && !path.contains('/') && !is_file(path));
+    let after_colon = whole.as_bytes().get(path.len()) == Some(&b':');
+    let is_address = first.contains(':') || (after_colon && !path.contains('/') && !is_file(path));
     if path.is_empty() || (dotted.is_none() && is_address) {
         return None;
     }
@@ -62,8 +62,11 @@ fn is_number(text: &str) -> bool {
 }
 
 fn first_line(lines: &str) -> Option<&str> {
-    let (from, to) = lines.split_once('-').unwrap_or((lines, "1"));
-    (is_number(from) && is_number(to.strip_prefix('L').unwrap_or(to))).then_some(from)
+    let bare = |line: &str| is_number(line.strip_prefix('L').unwrap_or(line));
+    let (from, to) = lines
+        .split_once(['-', '\u{2013}'])
+        .unwrap_or((lines, lines));
+    (bare(from) && bare(to)).then(|| from.trim_start_matches('L'))
 }
 
 // WHY: `localhost:3000` and `tel:112` look like a file and a line; a name with an extension is taken for a file.
@@ -72,12 +75,21 @@ fn is_file(name: &str) -> bool {
         .is_some_and(|(_, extension)| extension.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
+fn name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 fn split_line(path: &str) -> (&str, Option<&str>) {
+    if let Some((file, anchor)) = path.split_once('#')
+        && is_file(name_of(file))
+    {
+        return (file, first_line(anchor));
+    }
     if let Some((file, anchor)) = path.rsplit_once('#')
         && !anchor.is_empty()
         && !anchor.contains(['/', '.'])
     {
-        return (file, anchor.strip_prefix('L').and_then(first_line));
+        return (file, first_line(anchor));
     }
     let Some((head, line)) = path
         .rsplit_once(':')
@@ -158,6 +170,16 @@ mod tests {
             ("/abs/what?.txt", "file:///abs/what%3F.txt"),
             ("/abs/글.md", "file:///abs/%EA%B8%80.md"),
             ("Makefile", "file:///work/my%20repo/Makefile"),
+            ("Makefile#L12", "file:///work/my%20repo/Makefile#L12"),
+            ("src/Makefile:12", "file:///work/my%20repo/src/Makefile#L12"),
+            ("docs/a.md:L12", "file:///work/my%20repo/docs/a.md#L12"),
+            (
+                "docs/a.md:12\u{2013}20",
+                "file:///work/my%20repo/docs/a.md#L12",
+            ),
+            ("docs/a.md#section-1.2", "file:///work/my%20repo/docs/a.md"),
+            ("docs/a.md#", "file:///work/my%20repo/docs/a.md"),
+            ("src/C#", "file:///work/my%20repo/src/C%23"),
             ("a.rs:7", "file:///work/my%20repo/a.rs#L7"),
             (
                 "src/C#/Program.cs",
