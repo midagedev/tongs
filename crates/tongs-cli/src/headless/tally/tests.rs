@@ -405,3 +405,74 @@ fn a_turn_that_goes_on_from_a_cut_and_holds_nothing_is_asked_again_from_the_same
     turn(&mut plain, 2, &["Here it is."]);
     assert_eq!(plain.text(), "Here it is.");
 }
+
+fn call_start() -> Event {
+    Event::CallStart {
+        index: 0,
+        id: CallId::new("c"),
+        name: ToolName::new("shell"),
+    }
+}
+
+#[test]
+fn an_answer_given_before_a_note_on_running_jobs_stays_and_what_is_said_next_follows_it() {
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["The answer.\n"]);
+    tally.see(&noted(NoteKind::Job));
+    tally.see(&Event::TurnStarted { turn: 2 });
+    tally.see(&delta("Let me stop it."));
+    tally.see(&call_start());
+    tally.see(&turn_ended(None, None, Verdict::NotReported));
+    tally.see(&noted(NoteKind::Job));
+    assert_eq!(
+        tally.text(),
+        "The answer.\n\nLet me stop it.",
+        "a run cut here still holds its answer"
+    );
+    turn(&mut tally, 3, &["Stopped."]);
+    assert_eq!(tally.text(), "The answer.\n\nStopped.");
+    assert_eq!(
+        tally.last_text(),
+        "Stopped.",
+        "a schema is held against the last turn alone"
+    );
+}
+
+#[test]
+fn a_run_that_says_nothing_after_the_note_on_its_jobs_ends_with_the_answer_it_gave() {
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["The answer."]);
+    tally.see(&noted(NoteKind::Job));
+    turn(&mut tally, 2, &["\n"]);
+    assert_eq!(tally.text(), "The answer.");
+}
+
+#[test]
+fn a_job_note_after_a_turn_with_calls_or_a_cut_turn_keeps_no_answer() {
+    let mut called = Tally::default();
+    called.see(&Event::TurnStarted { turn: 1 });
+    called.see(&delta("let me look"));
+    called.see(&call_start());
+    called.see(&turn_ended(None, None, Verdict::NotReported));
+    called.see(&noted(NoteKind::Job));
+    turn(&mut called, 2, &["the answer"]);
+    assert_eq!(called.text(), "the answer");
+    let mut cut = Tally::default();
+    turn(&mut cut, 1, &["abc"]);
+    cut.see(&noted(NoteKind::Length));
+    cut.see(&noted(NoteKind::Job));
+    turn(&mut cut, 2, &["def"]);
+    assert_eq!(cut.text(), "abcdef", "the cut answer goes on, once");
+}
+
+#[test]
+fn an_answer_returned_by_a_check_or_a_todo_note_is_replaced_by_the_next_as_before() {
+    for kind in [NoteKind::Check, NoteKind::TodoNudge] {
+        let mut tally = Tally::default();
+        turn(&mut tally, 1, &["Done."]);
+        tally.see(&noted(kind));
+        tally.see(&noted(NoteKind::Job));
+        turn(&mut tally, 2, &["Fixed and done."]);
+        assert_eq!(tally.text(), "Fixed and done.", "{kind:?}");
+    }
+}

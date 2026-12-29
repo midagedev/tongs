@@ -1229,7 +1229,8 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   so a draft or a card holds it back; a person's job (`!cmd &`) gets its transcript row only and never wakes the model.
   An unattended run (`tongs run`, `Session::nudge_jobs`) that answers while jobs it started still run is told once,
   `[N] still running: wait for it, stop it with stop, or start it again with run_in_background and keep …`, through the todo nudge's
-  once-a-run slot, and its next answer ends the run, which stops them. **`stop: "N"`, `"%N"` or `"all"`** stops jobs
+  once-a-run slot, and its next answer ends the run, which stops them. The final text of `tongs run` is both: the
+  answer it had given, a blank line, and the one after the note (`headless::tally`). **`stop: "N"`, `"%N"` or `"all"`** stops jobs
   of the session (the model's own; a person's `/jobs kill` takes any, and its end is told at the model's next request
   without waking it). A stop alone has no effect to approve, so it runs in
   every mode, `plan` included: `SIGTERM` to the group, `SIGKILL` after the executor's grace, from tongs itself, so the macOS sandbox, which lets a confined process signal only its own sandbox, no longer

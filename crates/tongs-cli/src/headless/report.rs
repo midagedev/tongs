@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::num::NonZeroU64;
 
 use serde_json::{Value, json};
@@ -59,7 +60,10 @@ pub(crate) const RESULT: [(&str, &str); 23] = [
     ("exit", "the exit's name; its number is `code`"),
     ("code", "the process's exit code"),
     ("session", "the session id, null when none was made"),
-    ("text", "the final text: the last turn's, as stdout has it"),
+    (
+        "text",
+        "the final text, as stdout has it: the last turn's, after the answer given before a note on jobs left running",
+    ),
     ("turns", "model turns taken"),
     ("tool_calls", "calls that ended, run or not"),
     (
@@ -181,8 +185,9 @@ pub(crate) struct Report<'a> {
 }
 
 impl Report<'_> {
-    pub(crate) fn text(&self) -> &str {
-        self.validated_json.unwrap_or_else(|| self.tally.text())
+    pub(crate) fn text(&self) -> Cow<'_, str> {
+        self.validated_json
+            .map_or_else(|| self.tally.text(), Cow::Borrowed)
     }
     const fn cause_name(&self) -> Option<&'static str> {
         match self.cause {
