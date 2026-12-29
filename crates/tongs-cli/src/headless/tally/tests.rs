@@ -503,7 +503,7 @@ fn a_run_cut_right_after_the_note_on_its_jobs_holds_its_answer_once() {
 #[test]
 fn an_answer_sent_again_after_an_empty_cut_in_its_own_turn_is_kept_once() {
     let mut tally = Tally::default();
-    tally.see(&Event::TurnStarted { turn: 1 });
+    turn(&mut tally, 1, &[]);
     tally.see(&noted(NoteKind::Length));
     tally.see(&delta("The answer."));
     tally.see(&turn_ended(None, None, Verdict::NotReported));
@@ -514,15 +514,39 @@ fn an_answer_sent_again_after_an_empty_cut_in_its_own_turn_is_kept_once() {
 }
 
 #[test]
-fn a_new_prompt_starts_with_no_answer_kept_and_a_compaction_takes_none_away() {
-    let started = |how| Event::RunStarted {
+fn a_summary_sent_again_after_the_run_takes_nothing_from_its_answer() {
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["The answer."]);
+    tally.see(&noted(NoteKind::Job));
+    turn(&mut tally, 2, &["Stopped."]);
+    tally.see(&started(RunStart::Compaction));
+    tally.see(&Event::Waiting {
+        wait: Wait::Retry {
+            attempt: 1,
+            of: 5,
+            after: Millis::new(1_000),
+            cause: RetryCause::Stream,
+            why: tongs_core::events::Refusal::of(&"stream_error: overloaded — wait"),
+        },
+        since: UnixMillis::new(0),
+    });
+    assert_eq!(tally.text(), "The answer.\n\nStopped.");
+    assert_eq!(tally.retries(), 1, "the retry is still counted");
+}
+
+fn started(how: RunStart) -> Event {
+    Event::RunStarted {
         how,
         engine: EngineId {
             backend: "llama.cpp".to_owned(),
             served_model: ModelName::new("m"),
             fingerprint: "ab".repeat(32),
         },
-    };
+    }
+}
+
+#[test]
+fn a_new_prompt_starts_with_no_answer_kept_and_a_compaction_takes_none_away() {
     let mut tally = Tally::default();
     turn(&mut tally, 1, &["The answer."]);
     tally.see(&noted(NoteKind::Job));
