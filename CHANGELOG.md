@@ -12,7 +12,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## Unreleased
+## 0.1.11 — 2026-12-29
 
 - **Chat: a link to a file can be clicked, and an image shows its path.** `[the plan](docs/a.md:12)` had no OSC 8 link,
   only web and `file:` addresses had one. A path is now a `file:///` link, read from the work folder where it is
@@ -20,7 +20,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   clicked on every row. `![a chart](p.png)` showed `[image: a chart]` alone and now shows `(p.png)` after it, linked the
   same way, and one in a table stays in its cell. A path with a blank in it, `[song](my song.mp3)`, is
   no longer cut at the blank. Bytes outside ASCII are written `%XX`, as the sequence asks. A path
-  that starts with `~` and a scheme such as `javascript:` have no link.
+  that starts with `~` and a scheme such as `javascript:` have no link. `tongs-tui`:
+  `Ui::work_folder` and `Presenter::work_folder` are new, and a relative path has no link without them.
 - **`tongs run` keeps its answer when it is told of a job it left running.** A run that answered while its own jobs still
   ran is told so once and asked again, and only that second answer was the final text: "all lab processes are stopped"
   in place of the report. In 11 of 124 runs of one benchmark of questions on code the final text had lost the answer
