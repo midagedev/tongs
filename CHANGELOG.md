@@ -18,7 +18,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   only web and `file:` addresses had one. A path is now a `file:///` link, read from the work folder where it is
   relative, with its line as `#L12`; the path after the label is part of the link, so a long one that wraps can be
   clicked on every row. `![a chart](p.png)` showed `[image: a chart]` alone and now shows `(p.png)` after it, linked the
-  same way, and one in a table stays in its cell. Bytes outside ASCII are written `%XX`, as the sequence asks. A path
+  same way, and one in a table stays in its cell. A path with a blank in it, `[song](my song.mp3)`, is
+  no longer cut at the blank. Bytes outside ASCII are written `%XX`, as the sequence asks. A path
   that starts with `~` and a scheme such as `javascript:` have no link.
 - **`tongs run` keeps its answer when it is told of a job it left running.** A run that answered while its own jobs still
   ran is told so once and asked again, and only that second answer was the final text: "all lab processes are stopped"

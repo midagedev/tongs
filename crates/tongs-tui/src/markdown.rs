@@ -175,8 +175,7 @@ pub(crate) fn render_with(
         lists: Vec::new(),
         code_resume,
         table: None,
-        link: None,
-        outer_link: None,
+        links: Vec::new(),
         cont: cont.cloned(),
         leaf_end: 0,
         quote_depth: 0,
@@ -211,8 +210,7 @@ struct Renderer {
     lists: Vec<Option<u64>>,
     code_resume: Option<CodeResume>,
     table: Option<TableState>,
-    link: Option<ActiveLink>,
-    outer_link: Option<ActiveLink>,
+    links: Vec<ActiveLink>,
     cont: Option<Line>,
     leaf_end: usize,
     quote_depth: u32,
@@ -260,7 +258,7 @@ impl Renderer {
                 self.leaf_end = end;
                 if let Some(table) = &mut self.table {
                     let style = self.styles.last().copied().unwrap_or(Style::DEFAULT);
-                    let href = self.link.as_ref().and_then(|l| l.href.clone());
+                    let href = self.links.last().and_then(|link| link.href.clone());
                     table
                         .current_cell
                         .push(Span::new(&text, style).with_arc_href(href));
@@ -273,8 +271,11 @@ impl Renderer {
             Event::Code(text) => {
                 self.leaf_end = end;
                 let style = self.palette.style(Role::Code);
+                let href = self.current_href();
                 if let Some(table) = &mut self.table {
-                    table.current_cell.push_text(&text, style);
+                    table
+                        .current_cell
+                        .push(Span::new(&text, style).with_arc_href(href));
                 } else {
                     self.open_inline();
                     self.words(&text, style, start, end, false);
@@ -475,14 +476,14 @@ impl Renderer {
             TagEnd::Link => {
                 self.styles.pop();
                 self.destination(end);
-                self.link = None;
+                self.links.pop();
                 self.close_inline();
             }
             TagEnd::Image => {
                 self.styles.pop();
                 self.aside("]", end);
                 self.destination(end);
-                self.link = self.outer_link.take();
+                self.links.pop();
                 self.close_inline();
             }
         }
@@ -494,16 +495,15 @@ impl Renderer {
     fn start_link(&mut self, url: String) {
         self.open_inline();
         let href = link::target(&url);
-        self.link = Some(ActiveLink { url, href });
+        self.links.push(ActiveLink { url, href });
         let link = self.palette.style(Role::Link);
         self.push_style(|_| link);
     }
 
     fn start_image(&mut self, url: String) {
         self.open_inline();
-        self.outer_link = self.link.take();
         let href = link::target(&url);
-        self.link = Some(ActiveLink { url, href });
+        self.links.push(ActiveLink { url, href });
         self.aside("[image: ", 0);
         let dim = self.palette.style(Role::Dim);
         self.push_style(|_| dim);
@@ -522,7 +522,7 @@ impl Renderer {
     }
 
     fn destination(&mut self, end: usize) {
-        if let Some(url) = self.link.as_ref().map(|link| format!(" ({})", link.url)) {
+        if let Some(url) = self.links.last().map(|link| format!(" ({})", link.url)) {
             self.aside(&url, end);
         }
     }
@@ -533,7 +533,7 @@ impl Renderer {
     }
 
     fn current_href(&self) -> Option<Arc<str>> {
-        self.link.as_ref().and_then(|l| l.href.clone())
+        self.links.last().and_then(|link| link.href.clone())
     }
 
     fn push_atom(&mut self, atom: Atom) {
@@ -1599,6 +1599,53 @@ mod tests {
         }
     }
 
+    fn linked(rows: &[Row], href: &str) -> String {
+        rows.iter()
+            .flat_map(|row| row.line.spans())
+            .filter(|span| span.href() == Some(href))
+            .map(crate::text::Span::text)
+            .collect()
+    }
+
+    #[test]
+    fn links_and_images_inside_each_other_each_keep_their_own_destination() {
+        let deep = render(
+            "[![a ![b](/b.png) c](/a.png) home](https://e.com/)",
+            90,
+            palette(),
+            None,
+            CodeHeader::Drawn,
+        );
+        assert_eq!(
+            plain(&deep),
+            ["[image: a [image: b] (/b.png) c] (/a.png) home (https://e.com/)"]
+        );
+        assert_eq!(linked(&deep, "file:///b.png"), "[image: b] (/b.png)");
+        assert_eq!(linked(&deep, "https://e.com/"), " home (https://e.com/)");
+        let within = render(
+            "![see [x](u.md) z](/p.png)",
+            90,
+            palette(),
+            None,
+            CodeHeader::Drawn,
+        );
+        assert_eq!(plain(&within), ["[image: see x (u.md) z] (/p.png)"]);
+    }
+
+    #[test]
+    fn a_path_with_a_blank_is_whole_and_a_title_is_no_part_of_it() {
+        for (src, shown) in [
+            ("[song](/abs/my song.mp3)", "song (/abs/my song.mp3)"),
+            ("[song](/abs/a.mp3 \"a title\")", "song (/abs/a.mp3)"),
+            ("[song](/abs/a.mp3 'a title')", "song (/abs/a.mp3)"),
+        ] {
+            let rendered = render(src, 80, palette(), None, CodeHeader::Drawn);
+            assert_eq!(plain(&rendered), [shown], "{src}");
+        }
+        let blank = render("[s](/my s.mp3)", 80, palette(), None, CodeHeader::Drawn);
+        assert_eq!(linked(&blank, "file:///my%20s.mp3"), "s (/my s.mp3)");
+    }
+
     #[test]
     fn an_image_in_a_link_and_one_in_a_table_keep_their_place_and_their_own_paths() {
         let nested = render(
@@ -1620,17 +1667,27 @@ mod tests {
                     && span.href() == Some("https://example.com/")),
             "the words after the image are the link's again: {spans:?}"
         );
-        let table = plain(&render(
-            "| a | b |\n|---|---|\n| ![p](/abs/p.png) | x |\n",
+        assert_eq!(
+            linked(&nested, "file:///abs/l.png"),
+            "[image: logo] (/abs/l.png)"
+        );
+        let table = render(
+            "| a | b |\n|---|---|\n| ![p](/abs/p.png) | [`c`](/c.rs) |\n",
             60,
             palette(),
             None,
             CodeHeader::Drawn,
-        ));
+        );
+        assert_eq!(
+            linked(&table, "file:///abs/p.png"),
+            "[image: p] (/abs/p.png)"
+        );
+        assert_eq!(linked(&table, "file:///c.rs"), "c (/c.rs)");
+        let table = plain(&table);
         assert!(
             table
                 .iter()
-                .any(|row| row.contains("[image: p] (/abs/p.png)") && row.contains('x')),
+                .any(|row| row.contains("[image: p] (/abs/p.png)") && row.contains("c (/c.rs)")),
             "the image is in its cell: {table:?}"
         );
     }

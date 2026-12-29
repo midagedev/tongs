@@ -1,25 +1,33 @@
 use std::sync::Arc;
 
-use crate::esc::safe_href;
+use crate::esc::{MAX_HREF_BYTES, safe_href};
 
 const IN_THE_WORK_FOLDER: &str = "file:";
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Escapes {
+    Kept,
+    Plain,
+}
 
 pub(crate) fn target(destination: &str) -> Option<Arc<str>> {
     if safe_href(destination) {
         return Some(Arc::from(destination));
     }
-    let path = destination.strip_prefix("./").unwrap_or(destination);
-    if path.is_empty()
-        || path.starts_with(['#', '?', '~'])
-        || path.starts_with("//")
-        || path.chars().any(char::is_control)
+    let dotted = destination.strip_prefix("./");
+    let whole = dotted.map_or(destination, |rest| rest.trim_start_matches('/'));
+    if whole.starts_with(['#', '?', '~'])
+        || whole.starts_with("//")
+        || whole.chars().any(char::is_control)
     {
         return None;
     }
-    let (path, line) = split_line(path);
+    let (path, line) = split_line(whole);
     let first = path.split('/').next().unwrap_or(path);
-    if path.is_empty() || first.contains(':') {
+    let is_address =
+        first.contains(':') || (path.len() < whole.len() && !path.contains('/') && !is_file(path));
+    if path.is_empty() || (dotted.is_none() && is_address) {
         return None;
     }
     let scheme = if path.starts_with('/') {
@@ -27,50 +35,59 @@ pub(crate) fn target(destination: &str) -> Option<Arc<str>> {
     } else {
         IN_THE_WORK_FOLDER
     };
-    let url = match line {
-        Some(line) => format!("{scheme}{}#L{line}", encoded(path)),
-        None => format!("{scheme}{}", encoded(path)),
-    };
-    let url = if url.len() > crate::esc::MAX_HREF_BYTES {
-        return None;
-    } else {
-        url
-    };
-    Some(Arc::from(url))
+    let path = encoded(path, Escapes::Kept);
+    Some(Arc::from(match line {
+        Some(line) => format!("{scheme}{path}#L{line}"),
+        None => format!("{scheme}{path}"),
+    }))
 }
 
 pub(crate) fn written(url: &str, root: &str) -> Option<String> {
-    let Some(path) = url
+    let in_folder = url
         .strip_prefix(IN_THE_WORK_FOLDER)
-        .filter(|rest| !rest.starts_with('/'))
-    else {
-        return Some(ascii(url));
+        .filter(|rest| !rest.starts_with('/'));
+    let url = match in_folder {
+        Some(path) if root.starts_with('/') => {
+            let root = encoded(root.trim_end_matches('/'), Escapes::Plain);
+            format!("file://{root}/{path}")
+        }
+        Some(_) => return None,
+        None => ascii(url),
     };
-    root.starts_with('/')
-        .then(|| format!("file://{}/{path}", encoded(root.trim_end_matches('/'))))
+    (url.len() <= MAX_HREF_BYTES).then_some(url)
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn first_line(lines: &str) -> Option<&str> {
+    let (from, to) = lines.split_once('-').unwrap_or((lines, "1"));
+    (is_number(from) && is_number(to.strip_prefix('L').unwrap_or(to))).then_some(from)
+}
+
+// WHY: `localhost:3000` and `tel:112` look like a file and a line; a name with an extension is taken for a file.
+fn is_file(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
 fn split_line(path: &str) -> (&str, Option<&str>) {
-    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    if let Some((file, anchor)) = path.rsplit_once('#') {
-        let line = anchor
-            .strip_prefix('L')
-            .map(|rest| rest.split_once('-').map_or(rest, |(from, _)| from))
-            .filter(|line| number(line));
-        return (file, line);
+    if let Some((file, anchor)) = path.rsplit_once('#')
+        && !anchor.is_empty()
+        && !anchor.contains(['/', '.'])
+    {
+        return (file, anchor.strip_prefix('L').and_then(first_line));
     }
-    let Some((head, last)) = path.rsplit_once(':').filter(|(_, last)| {
-        let from = last.split_once('-').map_or(*last, |(from, _)| from);
-        number(from)
-    }) else {
+    let Some((head, line)) = path
+        .rsplit_once(':')
+        .and_then(|(head, last)| first_line(last).map(|line| (head, line)))
+    else {
         return (path, None);
     };
     match head.rsplit_once(':') {
-        Some((file, line)) if number(line) => (file, Some(line)),
-        Some(_) | None => (
-            head,
-            Some(last.split_once('-').map_or(last, |(from, _)| from)),
-        ),
+        Some((file, line)) if is_number(line) => (file, Some(line)),
+        Some(_) | None => (head, Some(line)),
     }
 }
 
@@ -83,7 +100,7 @@ fn push_escaped(out: &mut String, byte: u8) {
     }
 }
 
-fn encoded(path: &str) -> String {
+fn encoded(path: &str, escapes: Escapes) -> String {
     let bytes = path.as_bytes();
     let mut out = String::with_capacity(path.len());
     for (at, byte) in bytes.iter().copied().enumerate() {
@@ -94,7 +111,7 @@ fn encoded(path: &str) -> String {
         };
         if byte.is_ascii_alphanumeric()
             || b"/-._~!$&'()*+,;=:@".contains(&byte)
-            || (byte == b'%' && escape_follows())
+            || (byte == b'%' && escapes == Escapes::Kept && escape_follows())
         {
             out.push(char::from(byte));
         } else {
@@ -141,6 +158,18 @@ mod tests {
             ("/abs/what?.txt", "file:///abs/what%3F.txt"),
             ("/abs/글.md", "file:///abs/%EA%B8%80.md"),
             ("Makefile", "file:///work/my%20repo/Makefile"),
+            ("a.rs:7", "file:///work/my%20repo/a.rs#L7"),
+            (
+                "src/C#/Program.cs",
+                "file:///work/my%20repo/src/C%23/Program.cs",
+            ),
+            ("issue#12.md", "file:///work/my%20repo/issue%2312.md"),
+            (
+                "logs/10:30-run.log",
+                "file:///work/my%20repo/logs/10:30-run.log",
+            ),
+            (".//etc/x", "file:///work/my%20repo/etc/x"),
+            ("./a:b.md", "file:///work/my%20repo/a:b.md"),
         ] {
             assert_eq!(link(destination).as_deref(), Some(url), "{destination}");
         }
@@ -165,6 +194,10 @@ mod tests {
             "javascript:alert(1)",
             "data:text/html,hi",
             "vscode://file/a",
+            "tel:112",
+            "localhost:3000",
+            "localhost:3000/a",
+            "127.0.0.1:8080",
             "#usage",
             "?q=1",
             "~/a.md",
@@ -175,6 +208,25 @@ mod tests {
         ] {
             assert_eq!(link(destination), None, "{destination:?}");
         }
+    }
+
+    #[test]
+    fn a_work_folder_whose_name_holds_a_percent_sign_is_written_as_it_is_named() {
+        let url = target("a%20b.md").unwrap();
+        assert_eq!(
+            written(&url, "/w/feature%2Ffoo/").as_deref(),
+            Some("file:///w/feature%252Ffoo/a%20b.md")
+        );
+        assert_eq!(written(&url, "/").as_deref(), Some("file:///a%20b.md"));
+    }
+
+    #[test]
+    fn a_link_longer_than_a_terminal_takes_is_not_written() {
+        let url = target(&"a".repeat(2000)).unwrap();
+        assert!(written(&url, "/w").is_some());
+        assert_eq!(written(&url, &format!("/{}", "r".repeat(200))), None);
+        let address = target(&format!("https://e.com/{}", "한".repeat(670))).unwrap();
+        assert_eq!(written(&address, "/w"), None);
     }
 
     #[test]
