@@ -517,6 +517,10 @@ impl Controller {
         }
     }
 
+    pub(crate) fn work_folder(&mut self, root: &str) {
+        self.ui.work_folder(root);
+    }
+
     pub(crate) fn workspace(&mut self, read: Workspace) {
         self.told_workspace(read);
     }

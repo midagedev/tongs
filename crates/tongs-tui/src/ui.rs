@@ -25,6 +25,10 @@ impl Ui {
         }
     }
 
+    pub fn work_folder(&mut self, root: &str) {
+        self.presenter.work_folder(root);
+    }
+
     pub fn apply(&mut self, msg: Msg) -> Vec<Effect> {
         let at = self.state.now;
         self.apply_at(msg, at)

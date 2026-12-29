@@ -108,6 +108,7 @@ enum Painted {
 pub struct Presenter {
     cols: u16,
     rows: u16,
+    root: String,
     screen: Screen,
 }
 
@@ -117,8 +118,13 @@ impl Presenter {
         Presenter {
             cols,
             rows,
+            root: String::new(),
             screen: Screen::default(),
         }
+    }
+
+    pub fn work_folder(&mut self, root: &str) {
+        root.clone_into(&mut self.root);
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
@@ -243,7 +249,7 @@ impl Presenter {
                     esc::osc8_close(out);
                 }
                 if let Some(url) = span.href() {
-                    esc::osc8_open(out, url);
+                    esc::osc8_open(out, url, &self.root);
                 }
                 active_href = span.href();
             }
@@ -325,7 +331,7 @@ impl Presenter {
             if let Some(span) = diff_span(&shown.front, buf, y) {
                 shown.move_to_row(&mut cells, y);
                 esc::column(&mut cells, span.start);
-                write_patch(buf, y, span, &mut cells);
+                write_patch(buf, y, span, &self.root, &mut cells);
                 shown.col = None;
                 shown.front.copy_row_from(y, buf);
             }
@@ -392,7 +398,7 @@ impl Presenter {
         for y in 0..self.rows {
             if let Some(span) = diff_span(&front, buf, y) {
                 esc::position(draw, y, span.start);
-                write_patch(buf, y, span, draw);
+                write_patch(buf, y, span, &self.root, draw);
                 front.copy_row_from(y, buf);
             }
         }
@@ -452,7 +458,7 @@ fn diff_span(old_buf: &Buffer, new_buf: &Buffer, y: u16) -> Option<DiffSpan> {
     })
 }
 
-fn write_patch(new_buf: &Buffer, y: u16, span: DiffSpan, out: &mut Vec<u8>) {
+fn write_patch(new_buf: &Buffer, y: u16, span: DiffSpan, root: &str, out: &mut Vec<u8>) {
     let new = new_buf.row(y);
     let start = usize::from(span.start);
     let mut style = Style::DEFAULT;
@@ -467,7 +473,7 @@ fn write_patch(new_buf: &Buffer, y: u16, span: DiffSpan, out: &mut Vec<u8>) {
                 esc::osc8_close(out);
             }
             if let Some(url) = href {
-                esc::osc8_open(out, url);
+                esc::osc8_open(out, url, root);
             }
             active_href = href;
         }
@@ -863,6 +869,30 @@ mod tests {
             ),
             "changing href alone must trigger a row patch: {second:?}"
         );
+    }
+
+    #[test]
+    fn a_file_in_the_work_folder_is_written_from_its_root_and_has_no_link_while_the_root_is_unknown()
+     {
+        let mut line = Line::new();
+        line.push(
+            crate::text::Span::new("a.md", Style::DEFAULT)
+                .with_arc_href(crate::link::target("docs/a.md:3")),
+        );
+        let written = |root: &str| {
+            let mut pres = Presenter::new(20, 5);
+            pres.work_folder(root);
+            let mut out = Vec::new();
+            pres.commit_line(&mut out, &line);
+            String::from_utf8(out).unwrap()
+        };
+        assert!(
+            written("/work/tongs")
+                .contains("\x1b]8;;file:///work/tongs/docs/a.md#L3\x1b\\a.md\x1b]8;;\x1b\\"),
+            "{:?}",
+            written("/work/tongs")
+        );
+        assert!(!written("").contains("\x1b]8;;file:"), "{:?}", written(""));
     }
 
     #[test]

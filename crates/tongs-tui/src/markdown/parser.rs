@@ -38,7 +38,7 @@ pub(super) enum Tag<'a> {
     Strong,
     Strikethrough,
     Link { dest_url: String },
-    Image,
+    Image { dest_url: String },
 }
 
 #[derive(Clone, Copy)]
@@ -887,7 +887,7 @@ fn emit_owned_inlines<'a>(text: &str, base: usize, emit: &mut impl FnMut(Event<'
             Event::Start(Tag::Strong) => Event::Start(Tag::Strong),
             Event::Start(Tag::Strikethrough) => Event::Start(Tag::Strikethrough),
             Event::Start(Tag::Link { dest_url }) => Event::Start(Tag::Link { dest_url }),
-            Event::Start(Tag::Image) => Event::Start(Tag::Image),
+            Event::Start(Tag::Image { dest_url }) => Event::Start(Tag::Image { dest_url }),
             Event::End(t) => Event::End(t),
             Event::Text(t) => Event::Text(Cow::Owned(t.into_owned())),
             Event::Code(t) => Event::Code(Cow::Owned(t.into_owned())),
@@ -990,6 +990,7 @@ enum InlineToken<'a> {
     Image {
         alt: &'a str,
         alt_offset: usize,
+        dest_url: String,
         start: usize,
         end: usize,
     },
@@ -1088,11 +1089,12 @@ fn try_non_delim_token(text: &str, i: usize) -> Option<(InlineToken<'_>, usize)>
             ))
         }
         b'!' if bytes.get(i + 1) == Some(&b'[') => {
-            let ((alt, _), alt_offset, next_i) = parse_bracket_link(text, i + 1)?;
+            let ((alt, dest_url), alt_offset, next_i) = parse_bracket_link(text, i + 1)?;
             Some((
                 InlineToken::Image {
                     alt,
                     alt_offset,
+                    dest_url,
                     start: i,
                     end: next_i,
                 },
@@ -1373,10 +1375,15 @@ fn emit_inline_token<'a>(
         InlineToken::Image {
             alt,
             alt_offset,
+            dest_url,
             start,
             end,
         } => {
-            emit(Event::Start(Tag::Image), base + start, base + end);
+            emit(
+                Event::Start(Tag::Image { dest_url }),
+                base + start,
+                base + end,
+            );
             parse_inlines(alt, base + alt_offset, emit);
             emit(Event::End(TagEnd::Image), base + start, base + end);
         }

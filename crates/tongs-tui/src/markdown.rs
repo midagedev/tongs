@@ -3,9 +3,9 @@ mod parser;
 use std::sync::Arc;
 
 use self::parser::{Alignment, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
-use crate::esc::safe_href;
 use crate::highlight::{HlState, Lang, highlight_line};
 use crate::layout::CODE_HEADER_MIN_ROWS;
+use crate::link;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, Span};
 use crate::width::{clean, clean_cow, display_width, prefix_within};
@@ -176,6 +176,7 @@ pub(crate) fn render_with(
         code_resume,
         table: None,
         link: None,
+        outer_link: None,
         cont: cont.cloned(),
         leaf_end: 0,
         quote_depth: 0,
@@ -211,6 +212,7 @@ struct Renderer {
     code_resume: Option<CodeResume>,
     table: Option<TableState>,
     link: Option<ActiveLink>,
+    outer_link: Option<ActiveLink>,
     cont: Option<Line>,
     leaf_end: usize,
     quote_depth: u32,
@@ -418,19 +420,8 @@ impl Renderer {
                 self.open_inline();
                 self.push_style(Style::dim);
             }
-            Tag::Link { dest_url } => {
-                self.open_inline();
-                let url = dest_url;
-                let href = safe_href(&url).then(|| Arc::from(url.as_str()));
-                self.link = Some(ActiveLink { url, href });
-                let link = palette.style(Role::Link);
-                self.push_style(|_| link);
-            }
-            Tag::Image => {
-                self.open_inline();
-                self.words("[image: ", palette.style(Role::Dim), 0, 0, false);
-                self.push_style(|_| palette.style(Role::Dim));
-            }
+            Tag::Link { dest_url } => self.start_link(dest_url),
+            Tag::Image { dest_url } => self.start_image(dest_url),
         }
     }
 
@@ -483,26 +474,56 @@ impl Renderer {
             }
             TagEnd::Link => {
                 self.styles.pop();
-                if let Some(active) = self.link.take() {
-                    let dim = self.palette.style(Role::Dim);
-                    if let Some(table) = &mut self.table {
-                        table
-                            .current_cell
-                            .push_text(&format!(" ({})", active.url), dim);
-                    } else {
-                        self.words(&format!(" ({})", active.url), dim, end, end, false);
-                    }
-                }
+                self.destination(end);
+                self.link = None;
                 self.close_inline();
             }
             TagEnd::Image => {
                 self.styles.pop();
-                self.words("]", self.palette.style(Role::Dim), end, end, false);
+                self.aside("]", end);
+                self.destination(end);
+                self.link = self.outer_link.take();
                 self.close_inline();
             }
         }
         if matches!(tag, TagEnd::Heading) {
             self.styles.pop();
+        }
+    }
+
+    fn start_link(&mut self, url: String) {
+        self.open_inline();
+        let href = link::target(&url);
+        self.link = Some(ActiveLink { url, href });
+        let link = self.palette.style(Role::Link);
+        self.push_style(|_| link);
+    }
+
+    fn start_image(&mut self, url: String) {
+        self.open_inline();
+        self.outer_link = self.link.take();
+        let href = link::target(&url);
+        self.link = Some(ActiveLink { url, href });
+        self.aside("[image: ", 0);
+        let dim = self.palette.style(Role::Dim);
+        self.push_style(|_| dim);
+    }
+
+    fn aside(&mut self, text: &str, at: usize) {
+        let dim = self.palette.style(Role::Dim);
+        let href = self.current_href();
+        if let Some(table) = &mut self.table {
+            table
+                .current_cell
+                .push(Span::new(text, dim).with_arc_href(href));
+        } else {
+            self.words(text, dim, at, at, false);
+        }
+    }
+
+    fn destination(&mut self, end: usize) {
+        if let Some(url) = self.link.as_ref().map(|link| format!(" ({})", link.url)) {
+            self.aside(&url, end);
         }
     }
 
@@ -1543,6 +1564,74 @@ mod tests {
                 "b    abcdefghijklmno",
             ],
             "the column is 17 cells: the sentence wraps at its spaces and no word is cut, and the 15-letter word is whole"
+        );
+    }
+
+    #[test]
+    fn a_link_to_a_file_and_an_image_carry_their_path_on_every_word_and_an_image_shows_it() {
+        for (src, shown, href) in [
+            (
+                "see [the plan](docs/a.md:12)",
+                "see the plan (docs/a.md:12)",
+                "file:docs/a.md#L12",
+            ),
+            (
+                "[song](</abs/my song.mp3>)",
+                "song (/abs/my song.mp3)",
+                "file:///abs/my%20song.mp3",
+            ),
+            (
+                "![a chart](/abs/p.png)",
+                "[image: a chart] (/abs/p.png)",
+                "file:///abs/p.png",
+            ),
+        ] {
+            let rendered = render(src, 80, palette(), None, CodeHeader::Drawn);
+            assert_eq!(plain(&rendered), [shown], "{src}");
+            let linked: String = rendered[0]
+                .line
+                .spans()
+                .iter()
+                .filter(|span| span.href() == Some(href))
+                .map(crate::text::Span::text)
+                .collect();
+            assert_eq!(linked, shown.trim_start_matches("see "), "{src}");
+        }
+    }
+
+    #[test]
+    fn an_image_in_a_link_and_one_in_a_table_keep_their_place_and_their_own_paths() {
+        let nested = render(
+            "[![logo](/abs/l.png) home](https://example.com/)",
+            80,
+            palette(),
+            None,
+            CodeHeader::Drawn,
+        );
+        assert_eq!(
+            plain(&nested),
+            ["[image: logo] (/abs/l.png) home (https://example.com/)"]
+        );
+        let spans = nested[0].line.spans();
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.text().contains("home")
+                    && span.href() == Some("https://example.com/")),
+            "the words after the image are the link's again: {spans:?}"
+        );
+        let table = plain(&render(
+            "| a | b |\n|---|---|\n| ![p](/abs/p.png) | x |\n",
+            60,
+            palette(),
+            None,
+            CodeHeader::Drawn,
+        ));
+        assert!(
+            table
+                .iter()
+                .any(|row| row.contains("[image: p] (/abs/p.png)") && row.contains('x')),
+            "the image is in its cell: {table:?}"
         );
     }
 

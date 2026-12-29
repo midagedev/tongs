@@ -14,6 +14,7 @@ mod highlight;
 mod inspect;
 mod jobs;
 mod layout;
+mod link;
 mod log;
 mod markdown;
 mod mention;
