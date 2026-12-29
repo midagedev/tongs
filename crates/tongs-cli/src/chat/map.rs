@@ -700,7 +700,7 @@ fn approval(
         if let Some(which) = asked.get("stop").and_then(serde_json::Value::as_str) {
             let number = which.trim_start_matches('%');
             guard_parts.push(if number == "all" {
-                "stops every job of the session first".to_owned()
+                "stops the model's jobs first, except kept ones".to_owned()
             } else {
                 format!("stops job {number} first")
             });

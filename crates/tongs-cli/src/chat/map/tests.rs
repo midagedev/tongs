@@ -2733,7 +2733,7 @@ fn a_shell_cards_guard_says_plainly_that_the_call_runs_on_as_a_job_and_whether_i
     assert_eq!(
         guard_of(r#"{"command":"npm run dev","stop":"all","run_in_background":true}"#).as_deref(),
         Some(
-            "stops every job of the session first · runs on as a job past this call, stopped when the session ends"
+            "stops the model's jobs first, except kept ones · runs on as a job past this call, stopped when the session ends"
         ),
         "all is said in words, and each part of the guard is there"
     );

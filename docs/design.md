@@ -1242,7 +1242,7 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   still fail after it is the launch: then the result is that error alone, and the stop is told at the next request as
   any job's end is (`[N] was stopped after T`). A `stop` whose command is blank is a stop alone, as it was. Such a call
   carries the command's effect, so it is approved as that command is, and `plan` mode refuses the whole of it and stops
-  nothing; the card names the stop (`stops job 3 first`, `stops every job of the session first`). Until 2026-12-28 a
+  nothing; the card names the stop (`stops job 3 first`, `stops the model's jobs first, except kept ones`). Until 2026-12-28 a
   `stop` with a command was `bad_arguments`: in 5 of 2,072 Terminal-Bench runs the model sent that shape (four of them
   with a filler command, `true` or `echo ok`), and 3 of those runs ended at `slip_limit`, two refusals in a row, with
   14 to 24 minutes of their time left `[m: journals, local Qwen4-35B-A3B and a hosted Qwen4, 2026-12-28]`. **The end of a session** (`Session::end_session`,
