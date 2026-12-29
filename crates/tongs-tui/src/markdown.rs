@@ -1638,6 +1638,9 @@ mod tests {
             ("[song](/abs/my song.mp3)", "song (/abs/my song.mp3)"),
             ("[song](/abs/a.mp3 \"a title\")", "song (/abs/a.mp3)"),
             ("[song](/abs/a.mp3 'a title')", "song (/abs/a.mp3)"),
+            ("[song](my song.mp3 \"a title\")", "song (my song.mp3)"),
+            ("[r](report (1).pdf)", "r (report (1).pdf)"),
+            ("[r](\"quoted\".md)", "r (\"quoted\".md)"),
         ] {
             let rendered = render(src, 80, palette(), None, CodeHeader::Drawn);
             assert_eq!(plain(&rendered), [shown], "{src}");

@@ -1574,12 +1574,19 @@ fn parse_bracket_link(text: &str, open_bracket: usize) -> Option<((&str, String)
     let dest = if let Some(rest) = raw_dest.strip_prefix('<') {
         rest.split_once('>').map_or(raw_dest, |(u, _)| u)
     } else {
-        match raw_dest.split_once(char::is_whitespace) {
-            Some((dest, title)) if title.trim_start().starts_with(['"', '\'', '(']) => dest,
-            Some(_) | None => raw_dest,
-        }
+        without_title(raw_dest)
     };
     Some(((label, unescape_url(dest)), label_start, k + 1))
+}
+
+fn without_title(raw: &str) -> &str {
+    ['"', '\'']
+        .into_iter()
+        .find_map(|mark| {
+            let open = raw.strip_suffix(mark)?.split_once(mark)?.0;
+            open.ends_with(char::is_whitespace).then(|| open.trim_end())
+        })
+        .unwrap_or(raw)
 }
 
 fn unescape_url(raw: &str) -> String {
