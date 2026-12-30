@@ -50,7 +50,7 @@ use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::letters::{Letters, Post};
 use super::listing::Listing;
 use super::map::{
-    Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
+    Chat, Mapper, Now, Running, StopOf, core_mode, mode_not_recorded, mode_refused, mode_reopened,
     move_read_event, named_last, near, refusal_of, start_note, ui_mode,
 };
 
@@ -2051,6 +2051,19 @@ impl Controller {
             self.show(UiEvent::Jobs { jobs: lines });
             self.pacer.mark_dirty();
         }
+        let to_stop = jobs
+            .iter()
+            .map(|job| StopOf {
+                number: job.number,
+                nothing_because: match (job.end, job.person, job.kept) {
+                    (Some(_), _, _) => Some("the job has ended"),
+                    (None, true, _) => Some("the job is yours"),
+                    (None, false, true) => Some("the job is a kept one"),
+                    (None, false, false) => None,
+                },
+            })
+            .collect();
+        self.here.mapper.jobs_to_stop(to_stop);
         self.jobs = jobs;
     }
 

@@ -32,10 +32,14 @@ pub(crate) fn planned(call: &str, command: &str) -> Event {
 }
 
 pub(crate) fn asked(call: &str, command: &str) -> Event {
+    asked_with(call, command, r#"{"command":"ls"}"#)
+}
+
+pub(crate) fn asked_with(call: &str, command: &str, arguments: &str) -> Event {
     let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
     let plan = Plan::new(
         tongs_core::tools::ToolName::new("shell").unwrap(),
-        r#"{"command":"ls"}"#,
+        arguments,
         shell_effects(command),
     );
     let Judgment::Ask(request) = gate.judge(&plan) else {

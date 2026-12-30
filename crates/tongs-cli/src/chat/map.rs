@@ -77,6 +77,13 @@ pub(crate) struct Mapper {
     read: Reader,
     todo: TodoCalls,
     read_args: Vec<ReadArgs>,
+    jobs: Vec<StopOf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StopOf {
+    pub(crate) number: u64,
+    pub(crate) nothing_because: Option<&'static str>,
 }
 
 // PIN(2026-12-13): `read` takes `{path, start_line, end_line}`; paths past 4 KiB fall back to showing the path alone.
@@ -104,7 +111,12 @@ impl Mapper {
             read,
             todo: TodoCalls::AsCalls,
             read_args: Vec::new(),
+            jobs: Vec::new(),
         }
+    }
+
+    pub(crate) fn jobs_to_stop(&mut self, jobs: Vec<StopOf>) {
+        self.jobs = jobs;
     }
 
     pub(crate) fn with_todo(self, calls: TodoCalls) -> Self {
@@ -168,7 +180,13 @@ impl Mapper {
             Some(open) => open.ui,
             None => self.fresh(),
         };
-        out.push(approval(id, request, preview, self.home.as_deref()));
+        out.push(approval(
+            id,
+            request,
+            preview,
+            self.home.as_deref(),
+            &self.jobs,
+        ));
     }
 
     fn turn_began(&mut self) {
@@ -649,6 +667,7 @@ fn approval(
     request: &ApprovalRequest,
     preview: Option<(&WorkPath, Result<Change, NoDiff>)>,
     home: Option<&str>,
+    jobs: &[StopOf],
 ) -> UiEvent {
     let process = request.effects().iter().find_map(|effect| match effect {
         Effect::Process { command, cwd, .. } => Some(Ask::Command {
@@ -699,10 +718,16 @@ fn approval(
     if request.tool().as_str() == "shell" {
         if let Some(which) = asked.get("stop").and_then(serde_json::Value::as_str) {
             let number = which.trim_start_matches('%');
-            guard_parts.push(if number == "all" {
-                "stops the model's jobs first, except kept ones".to_owned()
-            } else {
-                format!("stops job {number} first")
+            let known = jobs.iter().find(|job| Ok(job.number) == number.parse());
+            guard_parts.push(match known {
+                Some(job) => match job.nothing_because {
+                    Some(why) => format!("stops nothing first: {why}"),
+                    None => format!("stops job {number} first"),
+                },
+                None if number == "all" => {
+                    "stops the model's jobs first, except kept ones".to_owned()
+                }
+                None => format!("stops job {number} first, if it runs"),
             });
         }
         if set("run_in_background") {
