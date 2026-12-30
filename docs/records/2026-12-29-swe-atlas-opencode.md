@@ -96,9 +96,26 @@ obvious next step. It was not taken. On the 114 questions without a cut run, ton
 alone 71. In the 19 of them where only OpenCode met all, tongs missed 24 criteria: 2 through the missing `GOPATH`, at
 least 3 on a vote that looks wrong, and the rest single details with no cause in common.
 
-One figure points the other way and is left open. In the third of those questions where tongs's answer was shortest beside
+One figure pointed the other way. In the third of those questions where tongs's answer was shortest beside
 OpenCode's (0.45 of its length), tongs scored 3.9 points lower; in the third where the two were closest (0.82), 6.1 points
 higher. The split was made after the scores were read, and it does not say whether the length is the cause.
+
+**So it was tested, on 2026-12-31, and the longer answers did not score better.** The request that had got each question's
+main answer was sent again with only the system text changed, so the model answered once more from the same search. Two
+texts were tried beside the one that ships: B asks for an answer to every part of the question, each with what was seen;
+C is B without "Be brief". B and C were compared on one half of the questions and the better one went to the other
+half, by a plan written before any answer: adopt it if it gains at least 1.5 points there.
+
+| | questions | answers a question | the shipped text | the new text | difference (95 % interval) |
+|---|---|---|---|---|---|
+| first half, B | 57 | 1 | 81.0 % | 81.4 % | +0.4 [−2.5, +3.0] |
+| first half, C | 57 | 1 | 81.0 % | 81.8 % | +0.8 [−1.4, +2.9] |
+| **second half, C** | 57 | 2 | 82.4 % | 80.8 % | **−1.6 [−4.8, +1.1]** |
+
+C's answers were longer (median 6,341 characters against 5,969 in the second half). The text was not changed. Of 119
+questions with such a request, 5 are missing here because one of the texts got no answer: the model went on calling tools.
+Same model, sampling and judge as above, on a DGX Spark with bloomery 0.4.17. The test holds the search fixed: it
+does not say what the new text would do to a whole run.
 
 ## Limits
 

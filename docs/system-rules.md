@@ -411,6 +411,15 @@ measured, or that the journals show the model citing and acting on; C, style and
 - evidence: Followed in the final messages read ("**Verified:**", "**Assumptions/left undone:**", paths in backticks) [m: journals]. 18 of 19 other harnesses define the last reply [r: prompt study, 2026-12-11].
 - enforced: Nothing.
 
+### S-answer-every-part — A question's last message answers every part of it
+- class: D
+- status: not in the text
+- where: tried and not adopted: it made answers longer and not better
+- rule: When the request is a question, the last message answers each part that was asked, each with what the model saw: exact names, values, output, paths with lines.
+- prevents: A detail that was found and is not in the answer.
+- evidence: The last answers of 119 code questions written again from the same search, 2026-12-31: with this rule and without "Be brief", 80.8 % of the criteria against 82.4 % for the text as it is, −1.6 points [−4.8, +1.1], 57 questions held back for it, two answers each [m: `docs/records/2026-12-29-swe-atlas-opencode.md`]. What it does to a whole run is not known [u].
+- enforced: Nothing.
+
 ### S-saw-it-work — Never say it works unless you saw it work in this session
 - class: A
 - status: in the text
