@@ -253,9 +253,16 @@ pub(crate) fn osc8_open(out: &mut Vec<u8>, url: &str, root: &str) {
     let Some(url) = crate::link::written(url, root) else {
         return;
     };
-    out.extend_from_slice(b"\x1b]8;;");
+    // WHY: the rows of a link that wraps are written apart, and a terminal takes the same `id` for one link.
+    out.extend_from_slice(format!("\x1b]8;id={:x};", link_id(&url)).as_bytes());
     out.extend_from_slice(url.as_bytes());
     out.extend_from_slice(b"\x1b\\");
+}
+
+fn link_id(url: &str) -> u32 {
+    url.bytes().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
 }
 
 pub(crate) fn osc8_close(out: &mut Vec<u8>) {
@@ -477,7 +484,10 @@ mod tests {
         let mut out = Vec::new();
         osc8_open(&mut out, "https://example.com", "");
         osc8_close(&mut out);
-        assert_eq!(out, b"\x1b]8;;https://example.com\x1b\\\x1b]8;;\x1b\\");
+        assert_eq!(
+            out,
+            b"\x1b]8;id=6fbc04d3;https://example.com\x1b\\\x1b]8;;\x1b\\"
+        );
     }
 
     #[test]

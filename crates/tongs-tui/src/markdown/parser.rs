@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+use crate::link::{is_file, name_of};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Alignment {
     None,
@@ -1582,6 +1584,13 @@ fn parse_bracket_link(text: &str, open_bracket: usize) -> Option<((&str, String)
 fn without_title(raw: &str) -> &str {
     if raw.starts_with("https://") || raw.starts_with("http://") {
         return raw.split_whitespace().next().unwrap_or(raw);
+    }
+    if let Some((path, title)) = raw.split_once(char::is_whitespace)
+        && let Some(title) = title.trim_start().strip_prefix('(')
+        && title.find(['(', ')']) == Some(title.len() - 1)
+        && is_file(name_of(path))
+    {
+        return path;
     }
     ['"', '\'']
         .into_iter()
