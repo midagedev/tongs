@@ -12,7 +12,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## Unreleased
+## 0.1.12 — 2026-12-30
 
 - **Chat: an answer with an image in it can no longer hang the chat.** Where `![a chart](p.png)` followed a word with no blank
   between and the word filled a row to its last cell, a long answer that was still streaming made the chat add rows to the
