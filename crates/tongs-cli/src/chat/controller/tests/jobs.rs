@@ -63,6 +63,37 @@ fn a_jobs_end_is_a_row_in_the_transcript_between_turns_a_failure_in_the_warning_
 }
 
 #[test]
+fn a_card_says_when_a_stop_stops_nothing_and_why() {
+    for (stop, words) in [
+        ("3", "stops job 3 first"),
+        ("%5", "stops nothing first: the job is a kept one"),
+        ("6", "stops nothing first: the job is yours"),
+        ("7", "stops nothing first: the job has ended"),
+        ("9", "stops job 9 first, if it runs"),
+        ("all", "stops the model's jobs first, except kept ones"),
+    ] {
+        let mut rig = Rig::new();
+        rig.send("go");
+        let mut kept = view(5, "vite", None, 2);
+        kept.kept = true;
+        let mut own = view(6, "top", None, 2);
+        own.person = true;
+        let mut ended = view(7, "old", Some(JobEnd::Exited(0)), 2);
+        ended.kept = true;
+        rig.chat
+            .jobs_now(vec![view(3, "npm run dev", None, 72), kept, own, ended]);
+        rig.core(&planned("c1", "ls"));
+        rig.core(&crate::chat::tests::fixtures::asked_with(
+            "c1",
+            "ls",
+            &format!(r#"{{"command":"ls","stop":"{stop}"}}"#),
+        ));
+        let text = rig.draw().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains(words), "{stop}: {text}");
+    }
+}
+
+#[test]
 fn quitting_with_a_running_job_names_it_once_and_the_second_quit_leaves() {
     let mut rig = Rig::new();
     let mut kept = view(5, "vite --port 5173\nsecond line", None, 2);

@@ -2722,12 +2722,12 @@ fn a_shell_cards_guard_says_plainly_that_the_call_runs_on_as_a_job_and_whether_i
     );
     assert_eq!(
         guard_of(r#"{"command":"npm run dev","stop":"3"}"#).as_deref(),
-        Some("stops job 3 first"),
+        Some("stops job 3 first, if it runs"),
         "a stop that rides with a command is on the card: it is in no effect of the plan"
     );
     assert_eq!(
         guard_of(r#"{"command":"npm run dev","stop":"%3"}"#).as_deref(),
-        Some("stops job 3 first"),
+        Some("stops job 3 first, if it runs"),
         "the job's number is said as the rows say it"
     );
     assert_eq!(
