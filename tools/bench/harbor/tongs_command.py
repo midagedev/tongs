@@ -136,7 +136,7 @@ def run_command(*, endpoint: str, model: str, key_env: str, mode: str, sandbox: 
     flags = ["run", "-", *engine, "--state-dir", STATE, "--mode", mode, "--sandbox", sandbox, "--json", "--json-deltas", "off"]
     head = " ".join(shlex.quote(f) for f in flags)
     # WHY: the task image's own ENV (PYTHONPATH, DEBIAN_FRONTEND, JAVA_HOME ...) reaches the model's commands under docker exec
-    # for every other harness; tongs starts `shell` with PATH HOME LANG LC_ALL TERM TMPDIR USER only. Pass every other name.
+    # for every other harness; tongs starts `shell` with a short fixed list (SECURITY.md) only. Pass every other name.
     pass_env = (
         f'SE=""; for n in $(env | sed -n "s/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p"); do '
         f'case " {SKIP_ENV} {key_env} " in *" $n "*) ;; *) SE="$SE --shell-env $n";; esac; done; '

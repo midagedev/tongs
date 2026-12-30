@@ -330,7 +330,7 @@ pub(crate) const RUN_FLAGS: [Flag; 42] = [
         name: "--shell-env",
         short: None,
         value: Some("NAME"),
-        about: "with a PROMPT: pass the variable NAME of tongs's own environment to the commands the model runs with shell, and to the MCP servers, which get the same variables beside their own; repeat the flag for more; the config file's `shell_env` lists names too, and the two add up. Only the name is ever recorded, never a value; a name that is not set is skipped and said once on stderr. The session's first note tells the model which names the shell has, so it does not look for others",
+        about: "with a PROMPT: pass the variable NAME of tongs's own environment to the commands the model runs with shell, and to the MCP servers, which get the same variables beside their own; repeat the flag for more; the config file's `shell_env` lists names too, and the two add up. Only the name is ever recorded, never a value; a name that is not set is skipped and said once on stderr. The session's first note tells the model which names you added, so it does not look for others",
     },
     Flag {
         name: "--effort",
@@ -513,7 +513,7 @@ pub(crate) const CHAT_FLAGS: [Flag; 35] = [
         name: "--shell-env",
         short: None,
         value: Some("NAME"),
-        about: "pass the variable NAME of tongs's own environment to the commands the model runs with shell, and to the MCP servers, which get the same variables beside their own; repeat the flag for more; the config file's `shell_env` lists names too, and the two add up. Only the name is ever recorded, never a value; a name that is not set is skipped and said once on stderr. The session's first note tells the model which names the shell has, so it does not look for others",
+        about: "pass the variable NAME of tongs's own environment to the commands the model runs with shell, and to the MCP servers, which get the same variables beside their own; repeat the flag for more; the config file's `shell_env` lists names too, and the two add up. Only the name is ever recorded, never a value; a name that is not set is skipped and said once on stderr. The session's first note tells the model which names you added, so it does not look for others",
     },
     Flag {
         name: "--effort",

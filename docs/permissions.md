@@ -318,7 +318,8 @@ and a file tool agree. Two limits are plain: `--sandbox off` leaves the shell un
 file tools and not against a command; and the folders are a limit on paths, like the work folder, not a jail. A read-only
 folder may not overlap another granted folder, so a path never has two accesses.
 
-The shell gets seven variables of tongs's environment and no more (`docs/design.md` §7.5). `--shell-env NAME` and the config
+The shell gets seven variables of tongs's environment, the toolchain folders `SECURITY.md` lists (`GOPATH`, `CARGO_HOME`,
+`JAVA_HOME` and the like) and no more (`docs/design.md` §7.5). `--shell-env NAME` and the config
 key `shell_env` add named ones, for the shell and the MCP servers alike; the journal and the policy record the names and
 never a value. A secret the model's command can read is a secret it can print, so name only what the job needs. A command
 cannot get the others by reading tongs's own environment from the system either: tongs holds them in memory and its own
@@ -529,7 +530,8 @@ does not run.
   signs as you), and on Linux it can signal your other processes; on macOS the profile lets it signal only processes of
   its own sandbox.
 - **Tools that write outside.** A command that must write a place outside the two folders fails there, and the hint says
-  why: `cargo fetch` and `npm install` (their caches under `~`), `pip install`, `go build` (it needs a writable build
+  why: `cargo fetch` and `npm install` (their caches under `~`, or where
+  `CARGO_HOME` and the like say), `pip install`, `go build` (it needs a writable build
   cache). A command that writes only below the work folder and `$TMPDIR` works as before. A setuid program gains no
   privilege on Linux, where the restriction sets `no_new_privs`, and `ps` fails under the macOS profile. To run what the
   sandbox refuses, type it as a `!` line, or set `sandbox` to `off` for a chat that needs it.

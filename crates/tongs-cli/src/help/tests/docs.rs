@@ -886,3 +886,13 @@ fn the_documents_say_the_budget_table_and_the_default_the_code_holds() {
         );
     }
 }
+
+#[test]
+fn security_md_names_every_toolchain_variable_a_command_gets() {
+    for name in crate::chat::TOOLCHAIN_VARS {
+        assert!(
+            SECURITY.contains(&format!("`{name}`")),
+            "SECURITY.md says which variables a command gets, and {name} is one"
+        );
+    }
+}

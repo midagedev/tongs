@@ -21,23 +21,27 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   `sandbox` set to `off` in the config file, or `--sandbox off`, lifts it); where it cannot, tongs says so by name and
   the commands run unconfined, unless `work-folder` was asked for by name, when none runs (`docs/permissions.md`, "The
   sandbox"). Your own `!` lines and the MCP servers are not held. It starts with a cleared environment that holds only
-  `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where they are set, and each variable you name with
-  `--shell-env NAME` (or the config file's `shell_env`) where it is set, so an API key you did not name is not passed to
-  it, and it cannot read tongs's own environment either (the next item). A name you give reaches the MCP servers too, and
-  tongs tells the model which extra names the shell has (names, not values). Its standard input is closed, and it runs in
-  its own process group. It gets no descriptor that tongs was started with (a `--config <(...)`, one the program that
-  started tongs left open): tongs marks them close-on-exec when it starts, keeps reading its own, and an MCP server and
-  a hook get none either. A program that links `tongs-core` does the same with
+  `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where they are set, the variables that say where a
+  toolchain and its packages are, where they are set (`GOPATH`, `GOROOT`, `GOMODCACHE`, `GOCACHE`, `CARGO_HOME`,
+  `RUSTUP_HOME`, `JAVA_HOME`, `ANDROID_HOME`, `PNPM_HOME` and `DENO_DIR`; a folder one of them names may hold a login,
+  such as cargo's `credentials.toml`, that its tool then uses, and one inside the work folder can be written by the
+  model, like a `PATH` entry there, so a hook or an MCP server that uses that tool runs what the model wrote), and each
+  variable you name with `--shell-env NAME` (or the config file's `shell_env`) where it is set, so an API key you did
+  not name is not passed to it, and it cannot read tongs's own environment either (the next item). A name you give
+  reaches the MCP servers too, and tongs tells the model which extra names the shell has (names, not values). Its
+  standard input is closed, and it runs in its own process group. It gets no descriptor that tongs was started with (a
+  `--config <(...)`, one the program that started tongs left open): tongs marks them close-on-exec when it starts, keeps
+  reading its own, and an MCP server and a hook get none either. A program that links `tongs-core` does the same with
   `tongs_core::inherit::mark_inherited_descriptors()` at its own start, before it builds a `Toolset` (`docs/design.md`
-  section 7.5). What a
-  call in a session leaves running (`cmd &`), and a call with `run_in_background: true`, runs on past the call as a job,
-  under the same sandbox and environment; tongs stops it when the session ends, unless a `run_in_background` call also
-  says `keep: true`, which leaves it running after tongs exits, out of tongs's reach, writing to its log with no size
-  limit. The approval card says when a call runs on as a job and when it is kept, and an "always" given for a command
-  in the foreground covers neither; an `allow` rule covers a job but never a kept one, which asks. A call's `stop` (it names jobs to
-  stop) has no effect to approve and runs in every mode, `plan` included; it reaches only the jobs the model started. In the mode `ask` (the default) every
-  command asks before it runs; the modes `all` and an `allow` rule of your config file let one run without asking
-  (`docs/permissions.md`). There is no `shell` on Windows, and no Windows build.
+  section 7.5). What a call in a session leaves running (`cmd &`), and a call with `run_in_background: true`, runs on
+  past the call as a job, under the same sandbox and environment; tongs stops it when the session ends, unless a
+  `run_in_background` call also says `keep: true`, which leaves it running after tongs exits, out of tongs's reach,
+  writing to its log with no size limit. The approval card says when a call runs on as a job and when it is kept, and an
+  "always" given for a command in the foreground covers neither; an `allow` rule covers a job but never a kept one,
+  which asks. A call's `stop` (it names jobs to stop) has no effect to approve and runs in every mode, `plan` included;
+  it reaches only the jobs the model started. In the mode `ask` (the default) every command asks before it runs; the
+  modes `all` and an `allow` rule of your config file let one run without asking (`docs/permissions.md`). There is no
+  `shell` on Windows, and no Windows build.
 - **tongs's own environment is not readable from a `shell` command; everything else that holds it still is.** A command
   is a child of tongs, and a process of the same user can read its parent's environment through the system
   (`/proc/PID/environ` on Linux, `sysctl(KERN_PROCARGS2)`, which `ps eww` uses, on macOS): that would hand the model the

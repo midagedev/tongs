@@ -427,6 +427,70 @@ fn the_shell_gets_the_named_variables_that_are_set_skips_the_others_by_name_and_
 }
 
 #[test]
+fn the_shell_gets_every_toolchain_folder_that_is_set_and_no_variable_that_may_hold_a_secret_or_load_code()
+ {
+    use std::ffi::OsString;
+
+    use super::shell_env;
+
+    let everything = |name: &str| Some(OsString::from(format!("/set/{name}")));
+    let (shell, names) = shell_env(&everything, &[]);
+    let given: Vec<&str> = shell.vars().map(|(name, _)| name).collect();
+    for name in [
+        "GOPATH",
+        "GOROOT",
+        "GOMODCACHE",
+        "GOCACHE",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "JAVA_HOME",
+        "ANDROID_HOME",
+        "PNPM_HOME",
+        "DENO_DIR",
+    ] {
+        assert!(given.contains(&name), "{name} is given unasked: {given:?}");
+    }
+    for name in [
+        "GOPROXY",
+        "GOFLAGS",
+        "PIP_INDEX_URL",
+        "CARGO_REGISTRY_TOKEN",
+        "PYTHONPATH",
+        "NODE_PATH",
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "RUSTUP_TOOLCHAIN",
+        "GOTOOLCHAIN",
+    ] {
+        assert!(
+            !given.contains(&name),
+            "{name} is given only by name: it may hold a credential, load code from the work folder, or choose for the project: {given:?}"
+        );
+    }
+    assert_eq!(
+        names,
+        super::ShellNames::default(),
+        "a default folder is no extra name: the note to the model and the warning stay as they were"
+    );
+    let only_cargo = |name: &str| (name == "CARGO_HOME").then(|| OsString::from("/opt/cargo"));
+    let asked = ["CARGO_HOME", "JAVA_HOME"].map(str::to_owned);
+    let (shell, names) = shell_env(&only_cargo, &asked);
+    assert_eq!(
+        shell
+            .vars()
+            .filter(|(name, _)| *name == "CARGO_HOME")
+            .count(),
+        1,
+        "a folder that is asked for by name is given once"
+    );
+    assert_eq!(
+        (names.passed, names.skipped),
+        (vec!["CARGO_HOME".to_owned()], vec!["JAVA_HOME".to_owned()]),
+        "a folder asked for by name is told and missed as any other name"
+    );
+}
+
+#[test]
 fn the_home_folder_is_read_by_the_platform_with_userprofile_behind_home_on_windows() {
     use std::ffi::OsString;
 

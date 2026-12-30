@@ -151,7 +151,7 @@ pub(crate) const TOP: Shape = Shape {
         ),
         (
             "shell_env",
-            "an array of environment variable names: the variables of tongs's own environment that the commands the model runs with shell and the MCP servers are given besides the default seven (PATH, HOME, LANG, LC_ALL, TERM, TMPDIR and USER; PATH, PATHEXT, SYSTEMROOT, COMSPEC, TEMP, TMP and USERPROFILE on Windows), for tongs chat and tongs run PROMPT; `--shell-env NAME` adds one for a command. Names only: no value is written here, in a journal or in a note, and a name that is not set is skipped and said once",
+            "an array of environment variable names: the variables of tongs's own environment that the commands the model runs with shell and the MCP servers are given besides the default seven (PATH, HOME, LANG, LC_ALL, TERM, TMPDIR and USER; PATH, PATHEXT, SYSTEMROOT, COMSPEC, TEMP, TMP and USERPROFILE on Windows) and the toolchain folders (GOPATH, CARGO_HOME, JAVA_HOME and the others SECURITY.md lists), for tongs chat and tongs run PROMPT; `--shell-env NAME` adds one for a command. Names only: no value is written here, in a journal or in a note, and a name that is not set is skipped and said once",
         ),
         (
             "add_dirs",
