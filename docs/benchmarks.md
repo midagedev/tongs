@@ -19,6 +19,9 @@ The tables copy their numbers from the result files of the runs without change; 
 computed from them. A newer tongs build and newer versions of the others will differ. Other products are named with the
 version that ran, as of 2026-12-13.
 
+A later comparison, 124 questions about code beside OpenCode 2.6.7 (2026-12-29), is a page of its own, with the two
+defects of tongs it brought to light: [`records/2026-12-29-swe-atlas-opencode.md`](records/2026-12-29-swe-atlas-opencode.md).
+
 ## What is measured, and why
 
 On a local model the card is yours, and so is its time: what a harness costs is the model work it asks for and the
