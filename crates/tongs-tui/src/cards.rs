@@ -1,10 +1,13 @@
+use std::sync::Arc;
+
 use crate::art::Art;
 use crate::event::{Cost, Held, KeptTurn, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage};
 use crate::gleed::{self, GLEED_COLS, Pose};
+use crate::link;
 use crate::meter::{at_most, format_tokens, push_estimate};
 use crate::status::elapsed;
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
-use crate::text::{Line, first_fitting};
+use crate::text::{Line, Span, first_fitting};
 use crate::width::{clean, display_width, truncate_boundary, wrap_words};
 
 const WORDMARK: &str = "tongs";
@@ -733,6 +736,12 @@ pub(crate) fn failed_words(name: &str) -> String {
     }
 }
 
+fn target_line(tool: &str, target: &str, palette: Palette) -> Line {
+    Line::from(
+        Span::new(target, palette.style(Role::Code)).with_arc_href(link::of_tool(tool, target)),
+    )
+}
+
 fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
     match end {
         ToolEnd::Outcome(ToolOutcome::Done {
@@ -1000,13 +1009,13 @@ fn tool_done_extra(
     } else {
         outcome
     };
-    let name = Line::styled(name, palette.style(Role::Text).bold())
+    let name_line = Line::styled(name, palette.style(Role::Text).bold())
         .truncated(width.saturating_sub(glyph_w + display_width(&tail)));
     let mut line = Line::styled(glyph, palette.style(role));
-    line.append(&name);
+    line.append(&name_line);
     if let Some(command) = command {
         let room = width.saturating_sub(line.width() + display_width(&tail) + 1);
-        let shown = Line::styled(&clean(command), palette.style(Role::Code)).truncated(room);
+        let shown = target_line(name, command, palette).truncated(room);
         if room >= 4 && !shown.is_empty() {
             line.push_text(" ", palette.style(Role::Text));
             line.append(&shown);
@@ -1069,7 +1078,7 @@ pub(crate) fn tool_done_sized(
     if let Some(command) = command {
         let room = width
             .saturating_sub(line.width() + display_width(kept_size) + display_width(&tail) + 1);
-        let shown = Line::styled(&clean(command), palette.style(Role::Code)).truncated(room);
+        let shown = target_line(name, command, palette).truncated(room);
         if room >= 4 && !shown.is_empty() {
             line.push_text(" ", palette.style(Role::Text));
             line.append(&shown);
@@ -1117,8 +1126,21 @@ pub(crate) fn is_open_ended_read_range(target: &str) -> bool {
         .is_some_and(|suffix| suffix.ends_with('–'))
 }
 
-fn unique_path_suffixes(raw: &[String]) -> Vec<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Target {
+    text: String,
+    href: Option<Arc<str>>,
+}
+
+impl Target {
+    fn span(&self, palette: Palette) -> Span {
+        Span::new(&self.text, palette.style(Role::Text)).with_arc_href(self.href.clone())
+    }
+}
+
+fn unique_path_suffixes(tool: &str, raw: &[String]) -> Vec<Target> {
     let mut unique: Vec<(String, Option<String>)> = Vec::new();
+    let mut hrefs = Vec::new();
     for entry in raw {
         let cleaned = clean(entry);
         let (path_part, range_part) = split_read_range(&cleaned);
@@ -1133,6 +1155,7 @@ fn unique_path_suffixes(raw: &[String]) -> Vec<String> {
         let key = (normalized, range_part.map(str::to_owned));
         if !unique.contains(&key) {
             unique.push(key);
+            hrefs.push(link::of_tool(tool, entry));
         }
     }
     let segs: Vec<Vec<&str>> = unique
@@ -1169,7 +1192,10 @@ fn unique_path_suffixes(raw: &[String]) -> Vec<String> {
         if let Some((_, Some(range))) = unique.get(i) {
             rendered.push_str(range);
         }
-        out.push(rendered);
+        out.push(Target {
+            text: rendered,
+            href: hrefs.get(i).cloned().flatten(),
+        });
     }
     out
 }
@@ -1201,7 +1227,7 @@ fn parse_quoted_grep(target: &str) -> Option<(&str, Option<&str>)> {
     Some((pattern, folder))
 }
 
-fn grep_fold_targets(raw: &[String]) -> (Vec<String>, Option<String>) {
+fn grep_fold_targets(raw: &[String]) -> (Vec<Target>, Option<String>) {
     let cleaned: Vec<String> = raw
         .iter()
         .map(|entry| clean(entry))
@@ -1230,14 +1256,18 @@ fn grep_fold_targets(raw: &[String]) -> (Vec<String>, Option<String>) {
                     .all(|(_, other)| other.as_deref() == Some(*folder))
             })
             .map(str::to_owned);
+        let patterns = patterns
+            .into_iter()
+            .map(|text| Target { text, href: None })
+            .collect();
         return (patterns, shared);
     }
-    (unique_path_suffixes(raw), None)
+    (unique_path_suffixes("grep", raw), None)
 }
 
 fn build_fold_line(
     prefix: &Line,
-    targets: &[String],
+    targets: &[Target],
     dropped: usize,
     shared_in: Option<&str>,
     time: &str,
@@ -1250,7 +1280,7 @@ fn build_fold_line(
             if idx > 0 {
                 line.push_text(" · ", palette.style(Role::Faint));
             }
-            line.push_text(target, palette.style(Role::Text));
+            line.push(target.span(palette));
         }
         if dropped > 0 {
             line.push_text(&format!(" +{dropped}"), palette.style(Role::Dim));
@@ -1291,7 +1321,7 @@ pub(crate) fn fold_row(
     let (shown, shared_in) = if tool == "grep" {
         grep_fold_targets(targets)
     } else {
-        (unique_path_suffixes(targets), None)
+        (unique_path_suffixes(tool, targets), None)
     };
     if shown.is_empty() {
         let with_time = build_fold_line(&prefix, &[], 0, None, &time, palette);
@@ -1318,7 +1348,9 @@ pub(crate) fn fold_row(
         }
     }
 
-    let first = shown.first().map_or("", String::as_str);
+    let first = shown
+        .first()
+        .map_or_else(Line::new, |target| Line::from(target.span(palette)));
     let dropped = total.saturating_sub(1);
     let plus = if dropped > 0 {
         format!(" +{dropped}")
@@ -1337,7 +1369,7 @@ pub(crate) fn fold_row(
         let room = width - fixed_with_time;
         let mut line = prefix;
         line.push_text("  ", Style::DEFAULT);
-        line.append(&Line::styled(first, palette.style(Role::Text)).truncated(room));
+        line.append(&first.truncated(room));
         if !plus.is_empty() {
             line.push_text(&plus, palette.style(Role::Dim));
         }
@@ -1361,7 +1393,7 @@ pub(crate) fn fold_row(
         let room = width - fixed_no_time;
         let mut line = prefix;
         line.push_text("  ", Style::DEFAULT);
-        line.append(&Line::styled(first, palette.style(Role::Text)).truncated(room));
+        line.append(&first.truncated(room));
         if !plus.is_empty() {
             line.push_text(&plus, palette.style(Role::Dim));
         }
@@ -1371,7 +1403,7 @@ pub(crate) fn fold_row(
         let room = width - prefix.width() - 2;
         let mut line = prefix;
         line.push_text("  ", Style::DEFAULT);
-        line.append(&Line::styled(first, palette.style(Role::Text)).truncated(room));
+        line.append(&first.truncated(room));
         return line;
     }
     prefix.truncated(width)
@@ -2769,6 +2801,74 @@ mod tests {
             row.plain(),
             "✓ grep ×2  \"foo\" · \"bar\"",
             "differing folders omit the trailing in <folder>"
+        );
+    }
+
+    fn link_of(line: &Line, text: &str) -> Option<String> {
+        let span = line.spans().iter().find(|span| span.text() == text);
+        span.unwrap_or_else(|| panic!("{text:?} in {:?}", line.plain()))
+            .href()
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn a_file_a_tool_worked_on_is_a_link_on_its_row_and_a_command_or_a_pattern_is_none() {
+        let done = ToolEnd::Outcome(ToolOutcome::Done { exit: None });
+        let row = |tool: &str, target: &str, width| {
+            tool_done(tool, Some(target), &done, Took::None, &[], width, palette())
+        };
+        assert_eq!(
+            link_of(&row("edit", "docs/a b.md", 60), "docs/a b.md").as_deref(),
+            Some("file:docs/a%20b.md")
+        );
+        assert_eq!(
+            link_of(
+                &row("read", "/etc/a%20b:3\u{2013}9", 60),
+                "/etc/a%20b:3\u{2013}9"
+            )
+            .as_deref(),
+            Some("file:///etc/a%2520b#L3"),
+            "a tool's path is the file's name as it is, not a written address"
+        );
+        let cut = row("write", "docs/a_rather_long_name.md", 24);
+        assert!(
+            cut.spans()
+                .iter()
+                .any(|span| span.href() == Some("file:docs/a_rather_long_name.md")),
+            "a name that was cut still leads to the whole path: {cut:?}"
+        );
+        for (tool, target) in [
+            ("shell", "docs/a.md"),
+            ("grep", "\"x\" in src"),
+            ("read", "~/a.md"),
+            ("mcp__x__read", "a.md"),
+        ] {
+            assert_eq!(link_of(&row(tool, target, 60), target), None, "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_folded_row_links_each_short_name_to_its_whole_path() {
+        let targets = [
+            "src/chat/map.rs".to_owned(),
+            "docs/a.md:3\u{2013}9".to_owned(),
+        ];
+        let row = fold_row("read", &targets, 2, 0, 0, 80, palette());
+        assert_eq!(
+            link_of(&row, "map.rs").as_deref(),
+            Some("file:src/chat/map.rs")
+        );
+        assert_eq!(
+            link_of(&row, "a.md:3\u{2013}9").as_deref(),
+            Some("file:docs/a.md#L3")
+        );
+        let narrow = fold_row("read", &targets, 2, 0, 0, 18, palette());
+        assert!(
+            narrow
+                .spans()
+                .iter()
+                .any(|span| span.href() == Some("file:src/chat/map.rs")),
+            "{narrow:?}"
         );
     }
 

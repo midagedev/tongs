@@ -55,8 +55,10 @@ struct Atom {
     text: String,
     style: Style,
     href: Option<Arc<str>>,
+    src_start: usize,
     src_end: usize,
     exact: bool,
+    is_text: bool,
     inline: u32,
 }
 
@@ -190,12 +192,32 @@ pub(crate) fn render_with(
     renderer.rows
 }
 
+#[derive(Default)]
+struct TableCell {
+    line: Line,
+    len: usize,
+    src_end: Option<usize>,
+    breaks: Vec<usize>,
+}
+
+impl TableCell {
+    fn push(&mut self, span: Span, source: Option<(usize, usize)>) {
+        let is_joined = source.is_some_and(|(start, _)| self.src_end == Some(start));
+        if !is_joined && self.breaks.last() != Some(&self.len) {
+            self.breaks.push(self.len);
+        }
+        self.src_end = source.map(|(_, end)| end);
+        self.len += span.text().len();
+        self.line.push(span);
+    }
+}
+
 struct TableState {
     alignments: Vec<Alignment>,
     header: Vec<Line>,
     body: Vec<Vec<Line>>,
     current_row: Vec<Line>,
-    current_cell: Line,
+    cell: TableCell,
     section: TableSection,
 }
 
@@ -259,9 +281,10 @@ impl Renderer {
                 if let Some(table) = &mut self.table {
                     let style = self.styles.last().copied().unwrap_or(Style::DEFAULT);
                     let href = self.links.last().and_then(|link| link.href.clone());
-                    table
-                        .current_cell
-                        .push(Span::new(&text, style).with_arc_href(href));
+                    table.cell.push(
+                        Span::new(&text, style).with_arc_href(href),
+                        Some((start, end)),
+                    );
                 } else if matches!(self.leaf, ActiveLeaf::Code { .. }) {
                     self.code_text(&text, start, end);
                 } else {
@@ -274,8 +297,8 @@ impl Renderer {
                 let href = self.current_href();
                 if let Some(table) = &mut self.table {
                     table
-                        .current_cell
-                        .push(Span::new(&text, style).with_arc_href(href));
+                        .cell
+                        .push(Span::new(&text, style).with_arc_href(href), None);
                 } else {
                     self.open_inline();
                     self.words(&text, style, start, end, false);
@@ -284,14 +307,18 @@ impl Renderer {
             }
             Event::SoftBreak => {
                 if let Some(table) = &mut self.table {
-                    table.current_cell.push_text(" ", Style::DEFAULT);
+                    table
+                        .cell
+                        .push(Span::known(" ".to_owned(), Style::DEFAULT), None);
                 } else {
                     self.mark(AtomKind::Space, end);
                 }
             }
             Event::HardBreak => {
                 if let Some(table) = &mut self.table {
-                    table.current_cell.push_text(" ", Style::DEFAULT);
+                    table
+                        .cell
+                        .push(Span::known(" ".to_owned(), Style::DEFAULT), None);
                 } else {
                     self.mark(AtomKind::Break, end);
                 }
@@ -357,7 +384,7 @@ impl Renderer {
                     header: Vec::new(),
                     body: Vec::new(),
                     current_row: Vec::new(),
-                    current_cell: Line::new(),
+                    cell: TableCell::default(),
                     section: TableSection::Body,
                 });
             }
@@ -374,7 +401,7 @@ impl Renderer {
             }
             Tag::TableCell => {
                 if let Some(table) = &mut self.table {
-                    table.current_cell = Line::new();
+                    table.cell = TableCell::default();
                 }
             }
             Tag::BlockQuote => {
@@ -447,7 +474,8 @@ impl Renderer {
             }
             TagEnd::TableCell => {
                 if let Some(table) = &mut self.table {
-                    let cell = std::mem::take(&mut table.current_cell);
+                    let cell = std::mem::take(&mut table.cell);
+                    let cell = with_addresses(cell.line, &cell.breaks);
                     table.current_row.push(cell);
                 }
             }
@@ -514,8 +542,8 @@ impl Renderer {
         let href = self.current_href();
         if let Some(table) = &mut self.table {
             table
-                .current_cell
-                .push(Span::new(text, dim).with_arc_href(href));
+                .cell
+                .push(Span::new(text, dim).with_arc_href(href), None);
         } else {
             self.words(text, dim, at, at, false);
         }
@@ -556,8 +584,10 @@ impl Renderer {
             text: String::new(),
             style,
             href,
+            src_start: end,
             src_end: end,
             exact: false,
+            is_text: false,
             inline,
         });
     }
@@ -620,8 +650,10 @@ impl Renderer {
                 text,
                 style,
                 href: href.clone(),
+                src_start: if exact { start + index } else { start },
                 src_end: at,
                 exact,
+                is_text: source_exact,
                 inline,
             });
         };
@@ -906,6 +938,7 @@ impl Renderer {
             ids: Vec::new(),
             head: None,
             tail: 0,
+            in_address: false,
         };
         let mut i = 0usize;
         while let Some(atom) = atoms.get(i) {
@@ -937,9 +970,12 @@ impl Renderer {
                     if wrap.has_text && wrap.used + gap + unit_width > width {
                         wrap.finish();
                     }
-                    for member in unit {
-                        wrap.end = Some(member.src_end);
-                        wrap.word(member);
+                    if unit.iter().any(|atom| link::may_hold_address(&atom.text)) {
+                        wrap.unit_with_addresses(unit, &unit_addresses(unit));
+                    } else {
+                        for member in unit {
+                            wrap.word(member);
+                        }
                     }
                     i = unit_end;
                 }
@@ -979,15 +1015,45 @@ struct Wrap {
     ids: Vec<(u32, u32)>,
     head: Option<u32>,
     tail: u32,
+    in_address: bool,
 }
 
 impl Wrap {
+    fn unit_with_addresses(&mut self, unit: &[Atom], found: &[link::Address]) {
+        let mut at = 0;
+        for atom in unit {
+            let mut after = atom.text.len();
+            for piece in link::pieces(&atom.text, at, found) {
+                after -= piece.text.len();
+                self.in_address = piece.is_open;
+                self.word(&Atom {
+                    kind: AtomKind::Word,
+                    text: piece.text.to_owned(),
+                    style: atom.style,
+                    href: piece.url.or_else(|| atom.href.clone()),
+                    src_start: atom.src_start,
+                    src_end: if atom.exact {
+                        atom.src_end - after
+                    } else {
+                        atom.src_end
+                    },
+                    exact: atom.exact,
+                    is_text: atom.is_text,
+                    inline: atom.inline,
+                });
+            }
+            at += atom.text.len();
+        }
+        self.in_address = false;
+    }
+
     fn finish(&mut self) {
         let line = std::mem::replace(&mut self.line, self.rest.clone());
         let fresh = self.fresh && self.rows.is_empty();
         self.rows.push(Row {
             line,
-            src_end: self.end,
+            // WHY: a row that ends inside an address is not final: what still arrives may belong to the address.
+            src_end: self.end.filter(|_| !self.in_address),
             rest: self.rest.clone(),
             code: None,
             leaf: self.leaf,
@@ -1039,8 +1105,8 @@ impl Wrap {
             }
             self.end = atom.exact.then(|| atom.src_end - remaining.len());
             self.finish();
-            self.end = Some(atom.src_end);
         }
+        self.end = Some(atom.src_end);
     }
 }
 
@@ -1070,6 +1136,57 @@ fn fit_table_columns(table: &TableState, ncols: usize, budget: u16) -> Vec<u16> 
         }
     }
     col_widths
+}
+
+fn masked(out: &mut String, text: &str, is_link: bool) {
+    if is_link {
+        out.extend(std::iter::repeat_n(' ', text.len()));
+    } else {
+        out.push_str(text);
+    }
+}
+
+// WHY: where the source has a marker between two parts (`pkg/__init__.py`), the text drawn is not the address written.
+fn unit_addresses(unit: &[Atom]) -> Vec<link::Address> {
+    let mut text = String::new();
+    let mut breaks = Vec::new();
+    let mut before: Option<&Atom> = None;
+    for atom in unit {
+        let is_joined = before.is_some_and(|before| {
+            before.is_text && atom.is_text && before.src_end == atom.src_start
+        });
+        if !is_joined {
+            breaks.push(text.len());
+        }
+        masked(&mut text, &atom.text, atom.href.is_some());
+        before = Some(atom);
+    }
+    link::addresses(&text, &breaks)
+}
+
+fn with_addresses(cell: Line, breaks: &[usize]) -> Line {
+    if !cell
+        .spans()
+        .iter()
+        .any(|span| link::may_hold_address(span.text()))
+    {
+        return cell;
+    }
+    let mut text = String::new();
+    for span in cell.spans() {
+        masked(&mut text, span.text(), span.href().is_some());
+    }
+    let found = link::addresses(&text, breaks);
+    let mut out = Line::new();
+    let mut at = 0;
+    for span in cell.spans() {
+        for piece in link::pieces(span.text(), at, &found) {
+            let href = piece.url.or_else(|| span.href_arc().cloned());
+            out.push(Span::known(piece.text.to_owned(), span.style()).with_arc_href(href));
+        }
+        at += span.text().len();
+    }
+    out
 }
 
 fn bold_line(cell: &Line) -> Line {
@@ -1641,6 +1758,10 @@ mod tests {
             ("[song](my song.mp3 \"a title\")", "song (my song.mp3)"),
             ("[s](don't.mp3 'a title')", "s (don't.mp3)"),
             ("[x](https://e.com (a title))", "x (https://e.com)"),
+            ("[x](docs/a.md (a title))", "x (docs/a.md)"),
+            ("[x](my file (1))", "x (my file (1))"),
+            ("[x](Report (1))", "x (Report (1))"),
+            ("[x](a.md (b) (c))", "x (a.md (b) (c))"),
             ("[r](report (1).pdf)", "r (report (1).pdf)"),
             ("[r](\"quoted\".md)", "r (\"quoted\".md)"),
         ] {
@@ -1695,6 +1816,56 @@ mod tests {
                 .any(|row| row.contains("[image: p] (/abs/p.png)") && row.contains("c (/c.rs)")),
             "the image is in its cell: {table:?}"
         );
+    }
+
+    #[test]
+    fn a_plain_address_is_a_link_on_every_row_it_wraps_to_in_text_in_code_and_in_a_table() {
+        let url = "https://example.com/a_long/path_with/under_scores?b=1&c=2";
+        for src in [
+            format!("see {url}, then go on"),
+            format!("- see `{url}`."),
+            format!("**{url}**"),
+            format!("| a | b |\n|---|---|\n| {url} | c |"),
+            format!("see {}, then", url.replace('&', "&amp;")),
+        ] {
+            for width in [24, 90] {
+                let rendered = render(&src, width, palette(), None, CodeHeader::Drawn);
+                assert_eq!(linked(&rendered, url), url, "{src} at {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_escaped_character_of_an_address_is_the_character_in_its_link() {
+        let rendered = render(
+            r"https://e.com/a\_b",
+            80,
+            palette(),
+            None,
+            CodeHeader::Drawn,
+        );
+        assert_eq!(linked(&rendered, "https://e.com/a_b"), "https://e.com/a_b");
+    }
+
+    #[test]
+    fn text_that_only_looks_like_an_address_or_stands_in_a_code_block_is_drawn_as_before() {
+        for src in [
+            "see https://e.com/{id} and http",
+            "https://e.com/pkg/__init__.py",
+            "| a |\n|---|\n| https://e.com/pkg/__init__.py |",
+            "https://e.com/a*b*c",
+            "```\nhttps://e.com\n```",
+            "[bad](vscode://a/https://e.com)",
+        ] {
+            let rendered = render(src, 80, palette(), None, CodeHeader::Drawn);
+            assert!(
+                rendered
+                    .iter()
+                    .flat_map(|row| row.line.spans())
+                    .all(|span| span.href().is_none()),
+                "{src}"
+            );
+        }
     }
 
     #[test]

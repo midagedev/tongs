@@ -846,14 +846,14 @@ mod tests {
         assert!(
             contains(
                 &first,
-                b"\x1b]8;;https://example.com/docs\x1b\\docs\x1b]8;;\x1b\\"
+                b"\x1b]8;id=5c8888db;https://example.com/docs\x1b\\docs\x1b]8;;\x1b\\"
             ),
             "committed line wraps link in OSC 8 open and close"
         );
         assert!(
             contains(
                 &first,
-                b"\x1b]8;;https://example.com/a\x1b\\site\x1b]8;;\x1b\\"
+                b"\x1b]8;id=176574f;https://example.com/a\x1b\\site\x1b]8;;\x1b\\"
             ),
             "live buffer wraps link in OSC 8 open and close"
         );
@@ -865,7 +865,7 @@ mod tests {
         assert!(
             contains(
                 &second,
-                b"\x1b]8;;https://example.com/b\x1b\\site\x1b]8;;\x1b\\"
+                b"\x1b]8;id=27658e2;https://example.com/b\x1b\\site\x1b]8;;\x1b\\"
             ),
             "changing href alone must trigger a row patch: {second:?}"
         );
@@ -887,14 +887,14 @@ mod tests {
             let bytes = pres.present(std::slice::from_ref(&line), &screen, frame(1, false));
             String::from_utf8(bytes).unwrap()
         };
-        let opened = "\x1b]8;;file:///work/tongs/docs/a.md#L3\x1b\\a.md\x1b]8;;\x1b\\";
+        let opened = "\x1b]8;id=478ddc36;file:///work/tongs/docs/a.md#L3\x1b\\a.md\x1b]8;;\x1b\\";
         assert_eq!(
             written("/work/tongs").matches(opened).count(),
             2,
             "in the scrollback and in the live rows: {:?}",
             written("/work/tongs")
         );
-        assert!(!written("").contains("\x1b]8;;file:"), "{:?}", written(""));
+        assert!(!written("").contains(";file:"), "{:?}", written(""));
     }
 
     #[test]

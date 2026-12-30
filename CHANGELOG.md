@@ -14,6 +14,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+- **Chat: an answer with an image in it can no longer hang the chat.** Where `![a chart](p.png)` followed a word with no blank
+  between and the word filled a row to its last cell, a long answer that was still streaming made the chat add rows to the
+  scrollback without end. The code that did this is in every release before this one.
 - **`shell` finds the packages of a toolchain that is not in its default place.** A command got seven variables and no
   `GOPATH`, so in an image with `GOPATH=/go` a `go build` saw an empty module folder and tried the network; `CARGO_HOME`
   and `JAVA_HOME` were missing the same way. Ten variables that say where a toolchain and its packages are now reach
@@ -21,6 +24,21 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `PYTHONPATH`, `VIRTUAL_ENV` and every other variable is still passed only if you name it with `--shell-env`. No request
   byte changes; the `policy` entry of a session's journal lists the new names, so a session that is taken up again with
   other names than it had gets one more such entry.
+
+- **Chat: more of what names a place can be clicked.** The file on the row of a `read`, `list`, `write` or `edit` is a
+  link to it, also where several calls share one row and only the end of the path is shown. A web address written in an
+  answer as plain text or in backticks is a link on every row it wraps to. One that may not be whole gets none, since it
+  could lead to another place: cut short (`…`, `/.../`), with a blank to fill (`{id}`, `$ID`, `/:id`), with letters outside
+  ASCII in its path, or drawn without a marker it was written with (`/__init__.py`). The rows of one link carry the
+  same OSC 8 `id`, so a terminal can underline them together.
+- **Chat: three links to files that had none or a wrong one.** `[x](docs/a.md (a title))` took the title for a part of the
+  path; `[conf](www.conf)` was taken for a web host; a `file:` address with a blank in it had no link.
+- **Chat: the approval card no longer says that a job is stopped when it is not.** A call with `stop` leaves a job started with
+  `keep` and a job of your own running, and does nothing for one that has ended; the card said `stops job 3 first` for them
+  too, and now says that it stops nothing, and why.
+- **Chat: a character no longer goes missing from a long answer as it streams.** Where the first part of a word filled a
+  row to its last cell and an escape such as `\_` or `&amp;` followed, the row was committed as if it held that
+  character too, and it was on no row. The journal and the final text always had it.
 
 ## 0.1.11 — 2026-12-29
 

@@ -434,7 +434,8 @@ impl Stream {
         let last = rows.get(count.checked_sub(1)?)?;
         let next = rows.get(count)?;
         let end = last.src_end?;
-        if end >= self.open.len() {
+        // WHY: a cut that takes nothing away would be made again without end.
+        if end == 0 || end >= self.open.len() {
             return None;
         }
         let remainder = self.open.get(end..)?;
@@ -627,6 +628,102 @@ mod tests {
 
     const RICH: &str = "A **bold phrase that is long enough to wrap across several rows** and `inline code with spaces inside` plus a [link text that wraps](https://example.com/a/very/long/path) and *emphasis spanning words* ending.\n\n1. first numbered item with enough words to wrap around\n2. second item\n   - nested bullet with some more words to wrap\n   - another nested\n3. third\n\n> a quoted paragraph that is long enough to wrap on a narrow terminal\n> and continues\n\n# A heading that is long enough to wrap on narrow terminals\n\n~~~text\ntilde fence content that is long enough to need wrapping at narrow widths\n\nafter blank\n~~~\n\n---\n\nTail with an escaped \\* star and &amp; entity and - a dash and 1. a number inside the text, then a hard  \nbreak.";
 
+    const LINKS: &str = "Read https://example.com/a/very/long/path/that/wraps?x=1&y=2, or (https://example.com/some_file_name_here.html) and the [plan of the work](docs/some/folder/plan.md:12) before `https://example.com/in_code/too/long` ends, and then some more words so that rows are committed; aaaaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbb_cccccccccccc is last.";
+
+    #[test]
+    fn a_word_whose_first_part_fills_a_row_keeps_its_second_part_when_the_row_is_committed() {
+        let layout = layout(20, 2);
+        for mark in ["\\_", "&amp;", "\\*"] {
+            let text = format!(
+                "{}{mark}bbbb and then more words that go on for some rows more",
+                "a".repeat(20)
+            );
+            assert_eq!(
+                texts(&stream_in_chunks(&text, &[1], layout, false)),
+                texts(&render_message(&text, layout)),
+                "{mark}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_image_glued_to_a_word_that_fills_a_row_ends_and_keeps_its_place() {
+        for text in [
+            "aaaaaaaaaaaaaaaaaaaa![shot](a.png) and then more words that go on for a while",
+            "이렇습니다（자세히）![그림](images/page.png) 그리고 더 이어지는 말이 있습니다",
+            "aaaaaaaaaaaaaaaaaaaaa[link](a.md)![one](b.png)![two](c.png) and more words",
+        ] {
+            for width in [19u16, 20, 21] {
+                for budget in [1u16, 2, 3] {
+                    let layout = layout(width, budget);
+                    assert_eq!(
+                        texts(&stream_in_chunks(text, &[1], layout, false)),
+                        texts(&render_message(text, layout)),
+                        "{text} at {width} and {budget}"
+                    );
+                }
+            }
+        }
+    }
+
+    const HARD_LINKS: &str = "See https://example.com/compare/v1.2.0...v1.3.0-with-long-name and https://web.archive.org/web/{timestamp}/https://example.com/page/one or https://example.com/pkg/__init__.py/and/more, then https://example.com에서 and (https://example.com/a),(https://example.com/b) and `https://example.com/x?a=\"b c\"` and **https://example.com/bold/and/long/path**, done.";
+
+    #[test]
+    fn a_paragraph_without_blanks_is_committed_on_after_an_address() {
+        let text = format!("请看https://e.com/a。{}", "这是一个很长的段落".repeat(12));
+        let layout = layout(20, 3);
+        let mut stream = Stream::default();
+        let mut committed = Vec::new();
+        for c in text.chars() {
+            committed.extend(stream.push(&c.to_string(), layout));
+        }
+        assert!(
+            !committed.is_empty() && stream.live().len() <= 3,
+            "{:?} then {:?}",
+            texts(&committed),
+            stream
+                .live()
+                .iter()
+                .map(|row| (row.line.plain(), row.src_end))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    fn drawn(lines: &[Line]) -> Vec<Vec<(char, Option<String>)>> {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans()
+                    .iter()
+                    .flat_map(|span| {
+                        let href = span.href().map(str::to_owned);
+                        span.text().chars().map(move |c| (c, href.clone()))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_link_that_streams_in_leads_from_every_row_to_the_same_place_as_one_drawn_at_once() {
+        for text in [LINKS, HARD_LINKS] {
+            for width in (16..=60u16).step_by(4) {
+                for budget in [1u16, 3] {
+                    let reference = drawn(&render_message(text, layout(width, 40)));
+                    for sizes in [&[1usize][..], &[3, 7, 2]] {
+                        let streamed = stream_in_chunks(text, sizes, layout(width, budget), false);
+                        let differs = drawn(&streamed)
+                            .into_iter()
+                            .zip(reference.clone())
+                            .find(|(streamed, whole)| streamed != whole);
+                        assert_eq!(differs, None, "width {width} budget {budget} {sizes:?}");
+                        assert_eq!(streamed.len(), reference.len());
+                    }
+                }
+            }
+        }
+    }
+
     fn rows_so_far(stream: &Stream, committed: &[Line]) -> Vec<String> {
         let mut shown: Vec<String> = texts(committed);
         if stream.lead_blank() {
@@ -638,7 +735,7 @@ mod tests {
 
     #[test]
     fn at_every_step_what_is_committed_plus_the_tail_is_the_one_shot_rendering() {
-        for text in [CORPUS, RICH, TIGHT] {
+        for text in [CORPUS, RICH, TIGHT, LINKS] {
             for width in [17u16, 23, 40] {
                 for budget in [2u16, 4, 30] {
                     for seed in 0..12u64 {
@@ -829,7 +926,7 @@ mod tests {
 
     #[test]
     fn a_relayout_and_a_delta_commute_while_the_layout_stays_the_same() {
-        for text in [CORPUS, RICH, TIGHT] {
+        for text in [CORPUS, RICH, TIGHT, LINKS] {
             for (width, budget) in [(17u16, 2u16), (23, 4), (40, 30)] {
                 for seed in 0..6u64 {
                     let at = layout(width, budget);

@@ -5680,6 +5680,22 @@ fn an_at_completes_a_path_of_the_work_folder_and_the_prompt_sent_is_what_the_com
 }
 
 #[test]
+fn a_file_the_answer_names_is_a_link_into_the_chats_work_folder() -> Res<()> {
+    let dir = Tmp::new("file-link")?;
+    let work = fs::canonicalize(dir.0.join("work"))?;
+    let (_runtime, server) = fake(vec![Reply::text("See [the plan](docs/a.md:12).")])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.keys(b"where\r")?;
+    chat.expect("the plan (docs/a.md:12)")?;
+    let bytes = chat.bytes();
+    let sent = String::from_utf8_lossy(&bytes);
+    let link = format!(";file://{}/docs/a.md#L12\u{1b}\\", work.display());
+    assert!(sent.contains(&link), "{link:?} in {sent:?}");
+    Ok(())
+}
+
+#[test]
 fn an_at_with_nothing_to_match_says_so_and_a_message_with_it_goes_as_typed() -> Res<()> {
     let dir = Tmp::new("at-no-match")?;
     fs::write(dir.0.join("work").join("a.txt"), "a\n")?;

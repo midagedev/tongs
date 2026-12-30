@@ -1996,7 +1996,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   `show.surfaces` off, nothing is painted and every state stays readable by glyph and weight. Default colours plus
   ANSI-16 with accents in RGB, light or dark read from the terminal; resize re-emits from state after a debounce;
   bracketed paste; OSC 52 copy and OSC 8 links (web and `file:` addresses as they are, a path as `file:///…` from the
-  work folder with its line as `#L12`: `link.rs`); input normalised to NFC and the real cursor kept at the caret, so Korean
+  work folder with its line as `#L12`, the file on a tool's row, and a whole web address in plain text: `link.rs`); input normalised to NFC and the real cursor kept at the caret, so Korean
   and other composed input lands where it is typed.
 - **Stack** (each MIT or Apache-2.0): `pulldown-cmark` with our own renderer and the `unicode-*` crates in `tongs-tui`,
   which draws its own bytes; `crossterm` in `tongs-cli` for raw mode and input events only; tests with `insta`
