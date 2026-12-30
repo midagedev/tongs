@@ -36,8 +36,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **Chat: the approval card no longer says that a job is stopped when it is not.** A call with `stop` leaves a job started with
   `keep` and a job of your own running, and does nothing for one that has ended; the card said `stops job 3 first` for them
   too, and now says that it stops nothing, and why.
-- **Chat: a character no longer goes missing from a long answer as it streams.** Where the first part of a word filled a
-  row to its last cell and an escape such as `\_` or `&amp;` followed, the row was committed as if it held that
+- **Chat: an escaped character no longer goes missing from a long answer as it streams.** Where the first part of a word
+  filled a row to its last cell and an escape such as `\_` or `&amp;` followed, the row was committed as if it held that
   character too, and it was on no row. The journal and the final text always had it.
 
 ## 0.1.11 — 2026-12-29
