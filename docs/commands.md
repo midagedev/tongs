@@ -539,7 +539,7 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   "Your own commands and `/model`"). A switch of the mode made while it runs is written to the journal when it ends.
 - **Environment.** A `!` line runs with the environment the chat was started with, as a command typed in your own
   terminal does, without `OSC7577_TOKEN` (`docs/chat.md`). The model's `shell` calls keep the allow-list (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and
-  `USER`, where set, and the names `--shell-env` or the file's `shell_env` add): a variable of the chat's environment that is on no list is seen by `!echo $NAME` and `!env` and
+  `USER`, and the toolchain folders `SECURITY.md` lists, where set, and the names `--shell-env` or the file's `shell_env` add): a variable of the chat's environment that is on no list is seen by `!echo $NAME` and `!env` and
   not by the model's own call. **What a `!` line prints is shown on screen and is read by the model with the next
   message**, `!env` and `!echo $SECRET` included: a secret a command prints is a secret the model reads. The `policy`
   entry still records only the model's allow-list names.
@@ -792,10 +792,11 @@ A program that starts `tongs run PROMPT` for work that goes on for hours needs a
 and each is a flag, a config key and a line that says what happened.
 
 - **Variables of the environment, by name.** The `shell` tool and the MCP servers get seven variables of tongs's own
-  environment (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`) and no others. `--shell-env NAME`, repeated, and the
-  config key `shell_env` (a list) add the variables a job needs (`SSH_AUTH_SOCK`, `CARGO_HOME`). Only the name is ever
-  recorded, in the journal, the policy and the first note, which tells the model which names its shell has; a name that is
-  not set is skipped and said once on stderr as `shell_env_not_set`, in every output mode.
+  environment (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`), the ones that say where a toolchain and its
+  packages are (`GOPATH`, `CARGO_HOME`, `JAVA_HOME` and the others `SECURITY.md` lists) and no others. `--shell-env NAME`,
+  repeated, and the config key `shell_env` (a list) add the variables a job needs (`SSH_AUTH_SOCK`, `PYTHONPATH`). Only the
+  name is ever recorded, in the journal and the policy, and the first note tells the model which names you added; a name
+  that is not set is skipped and said once on stderr as `shell_env_not_set`, in every output mode.
 - **`~` in a path.** A path a file tool gets (or `shell`'s `cwd`) whose first component is exactly `~` means your home folder
   (`$HOME`): `~/www/index.html` is placed under it and judged like any absolute path, so unless the home folder is inside a
   granted folder it is `outside_work_folder`, and the approval card shows the place it leads to. `~name` is `other_home` (tongs

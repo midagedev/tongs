@@ -106,6 +106,21 @@ const SHELL_VARS: [&str; 7] = [
     "USERPROFILE",
 ];
 
+// WHY: without it a toolchain finds no packages (`GOPATH=/go`: `go build` looked in `~/go`). Not here: one that may hold
+// a credential (`GOPROXY`), or makes a program load code from the work folder unasked (`PYTHONPATH`, `NODE_PATH`).
+pub(crate) const TOOLCHAIN_VARS: [&str; 10] = [
+    "GOPATH",
+    "GOROOT",
+    "GOMODCACHE",
+    "GOCACHE",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "JAVA_HOME",
+    "ANDROID_HOME",
+    "PNPM_HOME",
+    "DENO_DIR",
+];
+
 const ASKS: usize = 4;
 
 pub(crate) fn end_runtime(runtime: tokio::runtime::Runtime, grace: Duration) {
@@ -218,6 +233,13 @@ pub(crate) fn shell_env(env: Env<'_>, asked: &[String]) -> (ShellEnv, ShellNames
                 names.passed.push(name.clone());
             }
             None => names.skipped.push(name.clone()),
+        }
+    }
+    for name in TOOLCHAIN_VARS {
+        if !names.passed.iter().any(|passed| passed == name)
+            && let Some(value) = text(name)
+        {
+            vars.push((name.to_owned(), value));
         }
     }
     (ShellEnv::new(vars), names)

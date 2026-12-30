@@ -1109,7 +1109,13 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   builds a `Toolset`; `tongs-core` marks nothing of a host's itself. A descriptor made later by std, mio, tokio or
   rustix is close-on-exec from birth, except, on macOS, a pipe or socket, which gets the flag in a second call: a child
   another thread starts in between still gets it), and an environment of exactly the variables the session's config lists, the
-  child's own cleared first. The CLI lists `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where set, and
+  child's own cleared first. The CLI lists `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where set, the
+  toolchain folders of `TOOLCHAIN_VARS` where set (2026-12-30: a run in an image with `GOPATH=/go` looked for its modules
+  in `~/go`, found none and gave up its experiment [m: SWE-Atlas-QnA batch qna1-f32caae07, the SFTPGo quota question]; a
+  fixed list. Left to the person: a name that may hold a credential or flags (`GOPROXY`, `GOFLAGS`); `PYTHONPATH` and
+  `NODE_PATH`, with which a file the model writes in the work folder is run by a check or a hook that starts Python or
+  Node, unasked; `VIRTUAL_ENV`, `CONDA_PREFIX`, `RUSTUP_TOOLCHAIN` and `GOTOOLCHAIN`,
+  which win over what the project itself says), and
   nothing else but the names the person gave (2026-12-12: repeatable `--shell-env NAME`, the config file's
   `shell_env`; a program that starts tongs for long unattended work needs `SSH_AUTH_SOCK` or a token variable and
   has no other way to hand it over). A name is one variable, never a pattern or "all"; it is checked at the flag
@@ -1124,7 +1130,7 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   overwrite empties that block (it needs `unsafe`, R1, and races libc's copies). `launch` (the CLI's, run first in `main`,
   before any thread) therefore makes two images of one process: the first packs every variable into an anonymous object
   (below), fills it whole and `exec`s the same program (same pid, process group, session and terminal; `arg0` kept) with
-  `RETAINED` (the seven the shell gets, `COLORTERM` and `NO_COLOR` for `crossterm`, `SSL_CERT_FILE` and `SSL_CERT_DIR` for the
+  `RETAINED` (the seven the shell always gets, `COLORTERM` and `NO_COLOR` for `crossterm`, `SSL_CERT_FILE` and `SSL_CERT_DIR` for the
   TLS root loader, `RUST_BACKTRACE`) and `TONGS_LAUNCH=<descriptor>`; the second reads the object once, closes the descriptor,
   and on Linux calls `prctl(PR_SET_DUMPABLE, 0)`, which `exec` would have reset, so `/proc/PID/environ` and `/proc/PID/mem`
   are not the same user's to read. Every read of the environment (`var`) is answered from the snapshot, so the key, the

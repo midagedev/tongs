@@ -55,7 +55,7 @@ prompt that your hook then blocks. The same two switches turn that off, and `/ho
   directly to the operating system without `sh -c`. (Compatible repository hook entries written as shell strings are
   wrapped explicitly as `["/bin/sh", "-c", "..."]` and shown verbatim in the trust prompt before you decide.)
 - **Allow-listed environment.** Every hook starts from a cleared environment containing only `tongs`'s allow-listed
-  variables (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`, plus any names you listed in `shell_env`),
+  variables (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`, the toolchain folders `SECURITY.md` lists, plus any names you listed in `shell_env`),
   merged with the hook's own `env` entries. `tongs config` prints hook variable names only, never their values.
 - **Process-group teardown.** On Unix, each hook runs in its own process group. On timeout or cancellation, `tongs`
   sends `SIGTERM` to the whole process group, waits 500 ms, and then sends `SIGKILL`, leaving no grandchild process

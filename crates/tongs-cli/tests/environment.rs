@@ -345,6 +345,31 @@ fn a_variable_named_by_shell_env_still_reaches_the_command_through_the_second_st
     })
 }
 
+#[test]
+fn a_toolchain_folder_reaches_the_command_unasked_and_an_address_beside_it_does_not() -> Res<()> {
+    alone(async {
+        let rig = Rig::new()?;
+        let server = fake(r#"echo "gopath=[$GOPATH] goproxy=[$GOPROXY]""#, None).await?;
+        let ran = rig
+            .run(
+                &server.url(),
+                &[],
+                &[
+                    ("GOPATH", "/probe/go"),
+                    ("GOPROXY", "https://user:secret@proxy.example"),
+                ],
+            )
+            .await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        let seen = tool_result(&server)?;
+        assert!(
+            seen.contains("gopath=[/probe/go] goproxy=[]"),
+            "the command finds the modules where the person's own shell does, and gets no address: {seen}"
+        );
+        Ok(())
+    })
+}
+
 // WHY: no process can hold this number; a small one may be open in the child, handed down by what started the tests.
 const NEVER_OPEN: &str = "2147483647";
 

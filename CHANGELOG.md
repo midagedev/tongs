@@ -12,6 +12,16 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## Unreleased
+
+- **`shell` finds the packages of a toolchain that is not in its default place.** A command got seven variables and no
+  `GOPATH`, so in an image with `GOPATH=/go` a `go build` saw an empty module folder and tried the network; `CARGO_HOME`
+  and `JAVA_HOME` were missing the same way. Ten variables that say where a toolchain and its packages are now reach
+  the model's commands, the hooks and the MCP servers where they are set (`SECURITY.md` lists them). `GOPROXY`, a token,
+  `PYTHONPATH`, `VIRTUAL_ENV` and every other variable is still passed only if you name it with `--shell-env`. No request
+  byte changes; the `policy` entry of a session's journal lists the new names, so a session that is taken up again with
+  other names than it had gets one more such entry.
+
 ## 0.1.11 — 2026-12-29
 
 - **Chat: a link to a file can be clicked, and an image shows its path.** `[the plan](docs/a.md:12)` had no OSC 8 link,
