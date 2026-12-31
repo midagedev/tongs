@@ -181,6 +181,7 @@ to report a vulnerability. An adversarial review of 0.1.0 found two problems, bo
 | the rules behind the system text, each with its evidence | [`docs/system-rules.md`](docs/system-rules.md) |
 | what is kept on disk | [`docs/sessions.md`](docs/sessions.md), [`SECURITY.md`](SECURITY.md) |
 | how it is designed, and the code rules | [`docs/design.md`](docs/design.md), [`docs/rust-quality.md`](docs/rust-quality.md), [`AGENTS.md`](AGENTS.md) |
+| checking every short order of events with no model | [`docs/explore.md`](docs/explore.md) |
 | size, optimization patterns and comparisons | [`docs/size.md`](docs/size.md), [`docs/optimization.md`](docs/optimization.md), [`docs/compared.md`](docs/compared.md) |
 | installing, releasing, what changed | [`docs/install.md`](docs/install.md), [`docs/releasing.md`](docs/releasing.md), [`CHANGELOG.md`](CHANGELOG.md) |
 | a night of benchmarks and what the scores hid (Korean) | [`docs/posts/2026-12-27-deepswe-night.ko.md`](docs/posts/2026-12-27-deepswe-night.ko.md) |
