@@ -170,7 +170,8 @@ image joins, so a branch before it can go on.
   one header and one message list, and "list A is a whole-message prefix of list B" is one comparison of B's chain at
   A's length with A's digest.
 - Argument strings, finish reasons and error fields are kept as received and never written back from a parsed value: a
-  rewritten object can render to other tokens than the model wrote (R24).
+  rewritten object can render to other tokens than the model wrote (R24). Arguments that are no JSON object are the exception on
+  the wire (§3.4).
 
 ### 3.3 Heads, writes and repair
 
@@ -277,12 +278,16 @@ journal keeps it.
   was added the same way (`390fa4e`), and so was the `note` kind (2026-12-12): a journal with no note
   projects the bytes it always did, and the system text and the notes are written by the host from a new session on, so
   no request of a session that exists changes. (AGENTS.md's rule, "never change what a request sends without a named
-  break", is kept: a session's header is fixed for its life, and a reopened session sends the bytes it sent.) A build
+  break", is kept: a session's header is fixed for its life, and a reopened session sends the bytes it sent, but for the
+  broken arguments below.) A build
   that predates the kind reads a journal that holds one as `unknown_kind: … upgrade tongs`, by name, which is the rule
   the strict reader already has (a test pins it); it never reads one as damaged.
 - **Message bytes**: compact JSON, keys in this order: `role`; `content` (a string, `null` for an assistant turn of
   calls with no text); `reasoning_content` (when non-empty); `tool_calls` (when non-empty: `id`, `type`, `function`
-  {`name`, `arguments`}); `tool_call_id`. A message's bytes are made once, when the entry that closes it is written,
+  {`name`, `arguments`}); `tool_call_id`. `arguments` that are no JSON object (a call cut at the length limit, a model's slip) stay
+  in the journal as they came and are sent closed where they were cut (`{"command":"cd /` as `{"command":"cd /"}`), or without what
+  follows the last whole member, or as `{}`: a server that parses the arguments of past calls answers 400 to every later request of the session
+  (bloomery ended 2 Terminal-Bench runs so on 2026-12-21; 2026-12-31). A message's bytes are made once, when the entry that closes it is written,
   and kept with the session; a user message that can still grow is made at send time. Once a path compacts, `Projection`
   trims its retained entry vector to the compaction's live window (the turn opening if any, `tail_start` onward, and the
   header in force before `tail_start`), so pre-compaction entry bodies are not pinned by the projection either.

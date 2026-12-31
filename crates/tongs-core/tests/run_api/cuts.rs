@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{EntryBody, NoteKind, ToolResult};
 use tongs_core::events::Event;
@@ -193,6 +193,26 @@ async fn a_call_the_cut_reached_mid_arguments_is_not_run_and_the_run_goes_on() {
         name.as_str(),
         "cut_call",
         "the cut is named, not the arguments' slip"
+    );
+    let kept = entries.iter().find_map(|entry| match &entry.body {
+        EntryBody::Assistant(assistant) => assistant.answer.calls.first(),
+        _ => None,
+    });
+    assert_eq!(
+        kept.map(|call| call.arguments.as_str()),
+        Some(r#"{"path": "w.txt", "content": "ha"#),
+        "the journal keeps what came"
+    );
+    let sent: Value = serde_json::from_slice(&rig.engine.seen()[1].body).unwrap();
+    let arguments = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|message| message["tool_calls"][0]["function"]["arguments"].as_str());
+    assert_eq!(
+        arguments,
+        Some(r#"{"path": "w.txt", "content": "ha"}"#),
+        "and a server that parses past calls gets a whole object"
     );
 }
 

@@ -1,3 +1,5 @@
+mod arguments;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -49,7 +51,8 @@ pub const PREFIX_MOVES: &[PrefixMove] = &[PrefixMove {
     version: WireVersion::V1,
     reason: "the first wire: message keys role, content, reasoning_content, tool_calls, tool_call_id; consecutive user \
              renders joined by a blank line; a user run that holds an image is an array of text and image_url parts \
-             (a tool message never holds one, an addition that moves no byte of a text-only request)",
+             (a tool message never holds one, an addition that moves no byte of a text-only request); a call's arguments \
+             that are no JSON object are closed, cut to what can be read, or {} (since 2026-12-31: it moves only a session that holds such a call)",
 }];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -622,7 +625,7 @@ impl WireMessage {
                 out.extend_from_slice(b",\"type\":\"function\",\"function\":{\"name\":");
                 write_json_str(&mut out, call.name.as_str());
                 out.extend_from_slice(b",\"arguments\":");
-                write_json_str(&mut out, &call.arguments);
+                write_json_str(&mut out, &arguments::sent(&call.arguments));
                 out.extend_from_slice(b"}}");
             }
             out.push(b']');

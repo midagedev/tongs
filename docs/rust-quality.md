@@ -112,9 +112,12 @@ The rule in a line, and the check that fails the change.
   §15.2): its scenarios hand their recorded bodies to the in-run check, and the golden bodies under `tests/golden/` are
   compared byte for byte (`crates/tongs-cli/tests/prefix.rs` holds it). A deliberate move bumps the wire version, adds a
   `PREFIX_MOVES` entry with its reason and re-records the goldens in the same change; a new kind of break adds a
-  `header` `why`.
+  `header` `why`. The version stays where the move touches only messages that a server may refuse as they were: it is named
+  in the current version's `PREFIX_MOVES` reason (2026-12-31, the arguments of a cut call), since a new version would close
+  every new session to an older tongs.
 - **R24** Server strings stay strings: tool-call arguments, error codes and model names are kept as received (design
-  §3.2). Code parses them into a view; it never writes a parsed value back to the wire in their place.
+  §3.2). Code parses them into a view; it never writes a parsed value back to the wire in their place. One exception:
+  arguments that are no JSON object, which are sent closed or as `{}` (design §3.4).
 
 ## 6. Functions, modules, duplication
 
