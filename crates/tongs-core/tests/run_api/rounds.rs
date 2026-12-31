@@ -7,16 +7,16 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tongs_core::compaction::{INSTRUCTION, Kept, Line, MARK, Upkeep};
+use tongs_core::compaction::{INSTRUCTION, Kept, Line, MARK, Relief, Upkeep};
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{EntryBody, Why};
 use tongs_core::events::{Event, Wait};
-use tongs_core::run::{Session, Stop, UserInput};
+use tongs_core::run::{RunError, Session, Stop, UserInput};
 use tongs_core::tools::AllowAll;
 use tongs_core::units::Tokens;
 
 use super::empty::long_thought;
-use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec, wait_for, within};
+use super::support::{Rig, Step, TempDir, drain, http, kinds, rig, tool_spec, wait_for, within};
 
 fn armed() -> Upkeep {
     Upkeep::Armed(Line::new(Tokens::new(10_000), 60).unwrap())
@@ -620,4 +620,130 @@ async fn the_token_at_the_summary_wait_ends_the_run_and_writes_nothing() {
 #[tokio::test]
 async fn a_future_dropped_at_the_summary_wait_writes_nothing() {
     at_the_summary_wait(true).await;
+}
+
+async fn stopped_at_its_summary(rig: &Rig, dir: &TempDir, earlier: bool) -> Session {
+    let session = session(rig, dir).await;
+    if earlier {
+        session
+            .prompt(UserInput::typed("<first> hi"), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    let mut events = session.events();
+    let cancel = CancellationToken::new();
+    let run = tokio::spawn({
+        let (session, cancel) = (session.clone(), cancel.clone());
+        async move {
+            session
+                .prompt(UserInput::typed("<task> read them"), cancel)
+                .await
+        }
+    });
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            Event::Waiting {
+                wait: Wait::Summary,
+                ..
+            }
+        )
+    })
+    .await;
+    cancel.cancel();
+    assert_eq!(within(run).await.unwrap().unwrap().stop, Stop::Cancelled);
+    session
+}
+
+fn until_stopped(earlier: bool) -> Vec<Step> {
+    let mut steps = vec![round("r1", 1000), round("r2", 8000), Step::hang(&[])];
+    if earlier {
+        steps.insert(0, Step::reply(&["Hello."]).usage(500, 0));
+    }
+    steps
+}
+
+fn too_long() -> Step {
+    Step::refuse(http(400, "exceed_context_size_error", None))
+}
+
+fn told(rig: &Rig, at: usize) -> [bool; 6] {
+    let body = serde_json::to_string(&after_system(&messages(rig, at))).unwrap();
+    [
+        "<first>",
+        "<task>",
+        MARK.trim(),
+        "\"r1\"",
+        "\"r2\"",
+        "<next>",
+    ]
+    .map(|part| body.contains(part))
+}
+
+#[tokio::test]
+async fn a_message_after_a_run_stopped_at_its_summary_summarizes_all_but_the_unread_round() {
+    for earlier in [false, true] {
+        let dir = TempDir::new("rounds-stopped-then-message");
+        let mut steps = until_stopped(earlier);
+        steps.extend([
+            too_long(),
+            summary(),
+            Step::reply(&["Both say hello."]).usage(3000, 0),
+        ]);
+        let rig = rig().tools(Arc::new(AllowAll)).build(steps);
+        let session = stopped_at_its_summary(&rig, &dir, earlier).await;
+        let end =
+            within(session.prompt(UserInput::typed("<next> go on"), CancellationToken::new()))
+                .await
+                .unwrap();
+        assert_eq!(end.stop, Stop::EndTurn, "(an earlier turn: {earlier})");
+        assert_eq!(rig.engine.left(), 0, "one refusal and one summary");
+        assert_eq!(
+            told(&rig, 5 + usize::from(earlier)),
+            [false, true, true, false, true, true],
+            "the opening, the summary, the unread round and the new message (an earlier turn: {earlier})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_compaction_asked_for_after_such_a_stop_keeps_the_unread_round_and_the_refusal_names_it()
+{
+    for earlier in [false, true] {
+        let dir = TempDir::new("rounds-stopped-then-compact");
+        let mut steps = until_stopped(earlier);
+        steps.extend([
+            too_long(),
+            summary(),
+            Step::reply(&["Both say hello."]).usage(3000, 0),
+        ]);
+        let rig = rig().tools(Arc::new(AllowAll)).build(steps);
+        let session = stopped_at_its_summary(&rig, &dir, earlier).await;
+        session.set_upkeep(Upkeep::Off).unwrap();
+        let error = session
+            .prompt(UserInput::typed("<next> go on"), CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                RunError::ContextFull {
+                    relief: Relief::Compact,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        session
+            .compact(None, CancellationToken::new())
+            .await
+            .unwrap();
+        let end = session.resume_run(CancellationToken::new()).await.unwrap();
+        assert_eq!(end.stop, Stop::EndTurn, "(an earlier turn: {earlier})");
+        assert_eq!(
+            told(&rig, 5 + usize::from(earlier)),
+            [false, true, true, false, true, true],
+            "(an earlier turn: {earlier})"
+        );
+    }
 }

@@ -158,7 +158,7 @@ pub enum RunError {
     )]
     NothingToCompact { session: SessionId },
     #[error(
-        "nothing_to_compact: session {session} sends one turn and it has no answer yet, and a compaction keeps the last turn whole; if the engine refused it as too long, it does not fit alone — branch from an earlier turn, start /new, or serve the model with a larger context"
+        "nothing_to_compact: session {session} sends one turn, with no answer yet and no earlier step to summarize; if the engine refused it as too long, it does not fit alone — branch from an earlier turn, start /new, or serve the model with a larger context"
     )]
     LastTurnAlone { session: SessionId },
     #[error(

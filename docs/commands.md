@@ -250,7 +250,9 @@ and owned there, and the chat adds nothing to it.
   reported as what it said, never restated as an instruction. The summary is the model's own text and is sent as a user
   message, one role above the tool result its words may have come from: the instruction and the opening line ask the model
   to keep them as a record, which a model can still fail to do.
-- **A turn with no answer.** The last turn is kept whole whether or not it has its answer. After `context_full` the path
+- **A turn with no answer.** The last turn is kept whole whether or not it has its answer, but for a tool loop whose last
+  results no answer has read (a run that was stopped or refused there): its earlier rounds are summarized with the turns
+  before it, and its prompt and its last round stay. After `context_full` the path
   ends in your message, or in a tool result inside a tool loop, and `/compact` summarizes the turns before that one and
   leaves it as it was, unfinished. The row under the compaction row says so:
   `the last turn has no answer yet · send a message to go on` (shorter forms on a narrow screen; none under 19 columns). The
@@ -258,9 +260,8 @@ and owned there, and the chat adds nothing to it.
   merges any two in a row), after a tool loop's results it follows them, and the call and its result go on as they were.
   A reopened session draws the same rows. With nothing before that turn (it is the only one) there is nothing to compact:
   the row says there is nothing to compact and ends with `(nothing_to_compact)`, and its next step names the ways out, which are a branch from an earlier turn, `/new`,
-  or a server with a larger `context`; it does not send you back to `/compact`. The same holds after a refused tool loop
-  once a message follows it: the next message opens a turn of its own, and the kept turn still starts where the loop's
-  first unread tool result is, so the compaction summarizes what stands before the loop and never the loop itself. What
+  or a server with a larger `context`; it does not send you back to `/compact`. A message sent
+  after such a loop opens a turn of its own and changes nothing of this: the loop's last round is kept with it. What
   the refusal names as the next step is decided by that rule (`/compact` where it has turns to summarize, the ways out
   above where it has none), never by the words of the engine's error.
 - **What the transcript shows.** Every earlier row stays. Where it happened there is one rule and one row under it:
@@ -290,12 +291,12 @@ and owned there, and the chat adds nothing to it.
 - **When it changes nothing.** The request fails, is stopped, comes back empty, comes back as a tool call, as a call
   written as text or as a text too short (`summary_short`), is cut by its length limit (each of those four after the one
   more ask), or there is nothing to compact (fewer than two turns after the last compaction, or one turn that has no
-  answer yet): no entry is written, the session is as it was, and one row names which. They are `summary_failed`,
+  answer yet and no round before its last): no entry is written, the session is as it was, and one row names which. They are `summary_failed`,
   `compaction_stopped`, `summary_empty`, `summary_called`, `summary_short`, `summary_cut` and `nothing_to_compact` (whose next step differs for
   a short history and for one turn alone, as above); `summary_too_long` is the one where the engine refused the summary
   request itself as too long for its context (the history before the kept turn grew past the room the request needs), and
   its next step is a branch from an earlier turn. A server whose own refusal for a long request is `context_full` has its
-  row say that `/compact` summarizes the turns before the one that did not fit, and name a branch from an earlier turn
+  row say that `/compact` summarizes what came before the last step, and name a branch from an earlier turn
   and `/new` as the other ways out.
 - **The meter.** The status line shows the prompt of the last request as the engine counted it, and the model's name
   stays when the line is narrow (the count goes first). With the engine's window known (`context` in the config file, else the server's `/props`) it also shows
