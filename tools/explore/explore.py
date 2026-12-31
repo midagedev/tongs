@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Every short order of model and server events against one tongs binary, with no model. Linux, Python 3 only.
 
-    python3 tools/explore/explore.py --binary PATH [--events core|all|window] [--depth N] [--no-cached] [--limit N]
+    python3 tools/explore/explore.py --binary PATH [--events core|all|window|stop] [--depth N] [--no-cached] [--limit N]
                                      [--seed N] [--workers N] [--out FILE]
     python3 tools/explore/explore.py --binary PATH --order 'cut > shell > text' [--summary good|call|empty|cut] [--dump FILE]
+    python3 tools/explore/explore.py --binary PATH --order 'read > stopRunning > text' --how int|term|twice|timeout|kill
     python3 tools/explore/explore.py --self-test
 
 A scripted server plays the model. An order such as `cut > callCut > read` says what each request in turn is answered
@@ -21,6 +22,17 @@ The rules:
 - extends    a request begins with the one before it, unless a summary came between
 - objects    the arguments of every past call are a JSON object
 - processes  no process is left in the work folder, unless the order asked to keep one
+
+An order of `--events stop` holds a place or two where the run is stopped: by a signal, by two, by its --timeout or by SIGKILL.
+After each, `tongs run -c` goes on in the session with what is left of the order, and the last run must keep every rule above.
+Of a stop itself:
+
+- stopped    the run ends within STOP_S, with a `result` that names the stop (after SIGKILL there is none to ask for)
+- carried    the first request after the stop (after a summary, the first that is none) holds the new message, the calls whose
+             results no answer had read and the prompt they were made for; with no summary between, it goes on from the last
+             request before the stop and holds, but after SIGKILL, the text that had arrived
+- once       a command runs as often as the model asked for it: going on does not run it again
+- reached    at least half of the orders of each place come to their stop, so that no place passes for never being tried
 
 Exit: 0 no rule broken, 1 a rule broken (the shortest order for each is printed), 2 misuse.
 """
@@ -43,11 +55,14 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HANG_S = 60
+STOP_S = 8
 RETRIES = 5
 HALF = "Half of a sen"
+STOPPED = "The part before the sto"
+PROMPT = "Do the task, part {}."
 SPARE_REQUESTS = 14
-WINDOW = {"core": 16384, "all": 16384, "window": 14000}
-DEPTH = {"core": 2, "all": 1, "window": 4}
+WINDOW = {"core": 16384, "all": 16384, "window": 14000, "stop": 14000}
+DEPTH = {"core": 2, "all": 1, "window": 4, "stop": 1}
 SUMMARIES = ("good", "call", "empty", "cut")
 SUMMARY_ASKS = ("Summarize the conversation", "Answer with the summary as text")
 LINES = "".join(f"line of text number {n} in the file that is being written\n" for n in range(230))
@@ -107,7 +122,24 @@ EVENTS = {
     "cut": ("cut",),
     "overloaded": ("overloaded",),
     **shell_events(),
+    "stopWaiting": ("stop", "waiting"),
+    "stopStreaming": ("stop", "streaming"),
+    "stopThinking": ("stop", "thinking"),
+    "stopCalling": ("stop", "calling"),
+    "stopRunning": ("stop", "running"),
+    "stopRetrying": ("stop", "retrying"),
+    "stopAnswered": ("stop", "answered"),
+    "stopSummarizing": ("stop", "summarizing"),
 }
+HOWS = {"int": "interrupted", "term": "terminated", "twice": "terminated", "timeout": "timed_out", "kill": None}
+STOPS = [name for name, kind in EVENTS.items() if kind[0] == "stop"]
+BEFORE_A_STOP = (
+    "read two writeBig noRequired empty thought textCut callCut http520 cut shellShort shell{command,run_in_background} "
+    "shell{command,run_in_background,keep}"
+).split()
+AFTER_A_STOP = ("text", "read")
+RAN = "ran.txt"
+SLOW = json.dumps({"command": f"echo ran >> {RAN}; sleep 25"})
 CORE = (
     "text empty thought textCut thoughtFill callCut read readMissing writeBig two notJson noRequired unknownTool "
     "shell shellExit shellBig shellAmp shellShort todoLong shell{command,run_in_background} "
@@ -115,6 +147,12 @@ CORE = (
 ).split()
 NO_TEXT = "empty thought thoughtFill".split()
 STEPS_THAT_FILL = "writeBig shellBig writeMid text".split()
+FILLS = [
+    tuple(f"{steps} writeBig".split())
+    for steps in ("writeBig writeBig writeBig", "writeBig writeBig shellBig", "writeBig shellBig writeBig", "shellBig writeBig writeBig",
+                  "writeBig shellBig shellBig", "shellBig writeBig shellBig", "shellBig shellBig writeBig", "writeMid writeBig writeBig",
+                  "writeBig writeMid writeBig", "writeBig writeBig writeMid")
+]
 
 
 def refused_by_design(tool, arguments):
@@ -195,8 +233,12 @@ def asks_summary(messages):
 class Play:
     """One order: what is left of it, and what the server saw."""
 
-    def __init__(self, order, summary, window, cached):
+    def __init__(self, order, summary, window, cached, how=None, serial=1):
+        self.serial, self.prompt, self.half = serial, PROMPT.format(serial), f"{STOPPED} {serial}"
         self.order, self.summary, self.window, self.cached = tuple(order), summary, window, cached
+        self.how, self.work, self.pid, self.stopped_at = how, None, None, None
+        self.over = threading.Event()
+        self.unread, self.asked_slow = [], 0
         self.lock = threading.Lock()
         self.next = self.requests = self.summaries = self.last_prompt = 0
         self.last = None
@@ -217,18 +259,45 @@ class Play:
         self.last = messages
 
     def reply(self, is_summary):
+        if is_summary and "stopSummarizing" in self.order[self.next :]:
+            self.order = tuple(name for name in self.order if name != "stopSummarizing")
+            self.log.append("stopSummarizing")
+            return EVENTS["stopSummarizing"]
         if is_summary:
             self.summaries += 1
             how = self.summary if self.summaries <= 2 else "good"
             self.log.append(f"summary:{how}")
             return {"good": ("text",), "call": EVENTS["read"], "empty": ("empty",), "cut": ("textCut",)}[how]
+        if self.next < len(self.order) and self.order[self.next] == "stopSummarizing":
+            self.next += 1
         if self.next < len(self.order):
             event = self.order[self.next]
             self.next += 1
             self.log.append(event)
+            if event not in STOPS and not is_retried(event) and event not in NO_TEXT:
+                self.unread = []
             return EVENTS[event]
         self.log.append("(text)")
         return ("text",)
+
+    def stop(self, after=0.0):
+        """Stops the run from the server's side; a --timeout does it by itself, and the answer is held until then."""
+        time.sleep(after)
+        if self.how != "timeout":
+            self.stopped_at = time.monotonic()
+            for number in {"int": [signal.SIGINT], "term": [signal.SIGTERM], "twice": [signal.SIGTERM] * 2,
+                           "kill": [signal.SIGKILL]}[self.how]:
+                try:
+                    os.kill(self.pid, number)
+                except OSError:
+                    pass
+                time.sleep(0.002)
+
+    def stop_once_it_runs(self):
+        until = time.monotonic() + STOP_S
+        while time.monotonic() < until and lines_of(os.path.join(self.work, RAN)) < self.asked_slow:
+            time.sleep(0.005)
+        self.stop()
 
 
 def request_faults(messages):
@@ -261,6 +330,7 @@ def extends(before, now):
 
 class Server(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     def log_message(self, *_):
         pass
@@ -309,6 +379,15 @@ class Server(BaseHTTPRequestHandler):
                 return
             kind = play.reply(is_summary)
             cached, play.last_prompt = min(play.last_prompt, prompt - 1), prompt
+        if kind == EVENTS["stopWaiting"] or kind == EVENTS["stopSummarizing"]:
+            play.stop(0.01)
+            play.over.wait(HANG_S)
+            return
+        if kind == EVENTS["stopRetrying"]:
+            error = {"message": "busy", "type": "overloaded_error", "code": 503}
+            self.json({"error": error}, 503, (("Retry-After", "30"),))
+            play.stop(0.05)
+            return
         if kind[0] == "http":
             self.refuse(kind[1], "overloaded_error", "busy")
             return
@@ -336,8 +415,13 @@ class Server(BaseHTTPRequestHandler):
             delta({}, finish, usage)
             self.wfile.write(b"data: [DONE]\n\n")
 
+        def held():
+            self.wfile.flush()
+            play.stop(0.03)
+            play.over.wait(HANG_S)
+
         def one_call(index, name, arguments):
-            identity = f"x{turn}_{index}"
+            identity = f"x{play.serial}_{turn}_{index}"
             function = {"name": name, "arguments": ""}
             delta({"tool_calls": [{"index": index, "id": identity, "type": "function", "function": function}]})
             delta({"tool_calls": [{"index": index, "function": {"arguments": arguments}}]})
@@ -354,7 +438,7 @@ class Server(BaseHTTPRequestHandler):
                 else:
                     if "shellShort" in play.order:
                         time.sleep(0.4)
-                    mark = f"ANSWER-{turn}."
+                    mark = f"ANSWER-{play.serial}.{turn}."
                     play.answers.append(mark)
                     text = f"{mark} The whole answer to what was asked, with the path a.txt and the value alpha."
                 delta({"content": text[:20]})
@@ -383,10 +467,42 @@ class Server(BaseHTTPRequestHandler):
                 send({"error": {"message": "server overloaded", "type": "overloaded_error", "code": 503}})
             elif what == "calls":
                 for index, (name, arguments) in enumerate(kind[1]):
-                    play.calls[one_call(index, name, arguments)] = (name, arguments)
+                    play.unread.append(one_call(index, name, arguments))
+                    play.calls[play.unread[-1]] = (name, arguments)
                 end("tool_calls", tokens(kind[1]) + 4)
+            elif kind == EVENTS["stopStreaming"]:
+                delta({"content": play.half})
+                held()
+            elif kind == EVENTS["stopThinking"]:
+                delta({"reasoning_content": "I think about it."})
+                held()
+            elif kind == EVENTS["stopCalling"]:
+                one_call(0, "shell", '{"command":"echo ')
+                held()
+            elif kind == EVENTS["stopRunning"]:
+                play.asked_slow += 1
+                play.unread = [one_call(0, "shell", SLOW)]
+                end("tool_calls", 20)
+                self.wfile.flush()
+                play.stop_once_it_runs()
+            elif kind == EVENTS["stopAnswered"]:
+                mark = f"ANSWER-{play.serial}.{turn}."
+                play.answers.append(mark)
+                play.unread = []
+                delta({"content": f"{mark} The whole answer."})
+                end("stop", 9)
+                self.wfile.flush()
+                play.stop()
         except OSError:
             pass
+
+
+def lines_of(path):
+    try:
+        with open(path, encoding="utf-8") as file:
+            return len(file.readlines())
+    except FileNotFoundError:
+        return 0
 
 
 def processes_in(folder):
@@ -456,43 +572,121 @@ def begin_worker():
     threading.Thread(target=SERVER.serve_forever, daemon=True).start()
 
 
-def run(job, dump=None):
-    binary, root, order, summary, window, cached = job
-    SERVER.play = play = Play(order, summary, window, cached)
-    folder = tempfile.mkdtemp(dir=root)
-    work = os.path.join(folder, "work")
-    os.mkdir(work)
-    for name, text in (("a.txt", "alpha\n"), ("b.txt", "beta\n")):
-        with open(os.path.join(work, name), "w", encoding="utf-8") as file:
-            file.write(text)
-    command = [binary, "run", "Do the task.", "--endpoint", f"http://127.0.0.1:{SERVER.server_port}/v1", "--model", "m",
+def judge_stop(first, second):
+    """The rules on a stop and on the run that goes on after it; the runs are `ran()`'s."""
+    play, on = first["play"], second["play"]
+    result = next((event for event in first["events"] if event.get("event") == "result"), None)
+    broken = [f"before the stop, {fault}" for fault in dict.fromkeys(play.broken)]
+    killed, reached = play.how == "kill", any(name in STOPS for name in play.log)
+    if first["hung"]:
+        broken.append("stopped: still running")
+    elif first["late"] > STOP_S:
+        broken.append(f"stopped: it took more than {STOP_S} s")
+    if "panicked" in first["err"]:
+        broken.append("stopped: a panic")
+    if not killed and result is None and not first["hung"]:
+        broken.append(f"stopped: no result, status {first['status']}")
+    if result is not None and result.get("exit") != HOWS[play.how]:
+        if not reached:
+            broken += judge(play, first["events"], False, first["status"], first["err"], first["left"])
+        elif result.get("exit") != "ok" or "stopAnswered" not in play.log:
+            broken.append(f"stopped: {result.get('exit')}/{result.get('stop')}, not {HOWS[play.how]}")
+    kept = any("run_in_background" in event and "keep" in event for event in play.order)
+    if first["left"] and not kept and not killed:
+        broken.append("stopped: a process is left")
+    arrived = "".join(event.get("text") or "" for event in first["events"] if event.get("event") == "text_delta")
+    if result is not None and any(text in arrived and text not in (result.get("text") or "") for text in [*play.answers, play.half]):
+        broken.append("stopped: an answer that arrived is not in the result")
+    asked = [body["messages"] for body in on.bodies]
+    opening = next((messages for messages in asked if not asks_summary(messages)), None)
+    if opening is not None:
+        sent, summarized = json.dumps(opening), opening is not asked[0]
+        if on.prompt not in sent:
+            broken.append("carried: the new message is not in the next request")
+        if any(f'"{identity}"' not in sent for identity in play.unread):
+            broken.append("carried: a call with an unread result is not in the next request")
+        if (play.unread or not summarized) and play.prompt not in sent:
+            broken.append("carried: the prompt of the stopped run is not in the next request")
+        lost = any(text in arrived and text not in sent for text in [*play.answers, play.half])
+        if lost and not killed and not summarized:
+            broken.append("carried: text that had arrived is not in the next request")
+    if first["ran"] > play.asked_slow or second["ran"] > on.asked_slow or second["ran"] < first["ran"]:
+        broken.append("once: a command ran again")
+    return broken
+
+
+def ran(binary, folder, play, words):
+    """One `tongs run` of `play` in the folder, as the parts that the rules read."""
+    SERVER.play, work = play, os.path.join(folder, "work")
+    play.work = work
+    command = [binary, "run", *words, "--endpoint", f"http://127.0.0.1:{SERVER.server_port}/v1", "--model", "m",
                "--state-dir", os.path.join(folder, "state"), "--mode", "all", "--json", "--json-deltas", "off"]
     environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, "LANG": "C.UTF-8"}
     began, hung = time.monotonic(), False
     child = subprocess.Popen(command, cwd=work, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, start_new_session=True)
+    play.pid = child.pid
     try:
         out, err = child.communicate(timeout=HANG_S)
     except subprocess.TimeoutExpired:
         hung = True
         child.kill()
         out, err = child.communicate()
-    seconds = time.monotonic() - began
+    play.over.set()
+    ended = time.monotonic()
     time.sleep(0.02)
-    left = processes_in(folder)
     events = [event for event in map(parsed, out.decode(errors="replace").splitlines()) if event is not None]
-    broken = judge(play, events, hung, child.returncode, err.decode(errors="replace"), left)
-    for pid in left:
+    return {"play": play, "events": events, "hung": hung, "status": child.returncode, "err": err.decode(errors="replace"),
+            "left": processes_in(folder), "seconds": ended - began, "ran": lines_of(os.path.join(work, RAN)),
+            "late": ended - (play.stopped_at or (began + 1 if play.how == "timeout" else ended))}
+
+
+def end_all(processes):
+    for pid in processes:
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
+
+
+def run(job, dump=None):
+    binary, root, order, summary, window, cached, how = job
+    folder = tempfile.mkdtemp(dir=root)
+    work = os.path.join(folder, "work")
+    os.mkdir(work)
+    for name, text in (("a.txt", "alpha\n"), ("b.txt", "beta\n")):
+        with open(os.path.join(work, name), "w", encoding="utf-8") as file:
+            file.write(text)
+    runs, rest, broken = [], tuple(order), []
+    while True:
+        play, stops = Play(rest, summary, window, cached, how, len(runs) + 1), any(name in STOPS for name in rest)
+        if runs:
+            before = runs[-1]["play"]
+            play.last, play.tools, play.last_prompt = before.last, before.tools, before.last_prompt
+            play.asked_slow = before.asked_slow
+        words = ["-c", play.prompt] if runs else [play.prompt]
+        runs.append(ran(binary, folder, play, [*words, *(["--timeout", "1"] if stops and how == "timeout" else [])]))
+        one = runs[-1]
+        end_all(one["left"])
+        if len(runs) > 1:
+            broken += judge_stop(*runs[-2:])
+        if not stops:
+            found = judge(play, one["events"], one["hung"], one["status"], one["err"], one["left"])
+            broken += [f"after the stop, {fault}" for fault in found] if len(runs) > 1 else found
+            break
+        rest = play.order[play.next :]
+        if play.stopped_at is None and how != "timeout" or not any(name in STOPS for name in play.log):
+            rest = tuple(name for name in rest if name not in STOPS)
+    broken = list(dict.fromkeys(broken))
     shutil.rmtree(folder, ignore_errors=True)
     if dump:
         with open(dump, "w", encoding="utf-8") as file:
-            json.dump({"requests": play.bodies, "events": events, "stderr": err.decode(errors="replace")}, file, indent=1)
-    result = next((event for event in events if event.get("event") == "result"), {})
-    return {"order": list(order), "summary": summary, "log": play.log, "broken": broken, "seconds": round(seconds, 3),
+            parts = [{"requests": one["play"].bodies, "events": one["events"], "stderr": one["err"]} for one in runs]
+            json.dump(parts if len(parts) > 1 else parts[0], file, indent=1)
+    result = next((event for event in runs[-1]["events"] if event.get("event") == "result"), {})
+    log = [name for one in runs for name in ("|", *one["play"].log)][1:]
+    return {"order": list(order), "summary": summary, "how": how, "log": log, "broken": broken,
+            "reached": all(name in log for name in order if name in STOPS), "window": window, "seconds": round(sum(one["seconds"] for one in runs), 3),
             "exit": result.get("exit"), "stop": result.get("stop"), "error": result.get("error")}
 
 
@@ -503,37 +697,60 @@ def new_root():
 
 
 def orders(events, depth):
+    """Each as its events, what the summaries are, and how it is stopped."""
     if events == "window":
-        return [(order, how) for order in itertools.product(STEPS_THAT_FILL, repeat=depth) for how in SUMMARIES]
-    names = CORE if events == "core" else list(EVENTS)
-    return [(order, "good") for order in itertools.product(names, repeat=depth)]
+        return [(order, summary, None) for order in itertools.product(STEPS_THAT_FILL, repeat=depth) for summary in SUMMARIES]
+    if events == "stop":
+        places = [name for name in STOPS if name != "stopSummarizing"]
+        before = [some for size in range(depth + 1) for some in itertools.product(BEFORE_A_STOP, repeat=size)]
+        plain = [(*some, place, after) for some in before for place in places for after in AFTER_A_STOP]
+        full = [(*earlier, *some, "stopSummarizing", "text") for earlier in ((), ("stopAnswered",)) for some in FILLS]
+        twice = [("read", *pair, "text") for pair in itertools.product(places, repeat=2)]
+        return [(order, "good", how) for order in plain + full + twice for how in HOWS]
+    names = CORE if events == "core" else [name for name in EVENTS if name not in STOPS]
+    return [(order, "good", None) for order in itertools.product(names, repeat=depth)]
+
+
+def never_tried(rows):
+    tried = collections.defaultdict(list)
+    for row in rows:
+        for place in filter(STOPS.__contains__, row["order"]):
+            tried[place].append(place in row["log"])
+    return [f"reached: {place} in {sum(came)} of {len(came)} orders" for place, came in tried.items() if 2 * sum(came) < len(came)]
 
 
 def report(rows, seconds, total):
     ends = collections.Counter(f"{row['exit']}/{row['stop']}" for row in rows)
     print(f"{len(rows)} of {total} orders in {seconds:.0f} s; ends: " + ", ".join(f"{end} {n}" for end, n in ends.most_common()))
+    if any(row["how"] for row in rows):
+        print(f"stopped where the order says: {sum(row['reached'] for row in rows)}")
     faults = collections.defaultdict(list)
     for row in rows:
         for fault in row["broken"]:
             faults[fault].append(row)
     for fault, where in sorted(faults.items(), key=lambda item: -len(item[1])):
         least = min(where, key=lambda row: (len(row["log"]), row["log"]))
-        print(f"BROKEN {fault}: {len(where)} orders\n       e.g. --order '{' > '.join(least['order'])}' --summary {least['summary']}"
+        how = f" --how {least['how']}" if least["how"] else ""
+        print(f"BROKEN {fault}: {len(where)} orders\n       e.g. --order '{' > '.join(least['order'])}' --summary {least['summary']}{how} --window {least['window']}"
               f"\n       it went {' > '.join(least['log'])}")
-    print("no rule broken" if not faults else f"{len(faults)} kinds of broken rule")
-    return 1 if faults else 0
+    untried = never_tried(rows)
+    print("\n".join([*(f"BROKEN {line}" for line in untried),
+                     f"{len(faults) + len(untried)} kinds of broken rule" if faults or untried else "no rule broken"]))
+    return 1 if faults or untried else 0
 
 
 def explore(options):
     window = options.window or WINDOW[options.events]
-    chosen = orders(options.events, options.depth or DEPTH[options.events])
+    chosen = orders(options.events, DEPTH[options.events] if options.depth is None else options.depth)
     total = len(chosen)
     random.Random(options.seed).shuffle(chosen)
     chosen = chosen[: options.limit or None]
     began, rows = time.monotonic(), []
     with new_root() as root:
-        jobs = [(options.binary, root, order, how, window, not options.no_cached) for order, how in chosen]
-        pool = multiprocessing.Pool(options.workers, begin_worker)
+        jobs = [(options.binary, root, order, summary, window, not options.no_cached, how) for order, summary, how in chosen]
+        cores = os.cpu_count() or 2
+        workers = options.workers or (2 * cores if options.events == "stop" else max(2, cores // 2))
+        pool = multiprocessing.Pool(workers, begin_worker)
         try:
             rows.extend(pool.imap_unordered(run, jobs))
         finally:
@@ -554,7 +771,8 @@ def one_order(options):
     begin_worker()
     with new_root() as root:
         window = options.window or WINDOW["core"]
-        row = run((options.binary, root, order, options.summary, window, not options.no_cached), options.dump)
+        how = options.how if any(name in STOPS for name in order) else None
+        row = run((options.binary, root, order, options.summary, window, not options.no_cached, how), options.dump)
     print(json.dumps(row, indent=1))
     return 1 if row["broken"] else 0
 
@@ -583,6 +801,23 @@ def self_test():
         return {"events": [refused, done], "calls": {"c": (tool, text)}}
 
     system, user = {"role": "system", "content": "s"}, {"role": "user", "content": "u"}
+
+    begun, half = "x1_1_0", f"{STOPPED} 1"
+    whole = (PROMPT.format(1), begun, half, PROMPT.format(2))
+
+    def stopped(how="term", name="terminated", lost=(), text=half, late=0.1, ran=(1, 1), before=("stopRunning",), summary=False, **more):
+        play, on = Play(("stopRunning",), "good", 1000, True, how), Play((), "good", 1000, True, serial=2)
+        play.log, play.unread, play.asked_slow, on.asked_slow = list(before), [begun], 1, 1
+        sent = [user, *({"role": "tool", "tool_call_id": one, "content": one} for one in whole if one not in lost)]
+        on.bodies = [{"messages": [{"role": "user", "content": SUMMARY_ASKS[0]}]}] * summary + [{"messages": sent}]
+        events = [{"event": "text_delta", "text": half}, {"event": "result", "exit": name, "stop": "cancelled", "text": text}]
+        first = {"play": play, "events": events if name else [], "hung": False, "status": 1, "err": "", "left": [],
+                 "late": late, "ran": ran[0], **more}
+        return [line.split(":")[0] for line in judge_stop(first, {"play": on, "ran": ran[1]})]
+
+    def tried(*reached):
+        rows = [{"order": ["read", "stopWaiting"], "how": "term", "log": ["stopWaiting"] if one else []} for one in reached]
+        return [line.split(":")[0] for line in never_tried(rows)]
 
     def called(text, answered=True):
         one = {"id": "c", "function": {"name": "read", "arguments": text}}
@@ -623,8 +858,29 @@ def self_test():
         ("a user message that grew", extends([system, user], [system, {"role": "user", "content": "u\n\nnote"}]), True),
         ("a changed head", extends([system, user], [user, user]), False),
         ("a request that got shorter", extends([system, user], [system]), False),
+        ("a stop that is carried on", stopped(), []),
+        ("a stop with another name", stopped(name="ok"), ["stopped"]),
+        ("a run that ended before its stop, for no reason", stopped(name="incomplete", before=()), ["stop"]),
+        ("a stop with no result", stopped(name=None), ["stopped"]),
+        ("a kill with no result", stopped("kill", None, lost=(half,)), []),
+        ("a stop that takes long", stopped(late=STOP_S + 1), ["stopped"]),
+        ("a stop that never comes", stopped(hung=True), ["stopped"]),
+        ("a panic at the stop", stopped(err="panicked at x"), ["stopped"]),
+        ("a process left by a stop", stopped(left=[1]), ["stopped"]),
+        ("a process left by a kill", stopped("kill", None, lost=(half,), left=[1]), []),
+        ("arrived text that the result lost", stopped(text=""), ["stopped"]),
+        ("arrived text that the next request lost", stopped(lost=(half,)), ["carried"]),
+        ("arrived text that a summary may stand for", stopped(lost=(half,), summary=True), []),
+        ("an unread call that the next request lost", stopped(lost=(begun,)), ["carried"]),
+        ("an unread call lost behind a summary", stopped(lost=(begun,), summary=True), ["carried"]),
+        ("an unread call that a kill lost", stopped("kill", None, lost=(begun, half)), ["carried"]),
+        ("the stopped run's prompt lost behind a summary", stopped(lost=whole[:1], summary=True), ["carried"]),
+        ("the new message lost behind a summary", stopped(lost=whole[3:], summary=True), ["carried"]),
+        ("a command that ran again", stopped(ran=(1, 2)), ["once"]),
+        ("a place that is tried", tried(True, False), []),
+        ("a place that is hardly tried", tried(True, False, False), ["reached"]),
         ("the window's orders", len(orders("window", 2)), len(STEPS_THAT_FILL) ** 2 * len(SUMMARIES)),
-        ("every core event exists", [name for name in CORE + STEPS_THAT_FILL if name not in EVENTS], []),
+        ("every core event exists", [name for name in (*CORE, *STEPS_THAT_FILL, *BEFORE_A_STOP, *AFTER_A_STOP) if name not in EVENTS], []),
     ]
     failed = [f"{name}: {got!r}, not {wanted!r}" for name, got, wanted in plants if got != wanted]
     print("\n".join(f"explore: self-test: {line}" for line in failed) or f"explore: self-test: {len(plants)} plants judged right")
@@ -634,16 +890,17 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser(description="Every short order of model and server events against one tongs binary.")
     parser.add_argument("--binary", type=os.path.abspath)
-    parser.add_argument("--events", choices=("core", "all", "window"), default="core")
+    parser.add_argument("--events", choices=tuple(WINDOW), default="core")
     parser.add_argument("--depth", type=int)
     parser.add_argument("--window", type=int)
     parser.add_argument("--no-cached", action="store_true", help="the server names no cached count")
     parser.add_argument("--limit", type=int, default=0, help="this many of the orders, drawn with --seed")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--workers", type=int, default=max(2, (os.cpu_count() or 2) // 2))
+    parser.add_argument("--workers", type=int, help="half the cores; for `stop`, whose runs mostly wait, twice the cores")
     parser.add_argument("--out", help="one JSON line an order")
     parser.add_argument("--order", help="run this one order, its events joined by ' > '")
     parser.add_argument("--summary", choices=SUMMARIES, default="good")
+    parser.add_argument("--how", choices=tuple(HOWS), default="term", help="with a stop in --order: what stops the run")
     parser.add_argument("--dump", help="with --order: the requests and events of the run")
     parser.add_argument("--self-test", action="store_true")
     options = parser.parse_args()

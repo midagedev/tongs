@@ -62,8 +62,8 @@ and each script's own `--self-test` first, which plants a violation and fails on
 
 A change that adds code or a dependency also builds the release binary (`cargo build --release --locked -p tongs-cli`),
 runs `tools/check-size.sh target/release/tongs`, and puts the size before and after in its description (R43). On Linux
-`tools/explore/run.sh target/release/tongs` takes one minute on 7 cores and two or three on 2: every short order of model and server events, with no
-model (`docs/explore.md`); CI runs it on every pull request.
+`tools/explore/run.sh target/release/tongs` takes about a minute on 20 cores [m: 38 s, aarch64, 2027-01-01]: every short order of model and
+server events, with a stop and `tongs run -c` after it too, with no model (`docs/explore.md`); CI runs it on every pull request.
 CI runs the same on every pull request, and `cargo deny` (R35). A change to `install.sh`, to `tools/check-size.sh` or to
 `tools/release/` also runs `tools/release/test-install.sh sh dash bash`, `tools/release/test-sign.sh`, `tools/release/test-formula.sh` and
 `shellcheck install.sh tools/check-size.sh tools/release/*.sh`; CI runs all four, and `actionlint` on the workflows. Then a review round on
