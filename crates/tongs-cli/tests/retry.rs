@@ -490,7 +490,7 @@ async fn a_retry_after_over_the_cap_is_not_waited_and_the_run_says_how_long_it_a
 }
 
 #[tokio::test]
-async fn other_failures_and_a_cut_stream_are_not_sent_again() -> Res<()> {
+async fn other_failures_are_not_sent_again() -> Res<()> {
     let rig = Rig::new()?;
     for status in [
         StatusCode::BAD_REQUEST,
@@ -507,14 +507,20 @@ async fn other_failures_and_a_cut_stream_are_not_sent_again() -> Res<()> {
             ran.stderr
         );
     }
-    let server = FakeServer::start([Reply::cut("Par"), Reply::text("never sent")]).await?;
-    let ran = rig.run(&server.url(), &[]).await?;
-    assert_ne!(ran.code, Some(OK), "{}", ran.stderr);
-    assert_eq!(
-        chats(&server).len(),
-        1,
-        "a stream that began is not sent again"
-    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cut_stream_is_sent_again_and_its_half_answer_is_not_in_the_result() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = FakeServer::start([Reply::cut("Par"), Reply::text("Whole.")]).await?;
+    let ran = rig.run(&server.url(), &["--json"]).await?;
+    assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
+    let sent = chats(&server);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].body, sent[1].body, "the same bytes");
+    assert_eq!(waits_of(&ran)?.len(), 1);
+    assert_eq!(result_of(&ran)?["text"], json!("Whole."));
     Ok(())
 }
 

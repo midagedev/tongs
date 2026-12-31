@@ -11,7 +11,7 @@ use tongs_core::speed::{Decode, Pace, Prefill, Rate, Speed, Told, Totals};
 use tongs_core::tools::AllowAll;
 use tongs_core::units::{Millis, Tokens};
 
-use super::support::{End, Step, TempDir, drain, http, rig, tool_spec};
+use super::support::{End, Step, TempDir, drain, http, rig, server_error, tool_spec};
 
 fn typed(text: &str) -> UserInput {
     UserInput::typed(text)
@@ -226,7 +226,9 @@ async fn a_run_of_two_requests_totals_tokens_over_time_and_keeps_the_first_reque
 
 #[tokio::test]
 async fn a_turn_that_did_not_finish_an_answer_has_no_speed() {
-    let rig = rig().build(vec![Step::reply(&["The ", "sea"]).ending(End::Cut)]);
+    let rig = rig().build(vec![
+        Step::reply(&["The ", "sea"]).ending(End::Error(server_error("server_error", "boom"))),
+    ]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let mut events = session.events();
     let error = session
@@ -236,9 +238,9 @@ async fn a_turn_that_did_not_finish_an_answer_has_no_speed() {
     assert!(
         matches!(
             error,
-            tongs_core::run::RunError::Engine(EngineError::StreamCut { .. })
+            tongs_core::run::RunError::Engine(EngineError::StreamError { .. })
         ),
-        "the stream was cut"
+        "the stream broke"
     );
     let ended: Vec<_> = drain(&mut events)
         .into_iter()

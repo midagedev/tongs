@@ -464,17 +464,21 @@ async fn an_answer_with_no_text_is_not_carried_and_the_messages_merge_as_they_al
 
 #[tokio::test]
 async fn an_answer_the_server_cut_or_broke_is_not_carried_as_one_the_person_stopped() {
-    for (what, ending) in [
-        ("a stream cut", End::Cut),
+    type Ending = fn() -> End;
+    let cases: [(&str, Ending, usize); 2] = [
+        ("a stream cut every time", || End::Cut, 6),
         (
             "a stream error",
-            End::Error(server_error("server_error", "boom")),
+            || End::Error(server_error("server_error", "boom")),
+            1,
         ),
-    ] {
-        let rig = rig().build(vec![
-            Step::reply(&["The ", "sea"]).ending(ending),
-            Step::reply(&["Ok."]),
-        ]);
+    ];
+    for (what, ending, attempts) in cases {
+        let mut steps: Vec<Step> = (0..attempts)
+            .map(|_| Step::reply(&["The ", "sea"]).ending(ending()))
+            .collect();
+        steps.push(Step::reply(&["Ok."]));
+        let rig = rig().build(steps);
         let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
         let error = session
             .prompt(typed("Describe the sea."), token())
@@ -492,7 +496,7 @@ async fn an_answer_the_server_cut_or_broke_is_not_carried_as_one_the_person_stop
             ["header", "user", "partial", "user", "assistant"],
             "{what}: no cut"
         );
-        let sent = messages(&rig.engine.seen()[1].body);
+        let sent = messages(&rig.engine.seen()[attempts].body);
         assert_eq!(sent.len(), 1, "{what}: one user message, as before");
         assert_eq!(say(&sent[0]).1, "Describe the sea.\n\nWell?", "{what}");
     }

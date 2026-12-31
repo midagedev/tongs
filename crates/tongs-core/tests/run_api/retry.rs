@@ -828,7 +828,7 @@ async fn a_full_context_is_context_full() {
 }
 
 #[tokio::test]
-async fn a_stream_that_began_is_never_sent_again() {
+async fn a_stream_that_ended_in_an_error_naming_no_load_is_not_sent_again() {
     let (rig, result, _) = run(vec![
         Step::reply(&["Par"]).ending(End::Error(server_error("server_error", "boom"))),
         Step::reply(&["never sent"]),
@@ -1042,6 +1042,36 @@ async fn a_stream_that_goes_silent_after_it_began_is_sent_again_after_the_idle_l
         kinds(&rig.entries(session.id()).await),
         ["header", "user", "assistant"],
         "the attempt that went silent leaves no entry"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_cut_after_it_began_is_sent_again_and_its_half_a_call_never_runs() {
+    let (rig, result, events) = run(vec![
+        Step::reply(&["Par"])
+            .call_raw("c1", "read", r#"{"path": "a"#)
+            .ending(End::Cut),
+        Step::reply(&["Hi."]),
+    ])
+    .await;
+    let end = result.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
+    assert_eq!(rig.timer.slept(), ms(&[1_000]));
+    let retried = retries(&events);
+    assert_eq!(retried.len(), 1, "{retried:?}");
+    assert_eq!(
+        (retried[0].0, retried[0].1, retried[0].2, retried[0].3),
+        (1, 5, 1_000, RetryCause::Stream)
+    );
+    assert_eq!(retried[0].4, "stream_cut");
+    let seen = rig.engine.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].body, seen[1].body, "an exact repeat");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::CallStarted { .. })),
+        "a call of an attempt that failed never runs"
     );
 }
 

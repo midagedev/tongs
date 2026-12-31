@@ -306,6 +306,17 @@ fn a_failure_after_the_stream_began_has_the_class_design_6_3_gives_it() {
                 partial: Answer::default(),
                 why: String::new(),
             },
+            Retry::Transient { retry_after: None },
+        ),
+        (
+            "a finished answer with no [DONE]",
+            OpenAiError::StreamCut {
+                partial: Answer {
+                    finish: Some("stop".to_owned()),
+                    ..Answer::default()
+                },
+                why: String::new(),
+            },
             Retry::Resumable,
         ),
         (

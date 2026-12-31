@@ -183,11 +183,12 @@ says; tongs does not start or stop one.
   compaction: it ends `quota_spent`, exit 69, and says to renew or top up. A z.ai usage limit that resets at a time its
   message names (`1308`, `1310`, `1316` to `1321`) ends the same way, and says to run again after the time the server
   names. A lost connection is retried the same way once the run has been answered; a server that was never
-  reached fails at once (`connect`, exit 69). A stream that began is sent again in two cases: it ends in an `error` event
+  reached fails at once (`connect`, exit 69). A stream that began is sent again in three cases: the connection is cut before the answer's end (not with
+  `--script` or `-p`, which measure the server: there a cut ends the run); it ends in an `error` event
   that names a load (code `429`, `502`, `503`, `504`, `520` to `524`, `529`, `530` or `1305`, or type `rate_limit_error` or `overloaded_error`), or it
   says nothing for `idle_timeout` seconds (300; `--idle-timeout` on `tongs run PROMPT`) after its first piece; a keep-alive comment, an empty chunk or a usage chunk is the server speaking and counts as something. The text
   the failed attempt streamed is dropped, the request is the same bytes, and no call runs twice, since a call runs only
-  from an answer the journal holds. A cut connection and any other error in a stream end the run, the session saved up to
+  from an answer the journal holds. Any other error in a stream ends the run, the session saved up to
   there. One silence stays open in this release: a server that sends its response head, or a first piece with no text,
   and then nothing is waited for until `--timeout` or a signal, because tongs cannot tell it from a cold prompt still
   being read (the first-token limit exists only for an engine whose prompt rate is recorded). Each wait is shown:

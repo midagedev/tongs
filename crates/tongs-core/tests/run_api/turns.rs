@@ -361,23 +361,28 @@ async fn counts_in_each_mode_reach_the_entry_and_the_event() {
 }
 
 #[tokio::test]
-async fn a_cut_stream_journals_a_partial_and_resume_sends_the_list_again() {
+async fn a_stream_cut_every_time_journals_a_partial_and_resume_sends_the_list_again() {
     let rig = rig()
         .reuse("live-append:1", tongs_core::facts::Tenancy::Exclusive)
-        .build(vec![
-            Step::reply(&["The ", "sea"]).ending(End::Cut),
-            Step::reply(&["The sea is deep."]).usage(40, 39),
-        ]);
+        .build(
+            (0..6)
+                .map(|_| Step::reply(&["The ", "sea"]).ending(End::Cut))
+                .chain([Step::reply(&["The sea is deep."]).usage(40, 39)])
+                .collect(),
+        );
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let error = session
         .prompt(typed("Describe the sea."), token())
         .await
         .unwrap_err();
+    let RunError::EngineUnavailable { error, gave_up } = error else {
+        panic!("the retries ran out: {error:?}");
+    };
+    assert_eq!(gave_up.retries(), 5);
     assert!(matches!(
-        &error,
-        RunError::Engine(EngineError::StreamCut { partial }) if partial.text == "The sea"
+        &*error,
+        EngineError::StreamCut { partial } if partial.text == "The sea"
     ));
-    assert!(error.to_string().starts_with("stream_cut: "));
     let entries = rig.entries(session.id()).await;
     assert_eq!(kinds(&entries), ["header", "user", "partial"]);
     let EntryBody::Partial(partial) = &entries[2].body else {
@@ -390,7 +395,7 @@ async fn a_cut_stream_journals_a_partial_and_resume_sends_the_list_again() {
     let end = session.resume_run(token()).await.unwrap();
     assert_eq!(end.stop, Stop::EndTurn);
     let seen = rig.engine.seen();
-    assert_eq!(seen[1].digest, seen[0].digest, "an exact repeat");
+    assert_eq!(seen[6].digest, seen[0].digest, "an exact repeat");
     let EntryBody::Assistant(assistant) = &end.last.body else {
         panic!("an assistant entry");
     };
@@ -556,7 +561,11 @@ async fn the_runs_last_write_is_synced_however_it_ends() {
             ],
             5,
         ),
-        ("cut", vec![Step::reply(&["Par"]).ending(End::Cut)], 2),
+        (
+            "stream_error",
+            vec![Step::reply(&["Par"]).ending(End::Error(server_error("server_error", "boom")))],
+            2,
+        ),
         (
             "refused",
             vec![Step::refuse(http(500, "server_error", None))],

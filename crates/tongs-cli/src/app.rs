@@ -407,6 +407,10 @@ fn run(
         let (config, _store) = chat::engine_harness(served, &journal, holder)?;
         let config = config.limits(tongs_core::run::Limits {
             cuts: 0,
+            retries: tongs_core::run::Retries {
+                cut_streams: false,
+                ..tongs_core::run::Retries::default()
+            },
             ..tongs_core::run::Limits::default()
         });
         let harness = Harness::new(config).map_err(Failure::Config)?;
