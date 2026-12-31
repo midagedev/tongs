@@ -71,6 +71,7 @@ pub(crate) enum Running {
 pub(crate) struct Mapper {
     calls: Vec<Call>,
     streaming: Vec<Streaming>,
+    streamed: usize,
     speed: Totals,
     next: u64,
     home: Option<String>,
@@ -105,6 +106,7 @@ impl Mapper {
         Self {
             calls: Vec::new(),
             streaming: Vec::new(),
+            streamed: 0,
             speed: Totals::default(),
             next: 0,
             home,
@@ -190,6 +192,7 @@ impl Mapper {
     }
 
     fn turn_began(&mut self) {
+        self.streamed = 0;
         self.streaming.clear();
         self.read_args.clear();
     }
@@ -345,6 +348,7 @@ impl Mapper {
             Event::CallStart { index, id, name } => self.call_streams(*index, id, name.as_str()),
             Event::CallArgs { index, piece } => self.call_args(*index, piece),
             Event::Waiting { wait, since } => {
+                out.extend(self.dropped_by(wait));
                 if let Some(kind) = self.wait_kind(wait) {
                     out.push(UiEvent::Wait {
                         kind,
@@ -353,9 +357,12 @@ impl Mapper {
                 }
             }
             Event::FirstToken { .. } | Event::ApprovalDecided { .. } => out.push(UiEvent::WaitEnded),
-            Event::TextDelta { text } => out.push(UiEvent::TextDelta {
-                text: text.to_string(),
-            }),
+            Event::TextDelta { text } => {
+                self.streamed = self.streamed.saturating_add(text.len());
+                out.push(UiEvent::TextDelta {
+                    text: text.to_string(),
+                });
+            }
             Event::ThoughtDelta { text } => out.push(UiEvent::ReasoningDelta {
                 text: text.to_string(),
             }),
@@ -366,7 +373,10 @@ impl Mapper {
                 end,
                 speed,
                 ..
-            } => self.turn_ended(usage, verdict, cache_break.as_deref(), end, speed.as_ref(), out),
+            } => {
+                self.streamed = 0;
+                self.turn_ended(usage, verdict, cache_break.as_deref(), end, speed.as_ref(), out);
+            }
             Event::CallPlanned {
                 call,
                 tool,
@@ -553,6 +563,21 @@ impl Mapper {
             rewritten_by: None,
             started: false,
         });
+    }
+
+    fn dropped_by(&mut self, wait: &Wait) -> Option<UiEvent> {
+        match wait {
+            Wait::Retry { cause, .. } if cause.discards() && self.streamed > 0 => {
+                Some(UiEvent::TextDropped {
+                    bytes: std::mem::take(&mut self.streamed),
+                })
+            }
+            Wait::RequestSent { .. }
+            | Wait::Summary
+            | Wait::Retry { .. }
+            | Wait::Approval { .. }
+            | Wait::Tool { .. } => None,
+        }
     }
 
     fn wait_kind(&self, wait: &Wait) -> Option<WaitKind> {

@@ -127,6 +127,7 @@ impl SlashPick {
     }
 }
 
+const TEXT_DROPPED: &str = "the answer broke off here and starts again";
 const COUNTER_MS: u64 = 1_000;
 // PIN(2026-12-16): design value, not a timing, from the screen audit of 0.1.5 [r: audit]: a second Ctrl-C within one second quits.
 pub(crate) const QUIT_WINDOW_MS: u64 = 1_000;
@@ -1658,6 +1659,13 @@ impl State {
         self.stream.push_delta(text);
     }
 
+    fn text_dropped(&mut self, bytes: usize) {
+        self.mode.drop_text(bytes);
+        self.card_follows();
+        let rows = dim_rows(TEXT_DROPPED, self.cols, self.palette);
+        self.push_lines(rows);
+    }
+
     fn reasoned(&mut self, text: &str) {
         match self.show.thinking() {
             Thinking::Line | Thinking::Full => {
@@ -1730,6 +1738,7 @@ impl State {
             UiEvent::UpkeepStarted => self.upkeep_started(),
             UiEvent::TurnRestored => self.turn_restored(),
             UiEvent::TextDelta { text } => self.text(&text),
+            UiEvent::TextDropped { bytes } => self.text_dropped(bytes),
             UiEvent::ReasoningDelta { text } => self.reasoned(&text),
             UiEvent::ToolStarted { id, name, command } => self.tool_started(id, name, command),
             UiEvent::ToolRewritten { id, hook, command } => self.tool_rewritten(id, hook, command),
@@ -2892,6 +2901,37 @@ mod tests {
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [Effect::Interrupt],
             "so does control-c, which does not leave while a turn runs"
+        );
+    }
+
+    #[test]
+    fn a_dropped_half_answer_stays_apart_from_the_whole_one_and_is_not_copied() {
+        let mut s = state(80, 24);
+        type_text(&mut s, "go");
+        enter(&mut s);
+        for piece in ["Before the call.", "FIRST half\n\nSECOND 반쪽 "] {
+            event(&mut s, UiEvent::TextDelta { text: piece.into() });
+        }
+        event(
+            &mut s,
+            UiEvent::TextDropped {
+                bytes: "FIRST half\n\nSECOND 반쪽 ".len(),
+            },
+        );
+        event(
+            &mut s,
+            UiEvent::TextDelta {
+                text: "WHOLE answer.".into(),
+            },
+        );
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        assert_eq!(s.last_answer, "Before the call.WHOLE answer.");
+        let shown = committed(&mut s).join("\n");
+        let row = |text: &str| shown.find(text);
+        let (half, said, whole) = (row("SECOND"), row(TEXT_DROPPED), row("WHOLE"));
+        assert!(
+            half.is_some() && half < said && said < whole,
+            "the half, the row that says so, then the whole: {shown:?}"
         );
     }
 

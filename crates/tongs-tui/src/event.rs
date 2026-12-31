@@ -665,6 +665,9 @@ pub enum UiEvent {
     TextDelta {
         text: String,
     },
+    TextDropped {
+        bytes: usize,
+    },
     ReasoningDelta {
         text: String,
     },
