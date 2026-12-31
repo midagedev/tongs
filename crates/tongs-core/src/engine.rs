@@ -181,7 +181,7 @@ pub enum EngineError {
         partial: Box<Answer>,
     },
     #[error(
-        "stream_cut: the answer ended with neither a finish nor [DONE] — send the request again with `resume_run` (a `resume` line in a script)"
+        "stream_cut: the stream ended before the answer's finish and [DONE] had both come — send the request again with `resume_run` (a `resume` line in a script)"
     )]
     StreamCut { partial: Box<Answer> },
     #[error(

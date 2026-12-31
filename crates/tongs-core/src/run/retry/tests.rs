@@ -396,10 +396,6 @@ fn every_other_failure_ends_the_run_at_once() {
             },
         ),
         (
-            "a stream cut",
-            EngineError::StreamCut { partial: partial() },
-        ),
-        (
             "no first token",
             EngineError::FirstTokenTimeout {
                 waited: Millis::new(30_000),
@@ -602,7 +598,7 @@ fn stream_retry(after: u64) -> Next {
 }
 
 #[test]
-fn a_stream_that_failed_for_load_is_waited_out_on_the_schedule_like_a_refused_request() {
+fn a_stream_that_failed_for_load_or_was_cut_is_waited_out_on_the_schedule_like_a_refused_request() {
     let schedule = [1_000, 2_000, 4_000, 8_000, 16_000];
     let transient = [
         framed(None, Some("1305")),
@@ -612,6 +608,9 @@ fn a_stream_that_failed_for_load_is_waited_out_on_the_schedule_like_a_refused_re
         framed(Some("overloaded_error"), None),
         EngineError::StreamStalled {
             idle: Millis::new(120_000),
+            partial: Box::default(),
+        },
+        EngineError::StreamCut {
             partial: Box::default(),
         },
     ];
@@ -634,14 +633,17 @@ fn a_stream_that_failed_for_load_is_waited_out_on_the_schedule_like_a_refused_re
 }
 
 #[test]
-fn a_stream_error_that_names_no_load_and_a_cut_end_the_run_as_they_always_did() {
+fn a_stream_error_that_names_no_load_and_a_finished_answer_with_no_done_end_the_run() {
     for error in [
         framed(Some("server_error"), None),
         framed(Some("invalid_request_error"), Some("400")),
         framed(None, Some("1308")),
         framed(None, None),
         EngineError::StreamCut {
-            partial: Box::default(),
+            partial: Box::new(Answer {
+                finish: Some("stop".to_owned()),
+                ..Answer::default()
+            }),
         },
     ] {
         assert_eq!(
@@ -650,6 +652,27 @@ fn a_stream_error_that_names_no_load_and_a_cut_end_the_run_as_they_always_did() 
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn a_cut_stream_ends_the_run_where_the_host_turns_that_retry_off() {
+    let rule = Retries {
+        cut_streams: false,
+        ..Retries::default()
+    };
+    let cut = EngineError::StreamCut {
+        partial: Box::default(),
+    };
+    let decided = next(
+        &cut,
+        Tries::NONE,
+        Earlier::Answered,
+        NOW,
+        None,
+        &FixedJitter::middle(),
+        &rule,
+    );
+    assert_eq!(decided, Next::Fail);
 }
 
 #[test]

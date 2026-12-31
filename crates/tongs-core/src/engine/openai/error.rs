@@ -324,6 +324,9 @@ impl OpenAiError {
             },
             Self::ContextFull { .. } => Retry::ContextFull,
             Self::StreamError { error, .. } if error.is_unreadable_call() => Retry::Unreadable,
+            Self::StreamCut { partial, .. } if partial.finish.is_none() => {
+                Retry::Transient { retry_after: None }
+            }
             Self::StreamError { .. } | Self::StreamCut { .. } => Retry::Resumable,
             Self::FirstTokenTimeout { .. } | Self::Malformed { .. } => Retry::Final,
         }

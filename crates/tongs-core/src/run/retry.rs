@@ -12,6 +12,7 @@ pub struct Retries {
     pub spread_permille: u16,
     pub unreadable: Option<UnreadableMark>,
     pub request_rate: RequestRate,
+    pub cut_streams: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +123,7 @@ impl Default for Retries {
                 step: Millis::new(REQUEST_RATE_STEP_MS),
                 total: Millis::new(REQUEST_RATE_TOTAL_MS),
             },
+            cut_streams: true,
         }
     }
 }
@@ -314,6 +316,9 @@ pub(crate) fn next(
         } => (RetryCause::Status(*status), *retry_after),
         EngineError::StreamError { error, .. } if transient(error) => (RetryCause::Stream, None),
         EngineError::StreamStalled { .. } => (RetryCause::Stream, None),
+        EngineError::StreamCut { partial } if rule.cut_streams && partial.finish.is_none() => {
+            (RetryCause::Stream, None)
+        }
         EngineError::Connect { .. } => match earlier {
             Earlier::Answered => (RetryCause::Connect, None),
             Earlier::NoAnswer => return Next::Fail,

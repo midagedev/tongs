@@ -138,7 +138,11 @@ async fn a_cut_stream_is_a_stream_cut_that_keeps_what_arrived() -> Res<()> {
         why.contains("broke") || why.contains("ended"),
         "the reason says what happened: {why}"
     );
-    assert_eq!(error.retryable(), Retry::Resumable, "a cut can be resumed");
+    assert_eq!(
+        error.retryable(),
+        Retry::Transient { retry_after: None },
+        "a cut can be sent again"
+    );
     Ok(())
 }
 

@@ -24,6 +24,12 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   came, `{"command":"cd /`, and such a server answers 400 to that request and to every later one. They are now sent closed
   where they were cut, or without the part that cannot be read. The journal keeps them as they came. Request bytes change only
   for a session that holds such a call, and the wire version stays 1.
+- **An answer whose connection is cut is asked for again.** It ended the run at once, though a stream that went silent was
+  asked for again. The request is now sent again as it was, up to five times after 1, 2, 4, 8 and 16 s, the half answer is
+  dropped, and no call of it runs. When the retries run out the run ends `engine_unavailable`, exit 75 as before, with the last
+  half answer in the journal. `tongs run --script` and `-p` measure a server, so there a cut still ends the run.
+- **The chat keeps a broken-off answer apart from the one that follows.** When a stream failed half way and was asked for
+  again, the new answer went on in the same paragraph as the old half, and a copy of the answer held both.
 
 ## 0.1.12 — 2026-12-30
 
