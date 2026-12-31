@@ -12,6 +12,14 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## Unreleased
+
+- **A run on a server that names no cached count compacts before its window is full.** Such a server's `usage` has
+  `prompt_tokens` and no `cached_tokens`, and tongs dropped both, so it did not see the window fill: it summarized only once
+  the server had refused a request as too long, when there may be no room left for a summary, and the run ended as
+  `context_full`. The prompt's size is now kept, in the journal as `usage.prompt` with no `cached`. A tongs up to 0.1.12 cannot
+  open a session that holds one and calls its journal damaged; it is not: open it with this release.
+
 ## 0.1.12 — 2026-12-30
 
 - **Chat: an answer with an image in it can no longer hang the chat.** Where `![a chart](p.png)` followed a word with no blank

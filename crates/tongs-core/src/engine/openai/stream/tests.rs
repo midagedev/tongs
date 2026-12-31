@@ -265,7 +265,7 @@ fn a_call_with_no_id_and_name_at_its_start_or_a_changed_one_later_is_refused() {
 }
 
 #[test]
-fn counts_come_from_usage_then_timings_and_are_reported_only_when_both_are_there() {
+fn counts_come_from_usage_then_timings_and_a_cached_count_is_never_made_up() {
     let finish = r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
     let reported = |prompt, cached| Reused::Reported {
         prompt: Tokens::new(prompt),
@@ -308,12 +308,14 @@ fn counts_come_from_usage_then_timings_and_are_reported_only_when_both_are_there
             Some(4),
         ),
         (
-            "usage with no cached count and no timings reports nothing, not zero cached",
+            "usage with no cached count and no timings reports the prompt alone, not zero cached",
             vec![
                 finish,
                 r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#,
             ],
-            Reused::NotReported,
+            Reused::PromptOnly {
+                prompt: Tokens::new(10),
+            },
             Some(4),
         ),
         ("no counts at all", vec![finish], Reused::NotReported, None),

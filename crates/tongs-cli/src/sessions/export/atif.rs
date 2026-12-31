@@ -130,8 +130,10 @@ fn add(total: &mut Option<u64>, tokens: u64) {
 
 impl Totals {
     fn count(&mut self, usage: Usage) {
-        if let Reused::Reported { prompt, cached } = usage.reused {
+        if let Some(prompt) = usage.reused.prompt() {
             add(&mut self.prompt, prompt.get());
+        }
+        if let Reused::Reported { cached, .. } = usage.reused {
             add(&mut self.cached, cached.get());
         }
         if let Some(completion) = usage.completion {

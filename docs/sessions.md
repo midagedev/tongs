@@ -53,7 +53,8 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
     run under a time limit shows the line with the time left that ends each turn's last result (`[tongs: … left of
     this run's …]`).
   - `metrics` holds `prompt_tokens`, `cached_tokens` and `completion_tokens` as the server reported them, and is left
-    out when it reported none; `final_metrics` holds their sums over the agent steps and `total_steps`. The tokens of a
+    out when it reported none; `final_metrics` holds their sums over the agent steps and `total_steps`. A server may
+    report a prompt and no cached count, so the two sums need not be over the same steps. The tokens of a
     compaction's summary request are not in those sums, since a `system` step has no metrics: they are in the step's
     `extra.usage`, and their sums in `final_metrics.extra.compaction`.
   - Two counts a reader may look for are not written, because the journal does not have them. The reasoning share of

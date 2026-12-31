@@ -241,7 +241,7 @@ impl Tally {
                 if let Some(speed) = speed {
                     self.speed = self.speed.with(speed);
                 }
-                if let Reused::Reported { prompt, .. } = usage.reused {
+                if let Some(prompt) = usage.reused.prompt() {
                     self.last_prompt = Some(prompt);
                 }
                 let count = self.verdicts.entry(verdict.name()).or_insert(0);
@@ -360,8 +360,10 @@ impl Tally {
     }
 
     fn usage(&mut self, usage: &Usage) {
-        if let Reused::Reported { prompt, cached } = usage.reused {
+        if let Some(prompt) = usage.reused.prompt() {
             self.prompt.add(prompt);
+        }
+        if let Reused::Reported { cached, .. } = usage.reused {
             self.cached.add(cached);
         }
         if let Some(completion) = usage.completion {

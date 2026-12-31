@@ -11,7 +11,6 @@ use tongs_core::entry::HeadName;
 use tongs_core::events::{CallOutcome, Event, HookOutcome, Refusal, RunStart, TurnEnd};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::memory::MemoryError;
-use tongs_core::outcome::Reused;
 use tongs_core::run::{
     CommandError, CommandOutcome, RunEnd, RunError, SessionError, Stop as CoreStop,
 };
@@ -1392,13 +1391,10 @@ impl Controller {
             self.show(UiEvent::Info { text });
         }
         if let Event::TurnEnded { usage, .. } = event {
-            if let Reused::Reported { .. } = usage.reused {
+            if usage.reused.prompt().is_some() {
                 self.here.images = self.here.images.counted();
             }
-            self.measured(match usage.reused {
-                Reused::Reported { prompt, .. } => Some(prompt),
-                Reused::NotReported => None,
-            });
+            self.measured(usage.reused.prompt());
         }
         if let Event::CallFinished {
             outcome: CallOutcome::Output { images, .. },

@@ -17,15 +17,24 @@ pub use floor::{Chain, Digests, Prior, Series, floor, verdict};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reused {
     Reported { prompt: Tokens, cached: Tokens },
+    PromptOnly { prompt: Tokens },
     NotReported,
 }
 
 impl Reused {
     #[must_use]
+    pub const fn prompt(self) -> Option<Tokens> {
+        match self {
+            Self::Reported { prompt, .. } | Self::PromptOnly { prompt } => Some(prompt),
+            Self::NotReported => None,
+        }
+    }
+
+    #[must_use]
     pub const fn reread(self) -> Option<Tokens> {
         match self {
             Self::Reported { prompt, cached } => prompt.checked_sub(cached),
-            Self::NotReported => None,
+            Self::PromptOnly { .. } | Self::NotReported => None,
         }
     }
 }
@@ -35,6 +44,13 @@ impl Reused {
 pub struct Usage {
     pub reused: Reused,
     pub completion: Option<Tokens>,
+}
+
+impl Usage {
+    #[must_use]
+    pub fn context(self) -> Option<Tokens> {
+        self.reused.prompt()?.checked_add(self.completion?)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -54,7 +70,7 @@ struct HalfReported;
 impl std::fmt::Display for HalfReported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "`usage` has `prompt` or `cached` without the other; both or neither are written",
+            "`usage` has `cached` without `prompt`; a cached count is written with its prompt",
         )
     }
 }
@@ -65,8 +81,9 @@ impl TryFrom<UsageFields> for Usage {
     fn try_from(fields: UsageFields) -> Result<Self, HalfReported> {
         let reused = match (fields.prompt, fields.cached) {
             (Some(prompt), Some(cached)) => Reused::Reported { prompt, cached },
+            (Some(prompt), None) => Reused::PromptOnly { prompt },
             (None, None) => Reused::NotReported,
-            (Some(_), None) | (None, Some(_)) => return Err(HalfReported),
+            (None, Some(_)) => return Err(HalfReported),
         };
         Ok(Self {
             reused,
@@ -79,6 +96,7 @@ impl From<Usage> for UsageFields {
     fn from(usage: Usage) -> Self {
         let (prompt, cached) = match usage.reused {
             Reused::Reported { prompt, cached } => (Some(prompt), Some(cached)),
+            Reused::PromptOnly { prompt } => (Some(prompt), None),
             Reused::NotReported => (None, None),
         };
         Self {
@@ -162,8 +180,31 @@ mod tests {
             "and reads back"
         );
         assert!(
-            serde_json::from_str::<Usage>(r#"{"prompt":1}"#).is_err(),
-            "a prompt count without a cached count is not a report this format writes"
+            serde_json::from_str::<Usage>(r#"{"cached":1}"#).is_err(),
+            "a cached count without a prompt count is not a report this format writes"
+        );
+    }
+
+    #[test]
+    fn a_prompt_count_with_no_cached_count_is_kept_and_claims_no_reuse() {
+        let text = r#"{"prompt":120,"completion":7}"#;
+        let usage = serde_json::from_str::<Usage>(text).unwrap();
+        assert_eq!(
+            usage.reused,
+            Reused::PromptOnly {
+                prompt: Tokens::new(120)
+            },
+            "the prompt's size stands without a cached count"
+        );
+        assert_eq!(
+            serde_json::to_string(&usage).unwrap(),
+            text,
+            "and is written back"
+        );
+        assert_eq!(
+            (usage.reused.prompt(), usage.reused.reread()),
+            (Some(Tokens::new(120)), None),
+            "how much was read again is not known"
         );
     }
 

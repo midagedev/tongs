@@ -39,6 +39,7 @@ pub struct Answer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reused {
     Reported { prompt: Tokens, cached: Tokens },
+    PromptOnly { prompt: Tokens },
     NotReported,
 }
 

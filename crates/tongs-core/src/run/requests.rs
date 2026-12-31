@@ -393,10 +393,7 @@ pub(crate) struct ThisRequest<'a> {
 }
 
 pub(crate) const fn reported(reused: Reused) -> Option<crate::units::Tokens> {
-    match reused {
-        Reused::Reported { prompt, .. } => Some(prompt),
-        Reused::NotReported => None,
-    }
+    reused.prompt()
 }
 
 pub(crate) enum Held<'a> {

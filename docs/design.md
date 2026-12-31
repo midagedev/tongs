@@ -498,7 +498,9 @@ tokio's clock, which a test pauses. Counts are R7's newtypes (`Tokens`, `Bytes`,
 `Retry-After` as the server wrote it: `RetryAfter::Delay` for seconds, `RetryAfter::At` for an HTTP-date in the preferred form
 (`Sun, 06 Nov 1994 08:49:37 GMT`; the two obsolete forms are no hint), so the adapter reads no clock. A 200 stream is read event by event: `choices[0].delta` pieces go to the sink as they arrive;
 `finish_reason` is kept; `usage` gives `Reported` from `prompt_tokens` and `prompt_tokens_details.cached_tokens`
-(bloomery `crates/serve/src/api.rs:6081-6092`); without `usage`, the last chunk's `timings` gives prompt =
+(bloomery `crates/serve/src/api.rs:6081-6092`); a `prompt_tokens` with no cached count is `PromptOnly`: the prompt's size, which the compaction line needs, and no claim
+of reuse (2026-12-31; it was dropped before, so on such a server a run compacted only once the server refused a request as too
+long); an older tongs reads a journal line that holds it as damaged (`malformed`), as it does a note kind it does not know; without `usage`, the last chunk's `timings` gives prompt =
 `prompt_n + cache_n` and cached = `cache_n` (`crates/serve/src/genloop.rs:298-313`; llama-server the same [r: the
 review, `tools/server/server-common.cpp:151-153`]); `timings.cache_refused` is kept; an event holding an `error` object
 is `StreamError` (bloomery sends it in place of the rest, with no `[DONE]`: `crates/serve/src/api.rs:5916-5924`,
