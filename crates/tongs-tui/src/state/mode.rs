@@ -1092,6 +1092,15 @@ impl Mode {
         (Mode::Running(run), fate)
     }
 
+    pub(crate) fn drop_text(&mut self, bytes: usize) {
+        if let Mode::Running(run) = self {
+            let kept = run.answer.len().saturating_sub(bytes);
+            if run.answer.is_char_boundary(kept) {
+                run.answer.truncate(kept);
+            }
+        }
+    }
+
     pub(crate) fn thought(self, text: &str, now: Mono) -> (Mode, EditFate) {
         let (mut run, fate) = self.into_run(now);
         run.activity = mem::take(&mut run.activity).stage(Stage::output);

@@ -103,6 +103,55 @@ fn a_call_the_rules_or_plan_mode_refused_has_its_own_end_and_every_other_failure
 }
 
 #[test]
+fn a_stream_asked_for_again_drops_the_text_it_had_sent_and_only_that() {
+    let mut mapper = Mapper::new(None);
+    let delta = |text: &str| Event::TextDelta {
+        text: Arc::from(text),
+    };
+    let retry = |cause| Event::Waiting {
+        wait: Wait::Retry {
+            attempt: 1,
+            of: 5,
+            after: Millis::new(1_000),
+            cause,
+            why: Refusal::of(&"stream_cut: the stream ended"),
+        },
+        since: UnixMillis::new(0),
+    };
+    let dropped = |events: Vec<UiEvent>| {
+        events.into_iter().find_map(|event| {
+            if let UiEvent::TextDropped { bytes } = event {
+                Some(bytes)
+            } else {
+                None
+            }
+        })
+    };
+    map(&mut mapper, &Event::TurnStarted { turn: 1 });
+    assert_eq!(
+        dropped(map(&mut mapper, &retry(RetryCause::Stream))),
+        None,
+        "nothing was shown"
+    );
+    map(&mut mapper, &delta("half "));
+    map(&mut mapper, &delta("반"));
+    assert_eq!(
+        dropped(map(&mut mapper, &retry(RetryCause::Status(503)))),
+        None,
+        "a refused request streamed nothing"
+    );
+    assert_eq!(
+        dropped(map(&mut mapper, &retry(RetryCause::Stream))),
+        Some(8)
+    );
+    assert_eq!(
+        dropped(map(&mut mapper, &retry(RetryCause::Stream))),
+        None,
+        "it is dropped once"
+    );
+}
+
+#[test]
 fn deltas_become_the_answer_and_the_thinking_and_the_first_token_ends_the_wait() {
     let mut mapper = Mapper::new(None);
     assert_eq!(
