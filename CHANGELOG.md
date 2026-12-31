@@ -13,7 +13,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   entry in `crates/tongs-core/src/wire.rs`. One that moves only messages a server may refuse as they were keeps the version and
   is named in its entry.
 
-## Unreleased
+## 0.1.13 — 2026-12-31
 
 - **A run on a server that names no cached count compacts before its window is full.** Such a server's `usage` has
   `prompt_tokens` and no `cached_tokens`, and tongs dropped both, so it did not see the window fill: it summarized only once

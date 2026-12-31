@@ -2738,10 +2738,10 @@ SOFTWARE.
 MIT License
 
 Used by:
-  - tongs-cli 0.1.12 <https://github.com/midagedev/tongs>
-  - tongs-core 0.1.12 <https://github.com/midagedev/tongs>
-  - tongs-fake 0.1.12 <https://github.com/midagedev/tongs>
-  - tongs-tui 0.1.12 <https://github.com/midagedev/tongs>
+  - tongs-cli 0.1.13 <https://github.com/midagedev/tongs>
+  - tongs-core 0.1.13 <https://github.com/midagedev/tongs>
+  - tongs-fake 0.1.13 <https://github.com/midagedev/tongs>
+  - tongs-tui 0.1.13 <https://github.com/midagedev/tongs>
 
 MIT License
 
