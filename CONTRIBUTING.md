@@ -63,7 +63,7 @@ its description; say which server and build you ran.
 - **A test for the behaviour**, one that fails without the change. A change to what a request sends (the wire function,
   the header, the tool order, the projection, compaction, the context notes) bumps the wire version, adds a
   `PREFIX_MOVES` entry in `crates/tongs-core/src/wire.rs` and re-records the goldens under `tests/golden/`, in the same
-  change (R22).
+  change (R22, which names one exception).
 - **One axis per commit.** A refactor never shares a commit with a behaviour change (R37, R38).
 - **No new dependency** unless the description names its licence (MIT, Apache-2.0, BSD, ISC, Zlib or Unicode) and says in
   one line why it is needed (R35).

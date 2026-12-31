@@ -10,7 +10,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   (`unknown_version`), so a journal written by a newer tongs is never read wrong.
 - **Requests.** A change to a byte the wire function writes bumps the wire version and moves the cache prefix: a session
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
-  entry in `crates/tongs-core/src/wire.rs`.
+  entry in `crates/tongs-core/src/wire.rs`. One that moves only messages a server may refuse as they were keeps the version and
+  is named in its entry.
 
 ## Unreleased
 
@@ -19,6 +20,10 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   the server had refused a request as too long, when there may be no room left for a summary, and the run ended as
   `context_full`. The prompt's size is now kept, in the journal as `usage.prompt` with no `cached`. A tongs up to 0.1.12 cannot
   open a session that holds one and calls its journal damaged; it is not: open it with this release.
+- **A call that was cut off no longer ends the session on a server that parses past calls.** Its arguments went back as they
+  came, `{"command":"cd /`, and such a server answers 400 to that request and to every later one. They are now sent closed
+  where they were cut, or without the part that cannot be read. The journal keeps them as they came. Request bytes change only
+  for a session that holds such a call, and the wire version stays 1.
 
 ## 0.1.12 — 2026-12-30
 
