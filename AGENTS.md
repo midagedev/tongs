@@ -52,6 +52,7 @@ Every change, before it is pushed (seconds to a few minutes): `just check`, whic
     tools/check-size.sh --self-test            # the size gate's own plants (R43)
     python3 tools/bench/harbor/report.py --self-test  # the benchmark report's arithmetic, on batches it makes up
     python3 tools/bench/harbor/tongs_command.py --self-test  # the command a benchmark trial runs, byte for byte
+    python3 tools/explore/explore.py --self-test  # the rules of the explorer, on runs it makes up
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace
@@ -60,7 +61,9 @@ Every change, before it is pushed (seconds to a few minutes): `just check`, whic
 and each script's own `--self-test` first, which plants a violation and fails on it.
 
 A change that adds code or a dependency also builds the release binary (`cargo build --release --locked -p tongs-cli`),
-runs `tools/check-size.sh target/release/tongs`, and puts the size before and after in its description (R43).
+runs `tools/check-size.sh target/release/tongs`, and puts the size before and after in its description (R43). On Linux
+`tools/explore/run.sh target/release/tongs` takes one minute on 7 cores and two or three on 2: every short order of model and server events, with no
+model (`docs/explore.md`); CI runs it on every pull request.
 CI runs the same on every pull request, and `cargo deny` (R35). A change to `install.sh`, to `tools/check-size.sh` or to
 `tools/release/` also runs `tools/release/test-install.sh sh dash bash`, `tools/release/test-sign.sh`, `tools/release/test-formula.sh` and
 `shellcheck install.sh tools/check-size.sh tools/release/*.sh`; CI runs all four, and `actionlint` on the workflows. Then a review round on
@@ -95,7 +98,7 @@ workspace's tests in a disposable guest.
     tests/mcp/           the stand-in MCP server and the numbers its tests read
     tests/shapes/        real servers' response shapes, captured by `tools/live/capture.sh`
     tools/               the `check-*.sh` scans (asserts, text, shape, size); `live/`, real servers for the live tests;
-                         `vm/`, the VM lane; `bench/`, the size and speed measurements; `release/`, the release
+                         `vm/`, the VM lane; `explore/`, every short order of events against a binary; `bench/`, the size and speed measurements; `release/`, the release
                          archive, signing, Homebrew-formula and install-script scripts
     docs/                what the program does, how it is built and what is planned, one file each
 

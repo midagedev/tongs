@@ -1,0 +1,12 @@
+#!/bin/sh
+# The explorations every release build passes (docs/explore.md): tools/explore/run.sh BINARY. Linux; exit 1 on a broken rule.
+set -eu
+[ $# -eq 1 ] || { echo "usage: tools/explore/run.sh BINARY" >&2; exit 2; }
+here=$(dirname "$0")
+status=0
+for what in "--events all" "--events core" "--events window" "--events window --no-cached"; do
+    echo "== explore $what"
+    # shellcheck disable=SC2086 # the words of one line of the list above
+    python3 "$here/explore.py" --binary "$1" $what || status=1
+done
+exit "$status"

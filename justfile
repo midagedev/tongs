@@ -15,10 +15,15 @@ check:
     tools/check-size.sh --self-test
     python3 tools/bench/harbor/report.py --self-test
     python3 tools/bench/harbor/tongs_command.py --self-test
+    python3 tools/explore/explore.py --self-test
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
+# every short order of model and server events against a tongs binary, with no model (docs/explore.md); Linux only
+explore BINARY:
+    tools/explore/run.sh {{BINARY}}
 
 # the duplicate budget of the release binary (docs/size.md, "The duplicate budget"): an unstripped second build, Linux only
 size-dups:

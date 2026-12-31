@@ -52,6 +52,7 @@ jobs:
       - run: tools/check-shape.sh
       - run: python3 tools/bench/harbor/report.py --self-test
       - run: python3 tools/bench/harbor/tongs_command.py --self-test
+      - run: python3 tools/explore/explore.py --self-test
 
   fmt:
     runs-on: ubuntu-latest
@@ -157,6 +158,8 @@ jobs:
         env:
           TONGS_SMOKE_BIN: ${{ github.workspace }}/target/release/tongs
         run: cargo test --release --locked -p tongs-cli --test smoke -- --ignored --nocapture
+      - name: Every short order of model and server events (docs/explore.md)
+        run: tools/explore/run.sh target/release/tongs
 
   # `install.sh` is what a person pipes into a shell: shellcheck on it and on the release scripts, and its own tests
   # (`tools/release/test-install.sh`: the dry run for every release target, the refusals, a real install from a fake
