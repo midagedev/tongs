@@ -1651,7 +1651,7 @@ What is built (`Session::compact`, `/compact` in `tongs chat`): a run with no mo
 `summary_called`, `summary_empty`, `summary_short`, `summary_cut`; `nothing_to_compact` is refused before the run begins (no event). The cut
 is before the last turn start at or after the previous compaction's `tail_start` (a turn starts at a `user` entry that is
 not a note and does not follow another `user` entry), so a call and its result are never split. The last turn is kept
-whole whether or not it has its answer: a path that ends in a `user` entry, a `cut` entry or `tool` results (what a refused
+whole whether or not it has its answer (but for a tool loop that holds a round an answer has read, 2027-01-01, below): a path that ends in a `user` entry, a `cut` entry or `tool` results (what a refused
 or stopped run leaves, and what `context_full` leaves) keeps that turn, and `compacted.kept` says `unfinished` (`answered`
 otherwise); the kept turn also starts at the turn that holds the first `tool` result no answer has read (one after the last
 `assistant` entry), so a refused tool loop is kept whole and the next message, which opens a turn of its own, cannot move
@@ -1664,9 +1664,16 @@ the span an earlier compaction kept (that span holds two turns when a refused to
 so that compaction's header stands after the cut: the request carries it, and holds its summary and the kept entries up to
 the cut, never the turns the summary stands for (2026-12-13: before, it held those turns again from the root and no
 summary, a request as large as the one the first compaction relieved, and no prefix the engine had read). Fewer than two turn
-starts there is `nothing_to_compact`, and so is one turn that has no answer yet (its text differs: that turn alone does not
-fit however it is cut, and its next step is a branch from an earlier turn, `/new` or a larger context). The same split
-is what a refusal as too long names as its next step, typed (`Relief`, from `compaction::cut`, carried by
+starts there is `nothing_to_compact`, and so is one turn that has no answer yet and no round that was read (its text
+differs: that turn alone does not fit however it is cut, and its next step is a branch from an earlier turn, `/new` or a
+larger context). A turn whose last round is unread, with a round of it
+before that one, is cut before its last round (`compaction::unread_round_or_turn_cut`, `kept: round`, as inside a run,
+below), whether or not a message follows it and whether or not a turn stands before it (2027-01-01: before, a run stopped while
+it wrote its summary left a session whose next message ended `context_full`, every time when the loop was the only turn: the
+message closed the open round, so the cut inside a run found none, and the turn was kept whole; found by `tools/explore`). Still
+open: a last prompt so near the window that a summary has no room after it (`summary_no_room`) leaves such a session with no
+way on but a branch. The same split
+is what a refusal as too long names as its next step, typed (`Relief`, from `compaction::unread_round_or_turn_cut`, carried by
 `RunError::ContextFull` and `Refusal::relief`): `/compact` where a cut exists, the three above where it does not; no
 words are chosen from the refusal's text. A run that was on
 when the call came is settled first (its calls that have no result are answered `interrupted`, or `not_run` when they never started), so no path state is

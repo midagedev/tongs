@@ -973,7 +973,7 @@ fn this_chat(what: &str) -> String {
 }
 
 const COMPACT_NEXT: &str =
-    "/compact summarizes the turns before this one; or branch earlier (/tree), or start /new";
+    "/compact summarizes what came before the last step; or branch earlier (/tree), or start /new";
 
 const ALONE_NEXT: &str = "this turn does not fit with anything before it: branch earlier (/tree), start /new, or serve the model with a larger context";
 

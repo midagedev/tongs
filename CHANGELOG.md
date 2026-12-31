@@ -13,6 +13,13 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   entry in `crates/tongs-core/src/wire.rs`. One that moves only messages a server may refuse as they were keeps the version and
   is named in its entry.
 
+## Unreleased
+
+- **A session stopped while its history was being summarized can go on.** When a run was stopped then (Ctrl-C, Esc in the
+  chat, `--timeout`) with the context full, the next message ended as `context_full`, every time when the session held that one task, and `/compact`
+  said that there was nothing to compact or kept the whole tool loop. The loop's rounds before the last one are now
+  summarized, and the last round, whose results no answer has read, is kept with the new message.
+
 ## 0.1.13 — 2026-12-31
 
 - **A run on a server that names no cached count compacts before its window is full.** Such a server's `usage` has

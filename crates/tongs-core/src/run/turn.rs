@@ -466,7 +466,9 @@ fn near_window(prompt: Option<Tokens>, line: Line) -> bool {
 fn cut_in(path: &[Arc<Entry>], scope: Scope) -> Result<compaction::Cut, compaction::NoCut> {
     match scope {
         Scope::Round => compaction::round_cut(path),
-        Scope::Any => compaction::round_cut(path).or_else(|_| compaction::cut(path)),
+        Scope::Any => {
+            compaction::round_cut(path).or_else(|_| compaction::unread_round_or_turn_cut(path))
+        }
     }
 }
 

@@ -1899,7 +1899,7 @@ fn a_full_context_names_the_way_out_its_relief_allows_and_never_compact_when_it_
         refused(Relief::Compact),
         [refusal(
             reason,
-            "/compact summarizes the turns before this one; or branch earlier (/tree), or start /new"
+            "/compact summarizes what came before the last step; or branch earlier (/tree), or start /new"
         )],
         "a compaction has turns to summarize: `/compact` is named for what it does, with the others beside it"
     );
@@ -2505,7 +2505,7 @@ fn a_session_with_nothing_to_compact_is_said_in_words_with_the_name_last_and_no_
     let (reason, next_step) = texts_of(&RunError::LastTurnAlone { session });
     assert_eq!(
         reason,
-        "nothing to compact: this chat has one turn and it has no answer yet, and a compaction keeps the last turn whole; if the engine refused it as too long, it does not fit alone (nothing_to_compact)",
+        "nothing to compact: this chat has one turn, with no answer yet and no earlier step to summarize; if the engine refused it as too long, it does not fit alone (nothing_to_compact)",
         "the one turn with no answer yet reads the same way"
     );
     assert_eq!(

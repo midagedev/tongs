@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use common::{PathBuilder, assistant, header, tool, user};
 use proptest::prelude::*;
-use tongs_core::compaction::{Covered, END, INSTRUCTION, Kept, NoCut, covered, cut, marked};
+use tongs_core::compaction::{
+    Covered, END, INSTRUCTION, Kept, NoCut, covered, cut, marked, unread_round_or_turn_cut,
+};
 use tongs_core::engine::ModelName;
 use tongs_core::entry::{
     CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry, Kind, NoteEntry,
@@ -393,6 +395,39 @@ proptest! {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_turn_with_a_read_round_is_cut_before_its_unread_round_and_sends_its_opening_the_summary_and_that_round(
+        rounds in prop::collection::vec(1..3usize, 0..5),
+        messages in 0..3usize,
+        earlier in 0..3usize,
+    ) {
+        let mut parts: Vec<Part> = (0..earlier)
+            .map(|_| Part::Turn { rounds: vec![1], finished: true, merged: false, noted: 0 })
+            .collect();
+        let earlier_entries = build(&parts).0.len();
+        parts.push(Part::Turn { rounds: rounds.clone(), finished: false, merged: false, noted: 1 });
+        parts.extend((0..messages).map(|_| Part::Turn { rounds: vec![], finished: false, merged: false, noted: 0 }));
+        let (mut path, mut p) = build(&parts);
+        if rounds.len() < 2 {
+            prop_assert_eq!(unread_round_or_turn_cut(&path), cut(&path), "no read round: the cut before a turn");
+            return Ok(());
+        }
+        let found = unread_round_or_turn_cut(&path).expect("a round that was read stands before the unread one");
+        let last = path.iter().rposition(|e| matches!(e.body, EntryBody::Assistant(_))).expect("an answer");
+        prop_assert_eq!((found.tail_start, found.kept), (path[last].id, Kept::Round));
+        let before = path.clone();
+        let body = compaction(&path, 999, found.tail_start);
+        path.push(Arc::new(p.path(body)));
+        prop_assert_eq!(unread_round_or_turn_cut(&path), Err(NoCut::AloneUnfinished), "and once only");
+        let request = Projection::new(path).expect("it projects").request(fields()).expect("it sends");
+        let sent = labels(&String::from_utf8(request.body()).expect("utf-8"));
+        let opening = before[earlier_entries..].iter().take_while(|e| !matches!(e.body, EntryBody::Assistant(_)));
+        let mut wanted: Vec<String> = opening.filter_map(|e| label_of(e)).collect();
+        wanted.push("<s999>".to_owned());
+        wanted.extend(before[last..].iter().filter_map(|e| label_of(e)));
+        prop_assert_eq!(sent, wanted);
     }
 
     #[test]

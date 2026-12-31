@@ -551,7 +551,7 @@ fn refused_alone_row(rig: &mut Rig) {
     );
     let text = flat(&rig.draw());
     assert!(
-        text.contains("nothing to compact: this chat has one turn and it has no answer yet")
+        text.contains("nothing to compact: this chat has one turn, with no answer yet")
             && text.contains(
                 "branch from an earlier turn, start /new, or serve the model with a larger context (nothing_to_compact)"
             )

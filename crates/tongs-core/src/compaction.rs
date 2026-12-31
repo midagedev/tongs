@@ -443,17 +443,39 @@ pub fn round_cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
     if !open_round {
         return Err(NoCut::Short);
     }
-    let start = *turn_starts(path, 0, open).last().ok_or(NoCut::Short)?;
-    let from = floor(path);
-    let earlier_turns = !turn_starts(path, from, start).is_empty();
-    let rounds_from = last_tail(path).map_or(start, |tail| tail.max(start));
-    let rounds = path
-        .get(rounds_from..open)
+    before_round(path, open)
+}
+
+pub fn unread_round_or_turn_cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
+    unread_round_cut(path).map_or_else(|| cut(path), Ok)
+}
+
+// WHY: a message sent after a loop stopped with results unread closes its open round, so `round_cut` finds none.
+fn unread_round_cut(path: &[Arc<Entry>]) -> Option<Cut> {
+    first_unread_result(path, floor(path))?;
+    let round = path
+        .iter()
+        .rposition(|entry| matches!(entry.body, EntryBody::Assistant(_)))?;
+    let start = *turn_starts(path, 0, round).last()?;
+    (read_rounds(path, start, round) > 0)
+        .then(|| before_round(path, round).ok())
+        .flatten()
+}
+
+fn read_rounds(path: &[Arc<Entry>], start: usize, open: usize) -> usize {
+    let from = last_tail(path).map_or(start, |tail| tail.max(start));
+    path.get(from..open)
         .unwrap_or_default()
         .iter()
         .filter(|entry| matches!(entry.body, EntryBody::Assistant(_)))
-        .count();
-    if !earlier_turns && rounds == 0 {
+        .count()
+}
+
+fn before_round(path: &[Arc<Entry>], open: usize) -> Result<Cut, NoCut> {
+    let start = *turn_starts(path, 0, open).last().ok_or(NoCut::Short)?;
+    let from = floor(path);
+    let earlier_turns = !turn_starts(path, from, start).is_empty();
+    if !earlier_turns && read_rounds(path, start, open) == 0 {
         return Err(NoCut::Short);
     }
     let tail_start = path.get(open).map(|entry| entry.id).ok_or(NoCut::Short)?;
@@ -523,7 +545,7 @@ impl Relief {
 
     #[must_use]
     pub fn of(path: &[Arc<Entry>]) -> Self {
-        match cut(path) {
+        match unread_round_or_turn_cut(path) {
             Ok(_) => Self::Compact,
             Err(NoCut::Short | NoCut::AloneUnfinished) => Self::Alone,
         }

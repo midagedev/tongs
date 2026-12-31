@@ -535,7 +535,7 @@ impl Session {
             .map_err(|Busy| RunError::Busy { session })?;
         let seats = self.inner.seats.as_ref();
         self.settle_interrupted(&mut state).await?;
-        let cut = match compaction::cut(state.projection.path()) {
+        let cut = match compaction::unread_round_or_turn_cut(state.projection.path()) {
             Ok(cut) => cut,
             Err(NoCut::Short) => return Err(RunError::NothingToCompact { session }),
             Err(NoCut::AloneUnfinished) => return Err(RunError::LastTurnAlone { session }),
