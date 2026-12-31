@@ -5,7 +5,6 @@ use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Origin, ToolResult, Wh
 use tongs_core::events::Event;
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::image::images_carried;
-use tongs_core::outcome::Reused;
 use tongs_core::projection::projected_from;
 use tongs_core::run::{Price, Session, SessionError, Snapshot};
 use tongs_core::speed::Ledger;
@@ -171,9 +170,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
     let mut counted = false;
     for entry in path.iter().rev() {
         let stop = match &entry.body {
-            EntryBody::Assistant(answer) => {
-                matches!(answer.usage.reused, Reused::Reported { .. })
-            }
+            EntryBody::Assistant(answer) => answer.usage.reused.prompt().is_some(),
             EntryBody::Header(header) => matches!(header.why, Why::Compaction(_)),
             EntryBody::User(_)
             | EntryBody::Tool(_)
@@ -208,10 +205,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
 
 pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
     path.iter().rev().find_map(|entry| match &entry.body {
-        EntryBody::Assistant(answer) => Some(match answer.usage.reused {
-            Reused::Reported { prompt, .. } => Some(prompt),
-            Reused::NotReported => None,
-        }),
+        EntryBody::Assistant(answer) => Some(answer.usage.reused.prompt()),
         EntryBody::Header(header) => match header.why {
             Why::Compaction(_) => Some(None),
             Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
@@ -574,12 +568,7 @@ fn live_shown(tree: &Tree, projected: &[Arc<Entry>]) -> Shown {
 fn live_tokens(entry: &Entry) -> Option<Tokens> {
     match &entry.body {
         EntryBody::Assistant(assistant) => {
-            match (assistant.usage.reused, assistant.usage.completion) {
-                (Reused::Reported { prompt, .. }, Some(completion)) => {
-                    prompt.checked_add(completion).map(|t| Tokens(t.get()))
-                }
-                (Reused::Reported { .. } | Reused::NotReported, _) => None,
-            }
+            assistant.usage.context().map(|tokens| Tokens(tokens.get()))
         }
         EntryBody::Header(_)
         | EntryBody::User(_)

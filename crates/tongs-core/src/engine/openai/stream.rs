@@ -361,7 +361,13 @@ fn counts(
             })?;
             Reused::Reported { prompt, cached }
         }
-        (None, _) => Reused::NotReported,
+        (None, _) => {
+            usage
+                .and_then(|usage| usage.prompt_tokens)
+                .map_or(Reused::NotReported, |prompt| Reused::PromptOnly {
+                    prompt: Tokens::new(prompt),
+                })
+        }
     };
     let completion = usage
         .and_then(|usage| usage.completion_tokens)

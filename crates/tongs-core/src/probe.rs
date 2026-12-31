@@ -748,6 +748,6 @@ pub(super) fn counts_of(done: &Sampled) -> Option<PromptCounts> {
             prompt: Tokens::new(prompt.get()),
             cached: Tokens::new(cached.get()),
         }),
-        Reused::NotReported => None,
+        Reused::PromptOnly { .. } | Reused::NotReported => None,
     }
 }

@@ -38,6 +38,7 @@ pub(crate) fn outcome(
 ) -> String {
     let (prompt, cached) = match usage.reused {
         Reused::Reported { prompt, cached } => (Some(prompt), Some(cached)),
+        Reused::PromptOnly { prompt } => (Some(prompt), None),
         Reused::NotReported => (None, None),
     };
     format!(

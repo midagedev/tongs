@@ -751,7 +751,7 @@ fn approval(
 pub(crate) fn usage_event(usage: &Usage, verdict: &Verdict) -> UiEvent {
     let reused = match usage.reused {
         Reused::Reported { cached, .. } => Some(Tokens(cached.get())),
-        Reused::NotReported => None,
+        Reused::PromptOnly { .. } | Reused::NotReported => None,
     };
     UiEvent::Usage {
         reused,
@@ -774,10 +774,7 @@ pub(crate) fn compacted_event(turns: u32, kept: Kept, usage: &Usage) -> UiEvent 
             Kept::Unfinished | Kept::Round => KeptTurn::Unfinished,
         },
         summary: usage.completion.map(|tokens| Tokens(tokens.get())),
-        read: match usage.reused {
-            Reused::Reported { prompt, .. } => Some(Tokens(prompt.get())),
-            Reused::NotReported => None,
-        },
+        read: usage.reused.prompt().map(|prompt| Tokens(prompt.get())),
     }
 }
 

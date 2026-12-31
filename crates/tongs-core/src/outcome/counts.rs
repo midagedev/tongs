@@ -49,9 +49,14 @@ impl Counts {
                     .ok_or(CountsError::Overflow { prompt_n, cache_n })?;
                 (prompt, cache_n)
             }
-            (Some(UsageCounts { cached: None, .. }) | None, None) => {
-                return Ok(Reused::NotReported);
-            }
+            (
+                Some(UsageCounts {
+                    prompt,
+                    cached: None,
+                }),
+                None,
+            ) => return Ok(Reused::PromptOnly { prompt }),
+            (None, None) => return Ok(Reused::NotReported),
         };
         if cached > prompt {
             return Err(CountsError::CachedAbovePrompt { prompt, cached });

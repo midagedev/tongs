@@ -7,7 +7,7 @@ use crate::engine::EngineId;
 use crate::entry::{Class, Entry, EntryBody, Folder, HeadName, Kind, Origin, ToolResult, Why};
 use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
-use crate::outcome::{Reused, Verdict};
+use crate::outcome::Verdict;
 use crate::store::Holding;
 use crate::text;
 use crate::units::{Bytes, Tokens, UnixMillis};
@@ -217,20 +217,12 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
             let opens = opens_turn(user.origin, parent.map(|node| node.kind));
             (before.saturating_add(u32::from(opens)), 0, None, None)
         }
-        EntryBody::Assistant(assistant) => {
-            let tokens = match (assistant.usage.reused, assistant.usage.completion) {
-                (Reused::Reported { prompt, .. }, Some(completion)) => {
-                    prompt.checked_add(completion)
-                }
-                (Reused::Reported { .. } | Reused::NotReported, _) => None,
-            };
-            (
-                before,
-                count(assistant.answer.calls.len()),
-                tokens,
-                Some(assistant.verdict.clone()),
-            )
-        }
+        EntryBody::Assistant(assistant) => (
+            before,
+            count(assistant.answer.calls.len()),
+            assistant.usage.context(),
+            Some(assistant.verdict.clone()),
+        ),
         EntryBody::Tool(_) => (
             before,
             parent.map_or(0, |node| node.waiting.saturating_sub(1)),
@@ -288,7 +280,7 @@ pub(crate) fn opens_turn(origin: Origin, before: Option<Kind>) -> bool {
 
 fn counted_from(parent: &mut Node, child: &Entry) {
     if let EntryBody::Assistant(answer) = &child.body
-        && let Reused::Reported { prompt, .. } = answer.usage.reused
+        && let Some(prompt) = answer.usage.reused.prompt()
     {
         parent.tokens = Some(prompt);
     }

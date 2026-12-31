@@ -8,7 +8,7 @@ use crate::entry::{Capability, Class, Entry, EntryBody, Kind};
 use crate::facts::{Echo, EngineFacts, PastReasoning, ReuseModel};
 use crate::ids::EntryId;
 use crate::image::Unavailability;
-use crate::outcome::{self, Chain, Prior, Reused, Series};
+use crate::outcome::{self, Chain, Prior, Series};
 use crate::projection::{Projection, ProjectionError};
 use crate::tree::{ActiveWindow, Tree};
 use crate::units::{Millis, Tokens};
@@ -531,14 +531,9 @@ fn prompt_from_index(
     let EntryBody::Assistant(answer) = &tip.body else {
         return None;
     };
-    match (answer.usage.reused, answer.usage.completion) {
-        (Reused::Reported { prompt, .. }, Some(completion))
-            if answer.request.engine == cached.engine =>
-        {
-            prompt.checked_add(completion)
-        }
-        _ => None,
-    }
+    (answer.request.engine == cached.engine)
+        .then(|| answer.usage.context())
+        .flatten()
 }
 
 pub(crate) fn projected(
@@ -607,12 +602,7 @@ fn prompt_of(projection: &Projection, messages: u32, cached: &Cached) -> Option<
     let EntryBody::Assistant(answer) = &tip.body else {
         return None;
     };
-    match (answer.usage.reused, answer.usage.completion) {
-        (Reused::Reported { prompt, .. }, Some(completion))
-            if answer.request.engine == cached.engine =>
-        {
-            prompt.checked_add(completion)
-        }
-        _ => None,
-    }
+    (answer.request.engine == cached.engine)
+        .then(|| answer.usage.context())
+        .flatten()
 }

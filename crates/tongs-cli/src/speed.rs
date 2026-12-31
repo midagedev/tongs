@@ -70,7 +70,7 @@ const fn ui(tokens: Tokens) -> UiTokens {
 fn reuse(usage: &Usage) -> (Option<Tokens>, Option<Tokens>) {
     match usage.reused {
         Reused::Reported { prompt, cached } => (Some(cached), prompt.checked_sub(cached)),
-        Reused::NotReported => (None, None),
+        Reused::PromptOnly { .. } | Reused::NotReported => (None, None),
     }
 }
 

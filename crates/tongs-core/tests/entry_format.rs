@@ -1370,7 +1370,7 @@ fn everything_else_that_is_not_an_entry_is_malformed() {
         ),
         (
             "half a usage report",
-            r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1,"kind":"header","system":"","wire":{"version":1,"reasoning":"send"},"why":{"compaction":{"summary":"","tail_start":"00000000000000000000000000000001","instruction":"","usage":{"prompt":3}}}}"#
+            r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1,"kind":"header","system":"","wire":{"version":1,"reasoning":"send"},"why":{"compaction":{"summary":"","tail_start":"00000000000000000000000000000001","instruction":"","usage":{"cached":3}}}}"#
                 .to_owned(),
         ),
     ];

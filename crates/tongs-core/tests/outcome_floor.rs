@@ -435,8 +435,10 @@ fn counts_absent_are_not_reported_and_never_read_as_zero() {
         }),
         timings: None,
     };
-    assert_eq!(half.reused().unwrap(), Reused::NotReported);
-    assert_eq!(Reused::NotReported.reread(), None);
+    let half = half.reused().unwrap();
+    assert_eq!(half, Reused::PromptOnly { prompt: t(30) });
+    assert_eq!(verdict(&series, half, None, &live), Verdict::NotReported);
+    assert_eq!((half.reread(), Reused::NotReported.reread()), (None, None));
 }
 
 #[test]

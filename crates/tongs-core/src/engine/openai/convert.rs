@@ -13,6 +13,9 @@ pub(super) fn completion(done: wire::Completion) -> Completion {
             prompt: tokens(prompt),
             cached: tokens(cached),
         },
+        wire::Reused::PromptOnly { prompt } => Reused::PromptOnly {
+            prompt: tokens(prompt),
+        },
         wire::Reused::NotReported => Reused::NotReported,
     };
     Completion {

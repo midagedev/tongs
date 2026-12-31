@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tongs_fake::{
-    Answer, CountRoute, ErrorCode, ErrorObject, FakeServer, Finish, Page, Profile, PropsRoute,
-    RecordedRequest, Reply, StatusCode, Tokens, ToolCallReply, WindowRoute,
+    Answer, CountRoute, CountsMode, ErrorCode, ErrorObject, FakeServer, Finish, Page, Profile,
+    PropsRoute, RecordedRequest, Reply, StatusCode, Tokens, ToolCallReply, WindowRoute,
 };
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
@@ -1294,6 +1294,51 @@ async fn a_tool_loop_that_crosses_the_line_sends_after_its_summary_a_request_sho
     );
     assert!(
         chats.iter().all(|request| prompt_of(request) <= 16_384),
+        "nothing over the window was sent: {:?}",
+        prompts_of(&server)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_names_no_cached_count_is_compacted_before_its_window_is_full() -> Res<()> {
+    let server = FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Sees)
+        .window(WindowRoute::Props(Tokens::new(16_384)))
+        .counts(CountsMode::UsageWithoutCached)
+        .replies(vec![
+            reading_all(&[("c1", "one.txt"), ("c2", "two.txt"), ("c3", "three.txt")]),
+            reading_all(&[("c4", "four.txt")]),
+            reading_all(&[("c5", "five.txt")]),
+            reading_all(&[("c6", "six.txt")]),
+            Reply::text(SUMMARY),
+            Reply::text("Done."),
+        ])
+        .start()
+        .await?;
+    let rig = Rig::new()?;
+    rig.files(&[
+        "one.txt",
+        "two.txt",
+        "three.txt",
+        "four.txt",
+        "five.txt",
+        "six.txt",
+    ])?;
+    let config = rig.config(&server.url(), None)?;
+    let ran = rig
+        .run(&config, &["--json"], "Read the six files, then answer.")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        of_kind(&objects(&ran.stdout)?, "compacted").len(),
+        1,
+        "the prompt's size alone says when to compact: {:?}\n{}",
+        prompts_of(&server),
+        ran.stdout
+    );
+    assert!(
+        prompts_of(&server).iter().all(|prompt| *prompt <= 16_384),
         "nothing over the window was sent: {:?}",
         prompts_of(&server)
     );
