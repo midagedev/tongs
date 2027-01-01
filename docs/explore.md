@@ -86,9 +86,9 @@ terminal back with it (8 and 9 of 600 such runs in two orders). Ctrl-C again and
 ### The chat's controller, in the process
 
 `chat.py` cannot aim at an instant between two events. `crates/tongs-cli/src/chat/controller/tests/orders.rs` can: it is a unit test that puts events into the
-chat's controller itself, in every order. The person sends a message or a `!` line, types, presses Enter, Esc, Ctrl-C, Ctrl-D or Up, asks for `/compact`, `/new` or `/model`, and allows a command; a signal comes;
-the runtime starts the work, takes the message into the session, asks for an approval, ends the run, returns, fails, or is dropped. After every event: one piece of work at most is out, and the chat and its
-screen know whether it runs; Esc, at most four times, stops it. In the end: every text was sent once, stands in the composer, was cleared by Ctrl-C, or a row says that it was not sent; and the chat quits.
+chat's controller itself, in every order. The person sends a message or a `!` line, types, presses Enter, Esc, Ctrl-C, Ctrl-D or Up, asks for `/compact`, `/new` or `/model`, goes to another turn in the tree, retries it or edits its message, opens another session, and allows a command; a signal comes;
+the runtime starts the work, makes or refuses the branch, opens the session or does not, takes the message into the session, asks for an approval, ends the run, returns, fails, or is dropped. After every event: one piece of work at most is out, and the chat and its
+screen know whether it runs; Esc, at most four times, stops it. In the end: every text was sent once, stands in the composer, was cleared by Ctrl-C or by an Esc that gives up an edit, or a row says that it was not sent; and the chat quits.
 
 `cargo test` runs the orders of up to two acts of a person, and of three where they are a message, a `!` line, Esc, Ctrl-C, Ctrl-D, `/new` or a signal, with every step of the
 runtime between them. All acts, three or more of them, on a release candidate:
@@ -97,7 +97,7 @@ runtime between them. All acts, three or more of them, on a release candidate:
 TONGS_ORDERS=4 cargo test -p tongs-cli --bin tongs orders::every_longer -- --ignored --nocapture
 ```
 
-Not in it: the tree and its moves, the list of sessions, edits, letters, jobs, a compaction by the policy. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
+Not in it: letters, jobs, a compaction by the policy, a switch to an existing branch, the keys of the tree or the list while a session opens or a move is out. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
 message of a run that failed or was dropped is in the session (the chat says that the run failed); and which message a `not_sent` row is about.
 
 ## A disk that fails
@@ -218,6 +218,9 @@ after 5 s, whatever its timeout, and did not say so. `/hooks trust` with a wrong
 The orders of the controller found five more. Where the chat ended, a message that waited for the turn was not said to be unsent; one sent while a `!` line was being stopped was
 drawn as sent and thrown away; and what was typed while `/new` ran was gone. Where a run had ended but not returned, and returned with an error, the next message ran on a screen that
 looked idle, where Esc stopped nothing; and a message stopped there was not said to be out of the session.
+
+With the tree and the list of sessions in the orders it found three more: a draft was gone once an earlier message was chosen for an edit; an edited message whose branch
+was refused was not said to be unsent; and what was typed while a move was out was gone when the chat ended before the move did.
 
 ## What a clean run does not show
 
