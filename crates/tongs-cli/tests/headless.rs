@@ -2703,6 +2703,37 @@ async fn sigterm_in_a_hook_at_the_end_of_a_run_ends_the_hook_and_keeps_the_resul
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_stopped_in_its_hook_is_said_not_to_be_in_the_session() -> Res<()> {
+    for place in ["user_prompt", "session_start"] {
+        let rig = Rig::new()?;
+        let pid = rig.work().join("sh.pid");
+        let hook = format!("echo $$ > {}; sleep 40", pid.display());
+        let hooks = json!({"hooks": {place: [
+            {"name": "slow", "command": ["/bin/sh", "-c", hook], "timeout": 45}
+        ]}});
+        let config = rig.work().join("hooks.json");
+        std::fs::write(&config, hooks.to_string())?;
+        let config = config.to_str().ok_or("a path that is not text")?;
+        let server = fake(vec![Reply::text("never asked for")]).await?;
+        let child = rig.spawn(&server.url(), &["--config", config, "--json"], "go")?;
+        let tongs =
+            Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
+        pid_in(&pid)?;
+        kill_process(tongs, Signal::TERM)?;
+        let out = timeout(DEADLINE, child.wait_with_output()).await??;
+        gone(&pid)?;
+        assert_eq!(out.status.code(), Some(TERMINATED), "{place}");
+        assert!(chats(&server).is_empty(), "{place}: nothing was sent");
+        let told = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            told.contains("stopped before the prompt was in the session"),
+            "{place}: {told}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sigterm_while_the_model_is_still_answering_ends_the_request_and_the_session_reopens()
 -> Res<()> {
     let rig = Rig::new()?;

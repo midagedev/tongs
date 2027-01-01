@@ -109,6 +109,7 @@ fn ended_empty(reask: Reask, stop: Stop) -> RunEnd {
                 model: None,
             }),
         }),
+        lost: None,
     }
 }
 
@@ -168,6 +169,7 @@ fn an_end_with_no_answer_of_the_model_to_read_is_a_defect_not_an_answer() {
                 image: None,
             }),
         }),
+        lost: None,
     };
     assert_eq!(Incomplete::of_end(&end), Err(Incomplete::NoAnswer));
 }

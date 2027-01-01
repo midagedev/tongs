@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::entry::{Entry, NoteEntry, Origin, UserEntry};
+use crate::journal::Lost;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TurnMode {
@@ -128,4 +129,5 @@ pub struct RunEnd {
     pub stop: Stop,
     pub turns: u32,
     pub last: Arc<Entry>,
+    pub lost: Option<Lost>,
 }

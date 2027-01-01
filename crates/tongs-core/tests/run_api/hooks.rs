@@ -13,6 +13,7 @@ use tongs_core::hooks::{
     SessionEndInput, SessionEndReason, SessionEndVerdict, SessionStartInput, SessionStartVerdict,
     StopInput, StopVerdict, UserPromptInput, UserPromptVerdict,
 };
+use tongs_core::journal::Lost;
 use tongs_core::projection::Projection;
 use tongs_core::run::{RunError, SessionSpec, Stop, UserInput};
 use tongs_core::store::MemStore;
@@ -1458,6 +1459,7 @@ async fn carry_cut_runs_before_session_start_continue_hook_preserving_prefix() {
 
 struct CancelOnceStartHooks {
     cancel_next: Mutex<bool>,
+    starts: Mutex<Vec<&'static str>>,
 }
 
 impl Hooks for CancelOnceStartHooks {
@@ -1467,9 +1469,10 @@ impl Hooks for CancelOnceStartHooks {
 
     fn session_start<'a>(
         &'a self,
-        _input: &'a SessionStartInput,
+        input: &'a SessionStartInput,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, HookReport<SessionStartVerdict>> {
+        self.starts.lock().unwrap().push(input.source.name());
         let mut armed = self.cancel_next.lock().unwrap();
         if *armed {
             *armed = false;
@@ -1483,6 +1486,7 @@ impl Hooks for CancelOnceStartHooks {
 async fn cancel_during_session_start_after_carry_cut_keeps_cut_idempotent() {
     let hooks = Arc::new(CancelOnceStartHooks {
         cancel_next: Mutex::new(false),
+        starts: Mutex::new(Vec::new()),
     });
     let r = rig()
         .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
@@ -1510,6 +1514,11 @@ async fn cancel_during_session_start_after_carry_cut_keeps_cut_idempotent() {
         (Stop::Cancelled, 0),
         "cancellation during SessionStart stops before sending"
     );
+    assert_eq!(
+        cancelled.lost,
+        Some(Lost::Message),
+        "the end says that the message is not in the session"
+    );
     assert!(
         matches!(cancelled.last.body, EntryBody::Cut(_)),
         "CutEntry is already committed before SessionStart runs"
@@ -1520,6 +1529,12 @@ async fn cancel_during_session_start_after_carry_cut_keeps_cut_idempotent() {
         .await
         .unwrap();
     assert_eq!(end.stop, Stop::EndTurn, "next prompt completes cleanly");
+    assert_eq!(end.lost, None);
+    assert_eq!(
+        *hooks.starts.lock().unwrap(),
+        ["new", "continue", "continue"],
+        "a start hook that was stopped runs again with the next message"
+    );
 
     let seen = r.engine.seen();
     assert_eq!(seen.len(), 2, "cancelled request + third prompt request");

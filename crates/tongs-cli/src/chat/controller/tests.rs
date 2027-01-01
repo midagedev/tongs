@@ -6421,6 +6421,29 @@ mod shed_tree {
     }
 
     #[test]
+    fn a_message_stopped_in_its_hook_is_said_not_to_be_in_the_session() {
+        for lost in [Some(tongs_core::journal::Lost::Message), None] {
+            let mut rig = Rig::new();
+            rig.typed("fix the test");
+            rig.key(Key::plain(KeyCode::Enter));
+            rig.chat
+                .run_done(Finish::Returned(Ok(tongs_core::run::RunEnd {
+                    lost,
+                    ..run_end(tongs_core::run::Stop::Cancelled)
+                })));
+            let text = rig.draw();
+            assert_eq!(
+                (
+                    text.contains("not_sent"),
+                    text.contains("the model does not read it")
+                ),
+                (lost.is_some(), lost.is_some()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn failed_last_run_matches_project_hook_by_origin_field() {
         use tongs_core::events::HookOutcome;
         use tongs_core::hooks::{HookEvent, HookFailureKind, HookOrigin};

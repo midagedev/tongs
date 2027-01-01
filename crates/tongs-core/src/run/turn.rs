@@ -40,7 +40,7 @@ use crate::hooks::{
 };
 use crate::ids::EntryId;
 use crate::image::ImageRoom;
-use crate::journal::JournalError;
+use crate::journal::{JournalError, Lost};
 use crate::outcome::{Prior, Reused, Usage, Verdict};
 use crate::projection::ProjectionError;
 use crate::speed::{Arrival, Observed, Speed, Timing};
@@ -823,6 +823,7 @@ impl<'s, 'c> Run<'s, 'c> {
         let report = self.ctx.seats.hooks.session_start(&input, cancel).await;
         self.emit_hook_failures(HookEvent::SessionStart, None, report.failures);
         if cancel.is_cancelled() {
+            self.state.start_hook = Some(source);
             return Ok(last);
         }
         for addition in report.verdict.additions {
@@ -888,6 +889,8 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Result<Arc<Entry>, RunEnd>, RunError> {
         let last = self.tip_entry()?;
         self.sendable_to_engine()?;
+        let typed = input.as_ref().is_some_and(UserInput::is_typed);
+        let unheard = typed.then_some(Lost::Message);
         match self.capture_frozen_baseline(cancel).await? {
             BaselineStart::Ready => {}
             BaselineStart::Cancelled => {
@@ -895,6 +898,7 @@ impl<'s, 'c> Run<'s, 'c> {
                     stop: Stop::Cancelled,
                     turns: 0,
                     last,
+                    lost: unheard,
                 }));
             }
         }
@@ -910,13 +914,13 @@ impl<'s, 'c> Run<'s, 'c> {
                         stop: Stop::Cancelled,
                         turns: 0,
                         last,
+                        lost: unheard,
                     }));
                 }
                 additions
             }
             Some(_) | None => Vec::new(),
         };
-        let typed = input.as_ref().is_some_and(UserInput::is_typed);
         let begins = input.is_some();
         let entered = self.entering(input, prompt_additions, last, cancel).await;
         match entered.map_err(|error| {
@@ -950,6 +954,7 @@ impl<'s, 'c> Run<'s, 'c> {
                         stop: Stop::Cancelled,
                         turns: 0,
                         last,
+                        lost: input.is_typed().then_some(Lost::Message),
                     }));
                 }
             }
@@ -1088,7 +1093,12 @@ impl<'s, 'c> Run<'s, 'c> {
                 ask = Ask::Limit;
             }
         };
-        Ok(RunEnd { stop, turns, last })
+        Ok(RunEnd {
+            stop,
+            turns,
+            last,
+            lost: None,
+        })
     }
 
     async fn after_answer(
@@ -1509,6 +1519,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 stop: Stop::Cancelled,
                 turns,
                 last: partial.unwrap_or(last),
+                lost: None,
             });
         }
         Err(self.refusal_of(error))
@@ -2302,7 +2313,6 @@ mod tests {
     use super::*;
     use crate::engine::ServerError;
     use crate::ids::{Ids, SeqIds};
-    use crate::journal::Lost;
     use crate::speed::Told;
     use crate::units::UnixMillis;
 
@@ -2634,6 +2644,7 @@ mod tests {
                     image: None,
                 }),
             }),
+            lost: None,
         }
     }
 

@@ -1487,6 +1487,7 @@ impl Controller {
             &finish,
             Finish::Returned(Err(RunError::PromptBlocked { .. }))
         ));
+        let unheard = matches!(&finish, Finish::Returned(Ok(end)) if end.lost.is_some());
         let compaction = match doing {
             Doing::Compaction(by) => Some((by, Unworked::of(&finish))),
             Doing::Turn => None,
@@ -1529,7 +1530,12 @@ impl Controller {
         }
         let own_end = matches!(shows, Shows::Run);
         match (leaving, shows) {
-            (Some(_) | None, Shows::Run) => self.show(UiEvent::TurnEnded { stop }),
+            (Some(_) | None, Shows::Run) => {
+                self.show(UiEvent::TurnEnded { stop });
+                if unheard {
+                    self.show(stopped_unheard());
+                }
+            }
             (
                 Some(_),
                 Shows::Prompt(_)
@@ -3096,6 +3102,16 @@ impl Controller {
             reason: named_last("the chat ended before the request was sent", "not_sent"),
             next_step: "open the session again and send it".to_owned(),
         });
+    }
+}
+
+fn stopped_unheard() -> UiEvent {
+    UiEvent::Refusal {
+        reason: named_last(
+            "stopped before your message was in the session: the model does not read it",
+            "not_sent",
+        ),
+        next_step: "↑ brings it back, to send it again".to_owned(),
     }
 }
 
