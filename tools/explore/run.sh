@@ -4,7 +4,9 @@ set -eu
 [ $# -eq 1 ] || { echo "usage: tools/explore/run.sh BINARY" >&2; exit 2; }
 here=$(dirname "$0")
 status=0
-for what in "--events all" "--events core" "--events window" "--events window --no-cached" "--events stop"; do
+for what in "--events all" "--events core" "--events window" "--events window --no-cached" \
+    "--events window --summary good --window 10000" "--events window --summary good --window 13400" \
+    "--events stop" "--events torn" "--events mcp"; do
     echo "== explore $what"
     # shellcheck disable=SC2086 # the words of one line of the list above
     python3 "$here/explore.py" --binary "$1" $what || status=1

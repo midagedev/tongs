@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every short order of model and server events against one tongs binary, with no model. Linux, Python 3 only.
 
-    python3 tools/explore/explore.py --binary PATH [--events core|all|window|stop] [--depth N] [--no-cached] [--limit N]
+    python3 tools/explore/explore.py --binary PATH [--events core|all|window|stop|torn|mcp] [--depth N] [--no-cached] [--limit N]
                                      [--seed N] [--workers N] [--out FILE]
     python3 tools/explore/explore.py --binary PATH --order 'cut > shell > text' [--summary good|call|empty|cut] [--dump FILE]
     python3 tools/explore/explore.py --binary PATH --order 'read > stopRunning > text' --how int|term|twice|timeout|kill
@@ -34,11 +34,18 @@ Of a stop itself:
 - once       a command runs as often as the model asked for it: going on does not run it again
 - reached    at least half of the orders of each place come to their stop, so that no place passes for never being tried
 
+`--events torn` cuts the journal of a finished run where a crash in a write could: after each of its last lines, and in the
+middle of it. `tongs run -c` goes on from each: what the whole lines hold is in its request (`carried`), no command runs again
+(`once`), and the run ends well. `--events mcp` gives the run two scripted MCP servers, and one that ends at its start:
+
+- mcp        a call to a server ends in the result or the name that docs/mcp.md gives, also once the server is gone
+
 Exit: 0 no rule broken, 1 a rule broken (the shortest order for each is printed), 2 misuse.
 """
 
 import argparse
 import collections
+import glob
 import itertools
 import json
 import multiprocessing
@@ -61,11 +68,64 @@ HALF = "Half of a sen"
 STOPPED = "The part before the sto"
 PROMPT = "Do the task, part {}."
 SPARE_REQUESTS = 14
-WINDOW = {"core": 16384, "all": 16384, "window": 14000, "stop": 14000}
-DEPTH = {"core": 2, "all": 1, "window": 4, "stop": 1}
+WINDOW = {"core": 16384, "all": 16384, "window": 14000, "stop": 14000, "torn": 14000, "mcp": 16384}
+DEPTH = {"core": 2, "all": 1, "window": 4, "stop": 1, "torn": 2, "mcp": 2}
 SUMMARIES = ("good", "call", "empty", "cut")
 SUMMARY_ASKS = ("Summarize the conversation", "Answer with the summary as text")
 LINES = "".join(f"line of text number {n} in the file that is being written\n" for n in range(230))
+
+
+# What a call to the scripted MCP server ends in, and whether the server is gone after it.
+MCP_ENDS = {
+    "echo": ("SAID", False),
+    "big": ("xxxxxxxx", False),
+    "helper": ("SAID", False),
+    "fail": ("mcp_tool_error", False),
+    "refuse": ("mcp_server_error", False),
+    "odd": ("mcp_bad_result", False),
+    "crash": ("mcp_server_exited", True),
+    "close": ("mcp_server_exited", True),
+    "garbage": ("mcp_protocol_error", True),
+}
+MCP_SERVER = """
+import json, os, subprocess, sys, time
+if sys.argv[1] == "dead":
+    sys.exit(7)
+for line in sys.stdin:
+    asked = json.loads(line)
+    def reply(**what):
+        print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], **what}), flush=True)
+    def say(text, **more):
+        reply(result={"content": [{"type": "text", "text": text}], **more})
+    method = asked.get("method")
+    if method == "initialize":
+        reply(result={"protocolVersion": "2025-11-25", "capabilities": {"tools": {}}, "serverInfo": {"name": "s", "version": "1"}})
+    elif method == "tools/list":
+        reply(result={"tools": [{"name": name, "inputSchema": {"type": "object"}} for name in sys.argv[2].split()]})
+    elif method == "tools/call":
+        tool = asked["params"]["name"]
+        if tool == "helper":
+            subprocess.Popen(["sleep", "2"])
+        if tool == "fail":
+            say("no such thing", isError=True)
+        elif tool == "refuse":
+            reply(error={"code": -32603, "message": "not today"})
+        elif tool == "odd":
+            reply(result={"content": "no list"})
+        elif tool == "crash":
+            sys.exit(3)
+        elif tool == "close":
+            os.close(1)
+            time.sleep(60)
+        elif tool == "garbage":
+            print("this is not json", flush=True)
+        elif tool == "hang":
+            with open("ran.txt", "a") as file:
+                file.write("ran\\n")
+            time.sleep(60)
+        else:
+            say("x" * 200000 if tool == "big" else "SAID")
+"""
 
 
 def call(name, arguments):
@@ -122,11 +182,15 @@ EVENTS = {
     "cut": ("cut",),
     "overloaded": ("overloaded",),
     **shell_events(),
+    "shellRan": call("shell", {"command": "echo ran >> ran.txt"}),
+    **{f"mcp{tool.capitalize()}": call(f"mcp__one__{tool}", {}) for tool in MCP_ENDS},
+    "mcpOther": call("mcp__two__echo", {}),
     "stopWaiting": ("stop", "waiting"),
     "stopStreaming": ("stop", "streaming"),
     "stopThinking": ("stop", "thinking"),
     "stopCalling": ("stop", "calling"),
     "stopRunning": ("stop", "running"),
+    "stopServing": ("stop", "serving"),
     "stopRetrying": ("stop", "retrying"),
     "stopAnswered": ("stop", "answered"),
     "stopSummarizing": ("stop", "summarizing"),
@@ -140,6 +204,13 @@ BEFORE_A_STOP = (
 AFTER_A_STOP = ("text", "read")
 RAN = "ran.txt"
 SLOW = json.dumps({"command": f"echo ran >> {RAN}; sleep 25"})
+RUNNING = {"stopRunning": ("shell", SLOW), "stopServing": ("mcp__one__hang", "{}")}
+MCP = [name for name in EVENTS if name.startswith("mcp")]
+MCP_LAST = [f"mcp{tool.capitalize()}" for tool, (_, ends) in MCP_ENDS.items() if ends]
+BEFORE_A_TEAR = (
+    "text read two shellRan todo noRequired empty textCut thoughtFill callCut cut http520 shell{command,run_in_background}"
+).split()
+TEARS = 24
 CORE = (
     "text empty thought textCut thoughtFill callCut read readMissing writeBig two notJson noRequired unknownTool "
     "shell shellExit shellBig shellAmp shellShort todoLong shell{command,run_in_background} "
@@ -238,7 +309,7 @@ class Play:
         self.order, self.summary, self.window, self.cached = tuple(order), summary, window, cached
         self.how, self.work, self.pid, self.stopped_at = how, None, None, None
         self.over = threading.Event()
-        self.unread, self.asked_slow = [], 0
+        self.unread, self.asked_slow, self.config = [], 0, []
         self.lock = threading.Lock()
         self.next = self.requests = self.summaries = self.last_prompt = 0
         self.last = None
@@ -479,9 +550,9 @@ class Server(BaseHTTPRequestHandler):
             elif kind == EVENTS["stopCalling"]:
                 one_call(0, "shell", '{"command":"echo ')
                 held()
-            elif kind == EVENTS["stopRunning"]:
+            elif play.log[-1] in RUNNING:
                 play.asked_slow += 1
-                play.unread = [one_call(0, "shell", SLOW)]
+                play.unread = [one_call(0, *RUNNING[play.log[-1]])]
                 end("tool_calls", 20)
                 self.wfile.flush()
                 play.stop_once_it_runs()
@@ -615,11 +686,131 @@ def judge_stop(first, second):
     return broken
 
 
+def torn(lines, point):
+    """The journal a crash leaves: point 1 is half of the last line, 2 is without it, 3 is half of the one before, ..."""
+    gone = (point + 1) // 2
+    if not any(json.loads(line)["kind"] == "user" for line in lines[:-gone]):
+        return None
+    half = lines[-gone][: len(lines[-gone]) // 2] if point % 2 else b""
+    return b"".join(lines[:-gone]) + half
+
+
+def marks(lines):
+    """What the whole lines of a journal hold that the next request must send, each as the message it stands in: the prompts,
+    the calls, the texts of answers and the results. After a summary that is its turn's prompt and what it kept."""
+    entries = [json.loads(line) for line in lines]
+    summaries = [(at, entry["why"]["compaction"]["tail_start"]) for at, entry in enumerate(entries)
+                 if entry["kind"] == "header" and "compaction" in (entry.get("why") or ())]
+    if summaries:
+        at, tail = summaries[-1]
+        start = next(number for number, entry in enumerate(entries) if entry["id"] == tail)
+        prompts = [entry for entry in entries[:start] if entry["kind"] == "user" and entry.get("origin") == "typed"]
+        entries = [*prompts[-1:], *entries[start:]] if entries[start]["kind"] == "assistant" else entries[start:]
+    found = []
+    for entry in entries:
+        if entry["kind"] == "user" and entry.get("origin") == "typed":
+            found.append(("user", None, entry["text"]))
+        elif entry["kind"] == "assistant":
+            found += [("assistant", one["id"], "") for one in entry["answer"].get("calls", [])]
+            found.append(("assistant", None, entry["answer"]["text"]))
+        elif entry["kind"] == "tool" and "output" in entry["result"]:
+            found.append(("tool", entry["call"], entry["result"]["output"]["text"]))
+    return found
+
+
+def sends(messages, mark):
+    role, call_id, text = mark
+    for message in messages:
+        held = [message.get("tool_call_id"), *(one["id"] for one in message.get("tool_calls") or [])]
+        if message["role"] == role and (call_id is None or call_id in held) and text in content(message):
+            return True
+    return False
+
+
+def judge_torn(lines, whole, first, second):
+    """The rules on a run that goes on from a journal of which `whole` lines were left."""
+    on = second["play"]
+    broken = [f"after the tear, {fault}" for fault in
+              judge(on, second["events"], second["hung"], second["status"], second["err"], second["left"])]
+    opening = next((body["messages"] for body in on.bodies if not asks_summary(body["messages"])), None)
+    if opening is not None:
+        if not sends(opening, ("user", None, on.prompt)):
+            broken.append("carried: the new message is not in the request after the tear")
+        if opening is on.bodies[0]["messages"] and not all(sends(opening, mark) for mark in marks(lines[:whole])):
+            broken.append("carried: a whole line of the journal is not in the request after the tear")
+    if second["ran"] != first["ran"]:
+        broken.append("once: a command ran again")
+    return broken
+
+
+def run_torn(job, folder, dump=None):
+    binary, _, order, summary, window, cached, how = job
+    first = ran(binary, folder, Play(order, summary, window, cached), [PROMPT.format(1)])
+    end_all(first["left"])
+    state, saved = os.path.join(folder, "state"), os.path.join(folder, "saved")
+    os.rename(state, saved)
+    (journal,) = glob.glob(os.path.join(saved, "sessions", "*", "journal.jsonl"))
+    with open(journal, "rb") as file:
+        lines = file.readlines()
+    points = range(1, TEARS + 1) if how == "torn" else [int(how.removeprefix("torn"))]
+    found, last, tried = {}, first, 0
+    for point in points:
+        left = torn(lines, point)
+        if left is None:
+            break  # no prompt was written yet, so there is no session to go on with
+        tried += 1
+        shutil.copytree(saved, state)
+        with open(os.path.join(state, os.path.relpath(journal, saved)), "wb") as file:
+            file.write(left)
+        on = Play(("text",), summary, window, cached, None, 2)
+        last = ran(binary, folder, on, ["-c", on.prompt])
+        end_all(last["left"])
+        shutil.rmtree(state)
+        for fault in judge_torn(lines, left.count(b"\n"), first, last):
+            found.setdefault(fault, f"torn{point}")
+    plain = judge(first["play"], first["events"], first["hung"], first["status"], first["err"], first["left"])
+    if dump:
+        with open(dump, "w", encoding="utf-8") as file:
+            json.dump([{"requests": one["play"].bodies, "events": one["events"], "stderr": one["err"]} for one in (first, last)], file, indent=1)
+    return [first, last], plain + [f"{fault} (--how {point})" for fault, point in found.items()], how, tried
+
+
+def with_servers(folder):
+    """A config file with two scripted MCP servers, and one that ends at its start."""
+    def server(*words):
+        return {"command": "python3", "args": ["-I", "-S", "-c", MCP_SERVER, *words]}
+
+    path = os.path.join(folder, "config.json")
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump({"mcpServers": {"dead": server("dead"), "one": server("one", " ".join([*MCP_ENDS, "hang"])), "two": server("two", "echo")}}, file)
+    return ["--config", path]
+
+
+def judge_mcp(play):
+    """Each call's result names how it ended, and every later one to a server that is gone names the same end."""
+    broken, results, gone = [], {}, None
+    for body in play.bodies:
+        for message in body["messages"]:
+            if message["role"] == "tool":
+                results.setdefault(message["tool_call_id"], content(message))
+    for identity, (tool, _) in play.calls.items():
+        if not tool.startswith("mcp__") or identity not in results:
+            continue
+        end, ends = MCP_ENDS[tool.split("__")[2]]
+        other = tool.startswith("mcp__two")
+        wanted = end if other else gone or end
+        if not other and ends:
+            gone = gone or end
+        if wanted not in results[identity]:
+            broken.append(f"mcp: {tool} does not end in {wanted}")
+    return broken
+
+
 def ran(binary, folder, play, words):
     """One `tongs run` of `play` in the folder, as the parts that the rules read."""
     SERVER.play, work = play, os.path.join(folder, "work")
     play.work = work
-    command = [binary, "run", *words, "--endpoint", f"http://127.0.0.1:{SERVER.server_port}/v1", "--model", "m",
+    command = [binary, "run", *words, *play.config, "--endpoint", f"http://127.0.0.1:{SERVER.server_port}/v1", "--model", "m",
                "--state-dir", os.path.join(folder, "state"), "--mode", "all", "--json", "--json-deltas", "off"]
     environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, "LANG": "C.UTF-8"}
     began, hung = time.monotonic(), False
@@ -650,16 +841,34 @@ def end_all(processes):
 
 
 def run(job, dump=None):
-    binary, root, order, summary, window, cached, how = job
+    _, root, order, summary, window, _, how = job
     folder = tempfile.mkdtemp(dir=root)
     work = os.path.join(folder, "work")
     os.mkdir(work)
     for name, text in (("a.txt", "alpha\n"), ("b.txt", "beta\n")):
         with open(os.path.join(work, name), "w", encoding="utf-8") as file:
             file.write(text)
+    tears = 0
+    if (how or "").startswith("torn"):
+        runs, broken, how, tears = run_torn(job, folder, dump)
+    else:
+        runs, broken = run_stops(job, folder, dump)
+    broken = list(dict.fromkeys(broken))
+    shutil.rmtree(folder, ignore_errors=True)
+    result = next((event for event in runs[-1]["events"] if event.get("event") == "result"), {})
+    log = [name for one in runs for name in ("|", *one["play"].log)][1:]
+    return {"order": list(order), "summary": summary, "how": how, "log": log, "broken": broken, "tears": tears,
+            "reached": all(name in log for name in order if name in STOPS), "window": window, "seconds": round(sum(one["seconds"] for one in runs), 3),
+            "exit": result.get("exit"), "stop": result.get("stop"), "error": result.get("error")}
+
+
+def run_stops(job, folder, dump=None):
+    binary, _, order, summary, window, cached, how = job
+    config = with_servers(folder) if any(name in MCP or name == "stopServing" for name in order) else []
     runs, rest, broken = [], tuple(order), []
     while True:
         play, stops = Play(rest, summary, window, cached, how, len(runs) + 1), any(name in STOPS for name in rest)
+        play.config = config
         if runs:
             before = runs[-1]["play"]
             play.last, play.tools, play.last_prompt = before.last, before.tools, before.last_prompt
@@ -668,6 +877,7 @@ def run(job, dump=None):
         runs.append(ran(binary, folder, play, [*words, *(["--timeout", "1"] if stops and how == "timeout" else [])]))
         one = runs[-1]
         end_all(one["left"])
+        broken += judge_mcp(play)
         if len(runs) > 1:
             broken += judge_stop(*runs[-2:])
         if not stops:
@@ -677,17 +887,11 @@ def run(job, dump=None):
         rest = play.order[play.next :]
         if play.stopped_at is None and how != "timeout" or not any(name in STOPS for name in play.log):
             rest = tuple(name for name in rest if name not in STOPS)
-    broken = list(dict.fromkeys(broken))
-    shutil.rmtree(folder, ignore_errors=True)
     if dump:
         with open(dump, "w", encoding="utf-8") as file:
             parts = [{"requests": one["play"].bodies, "events": one["events"], "stderr": one["err"]} for one in runs]
             json.dump(parts if len(parts) > 1 else parts[0], file, indent=1)
-    result = next((event for event in runs[-1]["events"] if event.get("event") == "result"), {})
-    log = [name for one in runs for name in ("|", *one["play"].log)][1:]
-    return {"order": list(order), "summary": summary, "how": how, "log": log, "broken": broken,
-            "reached": all(name in log for name in order if name in STOPS), "window": window, "seconds": round(sum(one["seconds"] for one in runs), 3),
-            "exit": result.get("exit"), "stop": result.get("stop"), "error": result.get("error")}
+    return runs, broken
 
 
 def new_root():
@@ -701,13 +905,20 @@ def orders(events, depth):
     if events == "window":
         return [(order, summary, None) for order in itertools.product(STEPS_THAT_FILL, repeat=depth) for summary in SUMMARIES]
     if events == "stop":
-        places = [name for name in STOPS if name != "stopSummarizing"]
+        places = [name for name in STOPS if name not in ("stopSummarizing", "stopServing")]
         before = [some for size in range(depth + 1) for some in itertools.product(BEFORE_A_STOP, repeat=size)]
         plain = [(*some, place, after) for some in before for place in places for after in AFTER_A_STOP]
         full = [(*earlier, *some, "stopSummarizing", "text") for earlier in ((), ("stopAnswered",)) for some in FILLS]
         twice = [("read", *pair, "text") for pair in itertools.product(places, repeat=2)]
         return [(order, "good", how) for order in plain + full + twice for how in HOWS]
-    names = CORE if events == "core" else [name for name in EVENTS if name not in STOPS]
+    if events == "torn":
+        some = [(*some, "text") for size in range(1, depth + 1) for some in itertools.product(BEFORE_A_TEAR, repeat=size)]
+        return [(order, "good", "torn") for order in some + [(*fill, "text") for fill in FILLS]]
+    if events == "mcp":
+        names = [*MCP, "read"]
+        calls = [(order, "good", None) for order in itertools.product(names, repeat=depth)]
+        return calls + [((*some, "stopServing", "mcpEcho"), "good", how) for some in ((), *((name,) for name in names if name not in MCP_LAST)) for how in HOWS]
+    names = CORE if events == "core" else [name for name in EVENTS if name not in (*STOPS, *MCP)]
     return [(order, "good", None) for order in itertools.product(names, repeat=depth)]
 
 
@@ -722,8 +933,11 @@ def never_tried(rows):
 def report(rows, seconds, total):
     ends = collections.Counter(f"{row['exit']}/{row['stop']}" for row in rows)
     print(f"{len(rows)} of {total} orders in {seconds:.0f} s; ends: " + ", ".join(f"{end} {n}" for end, n in ends.most_common()))
-    if any(row["how"] for row in rows):
-        print(f"stopped where the order says: {sum(row['reached'] for row in rows)}")
+    if any(row["tears"] for row in rows):
+        print(f"journals torn and gone on from: {sum(row['tears'] for row in rows)}")
+    if any(row["how"] in HOWS for row in rows):
+        stopped = [row["reached"] for row in rows if row["how"] in HOWS]
+        print(f"stopped where the order says: {sum(stopped)} of {len(stopped)}")
     faults = collections.defaultdict(list)
     for row in rows:
         for fault in row["broken"]:
@@ -742,6 +956,11 @@ def report(rows, seconds, total):
 def explore(options):
     window = options.window or WINDOW[options.events]
     chosen = orders(options.events, DEPTH[options.events] if options.depth is None else options.depth)
+    if options.summary:
+        chosen = [one for one in chosen if one[1] == options.summary]
+    if not chosen:
+        print(f"explore: no order of {options.events} has the summary {options.summary}", file=sys.stderr)
+        return 2
     total = len(chosen)
     random.Random(options.seed).shuffle(chosen)
     chosen = chosen[: options.limit or None]
@@ -749,7 +968,7 @@ def explore(options):
     with new_root() as root:
         jobs = [(options.binary, root, order, summary, window, not options.no_cached, how) for order, summary, how in chosen]
         cores = os.cpu_count() or 2
-        workers = options.workers or (2 * cores if options.events == "stop" else max(2, cores // 2))
+        workers = options.workers or {"stop": 2 * cores, "torn": cores, "mcp": cores}.get(options.events, max(2, cores // 2))
         pool = multiprocessing.Pool(workers, begin_worker)
         try:
             rows.extend(pool.imap_unordered(run, jobs))
@@ -771,8 +990,8 @@ def one_order(options):
     begin_worker()
     with new_root() as root:
         window = options.window or WINDOW["core"]
-        how = options.how if any(name in STOPS for name in order) else None
-        row = run((options.binary, root, order, options.summary, window, not options.no_cached, how), options.dump)
+        how = options.how if any(name in STOPS for name in order) or options.how.startswith("torn") else None
+        row = run((options.binary, root, order, options.summary or "good", window, not options.no_cached, how), options.dump)
     print(json.dumps(row, indent=1))
     return 1 if row["broken"] else 0
 
@@ -814,6 +1033,40 @@ def self_test():
         first = {"play": play, "events": events if name else [], "hung": False, "status": 1, "err": "", "left": [],
                  "late": late, "ran": ran[0], **more}
         return [line.split(":")[0] for line in judge_stop(first, {"play": on, "ran": ran[1]})]
+
+    def step(name, text):
+        return [{"kind": "assistant", "id": name, "answer": {"text": f"I call {name}.", "calls": [{"id": name}]}},
+                {"kind": "tool", "id": f"of {name}", "call": name, "result": {"output": {"text": text}}}]
+
+    entries = [{"kind": "header", "id": "h"}, {"kind": "user", "id": "u", "origin": "typed", "text": PROMPT.format(1)}, *step("x1_1_0", "alpha")]
+    summarized = [*entries, *step("x1_2_0", "beta"), {"kind": "header", "id": "s", "why": {"compaction": {"tail_start": "x1_2_0"}}}]
+    journal = [json.dumps(entry).encode() + b"\n" for entry in entries]
+
+    def tear(lost=None, again=1, name="ok", summary=False, of=entries):
+        on = Play(("text",), "good", 1000, True, serial=2)
+        on.answers = ["ANSWER-2."]
+        sent = [{"role": "user", "content": PROMPT.format(1)}]
+        for entry in of[-3:-1] if of is summarized else of[2:]:
+            if entry["kind"] == "assistant":
+                sent.append({"role": "assistant", "content": entry["answer"]["text"], "tool_calls": entry["answer"]["calls"]})
+            else:
+                sent.append({"role": "tool", "tool_call_id": entry["call"], "content": entry["result"]["output"]["text"]})
+        sent.append({"role": "user", "content": on.prompt})
+        if lost is not None:
+            sent[lost] = {**sent[lost], "content": "interrupted: no result"}
+        asked = [{"messages": [{"role": "user", "content": SUMMARY_ASKS[0]}]}] * summary
+        on.bodies = [*asked, {"messages": sent}]
+        end = {"event": "result", "exit": name, "stop": "end_turn" if name == "ok" else "failed", "text": "ANSWER-2."}
+        second = {"play": on, "events": [end], "hung": False, "status": 0, "err": "", "left": [], "ran": again}
+        lines = [json.dumps(entry).encode() + b"\n" for entry in of]
+        return [line.split(":")[0] for line in judge_torn(lines, len(lines), {"ran": 1}, second)]
+
+    def served(*ends, two=False):
+        play = Play((), "good", 1000, True)
+        for at, (tool, text) in enumerate(ends):
+            play.calls[f"c{at}"] = (f"mcp__{'two' if two and at else 'one'}__{tool}", "{}")
+            play.bodies = [{"messages": [*(play.bodies[0]["messages"] if play.bodies else []), {"role": "tool", "tool_call_id": f"c{at}", "content": text}]}]
+        return [line.split(":")[0] for line in judge_mcp(play)]
 
     def tried(*reached):
         rows = [{"order": ["read", "stopWaiting"], "how": "term", "log": ["stopWaiting"] if one else []} for one in reached]
@@ -879,6 +1132,27 @@ def self_test():
         ("a command that ran again", stopped(ran=(1, 2)), ["once"]),
         ("a place that is tried", tried(True, False), []),
         ("a place that is hardly tried", tried(True, False, False), ["reached"]),
+        ("a journal torn in its last line", [torn(journal, 1).endswith(b"\n")], [False]),
+        ("a journal torn after a line", [torn(journal, point) for point in (2, 4)], [b"".join(journal[:-1]), b"".join(journal[:-2])]),
+        ("a journal torn before its prompt", [torn(journal, point) for point in (5, 6)], [None, None]),
+        ("going on from a torn journal", tear(), []),
+        ("a prompt lost after a tear", tear(lost=0), ["carried"]),
+        ("an answer's text lost after a tear", tear(lost=1), ["carried"]),
+        ("a result lost after a tear", tear(lost=2), ["carried"]),
+        ("the new message lost after a tear", tear(lost=3), ["carried"]),
+        ("a result lost behind a new summary", tear(lost=2, summary=True), []),
+        ("going on from a torn journal with a summary", tear(of=summarized), []),
+        ("a kept prompt lost after a summary", tear(lost=0, of=summarized), ["carried"]),
+        ("a kept result lost after a summary", tear(lost=2, of=summarized), ["carried"]),
+        ("a command that ran again after a tear", tear(again=2), ["once"]),
+        ("a run that fails after a tear", tear(name="failed"), ["after the tear, stop"]),
+        ("a server's results", served(("echo", "SAID"), ("crash", "mcp_server_exited: x"), ("echo", "mcp_server_exited: x")), []),
+        ("a server's error as a result", served(("fail", "no such thing")), ["mcp"]),
+        ("a good call with no result", served(("echo", "")), ["mcp"]),
+        ("a big result that is lost", served(("big", "nothing at all")), ["mcp"]),
+        ("a good call that ends in an error", served(("echo", "mcp_closed: x")), ["mcp"]),
+        ("a dead server under another name", served(("garbage", "mcp_protocol_error"), ("echo", "mcp_server_exited")), ["mcp"]),
+        ("the other server after one died", served(("crash", "mcp_server_exited"), ("echo", "mcp_server_exited"), two=True), ["mcp"]),
         ("the window's orders", len(orders("window", 2)), len(STEPS_THAT_FILL) ** 2 * len(SUMMARIES)),
         ("every core event exists", [name for name in (*CORE, *STEPS_THAT_FILL, *BEFORE_A_STOP, *AFTER_A_STOP) if name not in EVENTS], []),
     ]
@@ -896,11 +1170,12 @@ def main():
     parser.add_argument("--no-cached", action="store_true", help="the server names no cached count")
     parser.add_argument("--limit", type=int, default=0, help="this many of the orders, drawn with --seed")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--workers", type=int, help="half the cores; for `stop`, whose runs mostly wait, twice the cores")
+    parser.add_argument("--workers", type=int, help="half the cores; all of them for `torn` and `mcp`; twice as many for `stop`, whose runs mostly wait")
     parser.add_argument("--out", help="one JSON line an order")
     parser.add_argument("--order", help="run this one order, its events joined by ' > '")
-    parser.add_argument("--summary", choices=SUMMARIES, default="good")
-    parser.add_argument("--how", choices=tuple(HOWS), default="term", help="with a stop in --order: what stops the run")
+    parser.add_argument("--summary", choices=SUMMARIES, help="what the summaries are: only these orders of a set, or with --order (good)")
+    parser.add_argument("--how", choices=(*HOWS, "torn", *(f"torn{point}" for point in range(1, TEARS + 1))), default="term",
+                        metavar="HOW", help=f"with a stop in --order: what stops the run ({', '.join(HOWS)}); or tornN: go on from its journal torn at point N")
     parser.add_argument("--dump", help="with --order: the requests and events of the run")
     parser.add_argument("--self-test", action="store_true")
     options = parser.parse_args()
