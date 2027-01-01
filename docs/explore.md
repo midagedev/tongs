@@ -190,18 +190,18 @@ Not in it: a signal or a key while the servers start (`chat_pty.rs` has those), 
 `tools/explore/trust.py` opens a chat in a folder that carries hooks, answers its question, and then changes the files and the decision.
 
 ```
-python3 tools/explore/trust.py --binary PATH                                      # two acts after the start, 2,028 orders
+python3 tools/explore/trust.py --binary PATH                                      # two acts after the start, 2,604 orders
 python3 tools/explore/trust.py --binary PATH --order 'yes: writeB say trust untrust' --dump FOLDER
 ```
 
 - **Starts**: yes, no, an empty line, and `--trust-project-hooks`.
-- **Acts**: the hooks file becomes another version, broken, a link, a file in a linked folder, or goes; a second file, `.claude/settings.json`, comes; `/hooks trust`
+- **Acts**: the hooks file becomes another version, broken, a link, a file in a linked folder, or goes; a second file, `.claude/settings.json`, comes, and a third, `.claude/settings.local.json`, with hooks, broken, or without any; `/hooks trust`
   with no hash, the right one, its long form, a wrong one and a word; `/hooks untrust`; a decision while the model answers; a message; `/new`; the chat closed
   and opened again; `tongs run` with no flag, the right hash and a wrong one.
 - **Rules**: a small model of the promises (which version is on the disk, decided and in force) stands beside tongs and is compared after every act: which hooks
   ran, whether the start asks and shows each command, what the config file holds, what `/hooks` lists, and what a start or a run says that it left out.
 
-Not in it: a config file that cannot be written (a unit test has it), `.claude/settings.local.json`, a script that a trusted hook calls.
+Not in it: a config file that cannot be written (a unit test has it), a script that a trusted hook calls.
 
 ## Stop checks
 
