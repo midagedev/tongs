@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{Op, Target, changed, literal, read_text, write_atomic};
+use super::{Op, Target, changed, literal, read_text, rewrite, save_trust};
 use crate::app::tests::dir::TempDir;
 use crate::config::error::{EditRefused, Error};
 use crate::config::path::{Named, Place};
@@ -296,15 +296,15 @@ fn the_file_is_replaced_whole_by_a_rename_and_no_temporary_file_stays() {
     let dir = TempDir::new("config-edit");
     let place = Place {
         path: dir.path().join("sub").join("config.json"),
-        named: Named::Flag,
+        named: Named::Platform,
     };
-    write_atomic(&place, "{\n  \"memory\": \"off\"\n}\n").unwrap();
+    write(&place, "{\n  \"memory\": \"off\"\n}\n").unwrap();
     assert_eq!(
         read_text(&place).unwrap().as_deref(),
         Some("{\n  \"memory\": \"off\"\n}\n"),
         "the folder is made"
     );
-    write_atomic(&place, "{}").unwrap();
+    write(&place, "{}").unwrap();
     assert_eq!(read_text(&place).unwrap().as_deref(), Some("{}"));
     let names: Vec<String> = fs::read_dir(dir.path().join("sub"))
         .unwrap()
@@ -325,7 +325,7 @@ fn a_symbolic_link_is_refused_and_a_mode_is_kept() {
         path: link,
         named: Named::Flag,
     };
-    let error = write_atomic(&place, "{\"a\": 1}").unwrap_err();
+    let error = write(&place, "{\"a\": 1}").unwrap_err();
     assert!(
         matches!(error, Error::EditRefused(EditRefused::Symlink { .. })),
         "{error}"
@@ -341,7 +341,7 @@ fn a_symbolic_link_is_refused_and_a_mode_is_kept() {
         path: real.clone(),
         named: Named::Flag,
     };
-    write_atomic(&place, "{\n}\n").unwrap();
+    write(&place, "{\n}\n").unwrap();
     assert_eq!(
         fs::metadata(&real).unwrap().permissions().mode() & 0o777,
         0o600,
@@ -362,4 +362,117 @@ fn a_file_a_person_named_that_is_not_there_is_a_mistake_and_the_platforms_is_no_
         named: Named::Platform,
     };
     assert_eq!(read_text(&platform).unwrap(), None);
+}
+
+fn write(place: &Place, text: &str) -> Result<(), Error> {
+    rewrite(place, |_| Ok::<_, Error>(text.to_owned()))
+}
+
+#[test]
+fn decisions_written_at_the_same_time_are_all_in_the_file() {
+    let dir = TempDir::new("config-edit-turns");
+    let place = Place {
+        path: dir.path().join("config.json"),
+        named: Named::Platform,
+    };
+    std::thread::scope(|scope| {
+        for writer in 0..8 {
+            let place = &place;
+            scope.spawn(move || {
+                for nth in 0..4 {
+                    let folder = format!("/p/{writer}/{nth}");
+                    save_trust(
+                        place,
+                        "trusted_project_hooks",
+                        &folder,
+                        &"a".repeat(64),
+                        true,
+                    )
+                    .unwrap();
+                }
+            });
+        }
+    });
+    let text = read_text(&place).unwrap().unwrap();
+    for folder in (0..8).flat_map(|writer| (0..4).map(move |nth| format!("\"/p/{writer}/{nth}\"")))
+    {
+        assert_eq!(text.matches(&folder).count(), 1, "{folder}");
+    }
+    assert_eq!(
+        fs::read_dir(dir.path()).unwrap().count(),
+        1,
+        "no other file stays"
+    );
+}
+
+#[test]
+fn a_half_made_file_of_a_killed_writer_is_taken_over_and_a_refused_change_makes_nothing() {
+    let dir = TempDir::new("config-edit-killed");
+    let place = Place {
+        path: dir.path().join("sub").join("config.json"),
+        named: Named::Platform,
+    };
+    rewrite(&place, |_| {
+        Err::<String, _>(Error::EditRefused(EditRefused::Value {
+            key: "k".to_owned(),
+            why: "no",
+        }))
+    })
+    .unwrap_err();
+    assert!(!dir.path().join("sub").exists());
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    let left = dir.path().join("sub").join(".config.json.tongs-new");
+    fs::write(&left, "{ half a file that is longer than the whole one").unwrap();
+    write(&place, "{}").unwrap();
+    assert_eq!(read_text(&place).unwrap().as_deref(), Some("{}"));
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_change_that_cannot_have_its_turn_says_what_is_in_the_way() {
+    let dir = TempDir::new("config-edit-blocked");
+    let place = Place {
+        path: dir.path().join("config.json"),
+        named: Named::Platform,
+    };
+    let new = dir.path().join(".config.json.tongs-new");
+    fs::create_dir(&new).unwrap();
+    let told = write(&place, "{}").unwrap_err().to_string();
+    assert!(
+        told.contains("config_edit_blocked") && told.contains(".config.json.tongs-new"),
+        "{told}"
+    );
+    fs::remove_dir(&new).unwrap();
+    let held = fs::File::create(&new).unwrap();
+    held.lock().unwrap();
+    let told = write(&place, "{}").unwrap_err().to_string();
+    assert!(told.contains("could not have its turn in 5 s"), "{told}");
+    assert!(read_text(&place).unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_config_that_is_read_only_stays_so_and_can_be_changed_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("config-edit-read-only");
+    let path = dir.write("config.json", "{}");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let place = Place {
+        path: path.clone(),
+        named: Named::Flag,
+    };
+    for text in ["{\n}", "{}"] {
+        write(&place, text).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+    }
+    let left = dir.path().join(".config.json.tongs-new");
+    fs::write(&left, "{ half").unwrap();
+    fs::set_permissions(&left, fs::Permissions::from_mode(0o400)).unwrap();
+    write(&place, "{\n}").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{\n}");
+    assert!(!left.exists(), "what a killed writer left is taken over");
 }

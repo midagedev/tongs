@@ -135,7 +135,12 @@ pub(crate) struct Composer {
     text: String,
     cursor: usize,
     history: VecDeque<String>,
+    // WHY: undo can bring a prompt back as it was sent, and then it is not the person's draft; over one that Up shows, this is of the draft.
+    is_old: bool,
     recall: Recall,
+    covered: String,
+    is_due: bool,
+    given: String,
     edits: EditHistory,
 }
 
@@ -153,15 +158,30 @@ enum InsertRecord {
     WordChar,
 }
 
+#[derive(Clone, Debug, Default)]
+struct Step {
+    text: String,
+    cursor: usize,
+    covered: String,
+    is_old: bool,
+}
+
 #[derive(Debug, Default)]
 struct EditHistory {
-    undo: Vec<(String, usize)>,
-    redo: Vec<(String, usize)>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     coalesce: Coalesce,
 }
 
+fn push_step(steps: &mut Vec<Step>, step: Step) {
+    if steps.len() >= UNDO_LIMIT {
+        steps.remove(0);
+    }
+    steps.push(step);
+}
+
 impl EditHistory {
-    fn record(&mut self, text: &str, cursor: usize, kind: InsertRecord) {
+    fn record(&mut self, step: impl FnOnce() -> Step, kind: InsertRecord) {
         let coalesce_next = match kind {
             InsertRecord::AlreadyRecorded => return,
             InsertRecord::Discrete => Coalesce::Idle,
@@ -171,37 +191,27 @@ impl EditHistory {
         if coalesce_next == Coalesce::Word && self.coalesce == Coalesce::Word {
             return;
         }
-        if self.undo.len() >= UNDO_LIMIT {
-            self.undo.remove(0);
-        }
-        self.undo.push((text.to_owned(), cursor));
+        push_step(&mut self.undo, step());
         self.coalesce = coalesce_next;
     }
 
-    fn undo(&mut self, text: &mut String, cursor: &mut usize) -> Outcome {
-        let Some((prev_text, prev_cursor)) = self.undo.pop() else {
-            return Outcome::Ignored;
-        };
-        if self.redo.len() >= UNDO_LIMIT {
-            self.redo.remove(0);
-        }
-        self.redo.push((mem::replace(text, prev_text), *cursor));
-        *cursor = prev_cursor.min(text.len());
+    fn lay_under(&mut self, step: Step) {
+        push_step(&mut self.undo, step);
         self.coalesce = Coalesce::Idle;
-        Outcome::Edited
     }
 
-    fn redo(&mut self, text: &mut String, cursor: &mut usize) -> Outcome {
-        let Some((next_text, next_cursor)) = self.redo.pop() else {
-            return Outcome::Ignored;
-        };
-        if self.undo.len() >= UNDO_LIMIT {
-            self.undo.remove(0);
-        }
-        self.undo.push((mem::replace(text, next_text), *cursor));
-        *cursor = next_cursor.min(text.len());
+    fn undo(&mut self, now: Step) -> Option<Step> {
+        let step = self.undo.pop()?;
+        push_step(&mut self.redo, now);
         self.coalesce = Coalesce::Idle;
-        Outcome::Edited
+        Some(step)
+    }
+
+    fn redo(&mut self, now: Step) -> Option<Step> {
+        let step = self.redo.pop()?;
+        push_step(&mut self.undo, now);
+        self.coalesce = Coalesce::Idle;
+        Some(step)
     }
 
     fn break_coalesce(&mut self) {
@@ -459,6 +469,14 @@ impl Recall {
     }
 }
 
+fn joined(first: &str, second: &str) -> String {
+    match (first.trim().is_empty(), second.is_empty()) {
+        (true, _) => second.to_owned(),
+        (false, true) => first.to_owned(),
+        (false, false) => format!("{first}\n{second}"),
+    }
+}
+
 fn recallable(entry: &str) -> String {
     normalise(entry).nfc().collect()
 }
@@ -493,34 +511,117 @@ impl Composer {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.uncover_draft();
+        self.write_over("");
+        self.given.clear();
+    }
+
+    pub(crate) fn write_over(&mut self, text: &str) {
         self.end_search();
-        if !self.text.is_empty() {
-            self.edits
-                .record(&self.text, self.cursor, InsertRecord::Discrete);
+        if self.text.is_empty() {
+            self.cover();
+            self.insert(text);
+        } else {
+            self.replace(0, self.text.len(), text);
         }
-        self.text.clear();
-        self.cursor = 0;
-        self.edited();
+    }
+
+    pub(crate) fn insert_given(&mut self, text: &str) {
+        self.insert(text);
+        self.given.clone_from(&self.text);
+    }
+
+    pub(crate) fn own_given(&mut self) {
+        self.given.clear();
+    }
+
+    pub(crate) fn let_go(&mut self) {
+        self.write_over("");
+        self.show_covered();
+    }
+
+    fn step(&self) -> Step {
+        Step {
+            text: self.text.clone(),
+            cursor: self.cursor,
+            covered: self.covered.clone(),
+            is_old: self.is_old,
+        }
+    }
+
+    fn go_to(&mut self, step: Option<Step>) -> Outcome {
+        let Some(step) = step else {
+            return Outcome::Ignored;
+        };
+        self.cursor = step.cursor.min(step.text.len());
+        self.text = step.text;
+        self.covered = step.covered;
+        self.is_old = step.is_old;
+        Outcome::Edited
     }
 
     fn undo(&mut self) -> Outcome {
-        let outcome = self.edits.undo(&mut self.text, &mut self.cursor);
-        if outcome == Outcome::Edited {
-            self.edited();
-        }
-        outcome
+        self.cover();
+        let step = self.edits.undo(self.step());
+        self.go_to(step)
     }
 
     fn redo(&mut self) -> Outcome {
-        let outcome = self.edits.redo(&mut self.text, &mut self.cursor);
-        if outcome == Outcome::Edited {
-            self.edited();
+        if self.is_recalled() {
+            return Outcome::Ignored;
         }
-        outcome
+        let step = self.edits.redo(self.step());
+        self.go_to(step)
     }
 
-    fn edited(&mut self) {
-        self.recall = Recall::Typed;
+    fn record(&mut self, kind: InsertRecord) {
+        self.cover();
+        let is_old = mem::take(&mut self.is_old);
+        let step = || Step {
+            text: self.text.clone(),
+            cursor: self.cursor,
+            covered: self.covered.clone(),
+            is_old,
+        };
+        self.edits.record(step, kind);
+    }
+
+    // WHY: a prompt brought back by Up is the person's once it is changed, and the draft it stands over is nowhere else.
+    fn cover(&mut self) {
+        let draft = match mem::take(&mut self.recall) {
+            Recall::Recalled { draft, .. } => draft,
+            stays @ (Recall::Typed | Recall::Searching(_)) => {
+                self.recall = stays;
+                return;
+            }
+        };
+        let is_old = mem::replace(&mut self.is_old, true);
+        self.edits.lay_under(Step {
+            text: draft.text.clone(),
+            cursor: draft.cursor,
+            covered: self.covered.clone(),
+            is_old,
+        });
+        if !is_old && !draft.text.trim().is_empty() && draft.text != self.given {
+            self.covered = joined(&draft.text, &self.covered);
+        }
+    }
+
+    pub(crate) fn show_due(&mut self) {
+        if mem::take(&mut self.is_due) {
+            self.show_covered();
+        }
+    }
+
+    fn show_covered(&mut self) -> bool {
+        if self.covered.is_empty() || !self.text.is_empty() {
+            return false;
+        }
+        self.is_old = false;
+        self.text = mem::take(&mut self.covered);
+        self.cursor = self.text.len();
+        self.edits.break_coalesce();
+        true
     }
 
     pub(crate) fn insert(&mut self, text: &str) {
@@ -533,14 +634,13 @@ impl Composer {
         if inserted.is_empty() {
             return;
         }
-        self.edits.record(&self.text, self.cursor, record);
+        self.record(record);
         let after = self.text.split_off(self.cursor);
         self.text.push_str(&inserted);
         let composed: String = self.text.nfc().collect();
         self.cursor = composed.len();
         self.text = composed;
         self.text.push_str(&after);
-        self.edited();
     }
 
     pub(crate) fn submission(&self) -> Option<&str> {
@@ -549,10 +649,13 @@ impl Composer {
 
     pub(crate) fn used_as(&mut self, line: String) -> (String, Pushed) {
         self.end_search();
+        self.cover();
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
+        self.is_old = false;
+        self.given.clear();
         self.edits.clear();
-        self.edited();
+        self.is_due = true;
         let pushed = if self.history.back() == Some(&line) {
             Pushed::Repeat
         } else {
@@ -573,9 +676,19 @@ impl Composer {
                 self.text = draft.text;
                 self.cursor = draft.cursor;
             }
+            Recall::Recalled { .. } if !self.covered.is_empty() => {
+                self.text.clear();
+            }
             stays @ (Recall::Typed | Recall::Recalled { .. } | Recall::Searching(_)) => {
                 self.recall = stays;
             }
+        }
+        if !self.covered.is_empty() {
+            if mem::take(&mut self.is_old) {
+                self.text.clear();
+            }
+            self.text = joined(&self.text, &mem::take(&mut self.covered));
+            self.cursor = self.text.len();
         }
     }
 
@@ -595,6 +708,14 @@ impl Composer {
 
     pub(crate) fn has_own_text(&self) -> bool {
         matches!(self.recall, Recall::Typed) && self.submission().is_some()
+    }
+
+    pub(crate) fn is_recalled(&self) -> bool {
+        matches!(self.recall, Recall::Recalled { .. })
+    }
+
+    pub(crate) fn holds_a_sent_prompt(&self) -> bool {
+        self.is_recalled() || self.is_old
     }
 
     pub(crate) fn kept(&mut self) {
@@ -638,11 +759,9 @@ impl Composer {
 
     fn remove(&mut self, from: usize, to: usize) {
         if from < to && to <= self.text.len() {
-            self.edits
-                .record(&self.text, self.cursor, InsertRecord::Discrete);
+            self.record(InsertRecord::Discrete);
             self.text.replace_range(from..to, "");
             self.cursor = from;
-            self.edited();
         }
     }
 
@@ -817,7 +936,10 @@ impl Composer {
                 }
             }
             Binding::Down => {
-                if self.move_vertical(width, true) || self.history_step(Way::Newer) {
+                if self.move_vertical(width, true)
+                    || self.history_step(Way::Newer)
+                    || self.show_covered()
+                {
                     Outcome::Edited
                 } else {
                     Outcome::Ignored
@@ -843,8 +965,7 @@ impl Composer {
             && self.text.is_char_boundary(to)
             && to <= self.text.len()
         {
-            self.edits
-                .record(&self.text, self.cursor, InsertRecord::Discrete);
+            self.record(InsertRecord::Discrete);
             self.text.replace_range(from..to, "");
             self.cursor = from;
             self.insert_recorded(text, InsertRecord::AlreadyRecorded);
@@ -973,6 +1094,7 @@ impl Composer {
             }
             SearchKey::Type(c) if !c.is_control() => {
                 search.query.push(c);
+                search.query = search.query.nfc().collect();
                 search.found = self.find(&search.query, self.history.len());
             }
             SearchKey::Erase => {
@@ -1046,7 +1168,36 @@ mod tests {
     impl Composer {
         fn used(&mut self) -> String {
             let line = self.text.clone();
-            self.used_as(line).0
+            let text = self.used_as(line).0;
+            self.show_covered();
+            text
+        }
+
+        pub(crate) fn covered_texts(&self) -> Vec<String> {
+            let draft = |draft: &Draft| draft.text.clone();
+            let mut texts = vec![self.text.clone(), self.covered.clone()];
+            match &self.recall {
+                Recall::Typed => {}
+                Recall::Recalled { draft: under, .. } => texts.push(draft(under)),
+                Recall::Searching(search) => {
+                    texts.push(search.before.text.clone());
+                    if let Walk::Recalled { draft: under, .. } = &search.before.walk {
+                        texts.push(draft(under));
+                    }
+                }
+            }
+            texts
+        }
+
+        pub(crate) fn sent_texts(&self) -> Vec<String> {
+            self.history.iter().cloned().collect()
+        }
+
+        pub(crate) fn undone_texts(&self) -> Vec<String> {
+            let steps = self.edits.undo.iter().chain(&self.edits.redo);
+            steps
+                .flat_map(|step| [step.text.clone(), step.covered.clone()])
+                .collect()
         }
 
         fn take_submit(&mut self) -> Option<String> {
@@ -1387,6 +1538,65 @@ mod tests {
             c.text, "m5",
             "the five oldest were dropped, so the walk ends at the sixth"
         );
+    }
+
+    #[test]
+    fn a_draft_under_a_recalled_prompt_comes_back_once_that_prompt_is_sent_or_cleared() {
+        for changes in [false, true] {
+            for clears in [false, true] {
+                let mut c = Composer::default();
+                typed(&mut c, "sent");
+                c.take_submit();
+                typed(&mut c, "draft");
+                press(&mut c, KeyCode::Up);
+                if changes {
+                    typed(&mut c, "!");
+                }
+                if clears {
+                    c.let_go();
+                } else {
+                    assert_eq!(
+                        c.take_submit().as_deref(),
+                        Some(if changes { "sent!" } else { "sent" })
+                    );
+                }
+                assert_eq!(c.text, "draft", "changes {changes}, clears {clears}");
+            }
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_carry_the_draft_that_waits_under_the_text() {
+        let mut c = Composer::default();
+        typed(&mut c, "sent");
+        c.take_submit();
+        typed(&mut c, "draft");
+        press(&mut c, KeyCode::Up);
+        c.let_go();
+        c.undo();
+        assert_eq!((c.text.as_str(), c.covered.as_str()), ("sent", "draft"));
+        c.redo();
+        assert_eq!((c.text.as_str(), c.covered.as_str()), ("draft", ""));
+        press(&mut c, KeyCode::Up);
+        assert_eq!(
+            c.redo(),
+            Outcome::Ignored,
+            "nothing to do again over a recalled prompt"
+        );
+        c.undo();
+        assert_eq!((c.text.as_str(), c.covered.as_str()), ("draft", ""));
+    }
+
+    #[test]
+    fn a_search_typed_in_jamo_finds_the_syllables_of_the_history() {
+        let mut c = Composer::default();
+        typed(&mut c, "한글 메시지");
+        c.take_submit();
+        c.begin_search();
+        for jamo in ['\u{1112}', '\u{1161}', '\u{11ab}'] {
+            c.search_key(Key::char(jamo));
+        }
+        assert_eq!(c.text, "한글 메시지");
     }
 
     #[test]

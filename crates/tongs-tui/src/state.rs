@@ -1990,7 +1990,7 @@ impl State {
                 ..
             } => {
                 if !self.composer.is_empty() {
-                    self.composer.clear();
+                    self.composer.let_go();
                 } else if !self.dismiss_menu() {
                     self.quit_armed = Some(self.now);
                 }
@@ -2017,6 +2017,10 @@ impl State {
         let Aside { text, is_an_edit_s } = mem::take(&mut self.draft_under_edit);
         if text.is_empty() {
             return;
+        }
+        self.composer.uncover_draft();
+        if self.composer.holds_a_sent_prompt() {
+            self.composer.clear();
         }
         let (joined, is_a_message) = match self.composer.submission() {
             Some(words) => (format!("{words}\n{text}"), true),
@@ -2086,7 +2090,7 @@ impl State {
                     }
                     aside.text.push_str(&words);
                 }
-                self.composer.insert(&prompt);
+                self.composer.insert_given(&prompt);
                 Vec::new()
             }
         }
@@ -2313,13 +2317,11 @@ impl State {
         match mem::take(&mut self.lent).take_back(self.composer.text(), text) {
             Put::Stray => return,
             Put::Replace(text) => {
-                self.composer.clear();
-                self.composer.insert(&text);
+                self.composer.write_over(&text);
             }
             Put::After(text) => {
                 let held = self.composer.text().to_owned();
-                self.composer.clear();
-                self.composer.insert(&format!("{held}\n{text}"));
+                self.composer.write_over(&format!("{held}\n{text}"));
             }
             Put::Keep => {}
         }
@@ -2355,6 +2357,7 @@ impl State {
 
     fn update(&mut self, msg: Msg, at: Mono) -> Vec<Effect> {
         let is_text_delta = matches!(msg, Msg::Event(UiEvent::TextDelta { .. }));
+        let is_key = matches!(msg, Msg::Key(_));
         let may_move_mention =
             !is_text_delta && matches!(msg, Msg::Key(_) | Msg::Paste { .. } | Msg::Event(_));
         let mut effects = match msg {
@@ -2402,6 +2405,10 @@ impl State {
                 Vec::new()
             }
         };
+        // WHY: an open menu has the keys only over an empty composer, and an Enter meant for one that a row closed must not send.
+        if is_key && self.menu.is_none() {
+            self.composer.show_due();
+        }
         if may_move_mention {
             effects.extend(self.follow_mention());
         }
@@ -2423,6 +2430,7 @@ impl State {
     }
 
     fn edit_text_becomes_a_draft(&mut self) {
+        self.composer.own_given();
         if !self.draft_under_edit.text.is_empty() {
             self.return_draft_under_edit();
             return;
@@ -2430,8 +2438,7 @@ impl State {
         let message = self.composer.text().to_owned();
         let written = slash::escaped_with(&message, &self.skills);
         if written != message {
-            self.composer.clear();
-            self.composer.insert(&written);
+            self.composer.write_over(&written);
         }
     }
 }
@@ -6903,6 +6910,7 @@ mod tests {
     mod edit_diff;
     mod editor;
     mod fold;
+    mod keys;
     mod leftover;
     mod mcp;
     mod memory;

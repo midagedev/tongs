@@ -458,17 +458,12 @@ fn edited(
             let literal = edit::literal(&target, value).map_err(refused)?;
             let place = path::resolve(os, args.config.as_deref(), env)
                 .map_err(|error| refused(Error::NoPlace(error)))?;
-            let existing = edit::read_text(&place).map_err(refused)?;
-            let text = edit::changed(
-                existing.as_deref(),
-                &path,
-                &Op::Set(literal.clone()),
-                &place.path,
-                key,
-            )
-            .map_err(refused)?;
-            resolves(&text, &place.path, key)?;
-            edit::write_atomic(&place, &text).map_err(refused)?;
+            edit::rewrite(&place, |existing| {
+                let text =
+                    edit::changed(existing, &path, &Op::Set(literal.clone()), &place.path, key)?;
+                resolves(&text, &place.path, key)?;
+                Ok::<_, Failure>(text)
+            })?;
             writeln!(out, "{path} {literal} written to {}", place.path.display())
                 .map_err(Failure::Output)?;
             Ok(Exit::Ok)
@@ -478,10 +473,10 @@ fn edited(
             let path = target.path();
             let place = path::resolve(os, args.config.as_deref(), env)
                 .map_err(|error| refused(Error::NoPlace(error)))?;
-            let existing = edit::read_text(&place).map_err(refused)?;
-            let text = edit::changed(existing.as_deref(), &path, &Op::Unset, &place.path, key)
-                .map_err(refused)?;
-            edit::write_atomic(&place, &text).map_err(refused)?;
+            edit::rewrite(&place, |existing| {
+                edit::changed(existing, &path, &Op::Unset, &place.path, key)
+            })
+            .map_err(refused)?;
             writeln!(out, "{path} removed from {}", place.path.display())
                 .map_err(Failure::Output)?;
             Ok(Exit::Ok)

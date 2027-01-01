@@ -97,6 +97,9 @@ impl State {
                     }
                     Pushed::Repeat => {}
                 }
+                if self.menu.is_none() {
+                    self.composer.show_due();
+                }
                 if !self.is_editing() {
                     self.return_draft_under_edit();
                 }
@@ -140,8 +143,7 @@ impl State {
         let Some(written) = written else {
             return false;
         };
-        self.composer.clear();
-        self.composer.insert(&written);
+        self.composer.write_over(&written);
         self.slash_pick.reset();
         true
     }

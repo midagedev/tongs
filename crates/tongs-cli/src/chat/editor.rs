@@ -590,7 +590,7 @@ impl Drop for Lock {
 }
 
 #[cfg(unix)]
-fn names_it(file: &File, path: &Path) -> io::Result<bool> {
+pub(crate) fn names_it(file: &File, path: &Path) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt as _;
     let open = file.metadata()?;
     match fs::symlink_metadata(path) {
@@ -601,7 +601,7 @@ fn names_it(file: &File, path: &Path) -> io::Result<bool> {
 }
 
 #[cfg(not(unix))]
-fn names_it(_file: &File, _path: &Path) -> io::Result<bool> {
+pub(crate) fn names_it(_file: &File, _path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Several tongs at once over one state directory, against one binary, with no model. Linux, Python 3 only.
 
-    python3 tools/explore/pair.py --binary PATH [--events held|race|notes] [--times N] [--workers N] [--out FILE]
+    python3 tools/explore/pair.py --binary PATH [--events held|race|notes|chats|config] [--times N] [--workers N] [--out FILE]
     python3 tools/explore/pair.py --binary PATH --events held --case 'running: run -c' [--dump FILE]
     python3 tools/explore/pair.py --self-test
 
 `held` keeps one run at a place and starts another command beside it, `race` starts several at the same instant, and `notes` has several sessions
-save notes of one folder at the same instant.
+save notes of one folder at the same instant. `chats` has a chat in a session, idle or at a place of a turn, and another chat or a command beside it, and `config`
+several that change the config file at the same instant.
 
 The rules (docs/sessions.md says what is promised):
 
@@ -15,6 +16,7 @@ The rules (docs/sessions.md says what is promised):
 - intact     the journal of the session is what one run wrote, each line whole and once, and the run that had it ends well
 - one        of several that start at once in one session, each either ends well or is refused as `locked`; none is lost
 - notes      every note that a run was told is saved is in the file, once, and each line is whole
+- config     every change that was said to be written is in the file, and no other file is left
 - on         the session goes on afterwards, also right after the run that had it was killed
 
 Exit: 0 no rule broken, 1 a rule broken, 2 misuse.
@@ -34,6 +36,7 @@ import tempfile
 import threading
 import time
 
+import chat as chatting
 import explore as base
 
 WINDOW = 14000
@@ -292,17 +295,130 @@ def notes(room, case, seen):
     return broken
 
 
-KINDS = {"held": held, "race": race, "notes": notes}
+def config(room, case, seen):
+    """`N [OLD]`: so many at the same instant, on no file, on one with a comment, or on one that is read-only."""
+    count, old = case.split()
+    path = os.path.join(room.folder, "config.json")
+    if old != "none":
+        with open(path, "w", encoding="utf-8") as file:
+            file.write('{\n  // kept\n  "max_turns": 7\n}\n')
+        os.chmod(path, 0o400 if old == "readonly" else 0o600)
+    environment = {"PATH": "/usr/bin:/bin", "HOME": room.folder, "TONGS_CONFIG": path}
+    if old == "none":
+        environment = {"PATH": "/usr/bin:/bin", "HOME": room.folder}
+    children = [subprocess.Popen([room.binary, "config", "set", f"engines.e{nth}.context", str(9000 + nth)], cwd=room.work, env=environment,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for nth in range(int(count))]
+    ends = [(*child.communicate(timeout=base.HANG_S), child.returncode) for child in children]
+    paths = [path] if old != "none" else glob.glob(os.path.join(room.folder, ".config", "tongs", "config.json"))
+    text = "".join(open(one, encoding="utf-8").read() for one in paths)
+    broken = ["config: a change is refused"] if any(status for _, _, status in ends) else []
+    if any(text.count(f'"e{nth}"') != 1 for nth, (_, _, status) in enumerate(ends) if not status):
+        broken.append("config: a change that was said to be written is not in the file once")
+    if old != "none" and ("// kept" not in text or '"max_turns": 7' not in text or os.stat(path).st_mode & 0o777 != (0o400 if old == "readonly" else 0o600)):
+        broken.append("config: what was in the file, or its mode, is not kept")
+    if any(".tongs-" in name for one in paths for name in os.listdir(os.path.dirname(one))):
+        broken.append("config: a half made file is left")
+    seen.update(ends=ends, text=text)
+    return broken
+
+
+def rests(chat, seconds=base.STOP_S):
+    return chat.until(lambda: chat.child.poll() is None and chat.screen.state in ("idle", "done", "error") and chat.quiet(0.2), seconds)
+
+
+def chats(room, case, seen):
+    """`PLACE: BESIDE`: a chat is in a session, idle or at a place of a turn, and something else starts beside it."""
+    place, words = case.split(": ", 1)
+    port = base.SERVER.server_port
+    broken = [] if ended(room.start("run", "Begin."))["exit"] == "ok" else ["on: the first run does not end well"]
+    session = next(iter(room.journals()))
+    path = os.path.join(room.state, "sessions", session, "journal.jsonl")
+    first = chatting.Chat(room.binary, room.folder, port, ("-c", "--allow-all", "--mode", "all"))
+    others = []
+    try:
+        if not rests(first):
+            broken.append("reached: the first chat does not come to rest")
+        if place != "idle":
+            first.write("HOLD on.\r")
+            if not first.until(lambda: room.desk.here.is_set() or os.path.exists(os.path.join(room.work, "here.txt")), base.STOP_S):
+                broken.append(f"reached: nothing is held at {place}")
+        first.settle_keys()
+        before, sent = chatting.read(path), len(room.desk.bodies)
+        if words in SECOND:
+            one = ended(room.start(*(("run", "--session", session, "Second.") if words == "run --session" else (*words.split(), *(("Second.",) if words != "sessions" else ())))))
+            broken += judge_second(words, one, len(room.desk.bodies) - sent)
+            seen["second"] = one
+        else:
+            second = chatting.Chat(room.binary, room.folder, port, {"chat -c": ("-c",), "chat --session": ("--session", session)}.get(words, ()))
+            others.append(second)
+            if words in ("chat -c", "chat --session"):
+                if not second.until(lambda: second.child.poll() is not None, QUICK_S):
+                    broken.append("locked: a second chat in an open session does not end")
+                second.drain()
+                if b"locked" not in second.raw or second.child.poll() == 0:
+                    broken.append(f"locked: a second chat is not refused so, status {second.child.poll()}")
+            else:
+                if not rests(second):
+                    broken.append("beside: a new chat does not come to rest")
+                if words == "chat, and the list":
+                    second.write("\x0f")
+                    second.settle_keys()
+                    second.write("\r")
+                    if not second.until(lambda: "locked" in second.screen.text(), QUICK_S):
+                        broken.append("locked: an open session chosen in the list is not refused so")
+                    rests(second)
+                second.write("\x1b")
+                second.until(lambda: False, 0.1)
+                second.write("Mine.\r")
+                if not second.until(lambda: "ANSWER" in second.screen.text(), QUICK_S) or not rests(second):
+                    broken.append("beside: a chat in a session of its own gets no answer")
+                if sum('"Mine."' in text for text in room.journals().values()) != 1 or "Mine." in chatting.read(path):
+                    broken.append("beside: its message is not in a session of its own, once")
+            if words in ("chat -c", "chat --session") and len(room.desk.bodies) != sent:
+                broken.append("locked: a refused chat sent a request")
+        if chatting.read(path) != before:
+            broken.append("intact: what was beside it changed the journal")
+        room.go()
+        if not rests(first):
+            broken.append("intact: the chat that had the session does not come to rest")
+        first.write("More.\r")
+        if not first.until(lambda: '"More."' in chatting.read(path), QUICK_S) or not rests(first) or chatting.read(path).count('"More."') != 1:
+            broken.append("intact: the chat that had the session does not go on")
+        for chat in (*others, first):
+            for _ in range(3):
+                if chat.child.poll() is None:
+                    chat.write("\x04")
+                    chat.until(lambda: chat.child.poll() is not None, 1)
+            if chat.child.poll() is None:
+                broken.append("intact: a chat does not end")
+            if b"panicked" in chat.raw:
+                broken.append("beside: a panic")
+    finally:
+        seen["screens"] = [chat.screen.text() for chat in (first, *others)]
+        for chat in (first, *others):
+            chat.close()
+    if ended(room.start("run", "--session", session, "After."))["exit"] != "ok":
+        broken.append("on: the session does not go on")
+    for text in room.journals().values():
+        broken += judge_journal(text)
+    seen["journals"] = room.journals()
+    return broken
+
+
+KINDS = {"held": held, "race": race, "notes": notes, "chats": chats, "config": config}
 CASES = {
     "held": [f"{place}: {words}" for place in PLACES for words in BESIDE],
     "race": [f"{count} {words}" for count in (2, 3, 6) for words in ("run -c", "run")],
     "notes": ["2", "4", "8"],
+    "chats": [f"{place}: {words}" for place in ("idle", "waiting", "streaming", "running")
+              for words in ("run -c", "run --session", "run", "sessions", "chat -c", "chat --session", "chat", "chat, and the list")],
+    "config": [f"{count} {old}" for count in (2, 4, 8) for old in ("none", "some", "readonly")],
 }
 
 
 def run(job, dump=None):
     binary, root, events, case = job
-    room, seen, began = Room(binary, root, case.split(":")[0] if events == "held" else None), {}, time.monotonic()
+    room, seen, began = Room(binary, root, case.split(":")[0] if events in ("held", "chats") else None), {}, time.monotonic()
     try:
         broken = KINDS[events](room, case, seen)
     finally:
@@ -326,7 +442,7 @@ def report(rows, seconds):
 
 
 def explore(options):
-    times = {"held": max(1, options.times // 10), "race": options.times, "notes": options.times}
+    times = {"held": max(1, options.times // 10), "race": options.times, "notes": options.times, "chats": max(1, options.times // 10), "config": options.times}
     chosen = [(events, case) for events in ([options.events] if options.events else list(CASES)) for case in CASES[events] for _ in range(times[events])]
     began, rows = time.monotonic(), []
     with base.new_root() as root:

@@ -1,6 +1,8 @@
-use std::fs;
+use std::fs::{self, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tongs_core::wire::ReasoningEffort;
 use tongs_tui::ShowKey;
@@ -9,6 +11,7 @@ use super::error::{EditRefused, Error};
 use super::file::{EFFORT_BUDGETS, EngineKey, File, Name};
 use super::keys::{self, KEYS, Kind};
 use super::path::Place;
+use crate::chat::editor::names_it;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -476,7 +479,6 @@ pub(crate) fn save_trust(
     sha256: &str,
     trusted: bool,
 ) -> Result<(), Error> {
-    let text = read_text(place)?;
     let quoted_hash = serde_json::to_string(sha256).map_err(|_| {
         Error::EditRefused(EditRefused::Value {
             key: record.to_owned(),
@@ -485,8 +487,8 @@ pub(crate) fn save_trust(
     })?;
     let literal = format!("{{ \"sha256\": {quoted_hash}, \"trusted\": {trusted} }}");
     let parts = [record, folder];
-    let updated = match text.as_deref() {
-        None => fresh_parts(&parts, &literal, &place.path, record)?,
+    rewrite(place, |text| match text {
+        None => fresh_parts(&parts, &literal, &place.path, record),
         Some(existing) => {
             File::parse(existing, &place.path)?;
             let eol = if existing.contains("\r\n") {
@@ -506,17 +508,16 @@ pub(crate) fn save_trust(
                 place: &place.path,
                 key: record,
             }
-            .edit(open, 0, &parts, &Op::Set(literal))?;
+            .edit(open, 0, &parts, &Op::Set(literal.clone()))?;
             File::parse(&spliced, &place.path).map_err(|error| {
                 Error::EditRefused(EditRefused::Result {
                     key: record.to_owned(),
                     error: error.to_string(),
                 })
             })?;
-            spliced
+            Ok(spliced)
         }
-    };
-    write_atomic(place, &updated)
+    })
 }
 
 fn unsafe_shape(place: &Path, why: &'static str) -> Error {
@@ -844,52 +845,185 @@ fn skip_blank(bytes: &[u8], mut at: usize) -> usize {
     at
 }
 
-pub(crate) fn write_atomic(place: &Place, text: &str) -> Result<(), Error> {
-    let path = &place.path;
-    let write = |error: io::Error| Error::Write {
-        path: path.clone(),
-        error,
-    };
-    let existing = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(Error::EditRefused(EditRefused::Symlink {
-                path: path.clone(),
-            }));
+// WHY: the half-made file is also the lock, so two writers take turns, nothing stays beside the config file, and one that a killed
+// writer left is taken over.
+struct Turn<'a> {
+    place: &'a Place,
+    temporary: PathBuf,
+    file: fs::File,
+    is_done: bool,
+}
+
+impl<'a> Turn<'a> {
+    fn take(place: &'a Place) -> Result<Self, Error> {
+        let path = &place.path;
+        refuse_symlink(path)?;
+        let folder = path
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let name = path.file_name().and_then(|name| name.to_str());
+        let temporary = folder.join(format!(".{}.tongs-new", name.unwrap_or("config")));
+        let write = |error| not_written(path, error);
+        fs::create_dir_all(folder).map_err(write)?;
+        let began = Instant::now();
+        loop {
+            refuse_symlink(&temporary)?;
+            if began.elapsed() > LONGEST_WAIT {
+                let why = format!(
+                    "this change could not have its turn in {} s — try again when no other tongs changes the config file",
+                    LONGEST_WAIT.as_secs()
+                );
+                return Err(in_the_way(&temporary, why));
+            }
+            let (file, is_new) = match open_to_write(&temporary) {
+                Ok(opened) => opened,
+                Err((error, was_there)) => match fs::symlink_metadata(&temporary) {
+                    Ok(_) if make_writable(&temporary, &error) => continue,
+                    Ok(_) => {
+                        let why = format!(
+                            "it cannot be written ({error}) — remove it if no other tongs runs"
+                        );
+                        return Err(in_the_way(&temporary, why));
+                    }
+                    // WHY: the writer that had it has made it the config file since.
+                    Err(_) if was_there => continue,
+                    Err(_) => return Err(write(error)),
+                },
+            };
+            let is_ours = match file.try_lock() {
+                Ok(()) => names_it(&file, &temporary).map_err(write)?,
+                Err(TryLockError::WouldBlock) => false,
+                Err(TryLockError::Error(error)) => {
+                    if is_new {
+                        // WHY: the refusal is what the person is told; only a file that this call made is its to remove.
+                        fs::remove_file(&temporary).ok();
+                    }
+                    let why = format!(
+                        "it cannot be locked there ({error}) — change the config file in an editor"
+                    );
+                    return Err(in_the_way(&temporary, why));
+                }
+            };
+            if is_ours {
+                return Ok(Self {
+                    place,
+                    temporary,
+                    file,
+                    is_done: false,
+                });
+            }
+            thread::sleep(BETWEEN_TRIES);
         }
-        Ok(meta) => Some(meta),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(write(error)),
-    };
-    let folder = path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
-    fs::create_dir_all(&folder).map_err(write)?;
-    let temporary = folder.join(format!(
-        ".{}.tongs-{}",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("config"),
-        std::process::id()
-    ));
-    let made = (|| -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        if let Some(meta) = &existing {
-            fs::set_permissions(&temporary, meta.permissions())?;
-        }
-        fs::rename(&temporary, path)
-    })();
-    if let Err(error) = made {
-        // WHY: the temporary file is ours and half made: it goes, and the error is the one that stopped the write.
-        fs::remove_file(&temporary).ok();
-        return Err(write(error));
     }
+
+    fn finish(mut self, text: &str) -> Result<(), Error> {
+        let path = &self.place.path;
+        let existing = refuse_symlink(path)?;
+        let write = |error| not_written(path, error);
+        self.file.set_len(0).map_err(write)?;
+        self.file.write_all(text.as_bytes()).map_err(write)?;
+        self.file.sync_all().map_err(write)?;
+        if let Some(meta) = existing {
+            fs::set_permissions(&self.temporary, meta.permissions()).map_err(write)?;
+        }
+        fs::rename(&self.temporary, path).map_err(write)?;
+        self.is_done = true;
+        Ok(())
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        if !self.is_done {
+            // WHY: the temporary file is ours and half made: it goes, and the error is the one that stopped the write.
+            fs::remove_file(&self.temporary).ok();
+        }
+        self.file.unlock().ok();
+    }
+}
+
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
+const BETWEEN_TRIES: Duration = Duration::from_millis(5);
+
+fn open_to_write(path: &Path) -> Result<(fs::File, bool), (io::Error, bool)> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => Ok((file, true)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map(|file| (file, false))
+            .map_err(|error| (error, true)),
+        Err(error) => Err((error, false)),
+    }
+}
+
+// WHY: a writer that was killed just before its rename leaves the mode of a read-only config on this file.
+#[cfg(unix)]
+fn make_writable(path: &Path, error: &io::Error) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    if error.kind() != io::ErrorKind::PermissionDenied {
+        return false;
+    }
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return error.kind() == io::ErrorKind::NotFound,
+    };
+    match file.try_lock() {
+        // WHY: the writer that had it may have made it the config file meanwhile, whose mode is not ours to change.
+        Ok(()) if !names_it(&file, path).unwrap_or(false) => true,
+        Ok(()) => file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .is_ok(),
+        Err(TryLockError::WouldBlock) => {
+            thread::sleep(BETWEEN_TRIES);
+            true
+        }
+        Err(TryLockError::Error(_)) => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn make_writable(_path: &Path, _error: &io::Error) -> bool {
+    false
+}
+
+fn in_the_way(path: &Path, why: String) -> Error {
+    Error::EditRefused(EditRefused::InTheWay {
+        path: path.to_path_buf(),
+        why,
+    })
+}
+
+fn not_written(path: &Path, error: io::Error) -> Error {
+    Error::Write {
+        path: path.to_path_buf(),
+        error,
+    }
+}
+
+fn refuse_symlink(path: &Path) -> Result<Option<fs::Metadata>, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(Error::EditRefused(EditRefused::Symlink {
+                path: path.to_path_buf(),
+            }))
+        }
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(not_written(path, error)),
+    }
+}
+
+pub(crate) fn rewrite<E: From<Error>>(
+    place: &Place,
+    change: impl Fn(Option<&str>) -> Result<String, E>,
+) -> Result<(), E> {
+    // WHY: a change that is refused makes no folder and no file, so it is tried before the turn is taken.
+    change(read_text(place)?.as_deref())?;
+    let turn = Turn::take(place)?;
+    let text = change(read_text(place)?.as_deref())?;
+    turn.finish(&text)?;
     Ok(())
 }
 

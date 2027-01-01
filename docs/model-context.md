@@ -73,7 +73,7 @@ there is.
   and `--json` and `--events` carry a `noted` event with the kind, the entry and the text. A message read from an
   `--inbox` is a note of its own kind, `message`, and its event is `received`. The `check` note, after an answer that
   ended a turn in which a check of `stop_checks` was due: what its command said; with findings, the model is asked to
-  fix them or say why they stay (`docs/design.md`, §7.10), and its event is `checked`. A session opened again keeps its
+  fix them or say why they stay, or, once tongs hands them back no more, told that the user was shown them (`docs/design.md`, §7.10), and its event is `checked`. A session opened again keeps its
   header and gets no place note it did not have.
   A `tongs` older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name,
   asking for an upgrade.

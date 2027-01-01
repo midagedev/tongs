@@ -736,7 +736,7 @@ folder too. Ctrl-R searches them.
   instead of nothing. **The key is not applied when the read lands**: nothing moves under you; press it again. A read
   that failed ends the phase, with its reason in a row.
 - **Ctrl-R, the search.** Ctrl-R opens an incremental search through the history, newest first; the hint row says
-  `search QUERY  n/m  ^R older  ⏎ take  esc back`. Typing narrows (the match is a case-insensitive substring search, from the
+  `search QUERY  n/m  ^R older  ⏎ take  esc back`. Typing narrows (the match is a case-insensitive substring search, Korean letters composed, from the
   newest prompt again), Backspace removes the last character, Ctrl-R again steps to the next older match and stops at the
   oldest, Enter takes the match into the composer with the caret at its end and sends nothing, and Esc or Ctrl-C puts back
   exactly what you had typed, with the caret where it was, and the walk of Up and Down where it was. Every other key
@@ -744,7 +744,9 @@ folder too. Ctrl-R searches them.
   chat's key and moves the permission mode (`docs/permissions.md`) without touching the search. A quit (Ctrl-D), the stop of a
   running turn and the editor key wait for the search to end; Esc and Ctrl-C end it. With no history, Ctrl-R rings the
   bell. A recall never loses your draft: Down past the newest prompt brings it back, with the caret where it stood, after
-  a search that was taken as well. A change that is not the search's (the messages of a stopped turn given back to the
+  a search that was taken as well. A recalled prompt that is changed is yours too: the draft waits under it, and is the
+  composer's text again once that prompt is sent or cleared with Ctrl-C, or at Down in an empty composer. After a command that opens a
+  menu it comes back when the menu closes. A change that is not the search's (the messages of a stopped turn given back to the
   composer, a text put in, a clear) ends the search first, as Esc does, and is made in the draft: with a search open when
   a stop lands, the queued messages come back in front of the draft you had, and the match the search showed is not
   taken for it. One exception to "Ctrl-C ends it": a second Ctrl-C while a stop is landing ends the chat once the run

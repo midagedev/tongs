@@ -75,7 +75,7 @@ python3 tools/explore/chat.py --binary PATH --order 'idle: say term' --pace fast
 
 `run.sh` runs each act alone and 1,000 orders of one or two acts, the same ones every time, with every stop of a queued text among them.
 
-Not in it: the words and colours of a screen, Markdown, the editor, the prompt search, `/model`, MCP, a changed scheme, how another
+Not in it: the words and colours of a screen, Markdown, the editor, the prompt search, `/model`, a changed scheme, how another
 terminal wraps lines again after a resize (the script's own does not). Left out of the rules: an answer
 drawn twice after a resize; the order of the texts once Up is used, and a draft that Up put an earlier prompt over (Down brings it back);
 processes left by SIGKILL; what was typed and not yet sent when the chat is ended. One thing is known: where a Ctrl-C byte and a
@@ -111,6 +111,26 @@ cargo test -p tongs-tui --lib pieces -- --include-ignored
 ```
 
 Not in it: colours and link targets, a resize while text comes, fewer than 4 open rows (there a line is final before the next one can make a title or a table of it).
+
+### The composer's keys
+
+`crates/tongs-tui/src/state/tests/keys.rs` puts 32 acts at the composer into every order: words typed, Korean letter by letter, a paste, a command, a `!` line, an `@` word, the editing keys, undo and redo, Up and Down, the history
+search, the editor, the two menus, a run that ends or is stopped, the earlier prompts and the file list arriving, and a narrower screen. The rules, after each order:
+
+- a word that was typed is in the composer, under a recalled prompt or a search, in the queue, or sent; where the last key takes words away, undo has it
+- the end of the chat shows every word that was not sent and tells of it, and joins no prompt to it that was only brought back
+- a word under the text stays there at an undo; the prompt of an edit does not come back as a draft once the edit is sent
+- the caret is on a character and inside its rows, and every row is as wide as the screen
+- redo brings back what undo took; a search that is left changes nothing; a theme that was only looked at is not kept
+
+Each order starts twice: at an empty composer, and in an edit of an earlier message with a draft aside. `cargo test` runs two acts, 1,056 orders, and three of the 11 acts around a recalled prompt, 1,463. Longer are four acts,
+1,082,400 orders, and five of the 11, 177,155:
+
+```
+cargo test -p tongs-tui --lib keys:: -- --include-ignored
+```
+
+Not in it: cards, the tree, the session list and the job list (the chat's controller has those), more than one narrower size, and what a command does once it is sent.
 
 ## A disk that fails
 
@@ -152,7 +172,15 @@ adds is in the requests once, and the model is sent back at most twice. `stop` s
 denies, blocks, sends back, fails, or hangs until its timeout (a `session_end` hook also past the 5 s that a chat waits). The acts and the rules are the chat's, and: a failed hook is on the screen, what a hook adds is in a
 request, a blocked message is in none, and a message that a stop kept out of the session is said to be out of it. 570 orders of one act, 14,910 of one or two.
 
-Not in it: `stop_checks`, a `notify` hook in the chat, battle's own hooks, the words of the rows.
+Not in it: a `notify` hook in the chat, battle's own hooks, the words of the rows.
+
+## MCP servers in the chat
+
+`chat.py --places mcp` gives the chat two scripted MCP servers, one of which ends at its start, and has a person act at the card of a call (`asked`) and while a server holds a call and then answers, answers
+with 200,000 bytes, fails, refuses, ends, closes its output or writes what is no JSON (`served-echo` and the rest). The acts and the rules are the chat's, and: the call ends in its result or in the name
+that `docs/mcp.md` gives, `a` on the card lets the next call of that tool go without one, a call that was refused does not reach the server, and the server that failed is told. 153 orders of one act; `run.sh` has one of two places for `a`.
+
+Not in it: a signal or a key while the servers start (`chat_pty.rs` has those), the rows of `/mcp`, a server that is gone or offers other tools when the session is opened again, a server that the chat must kill at its end.
 
 ## The hooks of a repository
 
@@ -170,7 +198,20 @@ python3 tools/explore/trust.py --binary PATH --order 'yes: writeB say trust untr
 - **Rules**: a small model of the promises (which version is on the disk, decided and in force) stands beside tongs and is compared after every act: which hooks
   ran, whether the start asks and shows each command, what the config file holds, what `/hooks` lists, and what a start or a run says that it left out.
 
-Not in it: a config file that cannot be written (a unit test has it), two chats that decide at once, `.claude/settings.local.json`, a script that a trusted hook calls.
+Not in it: a config file that cannot be written (a unit test has it), `.claude/settings.local.json`, a script that a trusted hook calls.
+
+## Stop checks
+
+`tools/explore/checks.py` gives a run `stop_checks` whose commands pass, fail, fail once, print too much, print nothing, hang, ignore the signal, are killed, are missing or leave a process behind, for files that the run
+writes and files that it does not, after 18 kinds of turn; then every pair of checks, the modes that hold a command back, and a stop inside a check. After each the session goes on with a turn that changes nothing. The rules are at the head of the script.
+
+```
+python3 tools/explore/checks.py --binary PATH                                      # all of it, 1,416 orders
+python3 tools/explore/checks.py --binary PATH --checks 'fail@any mend@w' --order 'write > text' --dump FILE
+```
+
+It found that after a turn that ended with a check still failing, the next request told the model to fix it and that tongs would hand it back, where the person had been shown it and had asked for something else. Not in it: a check row that the
+tool refuses before it starts, the chat's own gate and its "always", and checks beside hooks or MCP calls.
 
 ## Pictures
 
@@ -186,11 +227,14 @@ Not in it: a JPEG, a picture from an MCP server, a summary of a path with pictur
 
 `tools/explore/pair.py` runs several tongs over one state directory. `held` keeps a run at one of five places (before the answer, in it, in a
 command, in the wait after a 503, in a hook) and starts another command beside it, or kills it and goes on at once; `race` starts 2, 3 or 6 runs at the same
-instant, in one session or each in its own; `notes` has 2, 4 or 8 sessions save notes of one folder at the same instant. The rules: a second run of an open session is refused as
+instant, in one session or each in its own; `notes` has 2, 4 or 8 sessions save notes of one folder at the same instant; `chats` has a chat in a session, idle or held at one of three places, and a command, a second
+chat in that session, a chat of its own, or one that chooses the open session in its list beside it; `config` has 2, 4 or 8 `tongs config set` at the same instant. The rules: a second run of an open session is refused as
 `locked` and sends nothing, reading commands work beside it, no journal is written by two, each message is in a journal as often as its run says, and every note
-that a run was told is saved is in the file once.
+that a run was told is saved is in the file once; the chat that had the session goes on in it; and every change of the config file that was said to be written is there, with the comments and the mode of the file.
 
-Not in it: two chats, two machines over one network folder, the config file written by two.
+It found that two `tongs config set` at the same instant lost changes: in 37 of 90 cases on 0.1.16. The chats found nothing.
+
+Not in it: two machines over one network folder, two chats that answer a trust question at the same instant (they write the config file through the same code).
 
 ## What it has found
 
@@ -236,6 +280,7 @@ was refused was not said to be unsent; and what was typed while a move was out w
 
 The pieces of Markdown, and the review of them, found four in how a long answer is drawn while it comes: a list numbered `1.` throughout began again at 1, blanks or a closing mark at the end of a paragraph became a row
 of their own before code, a table or a title, CRLF in code drew an empty row, and the underline of a title stayed under it as a row. It also found that a table on a narrow screen, drawn with its cells one under another, cut the long ones.
+The composer's keys found one: a draft under a prompt brought back by Up was lost, past undo, when that prompt was changed or sent.
 
 ## What a clean run does not show
 

@@ -17,6 +17,7 @@ check:
     python3 tools/bench/harbor/tongs_command.py --self-test
     python3 tools/explore/explore.py --self-test
     python3 tools/explore/chat.py --self-test
+    python3 tools/explore/checks.py --self-test
     python3 tools/explore/disk.py --self-test
     python3 tools/explore/hooks.py --self-test
     python3 tools/explore/images.py --self-test

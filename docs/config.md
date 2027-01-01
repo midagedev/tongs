@@ -189,14 +189,15 @@ check (what such a call changed is not known), runs its command, once, before th
   call). It runs only where a `shell` call would run without asking: in mode `all`, under an allow rule such as
   `shell(cargo check)`, or under an "always" you answered to a `shell` call with the very same command. In `ask` and
   `edits` a row no rule allows is not run: the turn ends with `not checked: check: …` and the ways to allow it, said
-  once for that reason in the session, and you are asked nothing. A deny rule or plan mode holds it the same way.
+  once and not again while the reason is the same, and you are asked nothing. A deny rule or plan mode holds it the same way.
 - **What it says.** Exit 0 ends the turn with `checked: check (cargo check) exited 0 in 12.3 s`. Any other exit, a signal
   or the timeout is a finding: it goes back to the model as a note with the end of the command's output (the last 8 KiB;
   a longer output is cut and the cut is said), at most twice in your turn, and then the turn ends with `failing: …`. The
   pages and the checks share those two returns. `tongs config` lists each check as `stop_checks
   NAME=COMMAND after WHEN; TIMEOUT s`.
 - **What it costs.** A check runs at the end of a turn in which a file it names changed, and again after each return,
-  so the most a turn waits is three times the sum of the timeouts of the checks that were due. `tongs run --timeout` and
+  so the most a turn waits is three times the sum of the timeouts of the checks that were due, and once more for each time that
+  tongs then sends the model on for a job that still runs, an open todo or a `stop` hook. `tongs run --timeout` and
   a signal end a running check with the run. Keep the checks incremental.
 - **What makes it due.** A check is due when a file its `when` glob names was written or edited since the last
   check, or when a `shell` command or an MCP call of the model ran: what such a call wrote is not known, so then every
@@ -253,7 +254,8 @@ outcome of a tool call. Those are not choices.
   `engines.NAME.effort_budgets.LEVEL`). The change is made in the text of the file: a comment, the order and the spacing
   of the rest stay exactly as they were, a key a comment line only mentions is not a key, and a file that does not exist
   yet is made. The file is checked again as the typed parser reads it before anything is written, and replaced by a
-  rename of a finished file, so a refusal leaves the old file. A key that holds several values (`engines` or
+  rename of a finished file, so a refusal leaves the old file. Two that write at the same time, two
+  `tongs config set` or a chat that keeps a trust decision, take turns, and each keeps what the other wrote; one that waits over 5 s, or cannot lock the file it writes first, is refused as `config_edit_blocked` with that file's name. A key that holds several values (`engines` or
   `engines.NAME` as a whole, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `hooks`, `trusted_project_hooks`, `trusted_folder_configs`, `show` as a
   whole), an unknown key (whose refusal names the closest valid keys), a file whose top level is not one object and a
   file that is a symbolic link are refused by name.

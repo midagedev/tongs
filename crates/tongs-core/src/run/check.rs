@@ -700,7 +700,12 @@ impl Outcome {
                         "When you end your turn, tongs runs it again.",
                         "When you end your turn, tongs runs them again.",
                     ),
-                    Self::Clean | Self::Returned(_) | Self::Failing => LAST_TIME.to_owned(),
+                    Self::Clean | Self::Returned(_) => LAST_TIME.to_owned(),
+                    Self::Failing => ENDED.to_owned(),
+                };
+                let next = match self {
+                    Self::Failing => next,
+                    Self::Clean | Self::Returned(_) => format!("{ASK} {next}"),
                 };
                 let mut text = format!(
                     "{NOTE_LEAD}you ended your turn, and before tongs accepts the end tongs ran {} your config names \
@@ -738,16 +743,15 @@ fn findings(
         text.push_str(line);
         text.push('\n');
     }
-    push_fmt(
-        text,
-        format_args!("Fix what this shows, or say in your answer why it stays. {next}"),
-    );
+    text.push_str(next);
 }
 
 fn names<'a>(of: impl IntoIterator<Item = &'a command::Ran>) -> Vec<&'a str> {
     of.into_iter().map(command::Ran::name).collect()
 }
 
+const ASK: &str = "Fix what this shows, or say in your answer why it stays.";
+const ENDED: &str = "tongs does not hand this back again: the user was shown it as it is.";
 const LAST_TIME: &str = "This is the last time tongs hands this back: the next time, the findings go to the user as they are.";
 
 fn phrase(names: &[&str]) -> String {

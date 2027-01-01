@@ -235,6 +235,13 @@ async fn a_stop_check_command_runs_for_a_matching_change_and_a_failing_one_goes_
         "{}",
         first.notes[1]
     );
+    assert!(
+        first.notes[2]
+            .ends_with("tongs does not hand this back again: the user was shown it as it is.")
+            && !first.notes[2].contains("Fix what this shows"),
+        "the next message of the person is what the model works on: {}",
+        first.notes[2]
+    );
     rig.path_is_whole(session.id()).await;
 }
 
