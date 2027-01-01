@@ -119,7 +119,7 @@ search, the editor, the two menus, a run that ends or is stopped, the earlier pr
 
 - a word that was typed is in the composer, under a recalled prompt or a search, in the queue, or sent; where the last key takes words away, undo has it
 - the end of the chat shows every word that was not sent and tells of it, and joins no prompt to it that was only brought back
-- a word under the text stays there at an undo; the prompt of an edit never comes back as a draft
+- a word under the text stays there at an undo; the prompt of an edit does not come back as a draft once the edit is sent
 - the caret is on a character and inside its rows, and every row is as wide as the screen
 - redo brings back what undo took; a search that is left changes nothing; a theme that was only looked at is not kept
 

@@ -2019,7 +2019,7 @@ impl State {
             return;
         }
         self.composer.uncover_draft();
-        if self.composer.is_recalled() {
+        if self.composer.holds_a_sent_prompt() {
             self.composer.clear();
         }
         let (joined, is_a_message) = match self.composer.submission() {
@@ -2357,6 +2357,7 @@ impl State {
 
     fn update(&mut self, msg: Msg, at: Mono) -> Vec<Effect> {
         let is_text_delta = matches!(msg, Msg::Event(UiEvent::TextDelta { .. }));
+        let is_key = matches!(msg, Msg::Key(_));
         let may_move_mention =
             !is_text_delta && matches!(msg, Msg::Key(_) | Msg::Paste { .. } | Msg::Event(_));
         let mut effects = match msg {
@@ -2404,8 +2405,8 @@ impl State {
                 Vec::new()
             }
         };
-        // WHY: an open menu has the keys only over an empty composer.
-        if self.menu.is_none() {
+        // WHY: an open menu has the keys only over an empty composer, and an Enter meant for one that a row closed must not send.
+        if is_key && self.menu.is_none() {
             self.composer.show_due();
         }
         if may_move_mention {
@@ -2429,6 +2430,7 @@ impl State {
     }
 
     fn edit_text_becomes_a_draft(&mut self) {
+        self.composer.own_given();
         if !self.draft_under_edit.text.is_empty() {
             self.return_draft_under_edit();
             return;

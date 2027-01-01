@@ -528,6 +528,10 @@ impl Composer {
         self.given.clone_from(&self.text);
     }
 
+    pub(crate) fn own_given(&mut self) {
+        self.given.clear();
+    }
+
     pub(crate) fn let_go(&mut self) {
         self.write_over("");
         self.show_covered();
@@ -669,6 +673,9 @@ impl Composer {
             }
         }
         if !self.covered.is_empty() {
+            if self.holds_a_sent_prompt() {
+                self.text.clear();
+            }
             self.text = joined(&self.text, &mem::take(&mut self.covered));
             self.cursor = self.text.len();
         }
@@ -694,6 +701,10 @@ impl Composer {
 
     pub(crate) fn is_recalled(&self) -> bool {
         matches!(self.recall, Recall::Recalled { .. })
+    }
+
+    pub(crate) fn holds_a_sent_prompt(&self) -> bool {
+        self.is_recalled() || self.history.contains(&self.text)
     }
 
     pub(crate) fn kept(&mut self) {

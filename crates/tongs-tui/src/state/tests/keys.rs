@@ -350,7 +350,7 @@ fn judged(start: Start, order: &[Act]) -> Option<String> {
     let sent = desk.state.composer.sent_texts().join("\n");
     let queued = super::queued(&desk.state).join("\n");
     let unsent = live.iter().any(|word| !sent.contains(word.as_str()));
-    let is_recalled = desk.state.composer.is_recalled();
+    let is_recalled = desk.state.composer.is_recalled() || desk.state.composer.text() == SENT;
     let covered = desk.state.composer.covered_texts();
     let is_told = desk.state.leave();
     if unsent && !is_told {

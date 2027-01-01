@@ -187,3 +187,56 @@ fn an_interrupt_key_interrupts_only_while_a_turn_runs_and_the_composer_has_the_k
         "with an overlay up the key is the overlay's"
     );
 }
+
+#[test]
+fn a_draft_under_a_recalled_command_waits_for_the_person_s_next_key_when_a_row_closes_the_menu() {
+    let mut s = state(60, 14);
+    event(
+        &mut s,
+        UiEvent::ModeIs {
+            mode: crate::permission::ApprovalMode::Edits,
+            all_allowed: false,
+        },
+    );
+    type_text(&mut s, "/mode");
+    enter(&mut s);
+    reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+    type_text(&mut s, "draft");
+    reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+    enter(&mut s);
+    assert!(
+        s.menu.is_some() && s.composer.is_empty(),
+        "the menu has the keys"
+    );
+    event(
+        &mut s,
+        UiEvent::Refusal {
+            reason: "r".to_owned(),
+            next_step: "n".to_owned(),
+        },
+    );
+    assert!(
+        s.menu.is_none() && s.composer.is_empty(),
+        "a row closed the menu"
+    );
+    assert!(
+        enter(&mut s).is_empty(),
+        "the Enter meant for the menu sends nothing"
+    );
+    assert_eq!(s.composer.text(), "draft");
+}
+
+#[test]
+fn a_prompt_that_undo_brought_back_is_not_joined_to_the_draft_under_it() {
+    let mut s = state(60, 14);
+    type_text(&mut s, "sent");
+    enter(&mut s);
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    type_text(&mut s, "draft");
+    reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+    type_text(&mut s, "!");
+    reduce(&mut s, Msg::Key(Key::ctrl('z')));
+    assert_eq!(s.composer.text(), "sent");
+    assert!(s.leave(), "the draft was not sent");
+    assert_eq!(s.composer.text(), "draft");
+}
