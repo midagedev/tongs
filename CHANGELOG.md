@@ -13,6 +13,17 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   entry in `crates/tongs-core/src/wire.rs`. One that moves only messages a server may refuse as they were keeps the version and
   is named in its entry.
 
+## 0.1.15 — 2027-01-01
+
+- **A session goes on after the disk was full.** A start asks a server once whether it takes a thinking budget and keeps the
+  answer. When the answer could not be written, or its file was removed, `tongs run -c` and `tongs chat -c` refused the
+  session from then on (`session_effort_not_taken`), also with room on the disk again. Now the server is asked again. When it
+  settles nothing, the start ends as `effort_unsettled` and says why.
+- **The chat says what the model does not read.** When a message, an answer or a call's result could not be recorded, the
+  text stayed on the screen and the chat named the failed write only. It now says which of them is not in the session, and
+  what to do. In `tongs-core`, a journal entry that could not be written is `JournalError::NotWritten`, no longer `Store`, and
+  `RunError::lost` says what it was.
+
 ## 0.1.14 — 2027-01-01
 
 - **A session stopped while its history was being summarized can go on.** When a run was stopped then (Ctrl-C, Esc in the
