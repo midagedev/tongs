@@ -83,6 +83,28 @@ signal that ends the chat arrive within microseconds, the kernel can throw away 
 terminal back with it (8 and 9 of 600 such runs in two orders). Ctrl-C again and again, 2, 10 or 33 ms apart, until the chat was gone never did
 (2,400 runs; both aarch64 Linux, 2027-01-01).
 
+## A disk that fails
+
+`tools/explore/disk.py` makes every write of a run or chat fail, one at a time, and what goes with a write. `faults.c`, a small library that it builds with `cc`
+and puts before the C library of the binary, counts what tongs does under the folder of the order: a file or folder made, a file opened to be
+written, a write, a sync, a cut, a rename, a removal. An order is played once with no fault to count them, and then once for each.
+
+```
+python3 tools/explore/disk.py --binary PATH                                                       # all of it, 2,383 faults
+python3 tools/explore/disk.py --binary PATH --events chat --order 'say' --fault full:30 --dump FILE    # one
+```
+
+- **Faults**: `full`, no space from that operation on, a write keeping its first half; `once`, that operation alone fails; `readonly`, nothing can
+  be written from that operation on.
+- **Orders**: 13 first runs of a session (calls, effects, a background command, a cut, a 520, a summary), 3 that go on with `-c` from a journal
+  whose last line is torn, and 5 chats.
+- **After the fault** the disk is well again, and the session goes on: by `tongs run -c`, or in the same chat and then in one opened after it. The
+  rules are at the head of the script: the failure is told with the system's reason, a run that lost a record is not `ok`, no file is half written,
+  the session goes on with every whole line of its journal, no command runs again, and the chat says what the model does not read. A chat that could not begin is followed by a new one.
+
+Not in it: reads, locks and the removal of the temporary folder; what the model's commands write, and the creating and renaming of the file tools (`write`, `edit`), which call the system without the C
+library; their writes and syncs are in it. Nor a disk that says a write is done and loses it.
+
 ## What it has found
 
 Run on 0.1.9, the first four explorations find the defects that benchmark runs had found one at a time: the
@@ -101,6 +123,14 @@ drops the queue, a turn's end that sends only the first queued line, a stop that
 leaves paste reports on, a stop that stops nothing, a rejected command that runs, and a `!` line that is dropped. What `run.sh` runs names
 each of the eight (aarch64 Linux, 2027-01-01).
 
+In 0.1.14 the failing disk found two that were not known. `tongs run` and the chat ask a server once whether it takes a thinking budget and keep
+the answer; when that could not be kept, the session had a budget that nothing vouched for, and `-c` refused to open it
+(`session_effort_not_taken`), also once the disk was well. Now it asks again. And where a message, an answer or a call's result could not be
+recorded, the chat named the failed write and not that the model does not read what is on the screen. To see that it can find more, five
+defects were put in, each in a build of its own: a failed write or a failed sync of the journal that is not told, a half written line that is
+not cut, a half made file that stays, and one that takes the place of the whole. It named each of the five (aarch64 Linux, 2027-01-01). A
+real file system of 4 MiB with 0 to 128 KiB left, 36 runs, ended as the made-up faults do.
+
 ## What a clean run does not show
 
 - **Nothing about scores.** The model's next step is fixed by the order, so the effect of a prompt or of a tool's wording is not
@@ -109,5 +139,5 @@ each of the eight (aarch64 Linux, 2027-01-01).
   has or lacks (an unset `GOPATH`, say) is found only if an event looks for it.
 - **Not how often.** A rare failure is played as often as a common answer: the share of orders that end badly says nothing about
   real runs.
-- **Not covered yet**: hooks, images, a disk that is full or fails, two runs in one session at once. What the chat does not cover
+- **Not covered yet**: hooks, images, two runs in one session at once. What the chat does not cover
   is in its section.

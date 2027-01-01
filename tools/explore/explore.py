@@ -309,7 +309,7 @@ class Play:
         self.order, self.summary, self.window, self.cached = tuple(order), summary, window, cached
         self.how, self.work, self.pid, self.stopped_at = how, None, None, None
         self.over = threading.Event()
-        self.unread, self.asked_slow, self.config = [], 0, []
+        self.unread, self.asked_slow, self.config, self.environment = [], 0, [], {}
         self.lock = threading.Lock()
         self.next = self.requests = self.summaries = self.last_prompt = 0
         self.last = None
@@ -812,7 +812,7 @@ def ran(binary, folder, play, words):
     play.work = work
     command = [binary, "run", *words, *play.config, "--endpoint", f"http://127.0.0.1:{SERVER.server_port}/v1", "--model", "m",
                "--state-dir", os.path.join(folder, "state"), "--mode", "all", "--json", "--json-deltas", "off"]
-    environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, "LANG": "C.UTF-8"}
+    environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, "LANG": "C.UTF-8", **play.environment}
     began, hung = time.monotonic(), False
     child = subprocess.Popen(command, cwd=work, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, start_new_session=True)
