@@ -1630,7 +1630,10 @@ impl Controller {
                 self.show_not_recorded(&error, Chat::GoesOn);
                 self.release_drawn();
             }
-            (Err(error), Then::Send(_)) => self.refused_move(&error),
+            (Err(error), Then::Send(_)) => {
+                self.refused_move(&error);
+                self.show(unsent_edit());
+            }
             (Err(error), Then::Stand | Then::Resume { .. }) => {
                 self.refused_move(&error);
                 if let Some(waiting) = self.take_drawn() {
@@ -3099,6 +3102,7 @@ impl Controller {
         {
             lanes.reads = Reads::Idle;
         }
+        self.draft_what_is_held();
         self.start_record();
         match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.job) {
@@ -3113,6 +3117,16 @@ impl Controller {
         }
     }
 
+    fn draft_what_is_held(&mut self) {
+        let Out::Live(lanes) = &mut self.out else {
+            return;
+        };
+        match mem::take(&mut lanes.hold) {
+            Hold::Drawn(waiting) | Hold::Asked { waiting, .. } => self.draft(waiting, false),
+            hold @ (Hold::Nothing | Hold::Tree(_)) => lanes.hold = hold,
+        }
+    }
+
     fn end_while_opening(&mut self, exit: Exit) {
         if let Out::Open(waiting) = mem::take(&mut self.out) {
             self.draft(waiting, false);
@@ -3121,6 +3135,7 @@ impl Controller {
     }
 
     fn end_without_writing(&mut self, exit: Exit, why: &dyn Display) {
+        self.draft_what_is_held();
         let owed = match &mut self.out {
             Out::Live(lanes) => mem::take(&mut lanes.mode),
             Out::Open(_) | Out::Ended(_) => Recording::Settled,
@@ -3147,6 +3162,14 @@ fn stopped_unheard() -> UiEvent {
         reason: "the message you stopped is not in the session: the model does not read it"
             .to_owned(),
         next_step: "↑ goes back to it, to send it again".to_owned(),
+    }
+}
+
+fn unsent_edit() -> UiEvent {
+    UiEvent::Note {
+        id: Some("not_sent".to_owned()),
+        reason: "the edited message was not sent".to_owned(),
+        next_step: "↑ goes back to its text".to_owned(),
     }
 }
 

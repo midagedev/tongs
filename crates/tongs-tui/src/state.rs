@@ -377,6 +377,12 @@ fn with_read_span(command: &mut Option<String>, read: Option<ReadSpan>) -> Optio
     }
 }
 
+#[derive(Debug, Default)]
+struct Aside {
+    text: String,
+    is_an_edit_s: bool,
+}
+
 #[derive(Debug)]
 pub struct State {
     pub(crate) cols: u16,
@@ -411,6 +417,7 @@ pub struct State {
     pub(crate) last_usage: Option<Reuse>,
     last_answer: String,
     pub(crate) composer: Composer,
+    draft_under_edit: Aside,
     files: Files,
     mention: Mention,
     remembered: Vec<String>,
@@ -468,6 +475,7 @@ impl State {
             last_usage: None,
             last_answer: String::new(),
             composer: Composer::default(),
+            draft_under_edit: Aside::default(),
             files: Files::default(),
             mention: Mention::default(),
             remembered: Vec::new(),
@@ -777,6 +785,12 @@ impl State {
     }
 
     fn step_over_edit(&mut self, transition: impl FnOnce(Mode, Mono) -> (Mode, EditFate)) {
+        if self.is_editing() {
+            self.composer.uncover_draft();
+            if !self.draft_under_edit.text.is_empty() && self.is_untouched_edit() {
+                self.composer.clear();
+            }
+        }
         let (mode, fate) = transition(mem::take(&mut self.mode), self.now);
         self.mode = mode;
         self.edit_fate(fate);
@@ -855,17 +869,38 @@ impl State {
         self.mode.close_overlay();
         let has_queued = matches!(&self.mode, Mode::Running(run) if !run.queued.is_empty());
         self.composer.uncover_draft();
-        has_queued || (self.composer.has_own_text() && !self.is_untouched_edit())
+        let has_draft = !self.draft_under_edit.text.is_empty();
+        let is_untouched_edit = self.is_untouched_edit();
+        if has_draft {
+            if is_untouched_edit {
+                self.composer.clear();
+            }
+            self.step(|mode, _| mode.without_edit());
+            self.return_draft_under_edit();
+        }
+        has_queued || has_draft || (self.composer.has_own_text() && !is_untouched_edit)
     }
 
     fn is_untouched_edit(&self) -> bool {
-        let Mode::Idle {
-            compose: Compose::Branch(editing),
-            ..
-        } = &self.mode
-        else {
-            return false;
-        };
+        self.editing()
+            .is_some_and(|editing| self.holds_prompt_of(editing))
+    }
+
+    fn editing(&self) -> Option<Editing> {
+        match &self.mode {
+            Mode::Idle {
+                compose: Compose::Branch(editing),
+                ..
+            } => Some(*editing),
+            Mode::Idle {
+                compose: Compose::Message { .. },
+                ..
+            }
+            | Mode::Running(_) => None,
+        }
+    }
+
+    fn holds_prompt_of(&self, editing: Editing) -> bool {
         self.tree
             .node(editing.node)
             .and_then(|node| node.prompt.as_deref())
@@ -1516,6 +1551,7 @@ impl State {
     }
 
     fn forget_session(&mut self) {
+        self.step_over_edit(|mode, _| mode.resumed());
         self.tree = TreeModel::default();
         self.inspect.clear();
         self.last_usage = None;
@@ -1525,7 +1561,6 @@ impl State {
         self.rest = Rest::Idle;
         self.todo.list = TodoList::default();
         self.fold = None;
-        self.step_over_edit(|mode, _| mode.resumed());
         self.crumb = Crumb::Cool;
     }
 
@@ -1974,6 +2009,25 @@ impl State {
     fn cancel_edit(&mut self) {
         self.step(|mode, _| mode.without_edit());
         self.composer.clear();
+        self.return_draft_under_edit();
+    }
+
+    // WHY: joined before it is escaped: in a text of several lines an escaped `/` would be sent as it stands.
+    pub(super) fn return_draft_under_edit(&mut self) {
+        let Aside { text, is_an_edit_s } = mem::take(&mut self.draft_under_edit);
+        if text.is_empty() {
+            return;
+        }
+        let (joined, is_a_message) = match self.composer.submission() {
+            Some(words) => (format!("{words}\n{text}"), true),
+            None => (text, is_an_edit_s),
+        };
+        self.composer.clear();
+        if is_a_message {
+            self.put_message_back(&joined);
+        } else {
+            self.composer.insert(&joined);
+        }
     }
 
     fn on_key(&mut self, key: Key, at: Mono) -> Vec<Effect> {
@@ -2007,6 +2061,7 @@ impl State {
             }
         }
         let screen = (self.cols, self.rows);
+        let edit_before = self.editing();
         let (mode, keyed) = mem::take(&mut self.mode).key(
             (key, at),
             &mut self.tree,
@@ -2019,7 +2074,18 @@ impl State {
             Keyed::Composer => self.composer_key(key),
             Keyed::Effects(effects) => effects,
             Keyed::Edit { prompt } => {
-                self.composer.clear();
+                self.composer.uncover_draft();
+                let is_untouched = edit_before.is_some_and(|edit| self.holds_prompt_of(edit));
+                let words = self.composer.set_aside();
+                if !is_untouched && !words.is_empty() {
+                    let aside = &mut self.draft_under_edit;
+                    if aside.text.is_empty() {
+                        aside.is_an_edit_s = edit_before.is_some();
+                    } else {
+                        aside.text.push('\n');
+                    }
+                    aside.text.push_str(&words);
+                }
                 self.composer.insert(&prompt);
                 Vec::new()
             }
@@ -2357,6 +2423,10 @@ impl State {
     }
 
     fn edit_text_becomes_a_draft(&mut self) {
+        if !self.draft_under_edit.text.is_empty() {
+            self.return_draft_under_edit();
+            return;
+        }
         let message = self.composer.text().to_owned();
         let written = slash::escaped_with(&message, &self.skills);
         if written != message {
@@ -3088,6 +3158,101 @@ mod tests {
         assert!(!s.leave(), "the prompt as it was sent");
         type_text(&mut s, " more");
         assert!(s.leave(), "new words");
+    }
+
+    #[test]
+    fn a_draft_stands_aside_for_an_edit_and_comes_back_when_it_ends() {
+        let editing = || {
+            let mut s = state(60, 12);
+            event(
+                &mut s,
+                UiEvent::TreeChanged {
+                    tree: tree_with_prompts(),
+                },
+            );
+            type_text(&mut s, "draft");
+            reduce(&mut s, Msg::Key(Key::ctrl('t')));
+            reduce(&mut s, Msg::Key(Key::char('e')));
+            assert!(s.is_editing() && !s.composer.text().contains("draft"));
+            s
+        };
+        let mut given_up = editing();
+        reduce(&mut given_up, Msg::Key(Key::plain(KeyCode::Esc)));
+        assert_eq!(given_up.composer.text(), "draft", "the edit given up");
+        let mut sent = editing();
+        enter(&mut sent);
+        assert_eq!(sent.composer.text(), "draft", "the edit sent");
+        let mut left = editing();
+        assert!(left.leave(), "the draft was not sent");
+        assert_eq!(left.composer.text(), "draft", "the chat ended");
+        assert!(!left.is_editing(), "and it does not stand as the edit");
+        let mut opened = editing();
+        opened.forget_session();
+        assert_eq!(
+            opened.composer.text(),
+            "draft",
+            "another session: the old prompt is not joined to it"
+        );
+        let mut again = editing();
+        type_text(&mut again, " more");
+        reduce(&mut again, Msg::Key(Key::ctrl('t')));
+        reduce(&mut again, Msg::Key(Key::char('e')));
+        reduce(&mut again, Msg::Key(Key::plain(KeyCode::Esc)));
+        let text = again.composer.text();
+        assert!(
+            text.starts_with("draft\n") && text.ends_with(" more"),
+            "the words of the first edit stand aside too: {text:?}"
+        );
+        let mut covered = editing();
+        type_text(&mut covered, " more");
+        covered.composer.preload(vec!["older".to_owned()]);
+        reduce(&mut covered, Msg::Key(Key::plain(KeyCode::Up)));
+        assert_eq!(covered.composer.text(), "older");
+        covered.forget_session();
+        let text = covered.composer.text();
+        assert!(
+            text.ends_with(" more\ndraft"),
+            "the words under a recalled prompt: {text:?}"
+        );
+        let mut command = state(60, 12);
+        event(
+            &mut command,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        reduce(&mut command, Msg::Key(Key::ctrl('t')));
+        reduce(&mut command, Msg::Key(Key::char('e')));
+        command.composer.clear();
+        type_text(&mut command, "/compact");
+        reduce(&mut command, Msg::Key(Key::ctrl('t')));
+        reduce(&mut command, Msg::Key(Key::char('e')));
+        reduce(&mut command, Msg::Key(Key::plain(KeyCode::Esc)));
+        assert_eq!(
+            command.composer.text(),
+            "//compact",
+            "a message of an edit comes back as a message"
+        );
+        let mut joined = editing();
+        joined.composer.clear();
+        type_text(&mut joined, "/compact");
+        reduce(&mut joined, Msg::Key(Key::ctrl('t')));
+        reduce(&mut joined, Msg::Key(Key::char('e')));
+        reduce(&mut joined, Msg::Key(Key::plain(KeyCode::Esc)));
+        assert_eq!(joined.composer.text(), "draft\n/compact", "sent as written");
+        let mut ahead = editing();
+        ahead.composer.clear();
+        type_text(&mut ahead, "/compact");
+        ahead.forget_session();
+        assert_eq!(ahead.composer.text(), "/compact\ndraft", "sent as written");
+        let mut undone = editing();
+        for _ in 0..4 {
+            reduce(&mut undone, Msg::Key(Key::ctrl('z')));
+        }
+        assert!(
+            !undone.composer.text().contains("draft"),
+            "an undo does not bring a second copy"
+        );
     }
 
     #[test]
