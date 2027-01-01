@@ -18,7 +18,7 @@ use super::told::PathNotes;
 use super::tools::SessionTools;
 use super::turn::{self, Ctx};
 use crate::clock::Clock;
-use crate::compaction::{self, NoCut, Upkeep};
+use crate::compaction::{self, Cut, Fitted, Fitting, Kept, Line, NoCut, Part, SummaryTry, Upkeep};
 use crate::engine::{CancellationToken, Engine, EngineId, ReleaseError, Released};
 use crate::entry::{
     Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind, PolicyEntry, PolicyEvent, TodoEntry,
@@ -96,6 +96,53 @@ impl State {
         self.window.or(match self.upkeep {
             Upkeep::Armed(line) => Some(line.window()),
             Upkeep::Off => None,
+        })
+    }
+
+    pub(super) fn fitted(&self, cut: Cut, line: Line, last: Option<Tokens>) -> Option<Fitted> {
+        let fitting = Fitting {
+            path: self.projection.path(),
+            uncounted: Some(last.unwrap_or_else(|| line.window())),
+            line: line.at(),
+            window: line.window(),
+            limit: line.limit(),
+        };
+        fitting.of(cut, |part| self.weight(part))
+    }
+
+    fn fitted_when_known(&self, cut: Cut, limit: Option<Tokens>) -> (Cut, Option<Tokens>) {
+        let fitted = self.window().zip(limit).and_then(|(window, limit)| {
+            let fitting = Fitting {
+                path: self.projection.path(),
+                uncounted: None,
+                line: window,
+                window,
+                limit,
+            };
+            fitting.of(cut, |part| self.weight(part))
+        });
+        fitted.map_or((cut, limit), |fitted| (fitted.cut, Some(fitted.limit)))
+    }
+
+    fn weight(&self, part: Part) -> Option<usize> {
+        let fields = self.fields.clone();
+        let request = match part {
+            Part::Head | Part::Whole => self.projection.request(fields).ok()?,
+            Part::Before(tail_start) => {
+                let cut = Cut {
+                    tail_start,
+                    summarized: 0,
+                    kept: Kept::Round,
+                };
+                let images = self.journal.tree().images();
+                self.projection
+                    .summary_request(&cut, images, fields, SummaryTry::First, &[])
+                    .ok()?
+            }
+        };
+        Some(match part {
+            Part::Head => request.head_weight(),
+            Part::Whole | Part::Before(_) => request.weight(),
         })
     }
 
@@ -540,6 +587,7 @@ impl Session {
             Err(NoCut::Short) => return Err(RunError::NothingToCompact { session }),
             Err(NoCut::AloneUnfinished) => return Err(RunError::LastTurnAlone { session }),
         };
+        let (cut, limit) = state.fitted_when_known(cut, limit);
         self.inner.events.send(Event::RunStarted {
             how: RunStart::Compaction,
             engine: state.engine.id().clone(),

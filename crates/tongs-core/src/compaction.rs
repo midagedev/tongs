@@ -85,9 +85,15 @@ impl Line {
     }
 
     #[must_use]
+    pub fn at(self) -> Tokens {
+        let line = u128::from(self.window.get()) * u128::from(self.share) / 100;
+        Tokens::new(u64::try_from(line).unwrap_or(u64::MAX))
+    }
+
+    #[must_use]
     pub fn limit(self) -> Tokens {
         let window = u128::from(self.window.get());
-        let line = window * u128::from(self.share) / 100;
+        let line = u128::from(self.at().get());
         let past = window
             .saturating_sub(line)
             .saturating_sub(wide(LONGEST_INSTRUCTION))
@@ -105,18 +111,169 @@ impl Line {
         let step = u64::try_from(past / 400).unwrap_or(u64::MAX).max(1);
         Tokens::new(prompt.get().saturating_add(step))
     }
+}
 
-    #[must_use]
-    pub fn room(self, prompt: Tokens) -> Option<Tokens> {
-        let instruction = u64::try_from(LONGEST_INSTRUCTION).unwrap_or(u64::MAX);
-        let left = self
-            .window
-            .get()
-            .saturating_sub(prompt.get())
-            .saturating_sub(instruction);
-        let room = left.min(self.limit().get());
-        (room > 0).then(|| Tokens::new(room))
+// PIN(2027-01-01): 1024 [m: of the 43 summary responses `SUMMARY_FLOOR` names, 41 were longer]: a summary with less room
+// than that is most likely cut, and a cut nearer the start of the loop leaves it more.
+const TIGHT: Tokens = Tokens::new(1_024);
+
+// PIN(2027-01-01): 512 [d]: the 300 words a cut summary is asked for again ([`AGAIN_CUT`]) are some 400 to 500 tokens, so
+// a room between the two still has that second ask, and the cut that keeps the least is worth it.
+const LEAST: Tokens = Tokens::new(512);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fitted {
+    pub(crate) cut: Cut,
+    pub(crate) limit: Tokens,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fitting<'a> {
+    pub(crate) path: &'a [Arc<Entry>],
+    pub(crate) uncounted: Option<Tokens>,
+    pub(crate) line: Tokens,
+    pub(crate) window: Tokens,
+    pub(crate) limit: Tokens,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Head,
+    Before(EntryId),
+    Whole,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Counted {
+    at: usize,
+    prompt: Tokens,
+}
+
+impl Fitting<'_> {
+    // WHY: a summary request ends where the kept tail starts, so an earlier start makes it shorter and the next one longer.
+    pub(crate) fn of(self, cut: Cut, weigh: impl Fn(Part) -> Option<usize>) -> Option<Fitted> {
+        let tail = self
+            .path
+            .iter()
+            .position(|entry| entry.id == cut.tail_start)?;
+        let asked = self.asked(tail, &weigh).or(self.uncounted)?;
+        let own = self.fit(cut, asked);
+        if let Some(own) = own.filter(|own| self.holds(own, TIGHT)) {
+            return Some(own);
+        }
+        let earlier: Vec<(Fitted, Tokens)> = (0..tail)
+            .rev()
+            .filter(|&at| self.is_answer(at))
+            .filter_map(|at| {
+                let cut = before_round(self.path, at).ok()?;
+                let fitted = self.fit(cut, self.asked(at, &weigh)?)?;
+                let kept = self.next(at, &weigh).filter(|kept| *kept < self.window)?;
+                Some((fitted, kept))
+            })
+            .collect();
+        let with_summary =
+            |(fitted, kept): &(Fitted, Tokens)| kept.checked_add(fitted.limit.min(TIGHT));
+        let under = |most: Tokens| {
+            earlier
+                .iter()
+                .filter(move |one| with_summary(one).is_some_and(|next| next < most))
+                .map(|(fitted, _)| *fitted)
+        };
+        let roomy = |most: Tokens| under(most).find(|fitted| self.holds(fitted, TIGHT));
+        let roomiest = |fits: Vec<Fitted>| fits.into_iter().rev().max_by_key(|one| one.limit);
+        roomy(self.line)
+            .or_else(|| own.filter(|own| self.holds(own, LEAST)))
+            .or_else(|| roomy(self.window))
+            .or_else(|| roomiest(own.into_iter().chain(under(self.window)).collect()))
+            // WHY: with nothing else left the run ends here, and a summary is mostly shorter than its limit.
+            .or_else(|| roomiest(earlier.iter().map(|(fitted, _)| *fitted).collect()))
     }
+
+    fn is_answer(&self, at: usize) -> bool {
+        let entry = self.path.get(at);
+        entry.is_some_and(|entry| matches!(entry.body, EntryBody::Assistant(_)))
+    }
+
+    fn holds(&self, fitted: &Fitted, least: Tokens) -> bool {
+        fitted.limit >= self.limit.min(least)
+    }
+
+    fn fit(&self, cut: Cut, asked: Tokens) -> Option<Fitted> {
+        let limit = room_after(self.window, asked)?.min(self.limit);
+        Some(Fitted { cut, limit })
+    }
+
+    fn counted(&self, near: usize) -> Option<Counted> {
+        // WHY: a count from before the last compaction is of a list that is no longer sent.
+        let from = last_compaction(self.path).map_or(0, |(at, _)| at);
+        let count = |(at, entry): (usize, &Arc<Entry>)| {
+            prompt_of(entry).map(|prompt| Counted { at, prompt })
+        };
+        let entries = || self.path.iter().enumerate().skip(from);
+        entries()
+            .skip_while(|(at, _)| *at < near)
+            .find_map(count)
+            .or_else(|| {
+                entries()
+                    .take_while(|(at, _)| *at < near)
+                    .filter_map(count)
+                    .last()
+            })
+    }
+
+    fn asked(&self, at: usize, weigh: &impl Fn(Part) -> Option<usize>) -> Option<Tokens> {
+        let counted = self.counted(at)?;
+        if counted.at == at {
+            return Some(counted.prompt);
+        }
+        let shared = weigh(Part::Before(self.path.get(at)?.id))
+            .and_then(|bytes| self.share(counted, bytes, weigh));
+        shared.or_else(|| (counted.at > at).then_some(counted.prompt))
+    }
+
+    fn next(&self, at: usize, weigh: &impl Fn(Part) -> Option<usize>) -> Option<Tokens> {
+        let last = self.counted(self.path.len())?;
+        let share = |bytes: usize| self.share(last, bytes, weigh);
+        let opening = opening(self.path, at)?;
+        let head = self
+            .path
+            .get(opening.clone())?
+            .iter()
+            .map(|entry| text_length(entry))
+            .fold(weigh(Part::Head)?, usize::saturating_add);
+        let head = share(head)?;
+        let first = self.counted(opening.end).filter(|first| first.at <= at);
+        let head = first.map_or(head, |first| head.min(first.prompt));
+        let before_last = weigh(Part::Before(self.path.get(last.at)?.id))?;
+        let unread = share(weigh(Part::Whole)?.saturating_sub(before_last))?;
+        let read = last
+            .prompt
+            .get()
+            .saturating_sub(self.asked(at, weigh)?.get());
+        head.checked_add(Tokens::new(read))?.checked_add(unread)
+    }
+
+    fn share(
+        &self,
+        counted: Counted,
+        bytes: usize,
+        weigh: &impl Fn(Part) -> Option<usize>,
+    ) -> Option<Tokens> {
+        let whole = weigh(Part::Before(self.path.get(counted.at)?.id))?;
+        let share = u128::from(counted.prompt.get())
+            .saturating_mul(wide(bytes))
+            .checked_div(wide(whole))?;
+        u64::try_from(share).ok().map(Tokens::new)
+    }
+}
+
+fn room_after(window: Tokens, prompt: Tokens) -> Option<Tokens> {
+    let instruction = u64::try_from(LONGEST_INSTRUCTION).unwrap_or(u64::MAX);
+    let left = window
+        .get()
+        .saturating_sub(prompt.get())
+        .saturating_sub(instruction);
+    (left > 0).then(|| Tokens::new(left))
 }
 
 fn wide(length: usize) -> u128 {
@@ -482,7 +639,7 @@ fn before_round(path: &[Arc<Entry>], open: usize) -> Result<Cut, NoCut> {
     Ok(Cut {
         tail_start,
         summarized: u32::try_from(turn_starts(path, from, open).len()).unwrap_or(u32::MAX),
-        kept: Kept::Round,
+        kept: kept_from_an_answer(path),
     })
 }
 
@@ -500,8 +657,8 @@ pub fn opening(path: &[Arc<Entry>], tail: usize) -> Option<Range<usize>> {
     Some(start..end)
 }
 
-fn last_tail(path: &[Arc<Entry>]) -> Option<usize> {
-    let (at, tail_start) = path.iter().enumerate().rev().find_map(|(at, entry)| {
+fn last_compaction(path: &[Arc<Entry>]) -> Option<(usize, EntryId)> {
+    path.iter().enumerate().rev().find_map(|(at, entry)| {
         let EntryBody::Header(header) = &entry.body else {
             return None;
         };
@@ -509,7 +666,11 @@ fn last_tail(path: &[Arc<Entry>]) -> Option<usize> {
             Why::Compaction(compaction) => Some((at, compaction.tail_start)),
             Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
         }
-    })?;
+    })
+}
+
+fn last_tail(path: &[Arc<Entry>]) -> Option<usize> {
+    let (at, tail_start) = last_compaction(path)?;
     path.get(..at)?
         .iter()
         .position(|earlier| earlier.id == tail_start)
@@ -572,7 +733,7 @@ pub fn covered(path: &[Arc<Entry>], at: usize) -> Option<Covered> {
         .position(|earlier| earlier.id == compaction.tail_start)?;
     let from = floor(before);
     let kept = if opening(before, tail).is_some() {
-        Kept::Round
+        kept_from_an_answer(before)
     } else {
         kept_by(before)?
     };
@@ -580,6 +741,14 @@ pub fn covered(path: &[Arc<Entry>], at: usize) -> Option<Covered> {
         turns: u32::try_from(turn_starts(before, from, tail).len()).unwrap_or(u32::MAX),
         kept,
     })
+}
+
+// WHY: a cut that stepped back may start inside a turn that has its answer.
+fn kept_from_an_answer(path: &[Arc<Entry>]) -> Kept {
+    match kept_by(path) {
+        Some(Kept::Answered) => Kept::Answered,
+        Some(Kept::Unfinished | Kept::Round) | None => Kept::Round,
+    }
 }
 
 fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
@@ -604,6 +773,58 @@ fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
         | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => None,
     })
+}
+
+pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<Tokens> {
+    path.iter().rev().find_map(|entry| prompt_of(entry))
+}
+
+pub(crate) fn prompt_of(entry: &Entry) -> Option<Tokens> {
+    match &entry.body {
+        EntryBody::Assistant(assistant) => assistant.usage.reused.prompt(),
+        EntryBody::Header(_)
+        | EntryBody::User(_)
+        | EntryBody::Command(_)
+        | EntryBody::Note(_)
+        | EntryBody::Hook(_)
+        | EntryBody::Cut(_)
+        | EntryBody::Tool(_)
+        | EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
+        | EntryBody::Policy(_) => None,
+    }
+}
+
+fn text_length(entry: &Entry) -> usize {
+    match &entry.body {
+        EntryBody::User(user) => user.text.len(),
+        EntryBody::Note(note) => note.text.len(),
+        EntryBody::Hook(hook) => hook.text.len(),
+        EntryBody::Header(_)
+        | EntryBody::Command(_)
+        | EntryBody::Cut(_)
+        | EntryBody::Tool(_)
+        | EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
+        | EntryBody::Policy(_)
+        | EntryBody::Assistant(_) => 0,
+    }
 }
 
 fn floor(path: &[Arc<Entry>]) -> usize {

@@ -747,3 +747,265 @@ async fn a_compaction_asked_for_after_such_a_stop_keeps_the_unread_round_and_the
         );
     }
 }
+
+fn summary_asked(rig: &Rig, at: usize) -> (u64, bool, bool) {
+    let body: Value = serde_json::from_slice(&rig.engine.seen()[at].body).unwrap();
+    let text = body.to_string();
+    assert!(
+        text.contains(&INSTRUCTION[..40]),
+        "request {at} is a summary's"
+    );
+    (
+        body["max_tokens"].as_u64().unwrap(),
+        text.contains("\"r1\""),
+        text.contains("\"r2\""),
+    )
+}
+
+#[tokio::test]
+async fn a_round_whose_request_leaves_a_summary_no_room_is_kept_and_the_one_before_it_is_summarized()
+ {
+    for (last, room) in [(9_999, "none"), (9_200, "95 tokens"), (8_500, "795 tokens")] {
+        let dir = TempDir::new("rounds-no-room");
+        let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+            round("r1", 1000),
+            round("r2", 5000),
+            round("r3", last),
+            summary(),
+            Step::reply(&["All say hello."]).usage(3000, 0),
+        ]);
+        let session = session(&rig, &dir).await;
+        let mut events = session.events();
+        let end = session
+            .prompt(
+                UserInput::typed("<task> read them"),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!((end.stop, rig.engine.left()), (Stop::EndTurn, 0), "{room}");
+        assert!(
+            !drain(&mut events)
+                .iter()
+                .any(|event| matches!(event, Event::CompactionStopped { .. })),
+            "{room}"
+        );
+        assert_eq!(
+            summary_asked(&rig, 3),
+            (2_670, true, false),
+            "{room}: the summary is asked before the second round, with its whole limit"
+        );
+        let sent = serde_json::to_string(&messages(&rig, 4)).unwrap();
+        assert!(
+            ["<task>", MARK.trim(), "\"r2\"", "\"r3\""]
+                .iter()
+                .all(|part| sent.contains(part))
+                && !sent.contains("\"r1\""),
+            "{room}: the opening, the summary and both rounds: {sent}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_round_whose_request_leaves_a_summary_enough_room_is_still_cut_before() {
+    let dir = TempDir::new("rounds-enough-room");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 1000),
+        round("r2", 5000),
+        round("r3", 8_250),
+        summary(),
+        Step::reply(&["All say hello."]).usage(3000, 0),
+    ]);
+    let session = session(&rig, &dir).await;
+    session
+        .prompt(
+            UserInput::typed("<task> read them"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(summary_asked(&rig, 3), (1_045, true, true));
+}
+
+#[tokio::test]
+async fn a_loop_with_no_round_that_leaves_room_goes_on_without_a_compaction_as_before() {
+    let dir = TempDir::new("rounds-never-room");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 9_900),
+        round("r2", 9_950),
+        Step::reply(&["Both say hello."]).usage(9_960, 0),
+    ]);
+    let session = session(&rig, &dir).await;
+    let mut events = session.events();
+    let end = session
+        .prompt(
+            UserInput::typed("<task> read them"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((end.stop, rig.engine.left()), (Stop::EndTurn, 0));
+    let stopped: Vec<String> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::CompactionStopped { refusal } => Some(refusal.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(stopped.as_slice(), [only] if only.contains("summary_no_room")),
+        "{stopped:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_compaction_asked_for_at_a_full_window_is_cut_where_its_summary_has_room() {
+    let dir = TempDir::new("rounds-manual-room");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 1000),
+        round("r2", 2000),
+        Step::reply(&["Both say hello."]).usage(9_900, 0),
+        Step::reply(&["Hello again."]).usage(9_950, 0),
+        summary(),
+    ]);
+    let session = session(&rig, &dir).await;
+    session.set_upkeep(Upkeep::Off).unwrap();
+    for text in ["<task> read them", "<next> again"] {
+        session
+            .prompt(UserInput::typed(text), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    session.set_upkeep(armed()).unwrap();
+    let limit = Some(Tokens::new(1_250));
+    session
+        .compact(limit, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        summary_asked(&rig, 4),
+        (1_250, true, false),
+        "9,950 tokens before the last turn leave no room, 2,000 before the second round do"
+    );
+}
+
+#[tokio::test]
+async fn a_round_an_earlier_summary_kept_is_weighed_by_its_bytes_when_the_last_leaves_no_room() {
+    let dir = TempDir::new("rounds-weighed");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 3_000),
+        round("r2", 11_000),
+        round("r3", 19_000),
+        summary(),
+        round("r4", 19_500),
+        too_long(),
+        summary(),
+        Step::reply(&["All say hello."]).usage(11_000, 0),
+    ]);
+    let session = session(&rig, &dir).await;
+    let line = Line::new(Tokens::new(20_000), 60).unwrap();
+    session.set_upkeep(Upkeep::Armed(line)).unwrap();
+    for id in ["r1", "r2", "r3"] {
+        let text =
+            "a line of a file that is some eighty characters long, as many lines of code are\n";
+        dir.file(&format!("{id}.txt"), &text.repeat(340));
+    }
+    let end = session
+        .prompt(
+            UserInput::typed("<task> read them"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((end.stop, rig.engine.left()), (Stop::EndTurn, 0));
+    let (limit, _, second) = summary_asked(&rig, 6);
+    let asked = serde_json::to_string(&messages(&rig, 6)).unwrap();
+    assert_eq!(
+        (limit, second, asked.contains("\"r3\"")),
+        (4_096, true, false),
+        "no count says how long the request before the third round is now; its share of the bytes does"
+    );
+}
+
+#[tokio::test]
+async fn an_earlier_cut_is_taken_only_when_what_it_keeps_still_leaves_the_line() {
+    let dir = TempDir::new("rounds-keeps-too-much");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 1000),
+        round("r2", 2000),
+        round("r3", 8_600),
+        summary(),
+        Step::reply(&["All say hello."]).usage(3000, 0),
+    ]);
+    let session = session(&rig, &dir).await;
+    dir.file("r2.txt", &"hello again\n".repeat(2_000));
+    session
+        .prompt(
+            UserInput::typed("<task> read them"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        summary_asked(&rig, 3),
+        (695, true, true),
+        "the second round is most of the window, so the cut stays after it"
+    );
+}
+
+#[tokio::test]
+async fn a_compaction_asked_for_is_sized_by_what_stands_before_the_kept_turn_and_names_it_answered()
+{
+    let dir = TempDir::new("rounds-paste");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        Step::reply(&["Hello."]).usage(1000, 0),
+        Step::reply(&["Read it."]).usage(9_000, 0),
+        summary(),
+    ]);
+    let session = session(&rig, &dir).await;
+    for text in ["<task> hi".to_owned(), "<paste> ".repeat(6_000)] {
+        session
+            .prompt(UserInput::typed(&text), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    session
+        .compact(Some(Tokens::new(1_250)), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(summary_asked(&rig, 2).0, 1_250);
+}
+
+#[tokio::test]
+async fn a_cut_inside_a_turn_that_has_its_answer_says_answered() {
+    let dir = TempDir::new("rounds-answered");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 1000),
+        round("r2", 2000),
+        Step::reply(&["Both say hello."]).usage(9_900, 0),
+        Step::reply(&["Hello again."]).usage(9_950, 0),
+        summary(),
+    ]);
+    let session = session(&rig, &dir).await;
+    session.set_upkeep(Upkeep::Off).unwrap();
+    for text in ["<task> read them", "<next> again"] {
+        session
+            .prompt(UserInput::typed(text), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    session.set_upkeep(armed()).unwrap();
+    let mut events = session.events();
+    session
+        .compact(Some(Tokens::new(1_250)), CancellationToken::new())
+        .await
+        .unwrap();
+    let kept: Vec<Kept> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Compacted { kept, .. } => Some(kept),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept, [Kept::Answered]);
+}

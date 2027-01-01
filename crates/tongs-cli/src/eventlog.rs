@@ -98,7 +98,7 @@ pub(crate) const EVENTS: [(&str, &str); 34] = [
     ),
     (
         "compacted",
-        "entry (the compaction header), summarized (the turns the summary covers), kept (answered or unfinished: whether the turn kept after the summary had its answer; round: a run compacted its own tool loop and kept the turn's opening and its open round), usage (as in turn_ended); the chat's /compact, a run's own compaction between two rounds, and `tongs run PROMPT`'s after its answer",
+        "entry (the compaction header), summarized (the turns the summary covers), kept (answered or unfinished: whether the turn kept after the summary had its answer; round: a turn with no answer yet was cut inside its tool loop, and its opening and its last rounds were kept), usage (as in turn_ended); the chat's /compact, a run's own compaction between two rounds, and `tongs run PROMPT`'s after its answer",
     ),
     (
         "compaction_stopped",

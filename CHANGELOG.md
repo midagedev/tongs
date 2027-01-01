@@ -19,6 +19,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   chat, `--timeout`) with the context full, the next message ended as `context_full`, every time when the session held that one task, and `/compact`
   said that there was nothing to compact or kept the whole tool loop. The loop's rounds before the last one are now
   summarized, and the last round, whose results no answer has read, is kept with the new message.
+- **A run whose request comes close to the window's end can go on.** When a request left less than some 700 tokens of the
+  window, its history was not summarized (`summary_no_room`) and the run ended as `context_full` soon after. The history is
+  now summarized up to an earlier step, whose request leaves the summary room, and the steps after it are kept, where they
+  fit. The same holds for `/compact`, and for a summary that would have had under 1,024 tokens. A window that two or three
+  steps fill can still end a run. In `tongs-core`, `compaction::Line::room` is gone.
 
 ## 0.1.13 — 2026-12-31
 

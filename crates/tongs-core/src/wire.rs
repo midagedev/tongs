@@ -1084,7 +1084,41 @@ pub struct ChatRequest {
 const STREAM: &[u8] = b",\"stream\":true,\"stream_options\":{\"include_usage\":true}";
 const CACHE_KEY: &[u8] = b",\"cache_key\":\"";
 
+// PIN(2027-01-01): design value: 4,096 bytes of text, some 1,000 tokens, for an image, whose base64 is no measure of its tokens.
+const IMAGE_WEIGHT: usize = 4_096;
+
+fn weight_of(message: &[u8]) -> usize {
+    let text = std::str::from_utf8(message).unwrap_or_default();
+    text.split(r#""image_url":{"url":"data:"#)
+        .skip(1)
+        .map(|after| after.find('"').unwrap_or(after.len()))
+        .fold(message.len(), |weight, data| {
+            weight
+                .saturating_sub(data)
+                .saturating_add(data.min(IMAGE_WEIGHT))
+        })
+}
+
 impl ChatRequest {
+    pub(crate) fn head_weight(&self) -> usize {
+        let system = self
+            .messages
+            .first()
+            .map(WireMessage::as_bytes)
+            .filter(|first| first.starts_with(br#"{"role":"system""#));
+        self.header
+            .as_bytes()
+            .len()
+            .saturating_add(system.map_or(0, <[u8]>::len))
+    }
+
+    pub(crate) fn weight(&self) -> usize {
+        let messages = self.messages.iter().map(WireMessage::as_bytes);
+        messages
+            .map(weight_of)
+            .fold(self.header.as_bytes().len(), usize::saturating_add)
+    }
+
     #[must_use]
     pub fn new(
         version: WireVersion,

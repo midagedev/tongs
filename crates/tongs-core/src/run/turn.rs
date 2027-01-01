@@ -19,7 +19,7 @@ use super::thought::Thought;
 use super::timer::Timer;
 use crate::BoxFuture;
 use crate::clock::Clock;
-use crate::compaction::{self, Line, Relief, Upkeep};
+use crate::compaction::{self, Fitted, Line, Relief, Upkeep, last_prompt, prompt_of};
 use crate::engine::image_words::refuses_images;
 use crate::engine::{
     Answer, CallId, CancellationToken, Completion, CountRefusal, Counted, Delta, EngineError,
@@ -491,10 +491,6 @@ fn empty_at_length_error() -> ServerError {
     }
 }
 
-fn last_prompt(path: &[Arc<Entry>]) -> Option<Tokens> {
-    path.iter().rev().find_map(|entry| prompt_of(entry))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Slips(u32);
 
@@ -599,30 +595,6 @@ enum Next {
 enum Upkept {
     Goes(Rounds, Option<Arc<Entry>>),
     Cancelled,
-}
-
-fn prompt_of(entry: &Entry) -> Option<Tokens> {
-    match &entry.body {
-        EntryBody::Assistant(assistant) => reported(assistant.usage.reused),
-        EntryBody::Header(_)
-        | EntryBody::User(_)
-        | EntryBody::Command(_)
-        | EntryBody::Note(_)
-        | EntryBody::Hook(_)
-        | EntryBody::Cut(_)
-        | EntryBody::Tool(_)
-        | EntryBody::Partial(_)
-        | EntryBody::Refused(_)
-        | EntryBody::Empty(_)
-        | EntryBody::Head(_)
-        | EntryBody::Started(_)
-        | EntryBody::Fact(_)
-        | EntryBody::Engine(_)
-        | EntryBody::Inbox(_)
-        | EntryBody::Todo(_)
-        | EntryBody::HookEffect(_)
-        | EntryBody::Policy(_) => None,
-    }
 }
 
 struct Decided {
@@ -1437,8 +1409,8 @@ impl<'s, 'c> Run<'s, 'c> {
         let Ok(cut) = cut_in(self.state.projection.path(), scope) else {
             return Ok(Upkept::Goes(Rounds::Armed(line), None));
         };
-        let prompt = prompt.unwrap_or_else(|| line.window());
-        let Some(limit) = line.room(prompt) else {
+        let Some(Fitted { cut, limit }) = self.state.fitted(cut, line, prompt) else {
+            let prompt = prompt.unwrap_or_else(|| line.window());
             return stopped(self, no_room_refusal(line, prompt), Rounds::Off);
         };
         match self

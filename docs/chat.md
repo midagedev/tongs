@@ -325,7 +325,7 @@ is built.
     it is off until what it does to a run is measured.
 - **Compaction and the context meter.** The status line shows the prompt the server counted for the last request
   (`44k ctx`; with the engine's window known, `44k/131k ctx (33%)`). `/compact` asks the engine
-  for a summary of the earlier turns and keeps the last turn whole, answered or not (of a tool loop stopped or refused with results unread, the prompt and the last round): one new journal entry holds the
+  for a summary of the earlier turns and keeps the last turn whole, answered or not (of a tool loop stopped or refused with results unread, the prompt and the last round; near a full window more is kept, so that the summary has room): one new journal entry holds the
   summary, the transcript keeps every row, and the next request is the system text, the summary and the turns after it.
   After the server refused a request as too long (`context_full`) it summarizes the turns before the one that did not
   fit and leaves that one unfinished; a row says so, and the next message goes on from it. It changes nothing when the
