@@ -7,7 +7,7 @@ use super::{drawn, enter, event, state, type_text};
 use crate::event::{Cut, Edited, Engine, FileListing, Held};
 
 const COLS: u16 = 24;
-const SENT: &str = "sent before";
+const SENT: &str = "sent before this";
 const EARLIER: &str = "earlier";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +100,7 @@ impl Act {
 struct Desk {
     state: State,
     words: usize,
+    has_made_it_again: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -134,7 +135,11 @@ impl Desk {
         enter(&mut state);
         event(&mut state, UiEvent::TurnStarted);
         event(&mut state, UiEvent::TurnEnded { stop: Stop::Done });
-        let mut desk = Desk { state, words: 0 };
+        let mut desk = Desk {
+            state,
+            words: 0,
+            has_made_it_again: false,
+        };
         if start == Start::Edit {
             let mut tree = super::tree_with_prompts();
             for node in &mut tree.nodes {
@@ -159,6 +164,20 @@ impl Desk {
     }
 
     fn act(&mut self, act: Act) {
+        let was_it = self.state.composer.text() == SENT;
+        self.play(act);
+        // WHY: a person who changes an old prompt and then deletes what they added has made that text themselves.
+        let takes = [
+            Act::Backspace,
+            Act::DeleteWord,
+            Act::DeleteToEnd,
+            Act::DeleteToStart,
+        ];
+        self.has_made_it_again |=
+            takes.contains(&act) && !was_it && self.state.composer.text() == SENT;
+    }
+
+    fn play(&mut self, act: Act) {
         match act {
             Act::Word => {
                 let word = self.word();
@@ -350,7 +369,8 @@ fn judged(start: Start, order: &[Act]) -> Option<String> {
     let sent = desk.state.composer.sent_texts().join("\n");
     let queued = super::queued(&desk.state).join("\n");
     let unsent = live.iter().any(|word| !sent.contains(word.as_str()));
-    let is_recalled = desk.state.composer.is_recalled() || desk.state.composer.text() == SENT;
+    let is_recalled = desk.state.composer.is_recalled()
+        || desk.state.composer.text() == SENT && !desk.has_made_it_again;
     let covered = desk.state.composer.covered_texts();
     let is_told = desk.state.leave();
     if unsent && !is_told {
