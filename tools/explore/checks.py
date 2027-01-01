@@ -12,11 +12,12 @@ run while a check is running. After each run the session goes on with `tongs run
 
 The rules, beside those of explore.py on each run (docs/config.md, "Stop checks", says what is promised):
 
-- runs       a check runs at each end of a turn in which its file was written or a command ran, and at no other, and at most three times
+- runs       a check runs at each end of a turn in which its file was written or a command ran, and at no other, and at most three times (once more where a job that still runs sends the model on)
 - told       each round is told by one event of the right kind, with a line for each check that ran, and the result has the last one
 - handed     findings go back to the model with the end of what the command printed, at most 8 KiB of it, and a clean round sends nothing
 - held       a check that the mode does not let run does not run, and is told once in a run
-- on         the next run goes well and runs no check, but for one that a stop cut off, which runs then; what a turn ended with asks for no fix
+- on         the next run goes well and runs no check, but for one that a stop cut off, which runs then; what a turn ended with is in
+             its first request, whole, and asks for no fix
 - reached    a run that was to be stopped in a check had come to one
 - stopped    a run stopped in a check ends within STOP_S, names the stop, and leaves no process
 
@@ -43,6 +44,7 @@ WINDOW = 16384
 SEEN = "SEEN-AT-THE-END"
 ROUNDS = 3
 ASKS = "Fix what this shows"
+ENDED = "tongs does not hand this back again"
 NOTE_MOST = 8192 + 2048
 ONCE = 'if [ "$(wc -l < runs-$0.txt)" -gt 1 ]; then exit 0; fi; '
 ACTS = {
@@ -168,13 +170,16 @@ def judge_checks(checks, one, ran, mode):
     return broken
 
 
-def judge_next(one, ran, cut_off, returned):
+def judge_next(one, ran, cut_off, returned, failing=0, says=0):
     """The rules on the run that goes on: it changed nothing, so only a check that a stop cut off may run."""
     play = one["play"]
     asked = sum(base.content(message).count(ASKS) for message in play.bodies[0]["messages"]) if play.bodies else 0
     broken = [f"on: {line}" for line in base.judge(play, one["events"], one["hung"], one["status"], one["err"], one["left"]) if not excused(line, one, "all")]
     if asked > returned:
         broken.append(f"on: the findings of an ended turn still ask for a fix, {asked} times for {returned} returns")
+    ends = [base.content(message) for message in play.bodies[0]["messages"] if ENDED in base.content(message)] if play.bodies else []
+    if sum(text.count(ENDED) for text in ends) != failing or sum(text.count(SEEN) for text in ends) != says * failing:
+        broken.append("on: what the turn ended with is not in the next request, whole and once")
     if ran != cut_off:
         broken.append(f"on: the checks ran {ran} times, not {cut_off}")
     if play.bodies and play.prompt not in json.dumps(play.bodies[0]["messages"]):
@@ -213,7 +218,10 @@ def play_order(job, folder):
         parts.append(one)
         if serial == 2:
             back = sum(event.get("event") == "checked" and event["check"]["kind"] == "returned" for event in parts[0]["events"])
-            broken += judge_next(one, ran, [1] * len(checks) if how else [0] * len(checks), back)
+            last = [round_ for round_ in expected(checks, before.log, mode) if round_[1]][-1:] if not how else []
+            failing = sum(event.get("event") == "checked" and event["check"]["kind"] == "failing" for event in parts[0]["events"])
+            says = sum(checks[nth][0] in SAYS for nth in last[0][1]) if last else 0
+            broken += judge_next(one, ran, [1] * len(checks) if how else [0] * len(checks), back, failing, says)
         elif how:
             one["reached"] = any(ran)
             if not any(ran):
@@ -301,12 +309,12 @@ def self_test():
         one = {"play": play, "events": [*events, result], "hung": False, "status": 0, "err": "", "left": []}
         return judge_checks([tuple(check.split("@")) for check in checks.split()], one, list(ran), mode)
 
-    def after(ran=(0,), texts=(), returned=0):
+    def after(ran=(0,), texts=(), returned=0, failing=0):
         play = base.Play(("text",), "good", WINDOW, True, None, 2)
         play.log, play.answers = ["text"], ["ANSWER-2."]
         play.bodies = [{"messages": [{"role": "user", "content": text} for text in (*texts, play.prompt)]}]
         result = {"event": "result", "exit": "ok", "stop": "end_turn", "text": "ANSWER-2."}
-        return judge_next({"play": play, "events": [result], "hung": False, "status": 0, "err": "", "left": []}, list(ran), [0], returned)
+        return judge_next({"play": play, "events": [result], "hung": False, "status": 0, "err": "", "left": []}, list(ran), [0], returned, failing, 1)
 
     clean = told("clean", "c0-pass")
     thrice = [told("returned", nth=1), told("returned", nth=2), told("failing")]
@@ -330,6 +338,10 @@ def self_test():
         (None, after()),
         ("on: the checks ran", after(ran=(1,))),
         (None, after(texts=(ASKS,), returned=1)),
+        (None, after(texts=(f"{SEEN} {ENDED}",), failing=1)),
+        ("on: what the turn ended with", after(failing=1)),
+        ("on: what the turn ended with", after(texts=(ENDED,), failing=1)),
+        ("on: what the turn ended with", after(texts=(f"{SEEN} {ENDED}",) * 2, failing=1)),
         ("on: the findings of an ended turn", after(texts=(ASKS, ASKS), returned=1)),
     ]
     wrong = [(want, found) for want, found in cases if (found if want is None else not any(line.startswith(want) for line in found))]

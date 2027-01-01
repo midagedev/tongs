@@ -751,7 +751,7 @@ fn names<'a>(of: impl IntoIterator<Item = &'a command::Ran>) -> Vec<&'a str> {
 }
 
 const ASK: &str = "Fix what this shows, or say in your answer why it stays.";
-const ENDED: &str = "Your turn ended with this, and the user was shown it as it is.";
+const ENDED: &str = "tongs does not hand this back again: the user was shown it as it is.";
 const LAST_TIME: &str = "This is the last time tongs hands this back: the next time, the findings go to the user as they are.";
 
 fn phrase(names: &[&str]) -> String {
