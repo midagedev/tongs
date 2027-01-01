@@ -16,6 +16,8 @@ for what in "--depth 1" "--limit 1000" "--places hooks --depth 1" "--places mcp 
     # shellcheck disable=SC2086 # as above
     python3 "$here/chat.py" --binary "$1" $what || status=1
 done
+echo "== chat always"
+python3 "$here/chat.py" --binary "$1" --order "asked: always > served-echo: say" || status=1
 for what in "--events one --limit 600" "--events two --limit 300" "--events stop"; do
     echo "== hooks $what"
     # shellcheck disable=SC2086 # as above

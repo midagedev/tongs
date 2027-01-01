@@ -178,7 +178,7 @@ Not in it: a `notify` hook in the chat, battle's own hooks, the words of the row
 
 `chat.py --places mcp` gives the chat two scripted MCP servers, one of which ends at its start, and has a person act at the card of a call (`asked`) and while a server holds a call and then answers, answers
 with 200,000 bytes, fails, refuses, ends, closes its output or writes what is no JSON (`served-echo` and the rest). The acts and the rules are the chat's, and: the call ends in its result or in the name
-that `docs/mcp.md` gives, `a` on the card lets the next call of that tool go without one, a call that was refused does not reach the server, and the server that failed is told. 153 orders of one act.
+that `docs/mcp.md` gives, `a` on the card lets the next call of that tool go without one, a call that was refused does not reach the server, and the server that failed is told. 153 orders of one act; `run.sh` has one of two places for `a`.
 
 Not in it: a signal or a key while the servers start (`chat_pty.rs` has those), the rows of `/mcp`, a server that is gone or offers other tools when the session is opened again, a server that the chat must kill at its end.
 

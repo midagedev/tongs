@@ -646,7 +646,7 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                     first.write("/new\r")
                 if first.until(lambda: read(os.path.join(folder, "hooks.txt")), 8):
                     play.reached.set()
-            elif person.always and place in SERVING:
+            elif person.always and place in ("asked", "served-echo"):
                 ran = os.path.join(first.work, "ran.txt")
                 if first.until(lambda: first.screen.state == "blocked" or f"RAN-{number}." in read(ran), 8):
                     play.reached.set()
