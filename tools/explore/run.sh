@@ -23,6 +23,8 @@ for what in "--events one --limit 600" "--events two --limit 300" "--events stop
 done
 echo "== trust"
 python3 "$here/trust.py" --binary "$1" --limit 1000 || status=1
+echo "== checks"
+python3 "$here/checks.py" --binary "$1" --limit 500 || status=1
 echo "== images"
 python3 "$here/images.py" --binary "$1" --limit 400 || status=1
 echo "== pair"

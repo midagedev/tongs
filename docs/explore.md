@@ -192,6 +192,19 @@ python3 tools/explore/trust.py --binary PATH --order 'yes: writeB say trust untr
 
 Not in it: a config file that cannot be written (a unit test has it), two chats that decide at once, `.claude/settings.local.json`, a script that a trusted hook calls.
 
+## Stop checks
+
+`tools/explore/checks.py` gives a run `stop_checks` whose commands pass, fail, fail once, print too much, print nothing, hang, ignore the signal, are killed, are missing or leave a process behind, for files that the run
+writes and files that it does not, after 18 kinds of turn; then every pair of checks, the modes that hold a command back, and a stop inside a check. After each the session goes on with a turn that changes nothing. The rules are at the head of the script.
+
+```
+python3 tools/explore/checks.py --binary PATH                                      # all of it, 1,416 orders
+python3 tools/explore/checks.py --binary PATH --checks 'fail@any mend@w' --order 'write > text' --dump FILE
+```
+
+It found that after a turn that ended with a check still failing, the next request told the model to fix it and that tongs would hand it back, where the person had been shown it and had asked for something else. Not in it: a check row that the
+tool refuses before it starts, the chat's own gate and its "always", and checks beside hooks or MCP calls.
+
 ## Pictures
 
 `tools/explore/images.py` has the model read pictures, 1, 8, 20 or 21 in an answer, the same one again, and files that cannot be sent (half a

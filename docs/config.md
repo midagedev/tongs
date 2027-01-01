@@ -189,7 +189,7 @@ check (what such a call changed is not known), runs its command, once, before th
   call). It runs only where a `shell` call would run without asking: in mode `all`, under an allow rule such as
   `shell(cargo check)`, or under an "always" you answered to a `shell` call with the very same command. In `ask` and
   `edits` a row no rule allows is not run: the turn ends with `not checked: check: …` and the ways to allow it, said
-  once for that reason in the session, and you are asked nothing. A deny rule or plan mode holds it the same way.
+  once for that reason in a chat or a run, and you are asked nothing. A deny rule or plan mode holds it the same way.
 - **What it says.** Exit 0 ends the turn with `checked: check (cargo check) exited 0 in 12.3 s`. Any other exit, a signal
   or the timeout is a finding: it goes back to the model as a note with the end of the command's output (the last 8 KiB;
   a longer output is cut and the cut is said), at most twice in your turn, and then the turn ends with `failing: …`. The
