@@ -29,7 +29,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **A draft is kept when an earlier message is chosen for an edit.** It was replaced without a word. It now comes back when the edit is sent or given up.
 - **An edited message whose branch is refused** is said not to be sent, and what was typed while a move in the tree was out is a draft again when the chat ends.
 - **A long answer is drawn while it comes as it is drawn at once.** A list with every item written `1.` started again at 1 where its rows had become final
-  (`1. 1. 1. 2. 3.`). A paragraph that ends in blanks or a closing mark, with code, a table or a title on the next line, had an empty row or a lone `_` after it. Code with CRLF
+  (`1. 1. 1. 2. 3.`). A paragraph that ends in blanks or a closing mark, with code, a table or a title on the next line, had an empty row or a lone `_` after it. The line under an underlined title stayed as a row. Code with CRLF
   line ends had an empty row in it.
 - **A table too wide for the screen keeps its words.** Where its cells stand one under another, a long one was cut at the edge; it wraps now.
 - **A paste on a card or a list rings the bell.** It was dropped without a sign, and still is not taken.
