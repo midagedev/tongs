@@ -869,25 +869,40 @@ impl<'a> Turn<'a> {
         let began = Instant::now();
         loop {
             refuse_symlink(&temporary)?;
-            let file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&temporary)
-                .map_err(|error| match fs::symlink_metadata(&temporary) {
-                    Ok(_) => in_the_way(&temporary, error.to_string()),
-                    Err(_) => write(error),
-                })?;
+            if began.elapsed() > LONGEST_WAIT {
+                let why = format!(
+                    "this change could not have its turn in {} s — try again when no other tongs changes the config file",
+                    LONGEST_WAIT.as_secs()
+                );
+                return Err(in_the_way(&temporary, why));
+            }
+            let (file, is_new) = match open_to_write(&temporary) {
+                Ok(opened) => opened,
+                Err((error, was_there)) => match fs::symlink_metadata(&temporary) {
+                    Ok(_) if make_writable(&temporary, &error) => continue,
+                    Ok(_) => {
+                        let why = format!(
+                            "it cannot be written ({error}) — remove it if no other tongs runs"
+                        );
+                        return Err(in_the_way(&temporary, why));
+                    }
+                    // WHY: the writer that had it has made it the config file since.
+                    Err(_) if was_there => continue,
+                    Err(_) => return Err(write(error)),
+                },
+            };
             let is_ours = match file.try_lock() {
                 Ok(()) => names_it(&file, &temporary).map_err(write)?,
                 Err(TryLockError::WouldBlock) => false,
                 Err(TryLockError::Error(error)) => {
-                    // WHY: the refusal is what the person is told; a file that stays is named in it.
-                    fs::remove_file(&temporary).ok();
-                    return Err(in_the_way(
-                        &temporary,
-                        format!("it cannot be locked: {error}"),
-                    ));
+                    if is_new {
+                        // WHY: the refusal is what the person is told; only a file that this call made is its to remove.
+                        fs::remove_file(&temporary).ok();
+                    }
+                    let why = format!(
+                        "it cannot be locked there ({error}) — change the config file in an editor"
+                    );
+                    return Err(in_the_way(&temporary, why));
                 }
             };
             if is_ours {
@@ -897,12 +912,6 @@ impl<'a> Turn<'a> {
                     file,
                     is_done: false,
                 });
-            }
-            if began.elapsed() > LONGEST_WAIT {
-                return Err(in_the_way(
-                    &temporary,
-                    format!("another tongs has held it for {} s", LONGEST_WAIT.as_secs()),
-                ));
             }
             thread::sleep(BETWEEN_TRIES);
         }
@@ -915,17 +924,12 @@ impl<'a> Turn<'a> {
         self.file.set_len(0).map_err(write)?;
         self.file.write_all(text.as_bytes()).map_err(write)?;
         self.file.sync_all().map_err(write)?;
-        let kept = existing.map(|meta| meta.permissions());
-        if let Some(mode) = &kept {
-            // WHY: a temporary file that cannot be written would stop the next writer, if this one is killed before the rename.
-            fs::set_permissions(&self.temporary, writable(mode)).map_err(write)?;
+        if let Some(meta) = existing {
+            fs::set_permissions(&self.temporary, meta.permissions()).map_err(write)?;
         }
         fs::rename(&self.temporary, path).map_err(write)?;
         self.is_done = true;
-        match kept {
-            Some(mode) if mode.readonly() => fs::set_permissions(path, mode).map_err(write),
-            Some(_) | None => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -942,15 +946,46 @@ impl Drop for Turn<'_> {
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 const BETWEEN_TRIES: Duration = Duration::from_millis(5);
 
+fn open_to_write(path: &Path) -> Result<(fs::File, bool), (io::Error, bool)> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => Ok((file, true)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map(|file| (file, false))
+            .map_err(|error| (error, true)),
+        Err(error) => Err((error, false)),
+    }
+}
+
+// WHY: a writer that was killed just before its rename leaves the mode of a read-only config on this file.
 #[cfg(unix)]
-fn writable(mode: &fs::Permissions) -> fs::Permissions {
+fn make_writable(path: &Path, error: &io::Error) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
-    fs::Permissions::from_mode(mode.mode() | 0o200)
+    if error.kind() != io::ErrorKind::PermissionDenied {
+        return false;
+    }
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return error.kind() == io::ErrorKind::NotFound,
+    };
+    match file.try_lock() {
+        // WHY: the writer that had it may have made it the config file meanwhile, whose mode is not ours to change.
+        Ok(()) if !names_it(&file, path).unwrap_or(false) => true,
+        Ok(()) => file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .is_ok(),
+        Err(TryLockError::WouldBlock) => {
+            thread::sleep(BETWEEN_TRIES);
+            true
+        }
+        Err(TryLockError::Error(_)) => false,
+    }
 }
 
 #[cfg(not(unix))]
-fn writable(mode: &fs::Permissions) -> fs::Permissions {
-    mode.clone()
+fn make_writable(_path: &Path, _error: &io::Error) -> bool {
+    false
 }
 
 fn in_the_way(path: &Path, why: String) -> Error {

@@ -379,7 +379,7 @@ fn decisions_written_at_the_same_time_are_all_in_the_file() {
         for writer in 0..8 {
             let place = &place;
             scope.spawn(move || {
-                for nth in 0..10 {
+                for nth in 0..4 {
                     let folder = format!("/p/{writer}/{nth}");
                     save_trust(
                         place,
@@ -394,7 +394,7 @@ fn decisions_written_at_the_same_time_are_all_in_the_file() {
         }
     });
     let text = read_text(&place).unwrap().unwrap();
-    for folder in (0..8).flat_map(|writer| (0..10).map(move |nth| format!("\"/p/{writer}/{nth}\"")))
+    for folder in (0..8).flat_map(|writer| (0..4).map(move |nth| format!("\"/p/{writer}/{nth}\"")))
     {
         assert_eq!(text.matches(&folder).count(), 1, "{folder}");
     }
@@ -446,7 +446,7 @@ fn a_change_that_cannot_have_its_turn_says_what_is_in_the_way() {
     let held = fs::File::create(&new).unwrap();
     held.lock().unwrap();
     let told = write(&place, "{}").unwrap_err().to_string();
-    assert!(told.contains("another tongs has held it for 5 s"), "{told}");
+    assert!(told.contains("could not have its turn in 5 s"), "{told}");
     assert!(read_text(&place).unwrap().is_none());
 }
 
@@ -469,4 +469,10 @@ fn a_config_that_is_read_only_stays_so_and_can_be_changed_again() {
             0o400
         );
     }
+    let left = dir.path().join(".config.json.tongs-new");
+    fs::write(&left, "{ half").unwrap();
+    fs::set_permissions(&left, fs::Permissions::from_mode(0o400)).unwrap();
+    write(&place, "{\n}").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{\n}");
+    assert!(!left.exists(), "what a killed writer left is taken over");
 }

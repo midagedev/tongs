@@ -389,7 +389,7 @@ impl fmt::Display for EditRefused {
             ),
             Self::InTheWay { path, why } => write!(
                 f,
-                "config_edit_blocked: {} is what a change is written to first, and it cannot be used: {why} — nothing was changed; try again, and if no other tongs runs, remove that file",
+                "config_edit_blocked: {} is what a change is written to first: {why}; nothing was changed",
                 path.display()
             ),
         }
