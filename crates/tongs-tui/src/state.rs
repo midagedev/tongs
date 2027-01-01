@@ -869,7 +869,7 @@ impl State {
         self.tree
             .node(editing.node)
             .and_then(|node| node.prompt.as_deref())
-            == Some(self.composer.text())
+            .is_some_and(|prompt| self.composer.holds_as_inserted(prompt))
     }
 
     #[must_use]
@@ -3074,15 +3074,17 @@ mod tests {
     #[test]
     fn an_edit_is_left_unsent_once_its_words_differ_from_the_prompt() {
         let mut s = state(60, 12);
-        event(
-            &mut s,
-            UiEvent::TreeChanged {
-                tree: tree_with_prompts(),
-            },
-        );
+        let mut tree = tree_with_prompts();
+        for node in &mut tree.nodes {
+            if let Some(prompt) = &mut node.prompt {
+                prompt.push_str("\ta\r\ncafe\u{301}");
+            }
+        }
+        event(&mut s, UiEvent::TreeChanged { tree });
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
         reduce(&mut s, Msg::Key(Key::char('e')));
         assert!(s.is_editing(), "the prompt is in the composer");
+        assert!(s.composer.text().contains("caf\u{e9}"), "and composed");
         assert!(!s.leave(), "the prompt as it was sent");
         type_text(&mut s, " more");
         assert!(s.leave(), "new words");

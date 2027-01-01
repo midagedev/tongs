@@ -579,6 +579,10 @@ impl Composer {
         }
     }
 
+    pub(crate) fn holds_as_inserted(&self, text: &str) -> bool {
+        normalise(text).nfc().eq(self.text.chars())
+    }
+
     pub(crate) fn has_own_text(&self) -> bool {
         matches!(self.recall, Recall::Typed) && self.submission().is_some()
     }
