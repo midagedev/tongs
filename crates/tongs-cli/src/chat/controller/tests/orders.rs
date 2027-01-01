@@ -484,6 +484,7 @@ impl World {
             ));
         }
         let may_ask = self.question.is_some()
+            && self.answer.is_none()
             && self
                 .out
                 .as_ref()
