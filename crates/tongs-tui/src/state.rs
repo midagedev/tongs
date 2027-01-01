@@ -411,6 +411,7 @@ pub struct State {
     pub(crate) last_usage: Option<Reuse>,
     last_answer: String,
     pub(crate) composer: Composer,
+    draft_under_edit: String,
     files: Files,
     mention: Mention,
     remembered: Vec<String>,
@@ -468,6 +469,7 @@ impl State {
             last_usage: None,
             last_answer: String::new(),
             composer: Composer::default(),
+            draft_under_edit: String::new(),
             files: Files::default(),
             mention: Mention::default(),
             remembered: Vec::new(),
@@ -855,7 +857,13 @@ impl State {
         self.mode.close_overlay();
         let has_queued = matches!(&self.mode, Mode::Running(run) if !run.queued.is_empty());
         self.composer.uncover_draft();
-        has_queued || (self.composer.has_own_text() && !self.is_untouched_edit())
+        let has_draft = !self.draft_under_edit.is_empty();
+        let is_untouched_edit = self.is_untouched_edit();
+        if has_draft && is_untouched_edit {
+            self.composer.clear();
+        }
+        self.return_draft_under_edit();
+        has_queued || has_draft || (self.composer.has_own_text() && !is_untouched_edit)
     }
 
     fn is_untouched_edit(&self) -> bool {
@@ -1974,6 +1982,19 @@ impl State {
     fn cancel_edit(&mut self) {
         self.step(|mode, _| mode.without_edit());
         self.composer.clear();
+        self.return_draft_under_edit();
+    }
+
+    pub(super) fn return_draft_under_edit(&mut self) {
+        let draft = mem::take(&mut self.draft_under_edit);
+        if draft.is_empty() {
+            return;
+        }
+        self.composer.kept();
+        if !self.composer.is_empty() {
+            self.composer.insert("\n");
+        }
+        self.composer.insert(&draft);
     }
 
     fn on_key(&mut self, key: Key, at: Mono) -> Vec<Effect> {
@@ -2007,6 +2028,7 @@ impl State {
             }
         }
         let screen = (self.cols, self.rows);
+        let was_editing = self.is_editing();
         let (mode, keyed) = mem::take(&mut self.mode).key(
             (key, at),
             &mut self.tree,
@@ -2019,6 +2041,11 @@ impl State {
             Keyed::Composer => self.composer_key(key),
             Keyed::Effects(effects) => effects,
             Keyed::Edit { prompt } => {
+                if !was_editing {
+                    self.composer.uncover_draft();
+                    self.draft_under_edit =
+                        self.composer.submission().unwrap_or_default().to_owned();
+                }
                 self.composer.clear();
                 self.composer.insert(&prompt);
                 Vec::new()
@@ -2363,6 +2390,7 @@ impl State {
             self.composer.clear();
             self.composer.insert(&written);
         }
+        self.return_draft_under_edit();
     }
 }
 
@@ -3088,6 +3116,33 @@ mod tests {
         assert!(!s.leave(), "the prompt as it was sent");
         type_text(&mut s, " more");
         assert!(s.leave(), "new words");
+    }
+
+    #[test]
+    fn a_draft_stands_aside_for_an_edit_and_comes_back_when_it_ends() {
+        let editing = || {
+            let mut s = state(60, 12);
+            event(
+                &mut s,
+                UiEvent::TreeChanged {
+                    tree: tree_with_prompts(),
+                },
+            );
+            type_text(&mut s, "draft");
+            reduce(&mut s, Msg::Key(Key::ctrl('t')));
+            reduce(&mut s, Msg::Key(Key::char('e')));
+            assert!(s.is_editing() && !s.composer.text().contains("draft"));
+            s
+        };
+        let mut given_up = editing();
+        reduce(&mut given_up, Msg::Key(Key::plain(KeyCode::Esc)));
+        assert_eq!(given_up.composer.text(), "draft", "the edit given up");
+        let mut sent = editing();
+        enter(&mut sent);
+        assert_eq!(sent.composer.text(), "draft", "the edit sent");
+        let mut left = editing();
+        assert!(left.leave(), "the draft was not sent");
+        assert_eq!(left.composer.text(), "draft", "the chat ended");
     }
 
     #[test]

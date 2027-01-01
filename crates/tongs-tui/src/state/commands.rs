@@ -97,6 +97,9 @@ impl State {
                     }
                     Pushed::Repeat => {}
                 }
+                if !self.is_editing() {
+                    self.return_draft_under_edit();
+                }
                 effects
             }
             Answered::Refused => {
