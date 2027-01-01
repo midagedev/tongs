@@ -20,6 +20,10 @@ enum Act {
     Up,
     New,
     Model,
+    Go,
+    Retry,
+    Edit,
+    Visit,
     Allow,
     Term,
     Starts,
@@ -32,7 +36,7 @@ enum Act {
     Dropped,
 }
 
-const ACTS: [Act; 21] = [
+const ACTS: [Act; 25] = [
     Act::Say,
     Act::Bang,
     Act::Draft,
@@ -44,6 +48,10 @@ const ACTS: [Act; 21] = [
     Act::Up,
     Act::New,
     Act::Model,
+    Act::Go,
+    Act::Retry,
+    Act::Edit,
+    Act::Visit,
     Act::Allow,
     Act::Term,
     Act::Starts,
@@ -71,11 +79,18 @@ enum Work {
     Shell(String),
     Opening,
     Switch,
+    Resume,
+    Move,
+    Visit,
 }
 
 impl Work {
     const fn runs(&self) -> bool {
-        matches!(self, Self::Turn(_) | Self::Compaction)
+        matches!(self, Self::Turn(_) | Self::Compaction | Self::Resume)
+    }
+
+    const fn is_a_passage(&self) -> bool {
+        matches!(self, Self::Opening | Self::Move | Self::Visit)
     }
 }
 
@@ -106,7 +121,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let mut rig = Rig::new();
+        let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
         rig.chat.engines(
             vec!["fast".to_owned(), "zai".to_owned()],
             Some("fast".to_owned()),
@@ -150,6 +165,10 @@ impl World {
             | Act::New
             | Act::Model
             | Act::Term => true,
+            Act::Go | Act::Retry | Act::Edit | Act::Visit => {
+                !self.rig.chat.ui.state().holds_keys()
+                    && !out.is_some_and(|out| out.work.is_a_passage())
+            }
             Act::Allow => self.is_asked(),
             Act::Asks => {
                 in_run && !stopped && stage == Some(Stage::Heard) && self.question.is_none()
@@ -162,11 +181,11 @@ impl World {
             }
             Act::EndsByItself => in_run && stopped && stage == Some(Stage::Heard),
             Act::Fails => {
-                out.is_some_and(|out| matches!(out.work, Work::Opening | Work::Switch))
+                out.is_some_and(|out| out.work.is_a_passage() || matches!(out.work, Work::Switch))
                     || (in_run && stage != Some(Stage::Ended))
             }
             Act::Done => out.is_some() && (!in_run || stage == Some(Stage::Ended)),
-            Act::Dropped => stopped,
+            Act::Dropped => stopped && !out.is_some_and(|out| out.work.is_a_passage()),
         }
     }
 
@@ -180,25 +199,23 @@ impl World {
                 self.rig.typed("/compact");
                 self.rig.key(Key::plain(KeyCode::Enter));
             }
-            Act::Esc => self.rig.key(Key::plain(KeyCode::Esc)),
+            Act::Esc => {
+                let before = self.composer();
+                self.rig.key(Key::plain(KeyCode::Esc));
+                if before.contains("╰─ branch from") {
+                    self.excuse_what_left(&before, self.typed.len());
+                }
+            }
             Act::CtrlC => {
-                let is_opening = self
-                    .out
-                    .as_ref()
-                    .is_some_and(|out| matches!(out.work, Work::Opening));
+                let is_opening = self.out.as_ref().is_some_and(|out| out.work.is_a_passage());
                 let before = self.composer();
                 self.rig.key(Key::ctrl('c'));
-                let after = self.composer();
                 let held_from = if is_opening {
                     self.typed_before_opening
                 } else {
                     self.typed.len()
                 };
-                let cleared = self.typed.iter().enumerate().filter(|(at, text)| {
-                    *at >= held_from
-                        || (before.contains(text.as_str()) && !after.contains(text.as_str()))
-                });
-                self.cleared.extend(cleared.map(|(_, text)| text.clone()));
+                self.excuse_what_left(&before, held_from);
             }
             Act::CtrlD => self.rig.key(Key::ctrl('d')),
             Act::Up => {
@@ -213,6 +230,17 @@ impl World {
                 self.rig.typed("/model zai");
                 self.rig.key(Key::plain(KeyCode::Enter));
             }
+            Act::Go => self.in_the_tree(Key::plain(KeyCode::Enter)),
+            Act::Retry => self.in_the_tree(Key::char('r')),
+            Act::Edit => self.in_the_tree(Key::char('e')),
+            Act::Visit => {
+                self.rig.key(Key::ctrl('o'));
+                self.take();
+                if self.rig.chat.ui.state().holds_keys() {
+                    self.rig.key(Key::plain(KeyCode::Enter));
+                }
+                self.close_a_view();
+            }
             Act::Allow => self.rig.key(Key::char('y')),
             Act::Asks => {
                 self.question = Some(ask(&mut self.rig));
@@ -226,9 +254,13 @@ impl World {
                     out.stage = Stage::Ended;
                     out.stop = match out.work {
                         Work::Compaction => Stop::Compacted,
-                        Work::Turn(_) | Work::Shell(_) | Work::Opening | Work::Switch => {
-                            Stop::EndTurn
-                        }
+                        Work::Turn(_)
+                        | Work::Shell(_)
+                        | Work::Opening
+                        | Work::Switch
+                        | Work::Resume
+                        | Work::Move
+                        | Work::Visit => Stop::EndTurn,
                     };
                     let stop = out.stop;
                     self.rig.core(&Event::RunEnded { stop, turns: 1 });
@@ -245,9 +277,17 @@ impl World {
         self.check();
     }
 
+    fn excuse_what_left(&mut self, before: &str, held_from: usize) {
+        let after = self.composer();
+        let cleared = self.typed.iter().enumerate().filter(|(at, text)| {
+            *at >= held_from || (before.contains(text.as_str()) && !after.contains(text.as_str()))
+        });
+        self.cleared.extend(cleared.map(|(_, text)| text.clone()));
+    }
+
     fn composer(&mut self) -> String {
         let screen = self.rig.draw();
-        let (_, composer) = screen.rsplit_once("───\n").unwrap_or_default();
+        let (_, composer) = parts(&screen);
         composer
             .lines()
             .filter(|row| !row.contains("· queued"))
@@ -294,9 +334,13 @@ impl World {
             Stage::Asked => (
                 Event::RunStarted {
                     how: match out.work {
-                        Work::Turn(_) | Work::Shell(_) | Work::Opening | Work::Switch => {
-                            RunStart::Prompt
-                        }
+                        Work::Turn(_)
+                        | Work::Shell(_)
+                        | Work::Opening
+                        | Work::Switch
+                        | Work::Resume
+                        | Work::Move
+                        | Work::Visit => RunStart::Prompt,
                         Work::Compaction => RunStart::Compaction,
                     },
                     engine: engine(),
@@ -314,9 +358,16 @@ impl World {
                 out.stop = match (&out.work, out.cancel.is_cancelled()) {
                     (_, true) => Stop::Cancelled,
                     (Work::Compaction, false) => Stop::Compacted,
-                    (Work::Turn(_) | Work::Shell(_) | Work::Opening | Work::Switch, false) => {
-                        Stop::EndTurn
-                    }
+                    (
+                        Work::Turn(_)
+                        | Work::Shell(_)
+                        | Work::Opening
+                        | Work::Switch
+                        | Work::Resume
+                        | Work::Move
+                        | Work::Visit,
+                        false,
+                    ) => Stop::EndTurn,
                 };
                 (
                     Event::RunEnded {
@@ -347,7 +398,7 @@ impl World {
             self.unheard.push(text.clone());
         }
         match out.work {
-            Work::Turn(_) | Work::Compaction => {
+            Work::Turn(_) | Work::Compaction | Work::Resume => {
                 let typed = matches!(out.work, Work::Turn(_));
                 self.rig.chat.run_done(Finish::Returned(Ok(RunEnd {
                     lost: (typed && !out.was_heard).then_some(Lost::Message),
@@ -363,6 +414,20 @@ impl World {
                 self.rig.chat.connected(Finish::Returned(end));
             }
             Work::Opening => self.rig.chat.made(Ok((session(2), Replay::default()))),
+            Work::Visit => {
+                self.rig
+                    .chat
+                    .opened(Ok((session(3), Replay::default(), Held::Empty)));
+            }
+            Work::Move => {
+                self.rig.core(&Event::Branched {
+                    head: head("b1"),
+                    at: entry(9),
+                    entry: entry(15),
+                    price: no_floor(),
+                });
+                self.rig.chat.move_done(Ok(()));
+            }
             Work::Shell(command) => {
                 let ended = if out.cancel.is_cancelled() {
                     CommandEnd::Cancelled
@@ -389,6 +454,22 @@ impl World {
         if matches!(out.work, Work::Opening) {
             self.out = None;
             self.rig.chat.made(Err(refusal));
+            return;
+        }
+        if matches!(out.work, Work::Visit) {
+            self.out = None;
+            self.rig.chat.opened(Err(SessionError::Locked {
+                session: session(3),
+                holder: None,
+            }));
+            return;
+        }
+        if matches!(out.work, Work::Move) {
+            self.out = None;
+            self.rig.chat.move_done(Err(SessionError::HeadExists {
+                head: head("b1"),
+                at: entry(12),
+            }));
             return;
         }
         if matches!(out.work, Work::Switch) {
@@ -422,15 +503,59 @@ impl World {
             self.heard.push(text.clone());
         }
         match out.work {
-            Work::Turn(_) | Work::Compaction => self.rig.chat.run_done(Finish::Dropped),
+            Work::Turn(_) | Work::Compaction | Work::Resume => {
+                self.rig.chat.run_done(Finish::Dropped);
+            }
             Work::Shell(_) => self.rig.chat.shell_done(Finish::Dropped),
             Work::Switch => self.rig.chat.connected(Finish::Dropped),
-            Work::Opening => {}
+            Work::Opening | Work::Move | Work::Visit => {}
+        }
+    }
+
+    fn in_the_tree(&mut self, key: Key) {
+        self.rig.key(Key::ctrl('t'));
+        if self.rig.chat.ui.state().tree_open() {
+            self.rig.key(Key::plain(KeyCode::Up));
+            self.rig.key(key);
+        }
+        self.close_a_view();
+    }
+
+    fn close_a_view(&mut self) {
+        for _ in 0..3 {
+            if self.rig.chat.ui.state().holds_keys() {
+                self.rig.key(Key::plain(KeyCode::Esc));
+            }
+        }
+    }
+
+    fn asked(&mut self) -> Vec<Action> {
+        let mut asked = Vec::new();
+        loop {
+            let (answered, rest): (Vec<_>, Vec<_>) =
+                self.rig.chat.actions().into_iter().partition(|action| {
+                    matches!(action, Action::Refresh { .. } | Action::List { .. })
+                });
+            asked.extend(rest);
+            if answered.is_empty() {
+                return asked;
+            }
+            for action in answered {
+                if matches!(action, Action::List { .. }) {
+                    self.rig.chat.listed(Ok(listing_of(&[3])));
+                } else {
+                    self.rig.chat.refreshed(Ok(Refreshed {
+                        shown: two_turns(&Target::Branch(entry(12))),
+                        tip: Some(entry(20)),
+                        ..Refreshed::default()
+                    }));
+                }
+            }
         }
     }
 
     fn take(&mut self) {
-        for action in self.rig.asked_of_runtime() {
+        for action in self.asked() {
             let (work, cancel) = if let Action::Prompt { text, cancel } = action {
                 (Work::Turn(text), cancel)
             } else if let Action::Compact { cancel, .. } = action {
@@ -440,9 +565,19 @@ impl World {
                 (Work::Shell(command), cancel)
             } else if let Action::Connect { cancel, .. } = action {
                 (Work::Switch, cancel)
-            } else if matches!(action, Action::New) {
+            } else if let Action::Resume { cancel, .. } = action {
+                (Work::Resume, cancel)
+            } else if let Action::Branch { leave, .. } | Action::Switch { leave, .. } = action {
                 self.typed_before_opening = self.typed.len();
-                (Work::Opening, CancellationToken::new())
+                (Work::Move, leave)
+            } else if matches!(action, Action::New | Action::Open { .. }) {
+                self.typed_before_opening = self.typed.len();
+                let work = if matches!(action, Action::New) {
+                    Work::Opening
+                } else {
+                    Work::Visit
+                };
+                (work, CancellationToken::new())
             } else {
                 continue;
             };
@@ -464,7 +599,7 @@ impl World {
     fn check(&mut self) {
         if self.rig.chat.ending().is_some() {
             if let Some(out) = &self.out
-                && !matches!(out.work, Work::Opening)
+                && !out.work.is_a_passage()
             {
                 self.faults
                     .push(format!("the chat ended with work out: {:?}", out.work));
@@ -474,7 +609,7 @@ impl World {
         let turn = self.rig.chat.facts().turn;
         let wanted = match &self.out {
             None => Turn::Idle,
-            Some(out) if matches!(out.work, Work::Opening) => Turn::Idle,
+            Some(out) if out.work.is_a_passage() => Turn::Idle,
             Some(out) if out.cancel.is_cancelled() => Turn::Cancelling,
             Some(_) => Turn::Running,
         };
@@ -489,7 +624,8 @@ impl World {
                 .out
                 .as_ref()
                 .is_some_and(|out| out.stage != Stage::Ended);
-        if self.rig.chat.ui.state().holds_keys() && !may_ask {
+        let asks = self.rig.chat.ui.state().attention() == tongs_tui::title::Attention::Asking;
+        if asks && !may_ask {
             self.faults
                 .push("a card stands and nothing asks".to_owned());
         }
@@ -497,7 +633,7 @@ impl World {
         let works = self
             .out
             .as_ref()
-            .is_some_and(|out| out.stage != Stage::Ended && !matches!(out.work, Work::Opening));
+            .is_some_and(|out| out.stage != Stage::Ended && !out.work.is_a_passage());
         if works && !runs {
             self.faults
                 .push("the screen is idle while work is out".to_owned());
@@ -555,7 +691,7 @@ impl World {
         if self
             .out
             .as_ref()
-            .is_some_and(|out| out.stage == Stage::Ended || matches!(out.work, Work::Opening))
+            .is_some_and(|out| out.stage == Stage::Ended || out.work.is_a_passage())
         {
             return;
         }
@@ -590,7 +726,7 @@ impl World {
         }
         let screen = self.rig.draw();
         self.screen.clone_from(&screen);
-        let (rows, composer) = screen.rsplit_once("───\n").unwrap_or((screen.as_str(), ""));
+        let (rows, composer) = parts(&screen);
         let mut told = rows.matches("not_sent").count() + rows.matches("(busy)").count();
         if !lives && !composer.contains("›  ") && composer.contains("› ") {
             if rows.contains("the text below was not sent") {
@@ -644,6 +780,17 @@ impl World {
     }
 }
 
+fn parts(screen: &str) -> (&str, &str) {
+    let Some(at) = screen.rfind("\n──") else {
+        return (screen, "");
+    };
+    let (rows, rest) = screen.split_at(at + 1);
+    (
+        rows,
+        rest.split_once('\n').map_or("", |(_, composer)| composer),
+    )
+}
+
 fn played(order: &[Act]) -> World {
     let mut world = World::new();
     for act in order {
@@ -675,6 +822,10 @@ impl Act {
                 | Self::Up
                 | Self::New
                 | Self::Model
+                | Self::Go
+                | Self::Retry
+                | Self::Edit
+                | Self::Visit
                 | Self::Allow
                 | Self::Term
         )
