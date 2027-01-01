@@ -13,7 +13,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   entry in `crates/tongs-core/src/wire.rs`. One that moves only messages a server may refuse as they were keeps the version and
   is named in its entry.
 
-## Unreleased
+## 0.1.14 — 2027-01-01
 
 - **A session stopped while its history was being summarized can go on.** When a run was stopped then (Ctrl-C, Esc in the
   chat, `--timeout`) with the context full, the next message ended as `context_full`, every time when the session held that one task, and `/compact`
