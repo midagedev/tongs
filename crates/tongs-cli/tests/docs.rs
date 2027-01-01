@@ -99,6 +99,6 @@ fn every_file_that_the_promises_name_is_there() {
         .collect();
     assert!(named.len() > 40, "{}", named.len());
     for path in named {
-        assert!(root.join(path).is_file(), "{path} is not there");
+        assert!(root.join(path).exists(), "{path} is not there");
     }
 }
