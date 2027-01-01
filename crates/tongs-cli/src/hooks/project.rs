@@ -929,14 +929,13 @@ impl HookManager {
             ProjectHooksDiscovery::Found(file) => file,
         };
         let short = short_sha256(&file.sha256).to_owned();
+        let in_force = self
+            .trusted_project
+            .as_ref()
+            .is_some_and(|cur| cur.sha256 == file.sha256);
+        let waiting = (!in_force).then(|| file.clone());
         let Some(given) = confirm_hash else {
-            if self
-                .trusted_project
-                .as_ref()
-                .is_none_or(|cur| cur.sha256 != file.sha256)
-            {
-                self.untrusted_project = Some(file.clone());
-            }
+            self.untrusted_project = waiting;
             let mut lines = format_review_lines(&file);
             lines.push(format!(
                 "Trust these repository hooks for this folder? Run /hooks trust {short} to confirm."
@@ -947,14 +946,10 @@ impl HookManager {
         let matches_hash = normalized.eq_ignore_ascii_case(&file.sha256)
             || normalized.eq_ignore_ascii_case(&short);
         if !matches_hash {
-            let in_force = self
-                .trusted_project
-                .as_ref()
-                .is_some_and(|cur| cur.sha256 == file.sha256);
+            self.untrusted_project = waiting;
             let stand = if in_force {
                 "they stay trusted as they are"
             } else {
-                self.untrusted_project = Some(file.clone());
                 "not trusted"
             };
             let mut lines = vec![format!(
@@ -1276,7 +1271,7 @@ mod tests {
     #[test]
     fn a_wrong_hash_leaves_hooks_in_force_and_lists_them_once() {
         let dir = TmpDir::new("wrong-hash");
-        let (work, _, _, folder_key, settings, v1) = sample_repo_hooks(&dir);
+        let (work, hooks_path, _, folder_key, settings, v1) = sample_repo_hooks(&dir);
         let trusted = sha256_hex(v1.as_bytes());
         let mut mgr = HookManager::init_chat(
             &settings,
@@ -1287,6 +1282,10 @@ mod tests {
             None,
         )
         .unwrap();
+        fs::write(&hooks_path, v1.replace("--strict", "--lenient")).unwrap();
+        mgr.trust_project(None).unwrap();
+        assert!(mgr.listing().untrusted_project.is_some());
+        fs::write(&hooks_path, &v1).unwrap();
         let said = mgr.trust_project(Some("000000000000")).unwrap().join("\n");
         assert!(said.contains("they stay trusted as they are"), "{said}");
         assert!(!said.contains("not trusted"), "{said}");
