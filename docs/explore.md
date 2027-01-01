@@ -112,6 +112,24 @@ cargo test -p tongs-tui --lib pieces -- --include-ignored
 
 Not in it: colours and link targets, a resize while text comes, fewer than 4 open rows (there a line is final before the next one can make a title or a table of it).
 
+### The composer's keys
+
+`crates/tongs-tui/src/state/tests/keys.rs` puts 32 acts at the composer into every order: words typed, Korean letter by letter, a paste, a command, a `!` line, an `@` word, the editing keys, undo and redo, Up and Down, the history
+search, the editor, the two menus, a run that ends or is stopped, the earlier prompts and the file list arriving, and a narrower screen. The rules, after each order:
+
+- a word that was typed is in the composer, under a recalled prompt or a search, in the queue, or sent; where the last key takes words away, undo has it
+- the end of the chat shows every word that was not sent
+- the caret is on a character and inside its rows, and every row is as wide as the screen
+- redo brings back what undo took; a search that is left changes nothing; a theme that was only looked at is not kept
+
+`cargo test` runs two acts, 1,056 orders; four are 1,082,400:
+
+```
+cargo test -p tongs-tui --lib keys:: -- --include-ignored
+```
+
+Not in it: cards, the tree, the session list and the job list (the chat's controller has those), an edit of an earlier message, more than one narrower size, and what a command does once it is sent.
+
 ## A disk that fails
 
 `tools/explore/disk.py` makes every write of a run or chat fail, one at a time, and what goes with a write. `faults.c`, a small library that it builds with `cc`
@@ -236,6 +254,7 @@ was refused was not said to be unsent; and what was typed while a move was out w
 
 The pieces of Markdown, and the review of them, found four in how a long answer is drawn while it comes: a list numbered `1.` throughout began again at 1, blanks or a closing mark at the end of a paragraph became a row
 of their own before code, a table or a title, CRLF in code drew an empty row, and the underline of a title stayed under it as a row. It also found that a table on a narrow screen, drawn with its cells one under another, cut the long ones.
+The composer's keys found one: a draft under a prompt brought back by Up was lost, past undo, when that prompt was changed or sent.
 
 ## What a clean run does not show
 
