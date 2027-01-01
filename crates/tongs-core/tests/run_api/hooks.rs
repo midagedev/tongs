@@ -15,7 +15,7 @@ use tongs_core::hooks::{
 };
 use tongs_core::journal::Lost;
 use tongs_core::projection::Projection;
-use tongs_core::run::{RunError, SessionSpec, Stop, UserInput};
+use tongs_core::run::{EndHooks, RunError, SessionSpec, Stop, UserInput};
 use tongs_core::store::MemStore;
 use tongs_core::tools::{
     AllPermit, AllowAll, ApprovalError, ApprovalMode, ApprovalRequest, Approver, Bar, Decision,
@@ -668,6 +668,7 @@ async fn pre_compact_session_start_replay_and_session_end_full_lifecycle() {
         .end_session(SessionEndReason::Exit, CancellationToken::new())
         .await
         .1
+        .map(|ended| assert_eq!(ended, EndHooks::Ended))
         .unwrap();
     assert_eq!(r.entries(session.id()).await.len(), entries_before_end);
 
@@ -1455,6 +1456,36 @@ async fn carry_cut_runs_before_session_start_continue_hook_preserving_prefix() {
         user2.contains("reopen context") && user2.contains("second prompt"),
         "messages[3] carries SessionStart(Continue) addition and second prompt: {user2}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_end_of_a_session_says_whether_its_hooks_were_cut() {
+    for (sleeps, wanted) in [("30", EndHooks::Cut), ("0", EndHooks::Ended)] {
+        let spec = HookSpec::new(
+            "slow".to_owned(),
+            HookEvent::SessionEnd,
+            None,
+            vec!["/bin/sleep".to_owned(), sleeps.to_owned()],
+            DEFAULT_TIMEOUT,
+            Vec::new(),
+        )
+        .unwrap();
+        let hooks =
+            CommandHooks::new(vec![spec], ShellEnv::new([("PATH", "/usr/bin:/bin")])).unwrap();
+        let r = rig().hooks(Arc::new(hooks)).build(Vec::new());
+        let session = r.harness.new_session(SessionSpec::new()).await.unwrap();
+        let cancel = CancellationToken::new();
+        let ending = session.end_session(SessionEndReason::Exit, cancel.clone());
+        tokio::pin!(ending);
+        let in_time = tokio::time::timeout(std::time::Duration::from_secs(1), &mut ending).await;
+        cancel.cancel();
+        let (_, ended) = match in_time {
+            Ok(ended) => ended,
+            Err(_) => ending.await,
+        };
+        assert_eq!(ended.unwrap(), wanted, "sleep {sleeps}");
+    }
 }
 
 struct CancelOnceStartHooks {

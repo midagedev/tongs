@@ -419,6 +419,12 @@ mod door {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndHooks {
+    Ended,
+    Cut,
+}
+
 #[derive(Clone)]
 pub struct Session {
     inner: Arc<Inner>,
@@ -631,7 +637,7 @@ impl Session {
         &self,
         reason: SessionEndReason,
         cancel: CancellationToken,
-    ) -> (JobsLeft, Result<(), SessionError>) {
+    ) -> (JobsLeft, Result<EndHooks, SessionError>) {
         let hooked = self.end_hooks(reason, cancel).await;
         let left = match &self.inner.seats.tools {
             Some(seat) => seat.set.jobs().end(self.inner.id).await,
@@ -657,10 +663,10 @@ impl Session {
         &self,
         reason: SessionEndReason,
         cancel: CancellationToken,
-    ) -> Result<(), SessionError> {
+    ) -> Result<EndHooks, SessionError> {
         let hooks = &self.inner.seats.hooks;
         if !hooks.has_hooks(HookEvent::SessionEnd) {
-            return Ok(());
+            return Ok(EndHooks::Ended);
         }
         let work_folder = self
             .inner
@@ -677,6 +683,11 @@ impl Session {
             reason,
         };
         let report = hooks.session_end(&input, &cancel).await;
+        let ended = if cancel.is_cancelled() {
+            EndHooks::Cut
+        } else {
+            EndHooks::Ended
+        };
         for record in report.failures {
             self.inner.events.send(Event::Hooked {
                 event: HookEvent::SessionEnd,
@@ -690,7 +701,7 @@ impl Session {
                 },
             });
         }
-        Ok(())
+        Ok(ended)
     }
 
     pub fn notify_detached(&self, kind: NotifyKind, session_name: String, reason: &str) {

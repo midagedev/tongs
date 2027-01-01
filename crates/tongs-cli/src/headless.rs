@@ -1253,7 +1253,7 @@ async fn drive_turn(
         }
         Driven::Ended(Ok(end)) => {
             if end.lost.is_some() {
-                driver.sink.stderr_line(PROMPT_UNHEARD)?;
+                driver.sink.stderr_always(PROMPT_UNHEARD)?;
             }
             (Ended::Stopped(end.stop), Incomplete::of_end(&end), None)
         }

@@ -120,16 +120,18 @@ impl Post {
     }
 
     // WHY: what stopped this letter stops the next one too, so they wait for a turn that gets through.
-    pub(crate) fn run_ended(&self, was_blocked: bool) {
+    pub(crate) fn run_ended(&self, was_blocked: bool) -> bool {
         let mut held = self.held();
         let given = std::mem::take(&mut held.given);
         held.parts.splice(0..0, given);
-        if let Some(text) = held.sent.take()
-            && !was_blocked
-        {
+        let Some(text) = held.sent.take() else {
+            return false;
+        };
+        if !was_blocked {
             held.waiting.push_front(text);
             held.is_paused = true;
         }
+        true
     }
 
     pub(crate) fn is_unread(&self) -> bool {

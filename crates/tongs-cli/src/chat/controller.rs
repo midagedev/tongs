@@ -489,11 +489,6 @@ impl Controller {
         self.hook_manager = Some(manager);
     }
 
-    pub(crate) fn has_end_hooks(&self) -> bool {
-        let at_end = crate::hooks::event_words(tongs_core::hooks::HookEvent::SessionEnd);
-        self.hooks.hooks.iter().any(|row| row.event == at_end)
-    }
-
     fn manage_project_hooks(&mut self, trust: bool, confirm_hash: Option<&str>) {
         let Some(manager) = &mut self.hook_manager else {
             self.show(UiEvent::Info {
@@ -1483,11 +1478,13 @@ impl Controller {
             Finish::Returned(Ok(end)) => Some(end.stop),
             Finish::Returned(Err(_)) | Finish::Dropped => None,
         };
-        self.post.run_ended(matches!(
+        let was_letter = self.post.run_ended(matches!(
             &finish,
             Finish::Returned(Err(RunError::PromptBlocked { .. }))
         ));
-        let unheard = matches!(&finish, Finish::Returned(Ok(end)) if end.lost.is_some());
+        // WHY: a letter that a stop kept out of the session waits and goes again by itself.
+        let unheard =
+            !was_letter && matches!(&finish, Finish::Returned(Ok(end)) if end.lost.is_some());
         let compaction = match doing {
             Doing::Compaction(by) => Some((by, Unworked::of(&finish))),
             Doing::Turn => None,
@@ -1529,13 +1526,17 @@ impl Controller {
             | None => {}
         }
         let own_end = matches!(shows, Shows::Run);
-        match (leaving, shows) {
-            (Some(_) | None, Shows::Run) => {
-                self.show(UiEvent::TurnEnded { stop });
-                if unheard {
-                    self.show(stopped_unheard());
-                }
+        if own_end {
+            self.show(UiEvent::TurnEnded { stop });
+        }
+        if unheard {
+            match leaving {
+                Some(_) => self.unsent_at_quit(),
+                None => self.show(stopped_unheard()),
             }
+        }
+        match (leaving, shows) {
+            (Some(_) | None, Shows::Run) => {}
             (
                 Some(_),
                 Shows::Prompt(_)
@@ -3111,7 +3112,7 @@ fn stopped_unheard() -> UiEvent {
             "stopped before your message was in the session: the model does not read it",
             "not_sent",
         ),
-        next_step: "↑ brings it back, to send it again".to_owned(),
+        next_step: "↑ goes back to it, to send it again".to_owned(),
     }
 }
 

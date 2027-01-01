@@ -361,7 +361,8 @@ fn a_letter_whose_turn_never_began_waits_for_a_turn_that_does() {
     post.arrived("two".to_owned());
     assert_eq!(post.next().as_deref(), Some("one"));
     assert_eq!(post.next(), None, "one at a time");
-    post.run_ended(false);
+    assert!(post.run_ended(false), "the run was a letter's");
+    assert!(!post.run_ended(false), "and this one was not");
     assert_eq!(
         post.next(),
         None,
