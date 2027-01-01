@@ -68,14 +68,18 @@ PLACES = ("waiting", "thinking", "streaming", "calling", "early", "card", "runni
 # A hook that runs while the person acts, and then answers so; `hang` is ended by its timeout of 2 s, `over` by the chat after 5 s, and the others wait for the acts.
 AT_A_HOOK = {"session_start": ("pass", "context", "exit1", "hang"), "user_prompt": ("pass", "context", "block", "exit1", "hang"),
              "pre_tool": ("pass", "deny", "ask", "exit1", "hang"), "post_tool": ("pass", "feedback", "exit1", "hang"),
-             "stop": ("pass", "continue", "exit1", "hang"), "pre_compact": ("pass", "instruction", "exit1", "hang"), "session_end": ("pass", "exit1", "hang", "over")}
+             "stop": ("pass", "continue", "exit1", "hang"), "pre_compact": ("pass", "instruction", "exit1", "hang"), "session_end": ("pass", "exit1", "hang", "over"), "notify": ("pass", "exit1", "hang")}
 HOOKED = tuple(f"{place}={act}" for place, acts in AT_A_HOOK.items() for act in acts)
 # A call to an MCP server: `asked` holds at its card, and at the others the server holds the call while the person acts and then does so.
 SERVED = {"served-echo": "SAID", "served-big": "xxxxxxxx", "served-fail": "mcp_tool_error", "served-refuse": "mcp_server_error",
           "served-crash": "mcp_server_exited", "served-close": "mcp_server_exited", "served-garbage": "mcp_protocol_error"}
 SERVING = ("asked", *SERVED)
+# A server that did this is gone for the rest of the chat: a later call to it ends at once with the same name.
+DYING = ("served-crash", "served-close", "served-garbage")
 HELD = ("waiting", "thinking", "streaming", "calling", "running", *SERVED)
 CARDS = ("early", "card", "asked")
+ASKS_AT_A_HOOK = tuple(f"notify={act}" for act in AT_A_HOOK["notify"])
+CARDS = (*CARDS, *ASKS_AT_A_HOOK)
 RUNNING = ("running", *SERVED)
 BEFORE_THE_ANSWER = ("session_start", "user_prompt", "pre_tool", "post_tool")
 TOLD = {"exit1": "exited with status 1", "hang": "timed out", "over": "the chat waits 5 s for session_end hooks"}
@@ -345,7 +349,7 @@ class Server(base.Server):
             begin_call(f"mcp__one__{place.partition('-')[2] or 'echo'}")
             arguments(json.dumps({"mark": f"RAN-{number}.", "go": f"go-{number}" if place in SERVED else ""}))
             end("tool_calls")
-        elif place in ("early", "card", "running") or place.startswith("pre_tool"):
+        elif place in ("early", "card", "running") or place.startswith(("pre_tool", "notify")):
             wait = f"; while [ ! -e go-{number} ]; do sleep 0.02; done" if place == "running" else ""
             begin_call("shell")
             arguments(json.dumps({"command": f"echo RAN-{number}. >> ran.txt{wait}"}))
@@ -644,6 +648,9 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                     person.rest("before the session's end")
                     play.renewed = True
                     first.write("/new\r")
+                if at_a_hook == "notify":
+                    first.until(lambda: first.screen.state == "blocked", 8)
+                    first.until(lambda: False, ARMED_S)
                 if first.until(lambda: read(os.path.join(folder, "hooks.txt")), 8):
                     play.reached.set()
             elif person.always and place in ("asked", "served-echo"):
@@ -657,7 +664,10 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                 if first.until(lambda: first.screen.state == "blocked", 8):
                     first.until(lambda: False, 0 if person.too_early else ARMED_S)
                     play.reached.set()
-                    if place in RUNNING:
+                    if gone_before(steps, number):
+                        first.write("y")
+                        person.rest("after a call to a server that is gone")
+                    elif place in RUNNING:
                         person.allow()
                         first.write("y")
                         ran = os.path.join(first.work, "ran.txt")
@@ -684,8 +694,10 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                     if base.processes_in(folder):
                         broken.append(f"processes: one outlives the chat after {person.ended}")
             open(os.path.join(first.work, f"go-{number}"), "w", encoding="utf-8").close()
-            held = {"session_end=hang": 2.5, "session_end=over": 5.5}.get(place, 0)
-            if not person.ended and acts.count("ctrlC") > 1 and first.until(lambda: first.child.poll() is not None, held + 0.5):
+            held = {"session_end=hang": 2.5, "notify=hang": 2.5, "session_end=over": 5.5}.get(place, 0)
+            # This server stays after it closed its output, and a chat that leaves gives it its time to end.
+            leaving = held + (3.5 if place == "served-close" else 0.5)
+            if not person.ended and acts.count("ctrlC") > 1 and first.until(lambda: first.child.poll() is not None, leaving):
                 person.ended = "quit"
             if person.ended:
                 break
@@ -693,7 +705,7 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                 first.until(lambda: False, held)
             person.rest(f"after {place}")
             if pace == "slow":
-                broken += judge_acts(place, acts, prompt, person.typed[typed_before:], newest(folder)[entries_before if place == "summarizing" or at_a_hook == "pre_compact" else 0 :], "\n".join(first.screen.rows()[-first.screen.height :]))
+                broken += judge_acts("idle" if gone_before(steps, number) else place, acts, prompt, person.typed[typed_before:], newest(folder)[entries_before if place == "summarizing" or at_a_hook == "pre_compact" else 0 :], "\n".join(first.screen.rows()[-first.screen.height :]))
             person.empty(f"after {place}, with what the composer held sent")
         if person.ended:
             if not first.until(lambda: first.child.poll() is not None, base.STOP_S):
@@ -724,7 +736,8 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
             raise Stuck("alive: still running after the last quit")
         last.drain()
         broken += judge_terminal(last.screen, termios.tcgetattr(last.slave)[3] == last.before[3], "quit")
-        again = Chat(binary, folder, port, ("-c", *config))
+        begun = any(entry["kind"] == "user" for entry in newest(folder))
+        again = Chat(binary, folder, port, (*(["-c"] if begun else []), *config))
         chats.append(again)
         person.chat = again
         person.rest("opened again")
@@ -858,7 +871,10 @@ def judge_hook(place, acts, facts):
     broken, sent = [], "\n".join(json.dumps(messages) for messages in facts["requests"])
     if hooked.LEAK in sent:
         broken.append("hook: what a failed one printed is in a request")
-    if {*ENDS, "esc", "ctrlC"} & set(acts) and (act != "over" or set(ENDS) & set(acts)):
+    if {*ENDS, *(("esc", "ctrlC") if hook != "notify" else ())} & set(acts) and (act != "over" or set(ENDS) & set(acts)):
+        return broken
+    # A notify hook that still runs is ended with its session.
+    if hook == "notify" and ("new" in acts or acts.count("ctrlC") > 1):
         return broken
     if act in TOLD and TOLD[act] not in re.sub(r"\s+", " ", facts["screen"]):
         broken.append(f"hook: that one {act} at {hook} is not on the screen")
@@ -883,6 +899,15 @@ def judge_served(place, acts, facts):
     return broken
 
 
+def judge_gone(place, number, facts):
+    """A call to a server that went at `place` ends in the name of that, and does not reach it."""
+    messages = [message for request in facts["requests"] for message in request]
+    calls = {call["id"] for message in messages for call in message.get("tool_calls") or () if f"RAN-{number}." in call["function"]["arguments"]}
+    ends = [base.content(message) for message in messages if message["role"] == "tool" and message["tool_call_id"] in calls]
+    broken = [] if ends and all(SERVED[place] in text for text in ends) else [f"mcp: a call after {place} does not end in {SERVED[place]}"]
+    return broken + ([f"mcp: a call after {place} reached the server"] if f"RAN-{number}." in facts["ran"] else [])
+
+
 def judge(facts):
     """The rules on a chat that came to rest every time; pure, so that --self-test can plant each one."""
     acts = [act for _, some in facts["steps"] for act in some]
@@ -890,8 +915,9 @@ def judge(facts):
     broken = list(dict.fromkeys(facts["faults"]))
     said = said_in(entries)
     broken += sorted(facts["odd"])
-    for place, some in facts["steps"]:
-        broken += judge_hook(place, some, facts) if "=" in place else judge_served(place, some, facts) if place in SERVING else []
+    for number, (place, some) in enumerate(facts["steps"], 1):
+        gone = gone_before(facts["steps"], number)
+        broken += judge_hook(place, some, facts) if "=" in place else judge_gone(gone, number, facts) if gone else judge_served(place, some, facts) if place in SERVING else []
     shown = re.sub(r"\s+", " ", screen)
     out_of_it = {"PROMPT-1."} if UNHEARD in shown or "blocked the prompt" in shown else set()
     if UNHEARD in shown and "up" not in acts and "PROMPT-1." in said:
@@ -997,7 +1023,7 @@ def steps_of(text):
 def acts_at(place):
     if place == "early":
         return ("yes", "no", "esc", "ctrlC")
-    if place in ("card", "asked"):
+    if place in ("card", "asked", *ASKS_AT_A_HOOK):
         return (*(("always",) if place == "asked" else ()), "yes", "no", "esc", "ctrlC", "mode", "resize", "inspect")
     return (*ACTS, "ctrlB") if place in RUNNING else ACTS
 
@@ -1035,10 +1061,21 @@ def stops_a_queue(steps):
     return any(place in HELD and len(acts) == 2 and acts[0] in TEXTS and acts[1] in ("esc", "ctrlC") for place, acts in steps)
 
 
+def gone_before(steps, number):
+    """The place, if any, at which the server went before the call at the place with this number."""
+    return next((place for place, _ in steps[: number - 1] if place in DYING), None) if steps[number - 1][0] in SERVED else None
+
+
+def is_clear(steps):
+    """Whether it is known if the server lives at the second place: a call that was stopped may or may not end it."""
+    (before, acts), (after, _) = steps
+    return not (before in DYING and (after == "asked" or after in SERVED and {"esc", "ctrlC"} & set(acts)))
+
+
 def orders(places, depth, steps=1):
     if steps == 2:
         one = [(place, (act,)) for place in places for act in (("always", "yes", "no", "esc", "ctrlC") if place == "asked" else ("yes", "no", "esc", "ctrlC") if place in CARDS else PAIRED)]
-        return [(pair, pace) for pair in itertools.product(one, repeat=2) for pace in ("slow",)]
+        return [(pair, pace) for pair in itertools.product(one, repeat=2) if is_clear(pair) for pace in ("slow",)]
     return [(((place, acts),), pace) for place in places for acts in sequences(place, depth) for pace in ("slow", "fast") if pace == "slow" or len(acts) > 1]
 
 
@@ -1131,6 +1168,10 @@ def self_test():
     def at_server(place, acts=(), sent="", screen="dead: x (mcp_start_failed)", **more):
         return len(judge_served(place, acts, {"requests": [[{"role": "tool", "content": sent}]], "screen": screen, **more}))
 
+    def after_the_server_went(sent, ran=""):
+        call = {"role": "assistant", "tool_calls": [{"id": "c2", "function": {"name": "x", "arguments": '{"mark": "RAN-2."}'}}]}
+        return len(judge_gone("served-crash", 2, {"requests": [[call, {"role": "tool", "tool_call_id": "c2", "content": sent}]], "ran": ran}))
+
     def heard(place, screen, acts=("esc",)):
         return fault(acts, entries=good, typed=("PROMPT-1.", "MSG-1.", "MSG-2."), steps=[(place, acts)], screen="ANSWER-1. TAIL-1.\nANSWER-2. TAIL-2." + screen)
 
@@ -1142,6 +1183,9 @@ def self_test():
     one = collections.Counter({"RAN-1.": 1})
     plants = [
         ("a clean chat", fault(), []),
+        ("a call to a server that is gone", after_the_server_went("one stopped (mcp_server_exited)"), 0),
+        ("a call to a server that is gone, ended otherwise", after_the_server_went("SAID"), 1),
+        ("a call that reached a server that is gone", after_the_server_went("(mcp_server_exited)", "RAN-2."), 1),
         ("a lost message", fault(entries=good[:2], seen={"ANSWER-1."}), ["said"]),
         ("a message that was sent and is not in the journal", fault(entries=good[:2], seen={"ANSWER-1."}, cleared={"MSG-2."}, asked=("MSG-2. go on",)), ["said"]),
         ("a message with no answer", fault(entries=[first, second, good[3]], seen=set()), ["answer"]),
@@ -1186,6 +1230,8 @@ def self_test():
         ("a failed hook that is told", at_hook("stop=exit1", screen="hook held exited with\nstatus 1"), 0),
         ("a failed hook that is not told", at_hook("stop=exit1"), 1),
         ("what a failed hook printed, sent", at_hook("stop=hang", ("esc",), sent=hooked.LEAK), 1),
+        ("a failed notify hook after a stop that is not told", at_hook("notify=exit1", ("esc",)), 1),
+        ("a notify hook ended with its session", at_hook("notify=exit1", ("esc", "new")), 0),
         ("a hook's context that is sent", at_hook("user_prompt=context", sent=hooked.SAID), 0),
         ("a hook's context that is not", at_hook("user_prompt=context"), 1),
         ("a blocked message that was sent", at_hook("user_prompt=block", sent="PROMPT-1. go"), 1),

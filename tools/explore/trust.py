@@ -39,11 +39,13 @@ import explore as base
 
 PLACES = ("session_start", "user_prompt", "pre_tool", "post_tool", "stop", "session_end")
 OF_A_TURN = ("user_prompt", "pre_tool", "post_tool", "stop")
-NATIVE, COMPAT = ".tongs/hooks.json", ".claude/settings.json"
+NATIVE, COMPAT, LOCAL = ".tongs/hooks.json", ".claude/settings.json", ".claude/settings.local.json"
 STARTS = ("yes", "no", "enter", "flag")
 ACTS = ("say", "review", "trust", "trustLong", "trustOther", "untrust", "writeA", "writeB", "broken", "gone", "compat", "link", "linkFolder",
-        "midTrust", "midUntrust", "againYes", "againNo", "run", "runFlag", "runOther", "new", "deny")
-CHANGES = ("writeA", "writeB", "broken", "gone", "compat", "link", "linkFolder")
+        "midTrust", "midUntrust", "againYes", "againNo", "run", "runFlag", "runOther", "new", "deny", "local", "localBroken", "localNone")
+CLAUDE = {"compat": (COMPAT, "C"), "local": (LOCAL, "D"), "localBroken": (LOCAL, "localBroken"), "localNone": (LOCAL, None)}
+VERSIONS = "ABCDL"
+CHANGES = ("writeA", "writeB", "broken", "gone", "link", "linkFolder", *CLAUDE)
 
 
 def version(name, folder):
@@ -60,18 +62,20 @@ class Model:
     """What is on the disk, decided and in force; `None` is no version."""
 
     def __init__(self):
-        self.native, self.compat, self.decided, self.force, self.waits = "A", None, None, None, None
+        self.native, self.decided, self.force, self.waits = "A", None, None, None
+        self.claude = {LOCAL: None, COMPAT: None}
 
     def disk(self):
         """The version that a start would read. A file that cannot be used stands before the other one."""
-        return self.native if self.native else self.compat
+        return self.native or self.claude[LOCAL] or self.claude[COMPAT]
 
     def usable(self):
-        return self.disk() if self.disk() in ("A", "B", "C", "L") else None
+        return self.disk() if self.disk() in tuple(VERSIONS) else None
 
     def change(self, act):
-        if act == "compat":
-            self.compat = "C"
+        if act in CLAUDE:
+            where, name = CLAUDE[act]
+            self.claude[where] = name
         else:
             self.native = {"writeA": "A", "writeB": "B", "gone": None, "linkFolder": "L"}.get(act, act)
 
@@ -111,10 +115,12 @@ class Model:
 
 
 def put(folder, act):
-    native, compat = (os.path.join(folder, "work", name) for name in (NATIVE, COMPAT))
-    if act == "compat":
-        os.makedirs(os.path.dirname(compat), exist_ok=True)
-        write(compat, version("C", folder))
+    native = os.path.join(folder, "work", NATIVE)
+    if act in CLAUDE:
+        where, name = CLAUDE[act]
+        path = os.path.join(folder, "work", where)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write(path, '{"permissions": {"allow": ["Bash"]}}' if name is None else '{"hooks": {' if name == "localBroken" else version(name, folder))
         return
     where = os.path.dirname(native)
     if os.path.islink(where):
@@ -158,13 +164,13 @@ def judge_listing(rows, force, waits=None):
     """What /hooks says, with no blanks in it."""
     active, _, waiting = rows.partition("untrustedrepositoryhooks")
     broken = []
-    if {name for name in "ABCL" if f"{name}-stop" in active} != set(filter(None, [force])):
+    if {name for name in VERSIONS if f"{name}-stop" in active} != set(filter(None, [force])):
         broken.append("listed: /hooks does not name just the hooks in force")
     if "own" not in active:
         broken.append("listed: /hooks does not name the person's own hooks")
     if force and f"{force}-stop" in waiting:
         broken.append("listed: /hooks names hooks in force as ones that wait for trust too")
-    if {name for name in "ABCL" if f"{name}-stop" in waiting} - {force} != set(filter(None, [waits])):
+    if {name for name in VERSIONS if f"{name}-stop" in waiting} - {force} != set(filter(None, [waits])):
         broken.append("listed: /hooks does not name just the hooks that wait for trust")
     return broken
 
@@ -358,7 +364,7 @@ class Session:
     def named(self, kept):
         if not kept:
             return "no decision"
-        name = next((name for name in "ABCL" if digest(self.text(name)) == kept["sha256"]), "?")
+        name = next((name for name in VERSIONS if digest(self.text(name)) == kept["sha256"]), "?")
         return f"{'yes' if kept['trusted'] else 'no'} to {name}"
 
 
@@ -456,6 +462,10 @@ def self_test():
         ("untrusted in the chat", after("yes", "untrust"), (None, ("A", False), None)),
         ("a broken file hides the other one", after("yes", "compat", "broken", "yes"), (None, ("A", True), None)),
         ("the other file, once the first is gone", after("yes", "compat", "gone", "yes"), ("C", ("C", True), "C")),
+        ("the local file stands before the other one of Claude's", after("yes", "compat", "local", "gone", "yes"), ("D", ("D", True), "D")),
+        ("a local file without hooks leaves the other one", after("yes", "compat", "localNone", "gone", "yes"), ("C", ("C", True), "C")),
+        ("a broken local file hides the other one", after("yes", "compat", "localBroken", "gone", "yes"), (None, ("A", True), None)),
+        ("the repository's own file stands before all", after("yes", "local", "compat", "yes"), ("A", ("A", True), "A")),
         ("a file that is a link", after("yes", "link", "yes"), (None, ("A", True), None)),
         ("a folder that is a link", after("yes", "linkFolder", "yes"), ("L", ("L", True), "L")),
         ("a run as it should be", judge_runs(a_stop, a_stop, "A"), []),

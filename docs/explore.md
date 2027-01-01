@@ -7,6 +7,7 @@ reason or cannot go on in its session? It needs Linux (it reads `/proc`), Python
 
 ```
 tools/explore/run.sh target/release/tongs                                        # the standard explorations
+tools/explore/run.sh target/release/tongs --whole                                # nothing sampled, for a release candidate
 python3 tools/explore/explore.py --binary PATH --events core --depth 3           # 19,683 orders
 python3 tools/explore/explore.py --binary PATH --order 'cut > callCut > read' --dump /tmp/run.json
 python3 tools/explore/explore.py --binary PATH --order 'read > stopRunning > text' --how kill
@@ -91,13 +92,17 @@ the runtime starts the work, makes or refuses the branch, opens the session or d
 screen know whether it runs; Esc, at most four times, stops it. In the end: every text was sent once, stands in the composer, was cleared by Ctrl-C or by an Esc that gives up an edit, or a row says that it was not sent; and the chat quits.
 
 `cargo test` runs the orders of up to two acts of a person, and of three where they are a message, a `!` line, Esc, Ctrl-C, Ctrl-D, `/new` or a signal, with every step of the
-runtime between them. All acts, three or more of them, on a release candidate:
+runtime between them. All acts, three of them, and two beside a letter or a job, on a release candidate (1,472,744 orders, 133 s on 20 cores of aarch64, 2027-01-02; `TONGS_ORDERS=4` in front plays four, which nobody has timed):
 
 ```
-TONGS_ORDERS=4 cargo test -p tongs-cli --bin tongs orders::every_longer -- --ignored --nocapture
+cargo test -p tongs-cli --bin tongs orders:: -- --ignored --nocapture --test-threads 1
 ```
 
-Not in it: letters, jobs, a compaction by the policy, a switch to an existing branch, the keys of the tree or the list while a session opens or a move is out. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
+Two more sets have a letter from another session come at every place of an order, and a job that the model starts and that ends: a letter is read once or said to be unread, and does not
+wait in a free chat; the end of a job wakes a free chat; and a quit or a move to another session names a job that still runs before it ends it. 3,684 and 30,264 orders by default, 666,801 and 212,819 of two acts.
+Five builds, each with one of these broken on purpose, were found.
+
+Not in it: a letter and a job in one order, two letters, a compaction by the policy, a switch to an existing branch, the keys of the tree or the list while a session opens or a move is out. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
 message of a run that failed or was dropped is in the session (the chat says that the run failed); and which message a `not_sent` row is about.
 
 ### Markdown, in parts
@@ -168,17 +173,17 @@ Every hook is run with 14 orders of model and server events, and the session the
 place is come to, a failure is told each time by its name, nothing that a failed hook printed is sent, a denied command does not run and any other does, what a hook
 adds is in the requests once, and the model is sent back at most twice. `stop` stops the run while a hook is running, in the five ways of `explore.py`.
 
-`chat.py --places hooks` has a person act while a hook runs: one that holds the chat at one of seven places (all but `notify`) and then passes, adds,
+`chat.py --places hooks` has a person act while a hook runs: one that holds the chat at one of seven places, or runs beside a card (`notify`), and then passes, adds,
 denies, blocks, sends back, fails, or hangs until its timeout (a `session_end` hook also past the 5 s that a chat waits). The acts and the rules are the chat's, and: a failed hook is on the screen, what a hook adds is in a
-request, a blocked message is in none, and a message that a stop kept out of the session is said to be out of it. 570 orders of one act, 14,910 of one or two.
+request, a blocked message is in none, and a message that a stop kept out of the session is said to be out of it. 606 orders of one act, 15,618 of one or two.
 
-Not in it: a `notify` hook in the chat, battle's own hooks, the words of the rows.
+Not in it: a `notify` hook at the end of a turn or a question, battle's own hooks, the words of the rows.
 
 ## MCP servers in the chat
 
 `chat.py --places mcp` gives the chat two scripted MCP servers, one of which ends at its start, and has a person act at the card of a call (`asked`) and while a server holds a call and then answers, answers
 with 200,000 bytes, fails, refuses, ends, closes its output or writes what is no JSON (`served-echo` and the rest). The acts and the rules are the chat's, and: the call ends in its result or in the name
-that `docs/mcp.md` gives, `a` on the card lets the next call of that tool go without one, a call that was refused does not reach the server, and the server that failed is told. 153 orders of one act; `run.sh` has one of two places for `a`.
+that `docs/mcp.md` gives, `a` on the card lets the next call of that tool go without one, a call that was refused does not reach the server, and the server that failed is told. 153 orders of one act, and 3,265 of one act at each of two places, where a call to a server that is gone ends in the same name and does not reach it; `run.sh` has one of two places for `a`.
 
 Not in it: a signal or a key while the servers start (`chat_pty.rs` has those), the rows of `/mcp`, a server that is gone or offers other tools when the session is opened again, a server that the chat must kill at its end.
 
@@ -187,18 +192,18 @@ Not in it: a signal or a key while the servers start (`chat_pty.rs` has those), 
 `tools/explore/trust.py` opens a chat in a folder that carries hooks, answers its question, and then changes the files and the decision.
 
 ```
-python3 tools/explore/trust.py --binary PATH                                      # two acts after the start, 2,028 orders
+python3 tools/explore/trust.py --binary PATH                                      # two acts after the start, 2,604 orders
 python3 tools/explore/trust.py --binary PATH --order 'yes: writeB say trust untrust' --dump FOLDER
 ```
 
 - **Starts**: yes, no, an empty line, and `--trust-project-hooks`.
-- **Acts**: the hooks file becomes another version, broken, a link, a file in a linked folder, or goes; a second file, `.claude/settings.json`, comes; `/hooks trust`
+- **Acts**: the hooks file becomes another version, broken, a link, a file in a linked folder, or goes; a second file, `.claude/settings.json`, comes, and a third, `.claude/settings.local.json`, with hooks, broken, or without any; `/hooks trust`
   with no hash, the right one, its long form, a wrong one and a word; `/hooks untrust`; a decision while the model answers; a message; `/new`; the chat closed
   and opened again; `tongs run` with no flag, the right hash and a wrong one.
 - **Rules**: a small model of the promises (which version is on the disk, decided and in force) stands beside tongs and is compared after every act: which hooks
   ran, whether the start asks and shows each command, what the config file holds, what `/hooks` lists, and what a start or a run says that it left out.
 
-Not in it: a config file that cannot be written (a unit test has it), `.claude/settings.local.json`, a script that a trusted hook calls.
+Not in it: a config file that cannot be written (a unit test has it), a script that a trusted hook calls.
 
 ## Stop checks
 

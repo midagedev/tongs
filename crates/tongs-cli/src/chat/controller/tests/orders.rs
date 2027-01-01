@@ -4,6 +4,7 @@ use crate::chat::engines::Connected;
 use tongs_core::entry::{CommandEnd, CommandEntry};
 use tongs_core::journal::Lost;
 use tongs_core::run::{CommandOutcome, RunEnd};
+use tongs_core::tools::JobEnd;
 
 use super::*;
 
@@ -34,9 +35,12 @@ enum Act {
     Fails,
     Done,
     Dropped,
+    Letter,
+    JobStarts,
+    JobEnds,
 }
 
-const ACTS: [Act; 25] = [
+const ACTS: [Act; 28] = [
     Act::Say,
     Act::Bang,
     Act::Draft,
@@ -62,6 +66,9 @@ const ACTS: [Act; 25] = [
     Act::Fails,
     Act::Done,
     Act::Dropped,
+    Act::Letter,
+    Act::JobStarts,
+    Act::JobEnds,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,6 +111,16 @@ struct Out {
     stop: Stop,
 }
 
+#[derive(Debug, Default)]
+struct Job {
+    runs: Option<bool>,
+    news: u64,
+    woken_for: u64,
+    was_started: bool,
+    is_named: bool,
+    is_after_a_quit: bool,
+}
+
 struct World {
     rig: Rig,
     out: Option<Out>,
@@ -120,6 +137,10 @@ struct World {
     answer: Option<Result<Decision, oneshot::error::TryRecvError>>,
     faults: Vec<String>,
     screen: String,
+    letters: Vec<String>,
+    letters_read: Vec<String>,
+    job: Job,
+    was_refused: bool,
 }
 
 impl World {
@@ -145,6 +166,10 @@ impl World {
             answer: None,
             faults: Vec::new(),
             screen: String::new(),
+            letters: Vec::new(),
+            letters_read: Vec::new(),
+            job: Job::default(),
+            was_refused: false,
         };
         world.take();
         world
@@ -192,10 +217,14 @@ impl World {
             }
             Act::Done => out.is_some() && (!in_run || stage == Some(Stage::Ended)),
             Act::Dropped => stopped,
+            Act::Letter => self.letters.is_empty(),
+            Act::JobStarts => in_run && stage == Some(Stage::Heard) && !self.job.was_started,
+            Act::JobEnds => self.job.runs == Some(true),
         }
     }
 
     fn act(&mut self, act: Act) {
+        self.see_the_job_s_name();
         self.acted = Some(act);
         match act {
             Act::Say => self.write("say", true),
@@ -232,7 +261,13 @@ impl World {
                     self.cleared_once_through.extend(stood);
                 }
             }
-            Act::CtrlD => self.rig.key(Key::ctrl('d')),
+            Act::CtrlD => {
+                // WHY: a job that a turn starts while the quit already stops it cannot be named before that quit.
+                let was_stopped = self.is_being_stopped();
+                self.rig.key(Key::ctrl('d'));
+                self.job.is_after_a_quit |=
+                    !self.job.was_started && !was_stopped && self.is_being_stopped();
+            }
             Act::Up => {
                 self.has_recalled = true;
                 self.rig.key(Key::plain(KeyCode::Up));
@@ -283,6 +318,20 @@ impl World {
             }
             Act::Done => self.done(),
             Act::Dropped => self.dropped(),
+            Act::Letter => {
+                let text = format!("letter{}.", self.letters.len() + 1);
+                self.letters.push(text.clone());
+                self.rig.chat.post.arrived(text);
+            }
+            Act::JobStarts => {
+                self.job.runs = Some(true);
+                self.job.was_started = true;
+                self.job.is_after_a_quit &= self.is_being_stopped();
+            }
+            Act::JobEnds => {
+                self.job.runs = Some(false);
+                self.job.news = 1;
+            }
         }
         self.take();
         self.hear_the_answer();
@@ -308,6 +357,12 @@ impl World {
             .lines()
             .filter(|row| !row.contains("· queued"))
             .collect()
+    }
+
+    fn is_being_stopped(&self) -> bool {
+        self.out
+            .as_ref()
+            .is_some_and(|out| out.cancel.is_cancelled())
     }
 
     fn is_asked(&self) -> bool {
@@ -365,8 +420,15 @@ impl World {
             ),
             Stage::Started if !out.cancel.is_cancelled() => {
                 out.was_heard = true;
+                self.was_refused = false;
+                // WHY: a job's end is told where a request of a turn opens, not where the turn ends, and never to a summary.
+                if !matches!(out.work, Work::Compaction) {
+                    self.job.news = 0;
+                    self.job.woken_for = 0;
+                }
                 if let Work::Turn(text) = &out.work {
                     self.heard.push(text.clone());
+                    self.letters_read.push(text.clone());
                 }
                 (Event::TurnStarted { turn: 1 }, Stage::Heard)
             }
@@ -413,11 +475,14 @@ impl World {
                 })));
             return;
         }
+        // WHY: a letter that was not heard comes again, so no row says that it was not sent.
         if let Work::Turn(text) = &out.work
             && !out.was_heard
+            && !self.letters.contains(text)
         {
             self.unheard.push(text.clone());
         }
+        self.was_refused |= out.work.runs() && !out.was_heard;
         match out.work {
             Work::Turn(_) | Work::Compaction | Work::Resume => {
                 let typed = matches!(out.work, Work::Turn(_));
@@ -434,8 +499,15 @@ impl World {
                 };
                 self.rig.chat.connected(Finish::Returned(end));
             }
-            Work::Opening => self.rig.chat.made(Ok((session(2), Replay::default()))),
+            // WHY: a job belongs to the session that started it.
+            Work::Opening => {
+                self.job.runs = None;
+                self.job.news = 0;
+                self.rig.chat.made(Ok((session(2), Replay::default())));
+            }
             Work::Visit => {
+                self.job.runs = None;
+                self.job.news = 0;
                 self.rig
                     .chat
                     .opened(Ok((session(3), Replay::default(), Held::Empty)));
@@ -471,6 +543,7 @@ impl World {
 
     fn fail(&mut self) {
         self.cleared_once_through.clear();
+        self.was_refused = true;
         let Some(out) = &mut self.out else { return };
         let refusal = tongs_core::events::Refusal::of(&"connect: the engine went away");
         if matches!(out.work, Work::Opening) {
@@ -516,6 +589,7 @@ impl World {
     }
 
     fn dropped(&mut self) {
+        self.was_refused = true;
         let Some(out) = self.out.take() else { return };
         // WHY: a dropped run says so itself, and its message may or may not be in the session.
         if let Work::Turn(text) = &out.work
@@ -578,6 +652,22 @@ impl World {
     }
 
     fn take(&mut self) {
+        self.take_what_is_asked();
+        // WHY: the runtime asks these after each thing that it told the chat.
+        if self.rig.chat.ending().is_none() {
+            self.rig.chat.letter_due();
+            self.take_what_is_asked();
+            let jobs = self
+                .job
+                .runs
+                .map(|runs| super::jobs::view(3, "serve", (!runs).then_some(JobEnd::Stopped), 7));
+            self.rig.chat.jobs_now(jobs.into_iter().collect());
+            self.rig.chat.job_ended(self.job.news);
+            self.take_what_is_asked();
+        }
+    }
+
+    fn take_what_is_asked(&mut self) {
         for action in self.asked() {
             self.is_a_retry = self.acted == Some(Act::Retry);
             let (work, cancel) = if let Action::Prompt { text, cancel } = action {
@@ -589,7 +679,10 @@ impl World {
                 (Work::Shell(command), cancel)
             } else if let Action::Connect { cancel, .. } = action {
                 (Work::Switch, cancel)
-            } else if let Action::Resume { cancel, .. } = action {
+            } else if let Action::Resume { cancel, woken } = action {
+                if woken {
+                    self.job.woken_for = self.job.news;
+                }
                 (Work::Resume, cancel)
             } else if let Action::Branch { leave, .. } | Action::Switch { leave, .. } = action {
                 // WHY: an edit that waits for its branch holds no keys: what is typed then is the running screen's.
@@ -601,6 +694,7 @@ impl World {
                 (Work::Move, leave)
             } else if matches!(action, Action::New | Action::Open { .. }) {
                 self.typed_before_opening = self.typed.len();
+                self.names_the_job("a move to another session");
                 let work = if matches!(action, Action::New) {
                     Work::Opening
                 } else {
@@ -625,8 +719,25 @@ impl World {
         }
     }
 
+    fn see_the_job_s_name(&mut self) {
+        // WHY: seen before the next act, so a move or a quit that names the job and goes at once is found.
+        if self.job.runs == Some(true) && !self.job.is_named {
+            self.job.is_named = self.rig.draw().contains("(jobs_running)");
+        }
+    }
+
+    fn names_the_job(&mut self, what: &str) {
+        if self.job.runs == Some(true) && !self.job.is_named {
+            self.faults
+                .push(format!("{what} says nothing of a job that runs"));
+        }
+    }
+
     fn check(&mut self) {
         if self.rig.chat.ending().is_some() {
+            if self.rig.chat.ending() == Some(Exit::Ok) && !self.job.is_after_a_quit {
+                self.names_the_job("a quit");
+            }
             if let Some(out) = &self.out
                 && !matches!(out.work, Work::Opening | Work::Visit)
             {
@@ -748,6 +859,31 @@ impl World {
             self.faults
                 .push("a question is left without an answer".to_owned());
         }
+        // WHY: both wait for the person's text, a letter for a run that gets through too, and one piece of news wakes once.
+        let is_free = self.rig.chat.ending().is_none()
+            && self.rig.chat.ui.state().takes_letters()
+            && self.rig.chat.ui.state().untouched();
+        if is_free && self.job.news > self.job.woken_for {
+            self.faults
+                .push("a job's end wakes nobody in a free chat".to_owned());
+        }
+        for text in &self.letters {
+            if is_free && !self.was_refused && !self.letters_read.contains(text) {
+                self.faults
+                    .push(format!("{text} waits though the chat is free"));
+            }
+            let times = self
+                .letters_read
+                .iter()
+                .filter(|heard| heard.contains(text.as_str()))
+                .count();
+            if times == 0 && !self.rig.chat.post.is_unread() {
+                self.faults.push(format!("{text} is lost without a word"));
+            }
+            if times > 1 {
+                self.faults.push(format!("{text} was sent {times} times"));
+            }
+        }
         let lives = self.rig.chat.ending().is_none();
         if !lives {
             let last = self.rig.chat.finish();
@@ -799,9 +935,17 @@ impl World {
             }
         }
         if lives {
+            self.see_the_job_s_name();
             self.rig.key(Key::ctrl('c'));
             self.rig.key(Key::ctrl('d'));
             self.take();
+            if self.job.runs == Some(true) {
+                if self.rig.chat.ending().is_some() {
+                    self.names_the_job("a quit");
+                }
+                self.rig.key(Key::ctrl('d'));
+                self.take();
+            }
             if self.rig.chat.ending().is_none() {
                 self.faults.push("an idle chat does not quit".to_owned());
             }
@@ -834,6 +978,7 @@ fn played(order: &[Act]) -> World {
 struct Acts {
     any: usize,
     often_in_a_fault: usize,
+    besides: &'static [Act],
 }
 
 type Found = BTreeMap<String, (usize, Vec<Act>)>;
@@ -876,6 +1021,9 @@ fn longer(order: &[Act], acts: Acts, world: &World) -> Vec<Vec<Act>> {
         .iter()
         .all(|act| !act.is_a_person_s() || act.is_often_in_a_fault());
     let may = |act: Act| {
+        if matches!(act, Act::Letter | Act::JobStarts | Act::JobEnds) {
+            return acts.besides.contains(&act);
+        }
         !act.is_a_person_s()
             || typed < acts.any
             || (typed < acts.often_in_a_fault && are_often && act.is_often_in_a_fault())
@@ -1000,6 +1148,7 @@ fn every_short_order_of_acts_and_of_the_runtime_s_answers_keeps_the_promises() {
     report(Acts {
         any: 2,
         often_in_a_fault: 3,
+        besides: &[],
     });
 }
 
@@ -1014,5 +1163,46 @@ fn every_longer_order_keeps_them_too() {
     report(Acts {
         any: acts,
         often_in_a_fault: acts,
+        besides: &[],
+    });
+}
+
+const JOBS: &[Act] = &[Act::JobStarts, Act::JobEnds];
+
+#[test]
+fn a_letter_in_every_short_order_is_read_once_or_said_to_be_unread() {
+    report(Acts {
+        any: 1,
+        often_in_a_fault: 1,
+        besides: &[Act::Letter],
+    });
+}
+
+#[test]
+fn a_job_in_every_short_order_is_told_before_a_quit_ends_it() {
+    report(Acts {
+        any: 1,
+        often_in_a_fault: 2,
+        besides: JOBS,
+    });
+}
+
+#[test]
+#[ignore = "hundreds of thousands of orders: run it on a release candidate"]
+fn a_letter_in_every_longer_order_is_read_once_too() {
+    report(Acts {
+        any: 2,
+        often_in_a_fault: 2,
+        besides: &[Act::Letter],
+    });
+}
+
+#[test]
+#[ignore = "hundreds of thousands of orders: run it on a release candidate"]
+fn a_job_in_every_longer_order_is_told_too() {
+    report(Acts {
+        any: 2,
+        often_in_a_fault: 2,
+        besides: JOBS,
     });
 }
