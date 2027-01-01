@@ -295,6 +295,42 @@ def notes(room, case, seen):
     return broken
 
 
+def judge_config(ends, text, old, mode, left):
+    broken = ["config: a change is refused"] if any(ends) else []
+    if any(text.count(f'"e{nth}"') != 1 for nth, status in enumerate(ends) if not status):
+        broken.append("config: a change that was said to be written is not in the file once")
+    if old != "none" and ("// kept" not in text or '"max_turns": 7' not in text or mode != (0o400 if old == "readonly" else 0o600)):
+        broken.append("config: what was in the file, or its mode, is not kept")
+    if left:
+        broken.append("config: a half made file is left")
+    return broken
+
+
+def judge_locked(ended_itself, raw, status, sent):
+    """A second chat in a session that is open."""
+    broken = [] if ended_itself else ["locked: a second chat in an open session does not end"]
+    if b"locked" not in raw or status == 0:
+        broken.append(f"locked: a second chat is not refused so, status {status}")
+    if sent:
+        broken.append("locked: a refused chat sent a request")
+    return broken
+
+
+def judge_own(journals, held):
+    """A new chat beside it: its message is in a session of its own."""
+    if sum('"Mine."' in text for text in journals) != 1 or "Mine." in held:
+        return ["beside: its message is not in a session of its own, once"]
+    return []
+
+
+def judge_first(before, after, rested, at_the_end):
+    """The chat that had the session: nothing beside it wrote there, and it goes on."""
+    broken = [] if before == after else ["intact: what was beside it changed the journal"]
+    if not rested or at_the_end.count('"More."') != 1:
+        broken.append("intact: the chat that had the session does not go on")
+    return broken
+
+
 def config(room, case, seen):
     """`N [OLD]`: so many at the same instant, on no file, on one with a comment, or on one that is read-only."""
     count, old = case.split()
@@ -311,13 +347,9 @@ def config(room, case, seen):
     ends = [(*child.communicate(timeout=base.HANG_S), child.returncode) for child in children]
     paths = [path] if old != "none" else glob.glob(os.path.join(room.folder, ".config", "tongs", "config.json"))
     text = "".join(open(one, encoding="utf-8").read() for one in paths)
-    broken = ["config: a change is refused"] if any(status for _, _, status in ends) else []
-    if any(text.count(f'"e{nth}"') != 1 for nth, (_, _, status) in enumerate(ends) if not status):
-        broken.append("config: a change that was said to be written is not in the file once")
-    if old != "none" and ("// kept" not in text or '"max_turns": 7' not in text or os.stat(path).st_mode & 0o777 != (0o400 if old == "readonly" else 0o600)):
-        broken.append("config: what was in the file, or its mode, is not kept")
-    if any(".tongs-" in name for one in paths for name in os.listdir(os.path.dirname(one))):
-        broken.append("config: a half made file is left")
+    mode = os.stat(path).st_mode & 0o777 if old != "none" else None
+    left = any(".tongs-" in name for one in paths for name in os.listdir(os.path.dirname(one)))
+    broken = judge_config([status for _, _, status in ends], text, old, mode, left)
     seen.update(ends=ends, text=text)
     return broken
 
@@ -352,11 +384,9 @@ def chats(room, case, seen):
             second = chatting.Chat(room.binary, room.folder, port, {"chat -c": ("-c",), "chat --session": ("--session", session)}.get(words, ()))
             others.append(second)
             if words in ("chat -c", "chat --session"):
-                if not second.until(lambda: second.child.poll() is not None, QUICK_S):
-                    broken.append("locked: a second chat in an open session does not end")
+                ended_itself = second.until(lambda: second.child.poll() is not None, QUICK_S)
                 second.drain()
-                if b"locked" not in second.raw or second.child.poll() == 0:
-                    broken.append(f"locked: a second chat is not refused so, status {second.child.poll()}")
+                broken += judge_locked(ended_itself, second.raw, second.child.poll(), len(room.desk.bodies) - sent)
             else:
                 if not rests(second):
                     broken.append("beside: a new chat does not come to rest")
@@ -372,18 +402,14 @@ def chats(room, case, seen):
                 second.write("Mine.\r")
                 if not second.until(lambda: "ANSWER" in second.screen.text(), QUICK_S) or not rests(second):
                     broken.append("beside: a chat in a session of its own gets no answer")
-                if sum('"Mine."' in text for text in room.journals().values()) != 1 or "Mine." in chatting.read(path):
-                    broken.append("beside: its message is not in a session of its own, once")
-            if words in ("chat -c", "chat --session") and len(room.desk.bodies) != sent:
-                broken.append("locked: a refused chat sent a request")
-        if chatting.read(path) != before:
-            broken.append("intact: what was beside it changed the journal")
+                broken += judge_own(room.journals().values(), chatting.read(path))
+        after = chatting.read(path)
         room.go()
         if not rests(first):
             broken.append("intact: the chat that had the session does not come to rest")
         first.write("More.\r")
-        if not first.until(lambda: '"More."' in chatting.read(path), QUICK_S) or not rests(first) or chatting.read(path).count('"More."') != 1:
-            broken.append("intact: the chat that had the session does not go on")
+        rested = first.until(lambda: '"More."' in chatting.read(path), QUICK_S) and rests(first)
+        broken += judge_first(before, after, rested, chatting.read(path))
         for chat in (*others, first):
             for _ in range(3):
                 if chat.child.poll() is None:
@@ -467,6 +493,7 @@ def self_test():
         return judge_second(words, {"status": status, "err": err, "events": [], "seconds": seconds}, sent)
 
     whole = line("a") + line("b", "a")
+    kept = '// kept "max_turns": 7 '
     cases = [
         (None, judge_journal(whole)),
         ("intact: the journal ends", judge_journal(whole[:-1])),
@@ -481,6 +508,25 @@ def self_test():
         ("beside: `sessions` ends", second("sessions", 75, "locked")),
         ("beside: `run` took", second("run", seconds=QUICK_S + 1)),
         ("beside: `run` hangs", second("run", err=" STILL RUNNING")),
+        (None, judge_config([0, 0], kept + '"e0" "e1"', "commented", 0o600, False)),
+        (None, judge_config([0], '"e0"', "none", None, False)),
+        ("config: a change is refused", judge_config([0, 1], kept + '"e0"', "commented", 0o600, False)),
+        ("config: a change that was said", judge_config([0, 0], kept + '"e0"', "commented", 0o600, False)),
+        ("config: what was in", judge_config([0], '"e0"', "commented", 0o600, False)),
+        ("config: what was in", judge_config([0], kept + '"e0"', "readonly", 0o600, False)),
+        ("config: a half made", judge_config([0], kept + '"e0"', "commented", 0o600, True)),
+        (None, judge_locked(True, b"locked: process 7", 75, 0)),
+        ("locked: a second chat in", judge_locked(False, b"locked", None, 0)),
+        ("locked: a second chat is not", judge_locked(True, b"io", 74, 0)),
+        ("locked: a second chat is not", judge_locked(True, b"locked", 0, 0)),
+        ("locked: a refused chat", judge_locked(True, b"locked", 75, 1)),
+        (None, judge_own([whole, '"Mine."'], whole)),
+        ("beside: its message", judge_own([whole, whole], whole)),
+        ("beside: its message", judge_own(['"Mine."', whole], '"Mine."')),
+        (None, judge_first(whole, whole, True, whole + '"More."')),
+        ("intact: what was beside", judge_first(whole, whole + line("c", "b"), True, '"More."')),
+        ("intact: the chat that had", judge_first(whole, whole, True, whole)),
+        ("intact: the chat that had", judge_first(whole, whole, False, '"More."')),
     ]
     wrong = [(wanted, found) for wanted, found in cases
              if (found if wanted is None else not any(line.startswith(wanted) for line in found))]

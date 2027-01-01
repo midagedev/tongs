@@ -224,6 +224,7 @@ impl World {
     }
 
     fn act(&mut self, act: Act) {
+        self.see_the_job_s_name();
         self.acted = Some(act);
         match act {
             Act::Say => self.write("say", true),
@@ -704,8 +705,14 @@ impl World {
         }
     }
 
+    fn see_the_job_s_name(&mut self) {
+        // WHY: seen before the next act, so a move or a quit that names the job and goes at once is found.
+        if self.job.runs == Some(true) && !self.job.is_named {
+            self.job.is_named = self.rig.draw().contains("(jobs_running)");
+        }
+    }
+
     fn names_the_job(&mut self, what: &str) {
-        self.job.is_named |= self.rig.draw().contains("(jobs_running)");
         if self.job.runs == Some(true) && !self.job.is_named {
             self.faults
                 .push(format!("{what} says nothing of a job that runs"));
@@ -915,6 +922,7 @@ impl World {
             }
         }
         if lives {
+            self.see_the_job_s_name();
             self.rig.key(Key::ctrl('c'));
             self.rig.key(Key::ctrl('d'));
             self.take();
