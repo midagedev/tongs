@@ -5,7 +5,8 @@ use crate::BoxFuture;
 use crate::clock::Clock;
 use crate::engine::CallId;
 use crate::entry::{
-    Class, Entry, EntryBody, FieldBuf, Folder, FormatError, Kind, ToolEntry, ToolResult, Why,
+    Class, Entry, EntryBody, FieldBuf, Folder, FormatError, Kind, Origin, ToolEntry, ToolResult,
+    Why,
 };
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::image::{
@@ -41,10 +42,49 @@ impl fmt::Display for ReloadCause {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lost {
+    Message,
+    Answer,
+    Result,
+}
+
+impl Lost {
+    fn with(body: &EntryBody) -> Option<Self> {
+        match body {
+            EntryBody::User(user) if user.origin == Origin::Typed => Some(Self::Message),
+            EntryBody::Assistant(_) | EntryBody::Partial(_) => Some(Self::Answer),
+            EntryBody::Tool(_) => Some(Self::Result),
+            EntryBody::User(_)
+            | EntryBody::Header(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Note(_)
+            | EntryBody::Hook(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
+            | EntryBody::Policy(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("{error}")]
+    NotWritten {
+        lost: Option<Lost>,
+        #[source]
+        error: Box<StoreError>,
+    },
     #[error(transparent)]
     Format(#[from] FormatError),
     #[error(transparent)]
@@ -505,7 +545,13 @@ impl Journal {
         let durability = durability.max(floor(entry.kind()));
 
         self.standing = Standing::Unsettled;
-        self.store.append(&self.session, &line, durability).await?;
+        self.store
+            .append(&self.session, &line, durability)
+            .await
+            .map_err(|error| JournalError::NotWritten {
+                lost: Lost::with(&entry.body),
+                error: Box::new(error),
+            })?;
         self.standing = Standing::Settled(Tail::after(durability));
 
         let line_num = u64::try_from(self.tree.len())

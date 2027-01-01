@@ -10,6 +10,7 @@ use tongs_core::events::{
 };
 use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::inbox::Sender;
+use tongs_core::journal::Lost;
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{CacheBreak, Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
@@ -904,6 +905,9 @@ pub(crate) fn refusal_of(refusal: &Refusal) -> UiEvent {
 }
 
 pub(crate) fn refusal_texts(refusal: &Refusal) -> (String, String) {
+    if let Some(lost) = refusal.lost() {
+        return (words_of(refusal), lost_next(lost).to_owned());
+    }
     let next_step = match (refusal.relief(), refusal.name(), refusal.next_step()) {
         (Some(Relief::Compact), _, _) => COMPACT_NEXT.to_owned(),
         (Some(Relief::Alone), _, _) => ALONE_NEXT.to_owned(),
@@ -976,6 +980,20 @@ const COMPACT_NEXT: &str =
     "/compact summarizes what came before the last step; or branch earlier (/tree), or start /new";
 
 const ALONE_NEXT: &str = "this turn does not fit with anything before it: branch earlier (/tree), start /new, or serve the model with a larger context";
+
+const fn lost_next(lost: Lost) -> &'static str {
+    match lost {
+        Lost::Message => {
+            "your message is not in the session, and the model does not read it: once the disk can be written, send it again"
+        }
+        Lost::Answer => {
+            "the model's last answer may not be in the session, and then the model does not read it: say in your next message what matters of it"
+        }
+        Lost::Result => {
+            "the last call's result may not be in the session, and then the model does not read it: see what the call did before you ask for it again"
+        }
+    }
+}
 
 const UNFINISHED: [&str; 5] = [
     "stream_error",

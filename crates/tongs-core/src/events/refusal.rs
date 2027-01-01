@@ -2,12 +2,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::compaction::Relief;
+use crate::journal::Lost;
 use crate::run::RunError;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Refusal {
     text: Arc<str>,
     relief: Option<Relief>,
+    lost: Option<Lost>,
 }
 
 const NEXT: &str = " — ";
@@ -18,6 +20,7 @@ impl Refusal {
         Self {
             text: Arc::from(error.to_string()),
             relief: None,
+            lost: None,
         }
     }
 
@@ -25,6 +28,7 @@ impl Refusal {
     pub fn of_run(error: &RunError) -> Self {
         Self {
             relief: error.relief(),
+            lost: error.lost(),
             ..Self::of(error)
         }
     }
@@ -32,6 +36,11 @@ impl Refusal {
     #[must_use]
     pub const fn relief(&self) -> Option<Relief> {
         self.relief
+    }
+
+    #[must_use]
+    pub const fn lost(&self) -> Option<Lost> {
+        self.lost
     }
 
     #[must_use]

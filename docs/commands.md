@@ -593,7 +593,8 @@ A line whose first character is `!` (nothing before it, not even a space) is not
 - **A command that ran and could not be recorded.** If the journal cannot be written after the command ended, what it
   printed is still drawn, and a row follows: `command_not_recorded: it ran; its output is above; the journal could not be
   written: WHY`, with the next step `the model will not read it: say what it printed in your next message, or run it
-  again`. The turn ends there; the session's next call repairs the journal.
+  again`. The turn ends there; the session's next call repairs the journal. A turn whose message, answer or call's result
+  could not be written ends the same way, and its row ends with which of them the model does not read and what to do about it.
 - **While a turn or a command runs.** A `!` line follows the rule a message follows: it is queued under the composer
   (`↳ !git status · queued`), in order with the messages queued beside it, and each goes when the one before it has
   ended on its own. Esc or Ctrl-C stops the running command or turn, and what was queued comes back to the composer as
