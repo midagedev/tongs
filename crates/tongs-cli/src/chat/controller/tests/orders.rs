@@ -180,12 +180,17 @@ impl World {
             }
             Act::Esc => self.rig.key(Key::plain(KeyCode::Esc)),
             Act::CtrlC => {
-                if self.out.as_ref().is_none_or(|out| {
-                    out.stage == Stage::Ended || matches!(out.work, Work::Opening)
-                }) {
-                    self.cleared = self.typed.clone();
-                }
+                let is_opening = self
+                    .out
+                    .as_ref()
+                    .is_some_and(|out| matches!(out.work, Work::Opening));
+                let before = self.composer();
                 self.rig.key(Key::ctrl('c'));
+                let after = self.composer();
+                let cleared = self.typed.iter().filter(|text| {
+                    is_opening || (before.contains(text.as_str()) && !after.contains(text.as_str()))
+                });
+                self.cleared.extend(cleared.cloned());
             }
             Act::CtrlD => self.rig.key(Key::ctrl('d')),
             Act::Up => {
@@ -232,6 +237,15 @@ impl World {
         self.check();
     }
 
+    fn composer(&mut self) -> String {
+        let screen = self.rig.draw();
+        let (_, composer) = screen.rsplit_once("───\n").unwrap_or_default();
+        composer
+            .lines()
+            .filter(|row| !row.contains("· queued"))
+            .collect()
+    }
+
     fn is_asked(&self) -> bool {
         self.out
             .as_ref()
@@ -255,9 +269,9 @@ impl World {
 
     fn write(&mut self, what: &str, sends: bool) {
         let text = format!("{what}{}.", self.typed.len() + 1);
-        let has_card = self.is_asked();
+        let is_refused = self.rig.chat.ui.state().holds_keys();
         self.rig.typed(&text);
-        if has_card {
+        if is_refused {
             return;
         }
         self.typed.push(text.trim_start_matches('!').to_owned());
@@ -681,8 +695,26 @@ fn judged(order: &[Act], acts: Acts, found: &mut Found) -> Vec<Vec<Act>> {
     next
 }
 
+struct Judging<'a> {
+    order: &'a [Act],
+    out: &'a std::sync::atomic::AtomicUsize,
+}
+
+impl Drop for Judging<'_> {
+    fn drop(&mut self) {
+        self.out.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        if std::thread::panicking() {
+            println!("the chat panics: {:?}", self.order);
+        }
+    }
+}
+
 fn explore(acts: Acts) -> (usize, Found) {
-    let orders = std::sync::Mutex::new((vec![Vec::new()], 0_usize));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let orders = std::sync::Mutex::new(vec![Vec::new()]);
+    // WHY: counted under the lock of the orders, and taken off by a drop, so a panic ends the test and does not hang it.
+    let out = AtomicUsize::new(0);
     let total = std::sync::Mutex::new((0_usize, Found::new()));
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     std::thread::scope(|scope| {
@@ -692,9 +724,10 @@ fn explore(acts: Acts) -> (usize, Found) {
                 loop {
                     let order = {
                         let mut held = orders.lock().unwrap();
-                        let order = held.0.pop();
-                        held.1 += usize::from(order.is_some());
-                        if order.is_none() && held.1 == 0 {
+                        let order = held.pop();
+                        if order.is_some() {
+                            out.fetch_add(1, Ordering::SeqCst);
+                        } else if out.load(Ordering::SeqCst) == 0 {
                             break;
                         }
                         order
@@ -703,11 +736,14 @@ fn explore(acts: Acts) -> (usize, Found) {
                         std::thread::yield_now();
                         continue;
                     };
+                    let judging = Judging {
+                        order: &order,
+                        out: &out,
+                    };
                     let next = judged(&order, acts, &mut found);
                     count += 1;
-                    let mut held = orders.lock().unwrap();
-                    held.0.extend(next);
-                    held.1 -= 1;
+                    orders.lock().unwrap().extend(next);
+                    drop(judging);
                 }
                 let mut all = total.lock().unwrap();
                 all.0 += count;
