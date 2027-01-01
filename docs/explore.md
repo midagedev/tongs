@@ -198,7 +198,7 @@ python3 tools/explore/trust.py --binary PATH --order 'yes: writeB say trust untr
 - **Rules**: a small model of the promises (which version is on the disk, decided and in force) stands beside tongs and is compared after every act: which hooks
   ran, whether the start asks and shows each command, what the config file holds, what `/hooks` lists, and what a start or a run says that it left out.
 
-Not in it: a config file that cannot be written (a unit test has it), two chats that decide at once, `.claude/settings.local.json`, a script that a trusted hook calls.
+Not in it: a config file that cannot be written (a unit test has it), `.claude/settings.local.json`, a script that a trusted hook calls.
 
 ## Stop checks
 
@@ -227,11 +227,14 @@ Not in it: a JPEG, a picture from an MCP server, a summary of a path with pictur
 
 `tools/explore/pair.py` runs several tongs over one state directory. `held` keeps a run at one of five places (before the answer, in it, in a
 command, in the wait after a 503, in a hook) and starts another command beside it, or kills it and goes on at once; `race` starts 2, 3 or 6 runs at the same
-instant, in one session or each in its own; `notes` has 2, 4 or 8 sessions save notes of one folder at the same instant. The rules: a second run of an open session is refused as
+instant, in one session or each in its own; `notes` has 2, 4 or 8 sessions save notes of one folder at the same instant; `chats` has a chat in a session, idle or held at one of three places, and a command, a second
+chat in that session, a chat of its own, or one that chooses the open session in its list beside it; `config` has 2, 4 or 8 `tongs config set` at the same instant. The rules: a second run of an open session is refused as
 `locked` and sends nothing, reading commands work beside it, no journal is written by two, each message is in a journal as often as its run says, and every note
-that a run was told is saved is in the file once.
+that a run was told is saved is in the file once; the chat that had the session goes on in it; and every change of the config file that was said to be written is there, with the comments and the mode of the file.
 
-Not in it: two chats, two machines over one network folder, the config file written by two.
+It found that two `tongs config set` at the same instant lost changes: in 37 of 90 cases on 0.1.16. The chats found nothing.
+
+Not in it: two machines over one network folder, two chats that answer a trust question at the same instant (they write the config file through the same code).
 
 ## What it has found
 
