@@ -828,6 +828,11 @@ pub(crate) fn apply(session: &Session, settled: &Settled) -> Result<(), Failure>
         }
     } else if settled.declared.takes(&carried) {
         carried.with_budget_field(settled.budget_field.clone())
+    } else if let FieldFrom::Learned(learned) = settled.from
+        && let Some(asked) = learned.passing()
+        && carried.budget.is_some()
+    {
+        return Err(Failure::SessionBudgetUnsettled { asked });
     } else {
         return Err(Failure::SessionEffort {
             name: "session_effort_not_taken",

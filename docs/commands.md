@@ -849,7 +849,8 @@ and each is a flag, a config key and a line that says what happened.
   the quota is spent), and after a 400, 401, 403, 404 or 422 as `bad_value` (exit 64), or `config_bad_value` (exit 78) for
   the engine entry's `effort`. A
   start with a kept fact probes nothing and carries no `thinking_budget_asked` row, and a reopened session (`-c`,
-  `--session`) does not probe either, so no probe completion request is sent before its resumed request. `TONGS_ASK_BUDGET=off` or `"ask_budget": "off"`
+  `--session`) does not probe either, so no probe completion request is sent before its resumed request; only one whose last
+  request carried a budget though no fact is kept (it could not be written, or its file is gone) probes again as a first start does; a server that settles nothing then ends it as `effort_unsettled`. `TONGS_ASK_BUDGET=off` or `"ask_budget": "off"`
   turns the probe off: no budget is sent, one row says so as `thinking_budget_unknown: no thinking budget is sent — …`,
   and an `--effort` is refused by name, with why and the way out (`tongs doctor`, or `effort_field` in the engine's entry).
   `-p`, `--script` and `tongs config` ask nothing, ask for no effort and send what they always sent. A reopened session that

@@ -199,6 +199,9 @@ pub(crate) enum Failure {
         why: String,
     },
     EffortUnsettled(EffortUnsettled),
+    SessionBudgetUnsettled {
+        asked: NoAnswer,
+    },
     FolderNotRecorded {
         session: SessionId,
         here: String,
@@ -601,12 +604,20 @@ impl Failure {
             Self::Output(_) => Exit::Output,
             Self::Open(error) => of_open(error),
             Self::Chat(error) => error.exit(),
-            Self::EffortUnsettled(error) => of_unsettled(error.asked),
+            Self::EffortUnsettled(EffortUnsettled { asked, .. })
+            | Self::SessionBudgetUnsettled { asked } => of_unsettled(*asked),
             Self::TimedOut { .. } | Self::LoadingTimedOut { .. } | Self::AskingTimedOut { .. } => {
                 Exit::TimedOut
             }
         }
     }
+}
+
+fn session_budget_unsettled(f: &mut fmt::Formatter<'_>, asked: NoAnswer) -> fmt::Result {
+    write!(
+        f,
+        "effort_unsettled: the session's last request asked for a thinking budget, what this engine said of one is no longer kept, and the server did not settle it now ({asked}); nothing was sent — try again later, or set `effort_field` in the engine's entry in the config file, which asks nothing"
+    )
 }
 
 fn script_refusal(f: &mut fmt::Formatter<'_>, path: &Path, error: &ScriptError) -> fmt::Result {
@@ -940,6 +951,7 @@ impl fmt::Display for Failure {
             ),
             Self::AskingTimedOut { seconds } => asking_timed_out(f, *seconds),
             Self::EffortUnsettled(error) => error.fmt(f),
+            Self::SessionBudgetUnsettled { asked } => session_budget_unsettled(f, *asked),
         }
     }
 }

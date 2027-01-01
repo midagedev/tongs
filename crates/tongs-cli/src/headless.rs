@@ -187,9 +187,14 @@ pub(crate) fn run(
         &runtime,
     )?;
     let last = start.left_on(&DirStore::new(&journal, holder), &runtime);
-    if let Some(unplaced) =
-        basis.continue_on_last(last.as_ref(), args.config.as_deref(), &flags, os, env)
-    {
+    basis.goes_on_from(&last);
+    if let Some(unplaced) = basis.continue_on_last(
+        last.engine.as_ref(),
+        args.config.as_deref(),
+        &flags,
+        os,
+        env,
+    ) {
         return Err(Failure::SessionEngine(unplaced));
     }
     basis.pay()?;
@@ -222,7 +227,7 @@ pub(crate) fn run(
         journal,
         holder,
         start,
-        last,
+        last: last.engine,
         prompt: prompt.into_text(),
         sandbox: sandboxing,
         sandbox_row: sandbox.row(),

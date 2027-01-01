@@ -35,7 +35,6 @@ use tokio::task::JoinError;
 use tongs_core::clock::SystemClock;
 use tongs_core::engine::openai::{OpenAi, Wait};
 use tongs_core::engine::{Engine, EngineId};
-use tongs_core::entry::EngineEntry;
 use tongs_core::facts::EngineFacts;
 use tongs_core::hooks::Hooks;
 use tongs_core::ids::{RandomIds, SessionId};
@@ -68,7 +67,7 @@ pub(crate) use term::is_terminal;
 
 use self::context::info_rows;
 pub(crate) use self::engines::Basis;
-use self::engines::Engaged;
+use self::engines::{Engaged, LastRun};
 use self::program_resume::ProgramResume;
 use self::resume::{Placement, Resume};
 use crate::adddir::AddDir;
@@ -398,15 +397,11 @@ pub(crate) fn start(
 }
 
 impl Start {
-    pub(crate) fn left_on(
-        &self,
-        store: &DirStore,
-        runtime: &tokio::runtime::Runtime,
-    ) -> Option<EngineEntry> {
+    pub(crate) fn left_on(&self, store: &DirStore, runtime: &tokio::runtime::Runtime) -> LastRun {
         match self {
-            Self::New(..) => None,
+            Self::New(..) => LastRun::default(),
             Self::Reopen(admitted) => {
-                runtime.block_on(engines::last_entry(store, admitted.session()))
+                runtime.block_on(engines::last_run(store, admitted.session()))
             }
         }
     }
@@ -527,7 +522,7 @@ impl Prepared {
         let settings = config::settings(os, args.config.as_deref(), &flags, env)
             .map_err(Failure::ConfigFile)?;
         let theme = theme(settings.theme.as_ref())?;
-        let basis = Basis::of_owing(settings, &flags, env)?;
+        let mut basis = Basis::of_owing(settings, &flags, env)?;
         let state =
             state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
         let chosen = work_folder(args.work.as_deref(), here, &basis.settings.add_dirs)?;
@@ -554,7 +549,8 @@ impl Prepared {
             &runtime,
         )?;
         let last = start.left_on(&DirStore::new(&journal, holder), &runtime);
-        let mut engaged = Engaged::of(basis, last, args, os, env);
+        basis.goes_on_from(&last);
+        let mut engaged = Engaged::of(basis, last.engine, args, os, env);
         engaged.basis.pay()?;
         let skills = Arc::new(crate::skills::discover(
             engaged.basis.settings.skills,

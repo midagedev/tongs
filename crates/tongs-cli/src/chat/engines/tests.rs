@@ -394,7 +394,9 @@ impl Chats {
     }
 
     async fn last(&self, session: SessionId) -> Option<EngineEntry> {
-        last_entry(&DirStore::new(self.dir.path(), Holder::fixed(9)), session).await
+        last_run(&DirStore::new(self.dir.path(), Holder::fixed(9)), session)
+            .await
+            .engine
     }
 
     async fn bytes(&self, session: SessionId) -> Vec<u8> {
