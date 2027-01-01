@@ -115,6 +115,7 @@ struct Out {
 struct Job {
     runs: Option<bool>,
     news: u64,
+    woken_for: u64,
     was_started: bool,
     is_named: bool,
     is_after_a_quit: bool,
@@ -262,8 +263,10 @@ impl World {
             }
             Act::CtrlD => {
                 // WHY: a job that a turn starts while the quit already stops it cannot be named before that quit.
-                self.job.is_after_a_quit |= !self.job.was_started && self.out.is_some();
+                let was_stopped = self.is_being_stopped();
                 self.rig.key(Key::ctrl('d'));
+                self.job.is_after_a_quit |=
+                    !self.job.was_started && !was_stopped && self.is_being_stopped();
             }
             Act::Up => {
                 self.has_recalled = true;
@@ -323,11 +326,7 @@ impl World {
             Act::JobStarts => {
                 self.job.runs = Some(true);
                 self.job.was_started = true;
-                self.job.is_named = self.job.is_after_a_quit
-                    && self
-                        .out
-                        .as_ref()
-                        .is_some_and(|out| out.cancel.is_cancelled());
+                self.job.is_after_a_quit &= self.is_being_stopped();
             }
             Act::JobEnds => {
                 self.job.runs = Some(false);
@@ -358,6 +357,12 @@ impl World {
             .lines()
             .filter(|row| !row.contains("· queued"))
             .collect()
+    }
+
+    fn is_being_stopped(&self) -> bool {
+        self.out
+            .as_ref()
+            .is_some_and(|out| out.cancel.is_cancelled())
     }
 
     fn is_asked(&self) -> bool {
@@ -419,6 +424,7 @@ impl World {
                 // WHY: a job's end is told where a request of a turn opens, not where the turn ends, and never to a summary.
                 if !matches!(out.work, Work::Compaction) {
                     self.job.news = 0;
+                    self.job.woken_for = 0;
                 }
                 if let Work::Turn(text) = &out.work {
                     self.heard.push(text.clone());
@@ -673,7 +679,10 @@ impl World {
                 (Work::Shell(command), cancel)
             } else if let Action::Connect { cancel, .. } = action {
                 (Work::Switch, cancel)
-            } else if let Action::Resume { cancel, .. } = action {
+            } else if let Action::Resume { cancel, woken } = action {
+                if woken {
+                    self.job.woken_for = self.job.news;
+                }
                 (Work::Resume, cancel)
             } else if let Action::Branch { leave, .. } | Action::Switch { leave, .. } = action {
                 // WHY: an edit that waits for its branch holds no keys: what is typed then is the running screen's.
@@ -726,7 +735,7 @@ impl World {
 
     fn check(&mut self) {
         if self.rig.chat.ending().is_some() {
-            if self.rig.chat.ending() == Some(Exit::Ok) {
+            if self.rig.chat.ending() == Some(Exit::Ok) && !self.job.is_after_a_quit {
                 self.names_the_job("a quit");
             }
             if let Some(out) = &self.out
@@ -850,17 +859,16 @@ impl World {
             self.faults
                 .push("a question is left without an answer".to_owned());
         }
-        // WHY: a letter or a job's end waits for the person's text, and after a turn that did not get through.
+        // WHY: both wait for the person's text, a letter for a run that gets through too, and one piece of news wakes once.
         let is_free = self.rig.chat.ending().is_none()
-            && !self.was_refused
             && self.rig.chat.ui.state().takes_letters()
             && self.rig.chat.ui.state().untouched();
-        if is_free && self.job.news > 0 {
+        if is_free && self.job.news > self.job.woken_for {
             self.faults
                 .push("a job's end wakes nobody in a free chat".to_owned());
         }
         for text in &self.letters {
-            if is_free && !self.letters_read.contains(text) {
+            if is_free && !self.was_refused && !self.letters_read.contains(text) {
                 self.faults
                     .push(format!("{text} waits though the chat is free"));
             }

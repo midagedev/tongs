@@ -55,7 +55,7 @@ tools/strip-comments.py --self-test
 
    ```
    tools/explore/run.sh target/release/tongs --whole
-   cargo test -p tongs-cli --bin tongs orders:: -- --ignored --nocapture --test-threads 1
+   TONGS_ORDERS=4 cargo test -p tongs-cli --bin tongs orders:: -- --ignored --nocapture --test-threads 1
    cargo test -p tongs-tui --lib -- --ignored --nocapture --test-threads 1
    ```
 
