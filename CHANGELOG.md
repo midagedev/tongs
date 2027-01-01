@@ -13,6 +13,17 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   entry in `crates/tongs-core/src/wire.rs`. One that moves only messages a server may refuse as they were keeps the version and
   is named in its entry.
 
+## Unreleased
+
+- **A hook's verdict stands when the hook leaves a process behind.** A hook that had ended, but had started a process that still
+  held its output open, was waited for until its timeout and then counted as failed (`hook_timeout`), so a command that a
+  `pre_tool` hook had denied ran. A hook that has printed
+  something, or failed, has now answered when its program ends; what it left is ended 500 ms later. One that ends in silence is
+  waited for as before.
+- **Ctrl-C and SIGTERM end a `session_end` or `notify` hook of `tongs run`.** They were not heard until the hook ended by itself
+  or by its timeout. The run has ended by then, so its result and its exit status stay as they are; the hooks that are
+  left do not run, and a row on stderr says so.
+
 ## 0.1.15 — 2027-01-01
 
 - **A session goes on after the disk was full.** A start asks a server once whether it takes a thinking budget and keeps the

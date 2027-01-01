@@ -60,6 +60,12 @@ prompt that your hook then blocks. The same two switches turn that off, and `/ho
 - **Process-group teardown.** On Unix, each hook runs in its own process group. On timeout or cancellation, `tongs`
   sends `SIGTERM` to the whole process group, waits 500 ms, and then sends `SIGKILL`, leaving no grandchild process
   behind; if the hook future is dropped abruptly, its guard sends `SIGKILL` to the process group immediately.
+- **A hook that has spoken has answered when its program ends**, and so has one that failed, and any `session_end` or `notify`
+  hook. A process that it left, and that still holds its output open, is given 500 ms and then ended with the hook's process
+  group; what was printed until then is the answer. A hook that exits 0 and has printed nothing is waited for until its
+  timeout while such a process lives, because the verdict may come from there; if none comes, the hook fails as
+  `hook_timeout`. Redirect the output of a program that is to stay (`server >/dev/null 2>&1 &`). A process that left the group
+  (`setsid`) is not ended.
 - **Hooks never widen permissions.** A `pre_tool` hook can pass, force an approval ask, deny, or rewrite arguments (which
   are then re-planned and checked from scratch). It has no `allow` action: it cannot override a `permissions.deny` rule,
   `plan` mode, protected-path guards (`.git`, the config file, the state directory), the sandbox, or the work-folder
@@ -155,7 +161,7 @@ Write security guard hooks to fail closed by catching their own errors and exiti
 | `post_tool` | `PostToolUse` | after a tool call finishes | `pass`, `replace` (shorter or equal bytes), add `feedback` | `replace` substitutes shorter-or-equal text for the model while journaling the original (`tool_filtered`); longer output fails as `hook_filter_too_long` and keeps the original; `feedback` appends a deferred `hook` entry after all `tool` entries of the turn |
 | `stop` | `Stop` | before accepting the end of a model turn | `pass`, `continue` | `continue` appends `hook` entry and sends model back, bounded to 2 returns per run (`stop_bound_reached` on further requests) |
 | `pre_compact` | `PreCompact` | before building a compaction summary request (`manual` or `auto`) | `pass`, add `instruction` | single bounded line appended to the compaction summary instruction |
-| `session_end` | `SessionEnd` | when a headless run finishes or an interactive chat exits or switches sessions | observe only (`pass`) | never writes to the journal; failures are shown visibly |
+| `session_end` | `SessionEnd` | when a headless run finishes or an interactive chat exits or switches sessions | observe only (`pass`) | never writes to the journal; failures are shown visibly; a signal to `tongs run` ends this hook, and the later ones and `notify` do not run; a row on stderr says so, and the result of the run, which has ended, stays as it is |
 | `notify` | `Notification` | detached when `tongs` waits for the person (`approval`, `question`, unfocused `turn_ended`, or headless `run_ended`) | observe only (stdout ignored) | runs detached from the turn with 5 s default timeout; cannot block or add context; failures and timeouts are reported visibly |
 
 **Replay & journal compatibility.** Opening or replaying a saved session (`tongs chat -c`, `tongs chat --session ID`,
