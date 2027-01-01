@@ -18,12 +18,15 @@ check:
     python3 tools/explore/explore.py --self-test
     python3 tools/explore/chat.py --self-test
     python3 tools/explore/disk.py --self-test
+    python3 tools/explore/hooks.py --self-test
+    python3 tools/explore/images.py --self-test
+    python3 tools/explore/pair.py --self-test
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
-# every short order of model and server events, of a person's acts in the chat, and of failing file operations, against a tongs binary, with no model (docs/explore.md); Linux only
+# every short order of model and server events, of a person's acts in the chat, of failing file operations, hooks, pictures and several at once, against a tongs binary, with no model (docs/explore.md); Linux only
 explore BINARY:
     tools/explore/run.sh {{BINARY}}
 

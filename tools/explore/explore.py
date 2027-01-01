@@ -245,11 +245,11 @@ def is_retried(event):
     return event in ("http429", "http520", "cut", "overloaded")
 
 
-def in_a_row(order, what):
-    """The longest run of events that are `what`; a failure that is asked again does not break it."""
+def in_a_row(order, what, over=()):
+    """The longest run of events that are `what`; a failure that is asked again does not break it, nor do the events `over`."""
     longest = now = 0
     for event in order:
-        now = now + 1 if what(event) else now if is_retried(event) else 0
+        now = now + 1 if what(event) else now if is_retried(event) or event in over else 0
         longest = max(longest, now)
     return longest
 
@@ -260,7 +260,7 @@ def count(order, *events):
 
 # (exit, stop, how the error begins, what the order must hold for this end to be right)
 ALLOWED_ENDS = (
-    ("incomplete", "slip_limit", "", lambda order, summary: in_a_row(order, is_slip) >= 2),
+    ("incomplete", "slip_limit", "", lambda order, summary: in_a_row(order, is_slip, ("textCut", "callCut", "thoughtFill")) >= 2),
     ("incomplete", "end_turn", "", lambda order, summary: count(order, *NO_TEXT) >= 2),
     ("incomplete", "length", "", lambda order, summary: count(order, "thoughtFill", "textCut", "callCut") >= 3
      or ("thoughtFill" in order and count(order, *NO_TEXT) >= 2)),

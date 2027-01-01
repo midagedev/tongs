@@ -16,6 +16,15 @@ for what in "--depth 1" "--limit 1000"; do
     # shellcheck disable=SC2086 # as above
     python3 "$here/chat.py" --binary "$1" $what || status=1
 done
+for what in "--events one --limit 600" "--events two --limit 300" "--events stop"; do
+    echo "== hooks $what"
+    # shellcheck disable=SC2086 # as above
+    python3 "$here/hooks.py" --binary "$1" $what || status=1
+done
+echo "== images"
+python3 "$here/images.py" --binary "$1" --limit 400 || status=1
+echo "== pair"
+python3 "$here/pair.py" --binary "$1" || status=1
 echo "== disk"
 python3 "$here/disk.py" --binary "$1" || status=1
 exit "$status"
