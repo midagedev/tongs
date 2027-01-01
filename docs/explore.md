@@ -118,17 +118,19 @@ Not in it: colours and link targets, a resize while text comes, fewer than 4 ope
 search, the editor, the two menus, a run that ends or is stopped, the earlier prompts and the file list arriving, and a narrower screen. The rules, after each order:
 
 - a word that was typed is in the composer, under a recalled prompt or a search, in the queue, or sent; where the last key takes words away, undo has it
-- the end of the chat shows every word that was not sent
+- the end of the chat shows every word that was not sent and tells of it, and joins no prompt to it that was only brought back
+- a word under the text stays there at an undo; the prompt of an edit never comes back as a draft
 - the caret is on a character and inside its rows, and every row is as wide as the screen
 - redo brings back what undo took; a search that is left changes nothing; a theme that was only looked at is not kept
 
-`cargo test` runs two acts, 1,056 orders; four are 1,082,400:
+Each order starts twice: at an empty composer, and in an edit of an earlier message with a draft aside. `cargo test` runs two acts, 1,056 orders, and three of the 11 acts around a recalled prompt, 1,463. Longer are four acts,
+1,082,400 orders, and five of the 11, 177,155:
 
 ```
 cargo test -p tongs-tui --lib keys:: -- --include-ignored
 ```
 
-Not in it: cards, the tree, the session list and the job list (the chat's controller has those), an edit of an earlier message, more than one narrower size, and what a command does once it is sent.
+Not in it: cards, the tree, the session list and the job list (the chat's controller has those), more than one narrower size, and what a command does once it is sent.
 
 ## A disk that fails
 

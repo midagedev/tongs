@@ -745,7 +745,8 @@ folder too. Ctrl-R searches them.
   running turn and the editor key wait for the search to end; Esc and Ctrl-C end it. With no history, Ctrl-R rings the
   bell. A recall never loses your draft: Down past the newest prompt brings it back, with the caret where it stood, after
   a search that was taken as well. A recalled prompt that is changed is yours too: the draft waits under it, and is the
-  composer's text again once that prompt is sent or cleared with Ctrl-C, or at Down in an empty composer. A change that is not the search's (the messages of a stopped turn given back to the
+  composer's text again once that prompt is sent or cleared with Ctrl-C, or at Down in an empty composer. After a command that opens a
+  menu it comes back when the menu closes. A change that is not the search's (the messages of a stopped turn given back to the
   composer, a text put in, a clear) ends the search first, as Esc does, and is made in the draft: with a search open when
   a stop lands, the queued messages come back in front of the draft you had, and the match the search showed is not
   taken for it. One exception to "Ctrl-C ends it": a second Ctrl-C while a stop is landing ends the chat once the run
