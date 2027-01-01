@@ -64,7 +64,7 @@ scan() {
     awk '/^\[profile[.]release\]/ { s = 1; next } /^\[/ { s = 0 } s && /^panic[ \t]*=[ \t]*"unwind"/ { ok = 1 } END { exit !ok }' Cargo.toml ||
         echo 'Cargo.toml:1: AGENTS: [profile.release] is not panic = "unwind" — dropped guards end child process groups and remove temporary files'
     awk "$DEPS" Cargo.toml crates/*/Cargo.toml
-    for f in tools/check-*.sh tools/strip-comments.py tools/bench/harbor/report.py tools/bench/harbor/tongs_command.py tools/explore/explore.py tools/explore/chat.py tools/explore/disk.py tools/explore/hooks.py tools/explore/images.py tools/explore/pair.py; do
+    for f in tools/check-*.sh tools/strip-comments.py tools/bench/harbor/report.py tools/bench/harbor/tongs_command.py tools/explore/explore.py tools/explore/chat.py tools/explore/disk.py tools/explore/hooks.py tools/explore/images.py tools/explore/pair.py tools/explore/trust.py; do
         [ -e "$f" ] || continue
         for w in justfile .github/workflows/ci.yml; do
             grep -qF -- "$f --self-test" "$w" || echo "$w:1: AGENTS: $f --self-test does not run here — every check script runs in just check and in CI"

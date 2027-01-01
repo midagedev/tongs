@@ -58,6 +58,7 @@ jobs:
       - run: python3 tools/explore/hooks.py --self-test
       - run: python3 tools/explore/images.py --self-test
       - run: python3 tools/explore/pair.py --self-test
+      - run: python3 tools/explore/trust.py --self-test
 
   fmt:
     runs-on: ubuntu-latest

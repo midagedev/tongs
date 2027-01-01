@@ -75,7 +75,7 @@ python3 tools/explore/chat.py --binary PATH --order 'idle: say term' --pace fast
 
 `run.sh` runs each act alone and 1,000 orders of one or two acts, the same ones every time, with every stop of a queued text among them.
 
-Not in it: the words and colours of a screen, Markdown, the editor, the prompt search, `/model`, hooks, MCP, a changed scheme, how another
+Not in it: the words and colours of a screen, Markdown, the editor, the prompt search, `/model`, MCP, a changed scheme, how another
 terminal wraps lines again after a resize (the script's own does not). Left out of the rules: an answer
 drawn twice after a resize; the order of the texts once Up is used, and a draft that Up put an earlier prompt over (Down brings it back);
 processes left by SIGKILL; what was typed and not yet sent when the chat is ended. One thing is known: where a Ctrl-C byte and a
@@ -119,7 +119,29 @@ Every hook is run with 14 orders of model and server events, and the session the
 place is come to, a failure is told each time by its name, nothing that a failed hook printed is sent, a denied command does not run and any other does, what a hook
 adds is in the requests once, and the model is sent back at most twice. `stop` stops the run while a hook is running, in the five ways of `explore.py`.
 
-Not in it: hooks of a repository and their trust, hooks in the chat, `stop_checks`, the words of the rows.
+`chat.py --places hooks` has a person act while a hook runs: one that holds the chat at one of seven places (all but `notify`) and then passes, adds,
+denies, blocks, sends back, fails, or hangs until its timeout. The acts and the rules are the chat's, and: a failed hook is on the screen, what a hook adds is in a
+request, a blocked message is in none, and a message that a stop kept out of the session is said to be out of it. 551 orders of one act, 14,413 of one or two.
+
+Not in it: `stop_checks`, a `notify` hook in the chat, battle's own hooks, the words of the rows.
+
+## The hooks of a repository
+
+`tools/explore/trust.py` opens a chat in a folder that carries hooks, answers its question, and then changes the files and the decision.
+
+```
+python3 tools/explore/trust.py --binary PATH                                      # two acts after the start, 2,028 orders
+python3 tools/explore/trust.py --binary PATH --order 'yes: writeB say trust untrust' --dump FOLDER
+```
+
+- **Starts**: yes, no, an empty line, and `--trust-project-hooks`.
+- **Acts**: the hooks file becomes another version, broken, a link, a file in a linked folder, or goes; a second file, `.claude/settings.json`, comes; `/hooks trust`
+  with no hash, the right one, its long form, a wrong one and a word; `/hooks untrust`; a decision while the model answers; a message; `/new`; the chat closed
+  and opened again; `tongs run` with no flag, the right hash and a wrong one.
+- **Rules**: a small model of the promises (which version is on the disk, decided and in force) stands beside tongs and is compared after every act: which hooks
+  ran, whether the start asks and shows each command, what the config file holds, what `/hooks` lists, and what a start or a run says that it left out.
+
+Not in it: a config file that cannot be written (a unit test has it), two chats that decide at once, `.claude/settings.local.json`, a script that a trusted hook calls.
 
 ## Pictures
 
@@ -171,6 +193,10 @@ In 0.1.15 the hooks found two that were not known. A hook that had given its ver
 until its timeout and then told as `hook_timeout`, its verdict lost: a command that a `pre_tool` hook had denied ran. And a signal during a `session_end` or `notify` hook was not
 heard until the hook ended, up to its timeout of at most 60 s. Pictures and several at once found nothing. Eight builds with one rule broken on purpose
 (a denial ignored, a third return, exit 1 taken for 0, 21 pictures, one picture too many let go, half a PNG sent, no session lock, no lock on the notes) were each found.
+
+In 0.1.16 the hooks in the chat and of a repository found four that were not known. A message that was stopped while its `user_prompt` or `session_start` hook ran
+stayed on the screen and was not in the session, and nothing said so; the context of a `session_start` hook stopped so was never added. A chat ended a `session_end` hook
+after 5 s, whatever its timeout, and did not say so. `/hooks trust` with a wrong hash, where the hooks were trusted and running, called them not trusted and listed them twice.
 
 ## What a clean run does not show
 
