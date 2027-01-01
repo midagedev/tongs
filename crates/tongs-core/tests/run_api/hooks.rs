@@ -15,7 +15,7 @@ use tongs_core::hooks::{
 };
 use tongs_core::journal::Lost;
 use tongs_core::projection::Projection;
-use tongs_core::run::{EndHooks, RunError, SessionSpec, Stop, UserInput};
+use tongs_core::run::{RunError, SessionSpec, Stop, UserInput};
 use tongs_core::store::MemStore;
 use tongs_core::tools::{
     AllPermit, AllowAll, ApprovalError, ApprovalMode, ApprovalRequest, Approver, Bar, Decision,
@@ -176,7 +176,7 @@ impl Hooks for ScriptedHooks {
             .push(format!("session_end:{}", input.reason.name()));
         let failures = self.session_end_failures.lock().unwrap().clone();
         Box::pin(std::future::ready(HookReport {
-            verdict: SessionEndVerdict,
+            verdict: SessionEndVerdict::Ended,
             failures,
         }))
     }
@@ -668,7 +668,7 @@ async fn pre_compact_session_start_replay_and_session_end_full_lifecycle() {
         .end_session(SessionEndReason::Exit, CancellationToken::new())
         .await
         .1
-        .map(|ended| assert_eq!(ended, EndHooks::Ended))
+        .map(|ended| assert_eq!(ended, SessionEndVerdict::Ended))
         .unwrap();
     assert_eq!(r.entries(session.id()).await.len(), entries_before_end);
 
@@ -1461,12 +1461,17 @@ async fn carry_cut_runs_before_session_start_continue_hook_preserving_prefix() {
 #[cfg(unix)]
 #[tokio::test]
 async fn the_end_of_a_session_says_whether_its_hooks_were_cut() {
-    for (sleeps, wanted) in [("30", EndHooks::Cut), ("0", EndHooks::Ended)] {
+    for (script, wanted) in [
+        ("sleep 30", SessionEndVerdict::Cut),
+        ("true", SessionEndVerdict::Ended),
+        // WHY: it ends by itself, and the wait for its open output goes over the cancel.
+        ("sleep 30 & sleep 0.8", SessionEndVerdict::Ended),
+    ] {
         let spec = HookSpec::new(
             "slow".to_owned(),
             HookEvent::SessionEnd,
             None,
-            vec!["/bin/sleep".to_owned(), sleeps.to_owned()],
+            vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
             DEFAULT_TIMEOUT,
             Vec::new(),
         )
@@ -1484,7 +1489,7 @@ async fn the_end_of_a_session_says_whether_its_hooks_were_cut() {
             Ok(ended) => ended,
             Err(_) => ending.await,
         };
-        assert_eq!(ended.unwrap(), wanted, "sleep {sleeps}");
+        assert_eq!(ended.unwrap(), wanted, "{script}");
     }
 }
 

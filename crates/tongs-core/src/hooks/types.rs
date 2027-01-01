@@ -455,7 +455,11 @@ impl PreCompactVerdict {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SessionEndVerdict;
+pub enum SessionEndVerdict {
+    #[default]
+    Ended,
+    Cut,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NotifyVerdict;

@@ -17,7 +17,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 - **A message stopped while its hook runs is said to be lost.** With Esc or Ctrl-C while a `user_prompt` or `session_start` hook ran, the message
   stayed on the screen of the chat, was not in the session, and the model never read it. The chat now says so, and that Up goes back to it;
-  `tongs run` says it on stderr, unless a second signal ends it at once. A `session_start` hook that was stopped runs again with the next message. In `tongs-core`, `RunEnd::lost` says it, and `Session::end_session` returns whether its hooks were cut (`EndHooks`).
+  `tongs run` says it on stderr, unless a second signal ends it at once. A `session_start` hook that was stopped runs again with the next message. In `tongs-core`, `RunEnd::lost` says it, and `Session::end_session` returns whether its hooks were cut (`SessionEndVerdict`, an enum now).
 - **The chat says when it ends a `session_end` hook.** It waits 5 s for them at a quit, at `/new` and at a change of session, whatever
   their timeout, and ended one that took longer without a word.
 - **`/hooks trust` with a wrong hash** no longer calls hooks untrusted that are trusted and running, nor lists them twice.

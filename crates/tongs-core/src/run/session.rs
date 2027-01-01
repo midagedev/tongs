@@ -27,7 +27,7 @@ use crate::events::{Channel, Event, EventStream, HookOutcome, Refusal, RunStart}
 use crate::facts::{EngineFacts, Facts};
 use crate::hooks::{
     CompactTrigger, HookContext, HookEvent, Hooks, NotifyInput, NotifyKind, SessionEndInput,
-    SessionEndReason, SessionStartSource, head_line,
+    SessionEndReason, SessionEndVerdict, SessionStartSource, head_line,
 };
 use crate::ids::{CacheKey, EntryId, Ids, SessionId};
 use crate::image::ImageRoom;
@@ -419,12 +419,6 @@ mod door {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EndHooks {
-    Ended,
-    Cut,
-}
-
 #[derive(Clone)]
 pub struct Session {
     inner: Arc<Inner>,
@@ -637,7 +631,7 @@ impl Session {
         &self,
         reason: SessionEndReason,
         cancel: CancellationToken,
-    ) -> (JobsLeft, Result<EndHooks, SessionError>) {
+    ) -> (JobsLeft, Result<SessionEndVerdict, SessionError>) {
         let hooked = self.end_hooks(reason, cancel).await;
         let left = match &self.inner.seats.tools {
             Some(seat) => seat.set.jobs().end(self.inner.id).await,
@@ -663,10 +657,10 @@ impl Session {
         &self,
         reason: SessionEndReason,
         cancel: CancellationToken,
-    ) -> Result<EndHooks, SessionError> {
+    ) -> Result<SessionEndVerdict, SessionError> {
         let hooks = &self.inner.seats.hooks;
         if !hooks.has_hooks(HookEvent::SessionEnd) {
-            return Ok(EndHooks::Ended);
+            return Ok(SessionEndVerdict::Ended);
         }
         let work_folder = self
             .inner
@@ -683,11 +677,6 @@ impl Session {
             reason,
         };
         let report = hooks.session_end(&input, &cancel).await;
-        let ended = if cancel.is_cancelled() {
-            EndHooks::Cut
-        } else {
-            EndHooks::Ended
-        };
         for record in report.failures {
             self.inner.events.send(Event::Hooked {
                 event: HookEvent::SessionEnd,
@@ -701,7 +690,7 @@ impl Session {
                 },
             });
         }
-        Ok(ended)
+        Ok(report.verdict)
     }
 
     pub fn notify_detached(&self, kind: NotifyKind, session_name: String, reason: &str) {
