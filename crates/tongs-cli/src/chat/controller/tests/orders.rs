@@ -111,6 +111,7 @@ struct World {
     heard: Vec<String>,
     cleared: Vec<String>,
     cleared_once_through: Vec<String>,
+    is_a_retry: bool,
     typed_before_opening: usize,
     acted: Option<Act>,
     unheard: Vec<String>,
@@ -135,6 +136,7 @@ impl World {
             heard: Vec::new(),
             cleared: Vec::new(),
             cleared_once_through: Vec::new(),
+            is_a_retry: false,
             typed_before_opening: 0,
             acted: None,
             unheard: Vec::new(),
@@ -399,7 +401,8 @@ impl World {
     fn done(&mut self) {
         let Some(out) = self.out.take() else { return };
         let cleared = std::mem::take(&mut self.cleared_once_through);
-        if out.work.is_a_passage() && !out.cancel.is_cancelled() {
+        let goes_on = self.rig.chat.ending().is_none() && !out.cancel.is_cancelled();
+        if out.work.is_a_passage() && goes_on && !self.is_a_retry {
             self.cleared.extend(cleared);
         }
         if out.has_failed {
@@ -576,6 +579,7 @@ impl World {
 
     fn take(&mut self) {
         for action in self.asked() {
+            self.is_a_retry = self.acted == Some(Act::Retry);
             let (work, cancel) = if let Action::Prompt { text, cancel } = action {
                 (Work::Turn(text), cancel)
             } else if let Action::Compact { cancel, .. } = action {
