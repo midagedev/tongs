@@ -829,6 +829,120 @@ async fn timed_out_hook_kills_whole_process_group_leaving_no_child() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_verdict_stands_though_a_process_the_hook_left_holds_its_output_open() {
+    let (dir, folder) = work_dir();
+    for left in ["sleep 60 &", "sleep 60 2>/dev/null & sleep 60 >/dev/null &"] {
+        let spec = HookSpec::new(
+            "guard".into(),
+            HookEvent::PreTool,
+            Some(ToolMatcher::any()),
+            vec![
+                "sh".into(),
+                "-c".into(),
+                format!("{left} echo 'not that' >&2; exit 2"),
+            ],
+            DEFAULT_TIMEOUT,
+            Vec::new(),
+        )
+        .unwrap();
+        let hooks =
+            CommandHooks::new(vec![spec], ShellEnv::new([("PATH", "/usr/bin:/bin")])).unwrap();
+        let input = PreToolInput {
+            ctx: ctx(dir.path().to_path_buf()),
+            call_id: CallId::new("c1"),
+            tool_name: ToolName::new("shell"),
+            tool_input: json!({"command": "ls"}),
+            plan: shell_plan(&folder, "ls"),
+        };
+        let began = std::time::Instant::now();
+        let report = hooks.pre_tool(&input, &CancellationToken::new()).await;
+        assert_eq!(
+            report.verdict,
+            PreToolVerdict::Deny {
+                hook: "guard".into(),
+                origin: HookOrigin::User,
+                reason: "not that".into(),
+            },
+            "{left}"
+        );
+        assert!(report.failures.is_empty(), "{left}: {:?}", report.failures);
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(5),
+            "{left}: it waited for the process that was left"
+        );
+    }
+}
+
+#[cfg(unix)]
+async fn left_behind(event: HookEvent, left: &str, seconds: u64) -> HookReport<PreToolVerdict> {
+    let (dir, folder) = work_dir();
+    let spec = HookSpec::new(
+        "guard".into(),
+        event,
+        (event == HookEvent::PreTool).then(ToolMatcher::any),
+        vec!["sh".into(), "-c".into(), format!("({left}) & exit 0")],
+        Millis::new(seconds * 1000),
+        Vec::new(),
+    )
+    .unwrap();
+    let hooks = CommandHooks::new(vec![spec], ShellEnv::new([("PATH", "/usr/bin:/bin")])).unwrap();
+    let ctx = ctx(dir.path().to_path_buf());
+    if event == HookEvent::SessionEnd {
+        let input = SessionEndInput {
+            ctx,
+            reason: SessionEndReason::Done,
+        };
+        let report = hooks.session_end(&input, &CancellationToken::new()).await;
+        return HookReport::new(PreToolVerdict::Pass, report.failures);
+    }
+    let input = PreToolInput {
+        ctx,
+        call_id: CallId::new("c1"),
+        tool_name: ToolName::new("shell"),
+        tool_input: json!({"command": "ls"}),
+        plan: shell_plan(&folder, "ls"),
+    };
+    hooks.pre_tool(&input, &CancellationToken::new()).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_ended_in_silence_is_heard_through_the_process_it_left() {
+    let deny = r#"printf '{"decision":"deny","reason":"no"}'"#;
+    for left in [
+        format!("sleep 1; {deny}"),
+        format!("sleep 1; {deny}; sleep 60"),
+    ] {
+        let report = left_behind(HookEvent::PreTool, &left, 3).await;
+        assert!(
+            matches!(report.verdict, PreToolVerdict::Deny { .. }),
+            "{left}: {:?}",
+            report.verdict
+        );
+        assert!(report.failures.is_empty(), "{left}: {:?}", report.failures);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_ended_in_silence_and_is_never_heard_fails_by_name() {
+    let report = left_behind(HookEvent::PreTool, "sleep 60", 1).await;
+    assert_eq!(report.verdict, PreToolVerdict::Pass);
+    let kinds: Vec<_> = report.failures.iter().map(|one| one.failure.kind).collect();
+    assert_eq!(kinds, [HookFailureKind::Timeout]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_only_looks_on_is_done_when_its_program_ends() {
+    let began = std::time::Instant::now();
+    let report = left_behind(HookEvent::SessionEnd, "sleep 60", 30).await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn command_hooks_receive_only_allowlisted_env_and_stop_chain_on_deny() {
     let (dir, folder) = work_dir();
     let log_file = dir.path().join("ran.log");

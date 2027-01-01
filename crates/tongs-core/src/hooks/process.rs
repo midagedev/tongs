@@ -14,25 +14,27 @@ pub(super) use other::{run, run_with_limit};
 
 #[cfg(unix)]
 mod unix {
+    use std::future::Future;
     use std::io;
     use std::mem;
     use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
     use std::process::{ExitStatus, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use nix::errno::Errno;
     use nix::sys::signal::{Signal, killpg};
     use nix::unistd::Pid;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-    use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
-    use tokio::time::{Instant, sleep, sleep_until};
+    use tokio::process::{Child, ChildStdin, Command};
+    use tokio::time::{Instant, sleep, sleep_until, timeout};
     use tokio_util::sync::CancellationToken;
 
     use super::ProcessOutcome;
     use crate::hooks::protocol::RawOutput;
     use crate::hooks::types::{
-        HookFailure, HookFailureKind, HookSpec, OUTPUT_MAX_BYTES, SHUTDOWN_GRACE,
+        HookEvent, HookFailure, HookFailureKind, HookSpec, OUTPUT_MAX_BYTES, SHUTDOWN_GRACE,
     };
     use crate::tools::ShellEnv;
 
@@ -147,44 +149,80 @@ mod unix {
                 format!("cannot start `{program}`: {error}"),
             )
         })?;
-        let pid = child.id().ok_or_else(|| {
-            HookFailure::new(
-                HookFailureKind::SpawnFailed,
-                format!("`{program}` exited before its process id could be read"),
-            )
-        })?;
-        let group_id = Pid::from_raw(i32::try_from(pid).map_err(|_| {
-            HookFailure::new(
-                HookFailureKind::SpawnFailed,
-                format!("process id {pid} does not fit i32"),
-            )
-        })?);
-        let mut group = ProcessGroup::running(group_id);
+        let mut group = ProcessGroup::running(group_of(&child, program)?);
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let deadline = Instant::now() + Duration::from_millis(spec.timeout().get());
 
-        let outcome = tokio::select! {
-            biased;
-            () = cancel.cancelled() => {
-                shutdown_group(&mut child, &mut group).await;
-                return Ok(ProcessOutcome::Cancelled);
+        let (spoken, aside) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (mut out, mut err) = (
+            Captured::up_to(max_stdout, &spoken),
+            Captured::up_to(OUTPUT_MAX_BYTES, &aside),
+        );
+        let mut written = Ok(());
+        let status = {
+            let pipes = async {
+                let ((), (), ()) = tokio::join!(
+                    async { written = write_stdin(stdin, payload).await },
+                    out.read(stdout),
+                    err.read(stderr),
+                );
+            };
+            tokio::pin!(pipes);
+            let mut closed = false;
+            let status = loop {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
+                        shutdown_group(&mut child, &mut group).await;
+                        return Ok(ProcessOutcome::Cancelled);
+                    }
+                    () = sleep_until(deadline) => {
+                        shutdown_group(&mut child, &mut group).await;
+                        return Err(HookFailure::new(
+                            HookFailureKind::Timeout,
+                            format!("timed out after {}", format_timeout(spec.timeout().get())),
+                        ));
+                    }
+                    status = child.wait() => break status,
+                    () = &mut pipes, if !closed => closed = true,
+                }
+            };
+            // WHY: a process the hook left behind can hold its pipes open. A hook that has spoken, or failed, has answered all
+            // the same; for one that has said nothing, that process may have the verdict yet to print.
+            closed = closed || closes(pipes.as_mut()).await;
+            if !closed {
+                let passed = status.as_ref().is_ok_and(ExitStatus::success);
+                let asked = !matches!(spec.event(), HookEvent::SessionEnd | HookEvent::Notify);
+                if asked && passed && !spoken.load(Ordering::Relaxed) {
+                    let heard = last_words(pipes.as_mut(), deadline, cancel).await;
+                    closed = heard == LastWords::Closed;
+                    if heard == LastWords::Cancelled {
+                        shutdown_group(&mut child, &mut group).await;
+                        return Ok(ProcessOutcome::Cancelled);
+                    }
+                    if !closed && !spoken.load(Ordering::Relaxed) {
+                        shutdown_group(&mut child, &mut group).await;
+                        return Err(never_heard(spec));
+                    }
+                }
             }
-            () = sleep_until(deadline) => {
-                shutdown_group(&mut child, &mut group).await;
-                return Err(HookFailure::new(
-                    HookFailureKind::Timeout,
-                    format!("timed out after {}", format_timeout(spec.timeout().get())),
-                ));
+            if !closed {
+                if !group.is_empty() {
+                    group.kill();
+                }
+                closes(pipes).await;
             }
-            result = drive_child(&mut child, stdin, stdout, stderr, payload, max_stdout) => result,
+            status
         };
-
         if !group.is_empty() {
             group.kill();
         }
-        let (status, (out_bytes, out_truncated), err_bytes) = outcome?;
+        let status = status.map_err(|error| io_failure("wait", &error))?;
+        written.map_err(|error| io_failure("stdin", &error))?;
+        let (out_bytes, out_truncated) = out.taken("stdout")?;
+        let (err_bytes, _) = err.taken("stderr")?;
         if let Some(signal) = status.signal() {
             return Err(HookFailure::new(
                 HookFailureKind::Signaled,
@@ -201,29 +239,59 @@ mod unix {
         }))
     }
 
-    async fn drive_child(
-        child: &mut Child,
-        stdin: Option<ChildStdin>,
-        stdout: Option<ChildStdout>,
-        stderr: Option<ChildStderr>,
-        payload: &[u8],
-        max_stdout: usize,
-    ) -> Result<(ExitStatus, (Vec<u8>, bool), Vec<u8>), HookFailure> {
-        let write_fut = write_stdin(stdin, payload);
-        let out_fut = read_bounded(stdout, max_stdout);
-        let err_fut = read_bounded(stderr, OUTPUT_MAX_BYTES);
-        let wait_fut = child.wait();
-        let (write_res, out_res, err_res, wait_res) =
-            tokio::join!(write_fut, out_fut, err_fut, wait_fut);
-        write_res
-            .map_err(|error| HookFailure::new(HookFailureKind::Io, format!("stdin: {error}")))?;
-        let out = out_res
-            .map_err(|error| HookFailure::new(HookFailureKind::Io, format!("stdout: {error}")))?;
-        let (err, _) = err_res
-            .map_err(|error| HookFailure::new(HookFailureKind::Io, format!("stderr: {error}")))?;
-        let status = wait_res
-            .map_err(|error| HookFailure::new(HookFailureKind::Io, format!("wait: {error}")))?;
-        Ok((status, out, err))
+    fn group_of(child: &Child, program: &str) -> Result<Pid, HookFailure> {
+        let pid = child.id().ok_or_else(|| {
+            HookFailure::new(
+                HookFailureKind::SpawnFailed,
+                format!("`{program}` exited before its process id could be read"),
+            )
+        })?;
+        Ok(Pid::from_raw(i32::try_from(pid).map_err(|_| {
+            HookFailure::new(
+                HookFailureKind::SpawnFailed,
+                format!("process id {pid} does not fit i32"),
+            )
+        })?))
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LastWords {
+        Closed,
+        TimedOut,
+        Cancelled,
+    }
+
+    async fn last_words(
+        pipes: impl Future<Output = ()>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> LastWords {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => LastWords::Cancelled,
+            () = pipes => LastWords::Closed,
+            () = sleep_until(deadline) => LastWords::TimedOut,
+        }
+    }
+
+    fn never_heard(spec: &HookSpec) -> HookFailure {
+        let limit = format_timeout(spec.timeout().get());
+        HookFailure::new(
+            HookFailureKind::Timeout,
+            format!(
+                "ended and said nothing, and a process it left held its output open for {limit}"
+            ),
+        )
+    }
+
+    async fn closes(pipes: impl Future<Output = ()>) -> bool {
+        timeout(Duration::from_millis(SHUTDOWN_GRACE.get()), pipes)
+            .await
+            .is_ok()
+    }
+
+    fn io_failure(what: &str, error: &io::Error) -> HookFailure {
+        HookFailure::new(HookFailureKind::Io, format!("{what}: {error}"))
     }
 
     async fn shutdown_group(child: &mut Child, group: &mut ProcessGroup) {
@@ -242,10 +310,7 @@ mod unix {
             }
         } else {
             group.kill();
-            drop(
-                tokio::time::timeout(Duration::from_millis(SHUTDOWN_GRACE.get()), child.wait())
-                    .await,
-            );
+            drop(timeout(Duration::from_millis(SHUTDOWN_GRACE.get()), child.wait()).await);
         }
     }
 
@@ -280,33 +345,58 @@ mod unix {
         }
     }
 
-    async fn read_bounded<R: AsyncRead + Unpin>(
-        pipe: Option<R>,
+    struct Captured<'a> {
+        kept: Vec<u8>,
+        spoken: &'a AtomicBool,
         limit: usize,
-    ) -> io::Result<(Vec<u8>, bool)> {
-        let Some(mut pipe) = pipe else {
-            return Ok((Vec::new(), false));
-        };
-        let mut kept = Vec::new();
-        let mut truncated = false;
-        let mut buf = [0_u8; PIPE_CHUNK];
-        loop {
-            let n = pipe.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            let slice = buf.get(..n).unwrap_or(&[]);
-            if kept.len() < limit {
-                let take = (limit - kept.len()).min(slice.len());
-                kept.extend_from_slice(slice.get(..take).unwrap_or(&[]));
-                if take < slice.len() {
-                    truncated = true;
-                }
-            } else {
-                truncated = true;
+        truncated: bool,
+        failed: Option<io::Error>,
+    }
+
+    impl<'a> Captured<'a> {
+        const fn up_to(limit: usize, spoken: &'a AtomicBool) -> Self {
+            Self {
+                kept: Vec::new(),
+                spoken,
+                limit,
+                truncated: false,
+                failed: None,
             }
         }
-        Ok((kept, truncated))
+
+        async fn read<R: AsyncRead + Unpin>(&mut self, pipe: Option<R>) {
+            let Some(mut pipe) = pipe else {
+                return;
+            };
+            let mut buf = [0_u8; PIPE_CHUNK];
+            loop {
+                match pipe.read(&mut buf).await {
+                    Ok(0) => return,
+                    Ok(n) => self.keep(buf.get(..n).unwrap_or(&[])),
+                    Err(error) => {
+                        self.failed = Some(error);
+                        return;
+                    }
+                }
+            }
+        }
+
+        fn keep(&mut self, slice: &[u8]) {
+            let take = self.limit.saturating_sub(self.kept.len()).min(slice.len());
+            self.kept
+                .extend_from_slice(slice.get(..take).unwrap_or(&[]));
+            self.truncated |= take < slice.len();
+            if !slice.trim_ascii().is_empty() {
+                self.spoken.store(true, Ordering::Relaxed);
+            }
+        }
+
+        fn taken(self, what: &str) -> Result<(Vec<u8>, bool), HookFailure> {
+            match self.failed {
+                Some(error) => Err(io_failure(what, &error)),
+                None => Ok((self.kept, self.truncated)),
+            }
+        }
     }
 }
 
