@@ -50,6 +50,39 @@ They are at the head of the script. Two of them hold a list of what is right by 
 
 A change of the design changes these lists in the same commit.
 
+## The chat
+
+`tools/explore/chat.py` does the same for `tongs chat`, where the order is a person's. It types into the chat's pseudo-terminal, reads
+the screen with a small terminal of its own, and learns from the state that the chat reports (OSC 7501) when a turn works, waits for
+an approval or has ended. The server holds its answer at a place, the acts are typed there, and the answer goes on.
+
+```
+python3 tools/explore/chat.py --binary PATH                                      # one or two acts at each place, 5,378 orders
+python3 tools/explore/chat.py --binary PATH --steps 2                            # an act at one place, then one at another
+python3 tools/explore/chat.py --binary PATH --order 'streaming: say esc' --dump DIR    # one order, its screens and its journal
+python3 tools/explore/chat.py --binary PATH --order 'idle: say term' --pace fast --times 500      # for a fault that comes now and then
+```
+
+- **Places**: before the answer, in a thought, in the text, in a call, on an approval card (as soon as it shows, and once it takes
+  keys), while a command runs, in the wait after a 503, after a cut connection, as the answer ends, at rest, in `/compact`.
+- **Acts**: a message, a pasted one of two lines, a `!` line, a draft; Esc, Ctrl-C, Up, `y`, `n`, Shift-Tab, Ctrl-B; `/new`,
+  `/compact`, `/tree`, the session list, `/inspect`; a smaller window; and as the last act a quit, SIGTERM, SIGHUP, SIGKILL or a
+  terminal that goes away. Two or more acts are typed twice: each after the screen has answered the one before (`slow`), and at once (`fast`).
+- **After the acts** the chat is brought to rest, what the composer holds is sent, one more message is sent, the chat is quit, and the
+  session is opened again. The rules are at the head of the script: no text is lost or sent twice, every message gets its answer, a
+  stop stops, no answer leaves the screen or the journal, no command runs that was not allowed, the terminal is given back, and the
+  reopened session shows the same answers and sends nothing by itself.
+
+`run.sh` runs each act alone and 1,000 orders of one or two acts, the same ones every time, with every stop of a queued text among them.
+
+Not in it: the words and colours of a screen, Markdown, the editor, the prompt search, `/model`, hooks, MCP, a changed scheme, how another
+terminal wraps lines again after a resize (the script's own does not). Left out of the rules: an answer
+drawn twice after a resize; the order of the texts once Up is used, and a draft that Up put an earlier prompt over (Down brings it back);
+processes left by SIGKILL; what was typed and not yet sent when the chat is ended. One thing is known: where a Ctrl-C byte and a
+signal that ends the chat arrive within microseconds, the kernel can throw away the last output, the sequences that give the
+terminal back with it (8 and 9 of 600 such runs in two orders). Ctrl-C again and again, 2, 10 or 33 ms apart, until the chat was gone never did
+(2,400 runs; both aarch64 Linux, 2027-01-01).
+
 ## What it has found
 
 Run on 0.1.9, the first four explorations find the defects that benchmark runs had found one at a time: the
@@ -62,6 +95,12 @@ its summary no room, and the run ended `context_full` with rounds left to summar
 summaries that work, 120 of 8,192 orders ended so before that was mended and 16 after, none of them an order that had gone well; those 16 are at windows under 9,900, where one
 step of the order takes more than a third of the window. `torn` and `mcp` found nothing in the build they were written on.
 
+The chat's explorer found no defect in 0.1.14, in 5,378 orders of one or two acts at a place, 66,520 of three, and 7,744 of an act at each
+of two places. To see that it can find one, eight defects were put into the chat, each in a build of its own: a stop that
+drops the queue, a turn's end that sends only the first queued line, a stop that sends the queue, a card that takes keys at once, an end that
+leaves paste reports on, a stop that stops nothing, a rejected command that runs, and a `!` line that is dropped. What `run.sh` runs names
+each of the eight (aarch64 Linux, 2027-01-01).
+
 ## What a clean run does not show
 
 - **Nothing about scores.** The model's next step is fixed by the order, so the effect of a prompt or of a tool's wording is not
@@ -70,4 +109,5 @@ step of the order takes more than a third of the window. `torn` and `mcp` found 
   has or lacks (an unset `GOPATH`, say) is found only if an event looks for it.
 - **Not how often.** A rare failure is played as often as a common answer: the share of orders that end badly says nothing about
   real runs.
-- **Not covered yet**: the chat, hooks, images, a disk that is full or fails, two runs in one session at once.
+- **Not covered yet**: hooks, images, a disk that is full or fails, two runs in one session at once. What the chat does not cover
+  is in its section.
