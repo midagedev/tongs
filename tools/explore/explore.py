@@ -634,6 +634,12 @@ def judge(play, events, hung, status, error_text, left):
 SERVER = None
 
 
+def timeout_of(order):
+    """The --timeout of a run that it is to stop, in seconds: 1, and 1 for each time the run first waits to send again."""
+    before = itertools.takewhile(lambda name: name not in STOPS, order)
+    return 1 + sum(map(is_retried, before))
+
+
 def begin_worker():
     global SERVER
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -829,7 +835,7 @@ def ran(binary, folder, play, words):
     events = [event for event in map(parsed, out.decode(errors="replace").splitlines()) if event is not None]
     return {"play": play, "events": events, "hung": hung, "status": child.returncode, "err": err.decode(errors="replace"),
             "left": processes_in(folder), "seconds": ended - began, "ran": lines_of(os.path.join(work, RAN)),
-            "late": ended - (play.stopped_at or (began + 1 if play.how == "timeout" else ended))}
+            "late": ended - (play.stopped_at or (began + timeout_of(play.order) if play.how == "timeout" else ended))}
 
 
 def end_all(processes):
@@ -874,7 +880,7 @@ def run_stops(job, folder, dump=None):
             play.last, play.tools, play.last_prompt = before.last, before.tools, before.last_prompt
             play.asked_slow = before.asked_slow
         words = ["-c", play.prompt] if runs else [play.prompt]
-        runs.append(ran(binary, folder, play, [*words, *(["--timeout", "1"] if stops and how == "timeout" else [])]))
+        runs.append(ran(binary, folder, play, [*words, *(["--timeout", str(timeout_of(rest))] if stops and how == "timeout" else [])]))
         one = runs[-1]
         end_all(one["left"])
         broken += judge_mcp(play)
@@ -1154,6 +1160,7 @@ def self_test():
         ("a dead server under another name", served(("garbage", "mcp_protocol_error"), ("echo", "mcp_server_exited")), ["mcp"]),
         ("the other server after one died", served(("crash", "mcp_server_exited"), ("echo", "mcp_server_exited"), two=True), ["mcp"]),
         ("the window's orders", len(orders("window", 2)), len(STEPS_THAT_FILL) ** 2 * len(SUMMARIES)),
+        ("a timeout falls where the order says", [timeout_of(one) for one in (("read", "stopRunning", "cut"), ("cut", "stopRunning"))], [1, 2]),
         ("every core event exists", [name for name in (*CORE, *STEPS_THAT_FILL, *BEFORE_A_STOP, *AFTER_A_STOP) if name not in EVENTS], []),
     ]
     failed = [f"{name}: {got!r}, not {wanted!r}" for name, got, wanted in plants if got != wanted]
