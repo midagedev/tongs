@@ -5,7 +5,7 @@ use crate::entry::{CommandEntry, HeadName, Kind, NameError};
 use crate::events::Refusal;
 use crate::ids::{EntryId, SessionId};
 use crate::inbox::InboxError;
-use crate::journal::JournalError;
+use crate::journal::{JournalError, Lost};
 use crate::memory::MemoryError;
 use crate::sight::Sight;
 use crate::text::cut_chars;
@@ -97,6 +97,7 @@ impl From<JournalError> for SessionError {
                 Self::HeldHere { session }
             }
             other @ (JournalError::Store(_)
+            | JournalError::NotWritten { .. }
             | JournalError::Format(_)
             | JournalError::Tree(_)
             | JournalError::Path(_)
@@ -417,6 +418,26 @@ impl RunError {
     pub const fn relief(&self) -> Option<Relief> {
         if let Self::ContextFull { relief, .. } | Self::ContextNotSent { relief, .. } = self {
             Some(*relief)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn losing_the_message(self) -> Self {
+        if let Self::Journal(JournalError::NotWritten { lost: _, error }) = self {
+            Self::Journal(JournalError::NotWritten {
+                lost: Some(Lost::Message),
+                error,
+            })
+        } else {
+            self
+        }
+    }
+
+    #[must_use]
+    pub const fn lost(&self) -> Option<Lost> {
+        if let Self::Journal(JournalError::NotWritten { lost, .. }) = self {
+            *lost
         } else {
             None
         }

@@ -1928,6 +1928,51 @@ fn a_full_context_names_the_way_out_its_relief_allows_and_never_compact_when_it_
 }
 
 #[test]
+fn a_turn_the_journal_could_not_take_says_what_the_model_does_not_read() {
+    use tongs_core::journal::{JournalError, Lost};
+    use tongs_core::run::RunError;
+    use tongs_core::store::{StoreError, StoreOp};
+
+    for (lost, next) in [
+        (
+            Some(Lost::Message),
+            "your message is not in the session, and the model does not read it: once the disk can be written, send it again",
+        ),
+        (
+            Some(Lost::Answer),
+            "the model's last answer may not be in the session, and then the model does not read it: say in your next message what matters of it",
+        ),
+        (
+            Some(Lost::Result),
+            "the last call's result may not be in the session, and then the model does not read it: see what the call did before you ask for it again",
+        ),
+        (
+            None,
+            "check the path's permissions and the disk's free space",
+        ),
+    ] {
+        let full = RunError::Journal(JournalError::NotWritten {
+            lost,
+            error: Box::new(StoreError::Io {
+                op: StoreOp::Append,
+                path: std::path::PathBuf::from("journal.jsonl"),
+                source: std::io::Error::other("the disk is full"),
+            }),
+        });
+        let failed = Event::RunFailed {
+            refusal: Refusal::of_run(&full),
+        };
+        assert_eq!(
+            map(&mut Mapper::new(None), &failed),
+            [refusal(
+                "cannot append to journal.jsonl: the disk is full (io)",
+                next
+            )]
+        );
+    }
+}
+
+#[test]
 fn a_request_that_did_not_finish_names_what_the_chat_has_to_ask_again_and_not_the_calls_it_lacks() {
     use tongs_core::engine::EngineError;
     let said = |error: &EngineError| {

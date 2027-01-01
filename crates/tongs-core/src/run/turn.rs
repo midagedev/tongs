@@ -533,7 +533,8 @@ fn closing(
 ) -> Result<RunEnd, RunError> {
     match (ended, synced) {
         (Ok(end), Ok(())) => Ok(end),
-        (Err(error), Ok(()) | Err(JournalError::Unsettled { .. })) => Err(error),
+        (Err(error), Ok(()) | Err(JournalError::Unsettled { .. }))
+        | (Err(error @ RunError::Journal(JournalError::NotWritten { .. })), Err(_)) => Err(error),
         (Ok(_) | Err(_), Err(error)) => Err(error.into()),
     }
 }
@@ -885,7 +886,7 @@ impl<'s, 'c> Run<'s, 'c> {
         input: Option<UserInput>,
         cancel: &CancellationToken,
     ) -> Result<Result<Arc<Entry>, RunEnd>, RunError> {
-        let mut last = self.tip_entry()?;
+        let last = self.tip_entry()?;
         self.sendable_to_engine()?;
         match self.capture_frozen_baseline(cancel).await? {
             BaselineStart::Ready => {}
@@ -915,6 +916,28 @@ impl<'s, 'c> Run<'s, 'c> {
             }
             Some(_) | None => Vec::new(),
         };
+        let typed = input.as_ref().is_some_and(UserInput::is_typed);
+        let begins = input.is_some();
+        let entered = self.entering(input, prompt_additions, last, cancel).await;
+        match entered.map_err(|error| {
+            if typed {
+                error.losing_the_message()
+            } else {
+                error
+            }
+        })? {
+            Ok(last) if begins => Ok(Ok(self.todo_note(last).await?)),
+            entered => Ok(entered),
+        }
+    }
+
+    async fn entering(
+        &mut self,
+        input: Option<UserInput>,
+        prompt_additions: Vec<HookText>,
+        mut last: Arc<Entry>,
+        cancel: &CancellationToken,
+    ) -> Result<Result<Arc<Entry>, RunEnd>, RunError> {
         self.policy_start().await?;
         if let Some(input) = input {
             last = self.carry_cut(last).await?;
@@ -1510,7 +1533,7 @@ impl<'s, 'c> Run<'s, 'c> {
         for part in parts {
             last = self.append_path(EntryBody::User(part)).await?;
         }
-        self.todo_note(last).await
+        Ok(last)
     }
 
     pub(super) fn jobs_note(&self, ended: bool) -> Option<NoteEntry> {
@@ -2279,6 +2302,7 @@ mod tests {
     use super::*;
     use crate::engine::ServerError;
     use crate::ids::{Ids, SeqIds};
+    use crate::journal::Lost;
     use crate::speed::Told;
     use crate::units::UnixMillis;
 
@@ -2665,6 +2689,23 @@ mod tests {
                 Err(RunError::Journal(JournalError::Store(_)))
             ),
             "a failed run whose sync failed too is the sync's error"
+        );
+        let full = |lost| JournalError::NotWritten {
+            lost,
+            error: Box::new(crate::store::StoreError::NoRuntime),
+        };
+        assert!(
+            matches!(
+                closing(
+                    Err(RunError::Journal(full(Some(Lost::Answer)))),
+                    Err(JournalError::Store(crate::store::StoreError::NoRuntime))
+                ),
+                Err(RunError::Journal(JournalError::NotWritten {
+                    lost: Some(Lost::Answer),
+                    ..
+                }))
+            ),
+            "the write that failed first says what was lost"
         );
     }
 }

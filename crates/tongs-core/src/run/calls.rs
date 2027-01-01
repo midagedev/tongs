@@ -18,7 +18,7 @@ use crate::hooks::{
 };
 use crate::ids::EntryId;
 use crate::image::{CheckedImage, ImagesFull, LabeledImage, ToolImage};
-use crate::journal::JournalError;
+use crate::journal::{JournalError, Lost};
 use crate::store::Durability;
 use crate::todo;
 use crate::tools::{
@@ -1163,6 +1163,12 @@ impl Run<'_, '_> {
                 Ok(()) => images.push(ToolImage::new(label, image.image_ref())),
                 Err(JournalError::NoBlobStore { .. }) => return Ok(Kept::NoBlobStore),
                 Err(JournalError::ImagesFull(room)) => return Ok(Kept::Full(room)),
+                Err(JournalError::Store(error)) => {
+                    return Err(RunError::Journal(JournalError::NotWritten {
+                        lost: Some(Lost::Result),
+                        error: Box::new(error),
+                    }));
+                }
                 Err(error) => return Err(error.into()),
             }
         }

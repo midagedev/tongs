@@ -6,7 +6,7 @@ use tongs_core::engine::{CancellationToken, Engine, EngineError};
 use tongs_core::entry::{Ended, EntryBody, Kind, NoteKind, ToolResult};
 use tongs_core::events::{CallOutcome, Event};
 use tongs_core::ids::SeqIds;
-use tongs_core::journal::JournalError;
+use tongs_core::journal::{JournalError, Lost};
 use tongs_core::outcome::{Reused, Verdict};
 use tongs_core::run::{
     ConfigError, EventCapacity, Harness, HarnessConfig, Limits, RunError, Session, SessionError,
@@ -609,8 +609,14 @@ async fn a_run_a_store_failure_ends_still_syncs_the_lines_it_had_written() {
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let error = session.prompt(typed("Go."), token()).await.unwrap_err();
     assert!(
-        matches!(error, RunError::Journal(JournalError::Store(_))),
-        "the run's own failure is what is returned: {error}"
+        matches!(
+            error,
+            RunError::Journal(JournalError::NotWritten {
+                lost: Some(Lost::Result),
+                ..
+            })
+        ),
+        "the run's own failure is what is returned: {error:?}"
     );
     let appends = store.appends();
     assert_eq!(
@@ -628,6 +634,20 @@ async fn a_run_a_store_failure_ends_still_syncs_the_lines_it_had_written() {
     let end = session.prompt(typed("Again."), token()).await.unwrap();
     assert_eq!(end.stop, Stop::EndTurn);
     rig.path_is_whole(session.id()).await;
+}
+
+#[tokio::test]
+async fn a_store_failure_says_whether_the_message_or_the_answer_is_lost() {
+    for (write, lost) in [(1, Lost::Message), (2, Lost::Answer)] {
+        let store = Failing::new();
+        store.fail_on(write);
+        let rig = rig()
+            .store(Arc::clone(&store) as Arc<dyn Store>)
+            .build(vec![Step::reply(&["Fine."]), Step::reply(&["Fine."])]);
+        let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+        let error = session.prompt(typed("Go."), token()).await.unwrap_err();
+        assert_eq!(error.lost(), Some(lost), "write {write}: {error:?}");
+    }
 }
 
 #[tokio::test]

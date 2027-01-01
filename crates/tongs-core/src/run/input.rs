@@ -73,6 +73,10 @@ impl UserInput {
         &self.parts
     }
 
+    pub(crate) fn is_typed(&self) -> bool {
+        self.parts.iter().any(|part| part.origin == Origin::Typed)
+    }
+
     #[must_use]
     pub fn notes(&self) -> &[NoteEntry] {
         &self.notes
