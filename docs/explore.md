@@ -92,14 +92,15 @@ the runtime starts the work, makes or refuses the branch, opens the session or d
 screen know whether it runs; Esc, at most four times, stops it. In the end: every text was sent once, stands in the composer, was cleared by Ctrl-C or by an Esc that gives up an edit, or a row says that it was not sent; and the chat quits.
 
 `cargo test` runs the orders of up to two acts of a person, and of three where they are a message, a `!` line, Esc, Ctrl-C, Ctrl-D, `/new` or a signal, with every step of the
-runtime between them. All acts, three or more of them, on a release candidate:
+runtime between them. All acts, three of them, and two beside a letter or a job, on a release candidate (1,472,744 orders, 133 s on 20 cores of aarch64, 2027-01-02; `TONGS_ORDERS=4` in front plays four, which nobody has timed):
 
 ```
-TONGS_ORDERS=4 cargo test -p tongs-cli --bin tongs orders::every_longer -- --ignored --nocapture
+cargo test -p tongs-cli --bin tongs orders:: -- --ignored --nocapture --test-threads 1
 ```
 
-Two more sets have a letter from another session come at every place of an order, and a job that the model starts and that ends: a letter is read once or said to be unread, and a quit names a job that still runs before it
-ends it. 3,684 and 32,824 orders by default, 225,381 of two acts for the job. A build that dropped the letter of a stopped turn was found in 733 orders.
+Two more sets have a letter from another session come at every place of an order, and a job that the model starts and that ends: a letter is read once or said to be unread, and does not
+wait in a free chat; the end of a job wakes a free chat; and a quit or a move to another session names a job that still runs before it ends it. 3,684 and 30,264 orders by default, 666,801 and 212,819 of two acts.
+Five builds, each with one of these broken on purpose, were found.
 
 Not in it: a letter and a job in one order, two letters, a compaction by the policy, a switch to an existing branch, the keys of the tree or the list while a session opens or a move is out. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
 message of a run that failed or was dropped is in the session (the chat says that the run failed); and which message a `not_sent` row is about.
