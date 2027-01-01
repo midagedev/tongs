@@ -851,10 +851,11 @@ impl State {
             && !self.composer.is_searching()
     }
 
-    #[must_use]
-    pub fn has_unsent(&self) -> bool {
-        !self.composer.is_empty()
-            || matches!(&self.mode, Mode::Running(run) if !run.queued.is_empty())
+    pub(crate) fn leave(&mut self) -> bool {
+        self.mode.close_overlay();
+        let has_queued = matches!(&self.mode, Mode::Running(run) if !run.queued.is_empty());
+        let has_text = !self.is_editing() && self.composer.leaves().is_some();
+        has_queued || has_text
     }
 
     #[must_use]
@@ -3015,6 +3016,24 @@ mod tests {
     }
 
     #[test]
+    fn a_text_is_left_unsent_when_it_was_typed_and_not_when_it_was_only_recalled() {
+        let mut s = state(60, 12);
+        assert!(!s.leave(), "nothing was typed");
+        type_text(&mut s, "first");
+        enter(&mut s);
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        assert_eq!(s.composer.text(), "first");
+        assert!(!s.leave(), "a recalled prompt was sent");
+        type_text(&mut s, " ");
+        assert!(!s.leave(), "a blank is nothing to send");
+        type_text(&mut s, "draft");
+        reduce(&mut s, Msg::Key(Key::ctrl('x')));
+        assert!(s.leave(), "a draft under a view");
+        assert!(!s.holds_keys(), "the view is closed, so the draft is drawn");
+    }
+
+    #[test]
     fn a_paste_on_a_card_rings_the_bell_and_is_not_taken() {
         let mut s = state(60, 12);
         type_text(&mut s, "run");
@@ -3039,7 +3058,7 @@ mod tests {
             },
         );
         assert_eq!(pasted, [Effect::Bell]);
-        assert!(!s.has_unsent());
+        assert!(!s.leave());
     }
 
     #[test]

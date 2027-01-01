@@ -565,6 +565,16 @@ impl Composer {
         (text, pushed)
     }
 
+    // WHY: a prompt brought back by Up was sent before; the draft it stands over was not.
+    pub(crate) fn leaves(&mut self) -> Option<&str> {
+        self.end_search();
+        if let Recall::Recalled { draft, .. } = mem::take(&mut self.recall) {
+            self.text = draft.text;
+            self.cursor = draft.cursor;
+        }
+        self.submission()
+    }
+
     pub(crate) fn kept(&mut self) {
         self.end_search();
         self.cursor = self.text.len();

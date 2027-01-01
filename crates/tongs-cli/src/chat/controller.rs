@@ -2616,7 +2616,7 @@ impl Controller {
     }
 
     pub(crate) fn finish(&mut self) -> Vec<u8> {
-        if self.ui.state().has_unsent() {
+        if self.ui.leave() {
             self.show(UiEvent::Note {
                 id: Some("not_sent".to_owned()),
                 reason: "the text below was not sent".to_owned(),
