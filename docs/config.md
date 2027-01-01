@@ -254,7 +254,8 @@ outcome of a tool call. Those are not choices.
   `engines.NAME.effort_budgets.LEVEL`). The change is made in the text of the file: a comment, the order and the spacing
   of the rest stay exactly as they were, a key a comment line only mentions is not a key, and a file that does not exist
   yet is made. The file is checked again as the typed parser reads it before anything is written, and replaced by a
-  rename of a finished file, so a refusal leaves the old file. A key that holds several values (`engines` or
+  rename of a finished file, so a refusal leaves the old file. Two that write at the same time, two
+  `tongs config set` or a chat that keeps a trust decision, take turns, and each keeps what the other wrote. A key that holds several values (`engines` or
   `engines.NAME` as a whole, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `hooks`, `trusted_project_hooks`, `trusted_folder_configs`, `show` as a
   whole), an unknown key (whose refusal names the closest valid keys), a file whose top level is not one object and a
   file that is a symbolic link are refused by name.

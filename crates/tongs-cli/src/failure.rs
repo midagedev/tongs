@@ -40,6 +40,12 @@ pub(crate) enum KeyError {
     Unusable { name: String, why: &'static str },
 }
 
+impl From<crate::config::Error> for Failure {
+    fn from(error: crate::config::Error) -> Self {
+        Self::ConfigFile(error)
+    }
+}
+
 impl fmt::Display for KeyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

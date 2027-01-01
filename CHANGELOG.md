@@ -31,6 +31,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **A long answer is drawn while it comes as it is drawn at once.** A list with every item written `1.` started again at 1 where its rows had become final
   (`1. 1. 1. 2. 3.`). A paragraph that ends in blanks or a closing mark, with code, a table or a title on the next line, had an empty row or a lone `_` after it. The line under an underlined title stayed as a row. Code with CRLF
   line ends had an empty row in it.
+- **Two that change the config file at the same time no longer undo each other.** `tongs config set` beside another one, or beside a chat that kept a trust decision, could say that its change was written and lose the other's.
 - **A stop check that still fails at the end of a turn is told to the model as it is.** After the two returns the turn ends and you are shown the findings, but with your next message the model read
   that it should fix them and that tongs would hand them back.
 - **A draft is kept when a recalled prompt is changed or sent.** With a draft in the composer, Up and then Enter, or any key that changed the recalled
