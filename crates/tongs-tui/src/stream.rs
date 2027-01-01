@@ -1,6 +1,6 @@
 use std::mem;
 
-use crate::markdown::{CodeHeader, CodeResume, Row, fence_at, render, render_with, split_chunks};
+use crate::markdown::{CodeHeader, CodeResume, Row, fence_at, render_with, split_chunks};
 use crate::style::Palette;
 use crate::text::Line;
 
@@ -16,6 +16,7 @@ pub(crate) struct Layout {
 pub(crate) struct Stream {
     open: String,
     committed: Committed,
+    next_item: Option<u64>,
     tail: TailState,
 }
 
@@ -127,6 +128,16 @@ impl Tail {
 struct Cut {
     at: usize,
     resume: Resume,
+}
+
+// WHY: a row ends with its last word: the closing marks and blanks behind it would be drawn as a block of their own.
+fn line_end_after(remainder: &str) -> usize {
+    let behind = remainder.trim_start_matches([' ', '\t', '\r', '*', '_', '~', '`']);
+    if behind.starts_with('\n') {
+        remainder.len() - behind.len()
+    } else {
+        0
+    }
 }
 
 fn starts_block(rest: &str) -> bool {
@@ -317,6 +328,7 @@ impl Stream {
                 }
                 Committed::Part(Resume::Block) => Committed::Part(Resume::Block),
             },
+            next_item: self.next_item,
             tail: TailState::default(),
         };
         drop(copy.settle(layout));
@@ -362,6 +374,7 @@ impl Stream {
         }
         out.extend(rows);
         self.committed = Committed::Blocks;
+        self.next_item = None;
     }
 
     fn render_open(&self, src: &str, layout: Layout) -> Vec<Row> {
@@ -374,6 +387,7 @@ impl Stream {
                     layout.palette,
                     None,
                     Some(*code),
+                    self.next_item,
                     CodeHeader::at(layout.rows),
                 );
                 for row in &mut rows {
@@ -381,18 +395,22 @@ impl Stream {
                 }
                 rows
             }
-            Committed::Part(Resume::Hang(hang)) => render(
+            Committed::Part(Resume::Hang(hang)) => render_with(
                 src,
                 layout.width,
                 layout.palette,
                 Some(hang),
+                None,
+                self.next_item,
                 CodeHeader::at(layout.rows),
             ),
-            Committed::Nothing | Committed::Blocks | Committed::Part(Resume::Block) => render(
+            Committed::Nothing | Committed::Blocks | Committed::Part(Resume::Block) => render_with(
                 src,
                 layout.width,
                 layout.palette,
                 None,
+                None,
+                self.next_item,
                 CodeHeader::at(layout.rows),
             ),
         }
@@ -463,7 +481,11 @@ impl Stream {
             });
         }
         next.fresh.then_some(Cut {
-            at: end,
+            at: if self.open.get(..end)?.ends_with('\n') {
+                end
+            } else {
+                end + line_end_after(remainder)
+            },
             resume: Resume::Block,
         })
     }
@@ -484,17 +506,28 @@ impl Stream {
         self.append(out, head.into_iter());
         let remainder = self.open.get(cut.at..).unwrap_or("");
         self.open = match cut.resume {
-            Resume::Fence { .. } => remainder.strip_prefix('\n').unwrap_or(remainder).to_owned(),
+            Resume::Fence { .. } => remainder
+                .strip_prefix("\r\n")
+                .or_else(|| remainder.strip_prefix('\n'))
+                .unwrap_or(remainder)
+                .to_owned(),
             Resume::Hang(_) => remainder.to_owned(),
             Resume::Block => remainder.trim_start_matches('\n').to_owned(),
         };
         self.committed = Committed::Part(cut.resume);
+        let is_same_list = rows.get(count).is_some_and(|row| row.next_item.is_some());
+        self.next_item = rows
+            .get(count - 1)
+            .and_then(|row| row.next_item)
+            .filter(|_| is_same_list);
         true
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod pieces;
+
     use super::*;
     use crate::highlight::{HlState, Lang};
 
@@ -515,10 +548,12 @@ mod tests {
         let (closed, open) = split_chunks(src, None);
         let mut out: Vec<Line> = Vec::new();
         for chunk in closed.into_iter().chain(std::iter::once(open)) {
-            let rows = render(
+            let rows = render_with(
                 chunk,
                 layout.width,
                 layout.palette,
+                None,
+                None,
                 None,
                 CodeHeader::at(layout.rows),
             );
@@ -621,6 +656,37 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn what_stands_behind_the_last_word_of_a_paragraph_is_no_row_of_its_own() {
+        for text in [
+            "**Run this** \n```sh\na\nb\nc\n```\n",
+            "Run _this_ \r\n```sh\na\nb\nc\n```\n",
+            "Two blanks  \n# A title\n- a\n- b\n",
+            "| a | b |\n|---|---|\n| c | d |\n```sh\ne\nf\n```\n",
+            "```sh\r\na\r\nb\r\nc\r\n```\r\n",
+        ] {
+            for budget in [1, 2, 4] {
+                assert_eq!(
+                    texts(&stream_in_chunks(text, &[1], layout(40, budget), false)),
+                    texts(&render_message(text, layout(40, 40))),
+                    "budget {budget}: {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_numbered_1_throughout_counts_on_over_a_cut() {
+        let text = "1. a\n1. b\n1. c\n1. d\n1. e\n1. f\n";
+        for budget in [1, 2, 4] {
+            assert_eq!(
+                texts(&stream_in_chunks(text, &[1], layout(40, budget), false)),
+                ["1. a", "2. b", "3. c", "4. d", "5. e", "6. f"],
+                "budget {budget}"
+            );
         }
     }
 

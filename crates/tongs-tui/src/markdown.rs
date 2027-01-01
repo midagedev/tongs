@@ -41,6 +41,7 @@ pub(crate) struct Row {
     pub(crate) code: Option<CodeResume>,
     pub(crate) leaf: u32,
     pub(crate) fresh: bool,
+    pub(crate) next_item: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,22 +149,13 @@ pub(crate) fn split_chunks(src: &str, fence: Option<(char, usize)>) -> (Vec<&str
     (closed, src.get(start..).unwrap_or(""))
 }
 
-pub(crate) fn render(
-    src: &str,
-    width: u16,
-    palette: Palette,
-    cont: Option<&Line>,
-    header: CodeHeader,
-) -> Vec<Row> {
-    render_with(src, width, palette, cont, None, header)
-}
-
 pub(crate) fn render_with(
     src: &str,
     width: u16,
     palette: Palette,
     cont: Option<&Line>,
     code_resume: Option<CodeResume>,
+    next_item: Option<u64>,
     header: CodeHeader,
 ) -> Vec<Row> {
     let mut renderer = Renderer {
@@ -176,6 +168,7 @@ pub(crate) fn render_with(
         leaf: ActiveLeaf::None,
         lists: Vec::new(),
         code_resume,
+        next_item,
         table: None,
         links: Vec::new(),
         cont: cont.cloned(),
@@ -231,6 +224,7 @@ struct Renderer {
     leaf: ActiveLeaf,
     lists: Vec<Option<u64>>,
     code_resume: Option<CodeResume>,
+    next_item: Option<u64>,
     table: Option<TableState>,
     links: Vec<ActiveLink>,
     cont: Option<Line>,
@@ -324,6 +318,7 @@ impl Renderer {
                 }
             }
             Event::Rule => {
+                self.ends_the_list_before();
                 let rule: String = "─".repeat(usize::from(self.width.min(40)));
                 let fresh = self.containers.is_empty() && self.cont.is_none();
                 let prefix = self.take_prefix();
@@ -337,12 +332,19 @@ impl Renderer {
                     code: None,
                     leaf,
                     fresh,
+                    next_item: self.lists.first().copied().flatten(),
                 });
             }
             Event::TaskListMarker(done) => {
                 let glyph = if done { "☑ " } else { "☐ " };
                 self.words(glyph, self.palette.style(Role::Accent), start, start, false);
             }
+        }
+    }
+
+    fn ends_the_list_before(&mut self) {
+        if self.containers.is_empty() {
+            self.next_item = None;
         }
     }
 
@@ -354,6 +356,7 @@ impl Renderer {
                 atoms: Vec::new(),
             }),
             Tag::Heading(level) => {
+                self.ends_the_list_before();
                 self.begin_leaf(ActiveLeaf::Text {
                     kind: TextKind::Heading,
                     atoms: Vec::new(),
@@ -416,6 +419,8 @@ impl Renderer {
             }
             Tag::List(first) => {
                 self.flush_leaf(self.leaf_end);
+                let goes_on = first.filter(|_| self.lists.is_empty());
+                let first = goes_on.and_then(|_| self.next_item.take()).or(first);
                 self.lists.push(first);
             }
             Tag::Item => {
@@ -775,6 +780,7 @@ impl Renderer {
                 }),
                 leaf,
                 fresh: row_fresh,
+                next_item: self.lists.first().copied().flatten(),
             });
         }
         for code in lines {
@@ -799,6 +805,7 @@ impl Renderer {
                     }),
                     leaf,
                     fresh: row_fresh,
+                    next_item: self.lists.first().copied().flatten(),
                 });
             }
             hl_state = next_state;
@@ -844,15 +851,23 @@ impl Renderer {
                 code: None,
                 leaf,
                 fresh: fresh && is_first,
+                next_item: self.lists.first().copied().flatten(),
             });
         };
 
         if ncols > 1 && avail < min_table {
+            let mut push_wrapped = |content: &Line, is_last: bool| {
+                let lines = wrap_cell_line(content, avail);
+                let count = lines.len();
+                for (at, line) in lines.into_iter().enumerate() {
+                    push_table_row(line, is_last && at + 1 == count);
+                }
+            };
             let total_records = table.body.len();
             for (r_idx, record) in table.body.iter().enumerate() {
                 if r_idx > 0 {
                     let rule = "─".repeat(usize::from(avail.min(24)));
-                    push_table_row(Line::styled(&rule, self.palette.style(Role::Faint)), false);
+                    push_wrapped(&Line::styled(&rule, self.palette.style(Role::Faint)), false);
                 }
                 for c in 0..ncols {
                     let mut card = Line::new();
@@ -866,14 +881,13 @@ impl Renderer {
                         card.append(val);
                     }
                     let is_last = r_idx + 1 == total_records && c + 1 == ncols;
-                    push_table_row(card.truncated(avail), is_last);
+                    push_wrapped(&card, is_last);
                 }
             }
             if total_records == 0 {
                 for (c, h) in table.header.iter().enumerate() {
-                    push_table_row(
-                        Line::styled(&h.plain(), self.palette.style(Role::Text).bold())
-                            .truncated(avail),
+                    push_wrapped(
+                        &Line::styled(&h.plain(), self.palette.style(Role::Text).bold()),
                         c + 1 == table.header.len(),
                     );
                 }
@@ -935,6 +949,7 @@ impl Renderer {
             end: Some(0),
             leaf,
             fresh,
+            next_item: self.lists.first().copied().flatten(),
             ids: Vec::new(),
             head: None,
             tail: 0,
@@ -1012,6 +1027,7 @@ struct Wrap {
     end: Option<usize>,
     leaf: u32,
     fresh: bool,
+    next_item: Option<u64>,
     ids: Vec<(u32, u32)>,
     head: Option<u32>,
     tail: u32,
@@ -1058,6 +1074,7 @@ impl Wrap {
             code: None,
             leaf: self.leaf,
             fresh,
+            next_item: self.next_item,
         });
         self.ids.push((self.head.take().unwrap_or(0), self.tail));
         self.used = self.rest.width();
@@ -1405,6 +1422,16 @@ fn format_table_row(cells: &[Line], col_widths: &[u16], alignments: &[Alignment]
 mod tests {
     use super::*;
 
+    fn render(
+        src: &str,
+        width: u16,
+        palette: Palette,
+        cont: Option<&Line>,
+        header: CodeHeader,
+    ) -> Vec<Row> {
+        render_with(src, width, palette, cont, None, None, header)
+    }
+
     fn plain(rows: &[Row]) -> Vec<String> {
         rows.iter().map(|row| row.line.plain()).collect()
     }
@@ -1548,6 +1575,21 @@ mod tests {
             narrow.iter().all(|r| display_width(r) <= 14)
                 && narrow.iter().any(|r| r.contains("Model: qwen")),
             "narrow table folds to readable stacked cards: {narrow:?}"
+        );
+        let long = rows(
+            "| Step | What | Why |\n|---|---|---|\n| 1 | copy the old file aside | it is kept |",
+            15,
+        );
+        assert!(
+            long.iter().all(|r| display_width(r) <= 15),
+            "within the width: {long:?}"
+        );
+        let words = long.join(" ");
+        assert!(
+            ["copy", "the", "old", "file", "aside", "kept"]
+                .iter()
+                .all(|word| words.contains(word)),
+            "a stacked cell wraps and is not cut: {long:?}"
         );
     }
 
