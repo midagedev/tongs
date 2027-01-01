@@ -1162,7 +1162,8 @@ impl Afloat<'_> {
         } else {
             Compaction::NotDue
         };
-        let jobs = finish_session_hooks(&session, &mut driver, ended, failed.is_some()).await?;
+        let (jobs, hurried) =
+            finish_session_hooks(&session, &mut driver, ended, failed.is_some()).await?;
         let cause = driver.cause;
         let Verdict { exit, line } =
             verdict(failed.as_ref(), cause, &whole, driver.tally.exit_refusals());
@@ -1181,7 +1182,11 @@ impl Afloat<'_> {
             jobs,
             released: {
                 left.asked = true;
-                release::of_run(&session, driver.signals).await
+                if hurried {
+                    None
+                } else {
+                    release::of_run(&session, driver.signals).await
+                }
             },
         };
         finish(&mut driver.sink, &report, line.as_deref()).map_err(play)?;
@@ -1287,12 +1292,14 @@ async fn validate_or_repair(
     }
 }
 
+const HOOKS_HURRIED: &str = "a signal came after the run had ended: any session_end or notify hook still to finish was cut short, and the result stands";
+
 async fn finish_session_hooks(
     session: &Session,
     driver: &mut Driver<'_>,
     ended: Ended,
     had_failure: bool,
-) -> Result<JobsLeft, Failure> {
+) -> Result<(JobsLeft, bool), Failure> {
     let (end_reason, notify_reason) =
         if driver.cause.is_some() || ended == Ended::Stopped(Stop::Cancelled) {
             (SessionEndReason::Cancelled, "cancelled")
@@ -1303,24 +1310,40 @@ async fn finish_session_hooks(
         };
     // WHY: session_end hooks are observe-only; a busy/closed session cannot run them, and any hook failure
     // is already emitted on the session's event stream below. Its jobs are stopped either way.
-    let (jobs, hooked) = session
-        .end_session(end_reason, CancellationToken::new())
-        .await;
-    drop(hooked);
-    session
-        .notify(
-            tongs_core::hooks::NotifyKind::RunEnded,
-            session.id().to_string(),
-            &format!("headless run ended: {notify_reason}"),
-            CancellationToken::new(),
-        )
-        .await;
+    let cancel = CancellationToken::new();
+    let hooks = async {
+        let (jobs, hooked) = session.end_session(end_reason, cancel.clone()).await;
+        drop(hooked);
+        session
+            .notify(
+                tongs_core::hooks::NotifyKind::RunEnded,
+                session.id().to_string(),
+                &format!("headless run ended: {notify_reason}"),
+                cancel.clone(),
+            )
+            .await;
+        jobs
+    };
+    tokio::pin!(hooks);
+    let jobs = loop {
+        select! {
+            biased;
+            _exit = driver.signals.next() => cancel.cancel(),
+            jobs = &mut hooks => break jobs,
+        }
+    };
     while let Some(event) = driver.events.try_next() {
         driver
             .see(&event)
             .map_err(|error| Failure::Play(Box::new(error)))?;
     }
-    Ok(jobs)
+    if cancel.is_cancelled() {
+        driver
+            .sink
+            .stderr_line(HOOKS_HURRIED)
+            .map_err(|error| Failure::Play(Box::new(error)))?;
+    }
+    Ok((jobs, cancel.is_cancelled()))
 }
 
 #[derive(Clone)]
