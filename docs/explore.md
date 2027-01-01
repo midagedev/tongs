@@ -100,6 +100,18 @@ TONGS_ORDERS=4 cargo test -p tongs-cli --bin tongs orders::every_longer -- --ign
 Not in it: letters, jobs, a compaction by the policy, a switch to an existing branch, the keys of the tree or the list while a session opens or a move is out. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
 message of a run that failed or was dropped is in the session (the chat says that the run failed); and which message a `not_sent` row is about.
 
+### Markdown, in parts
+
+`crates/tongs-tui/src/stream/tests/pieces.rs` joins 31 pieces of Markdown (words, emphasis, code, fences, lists, a table, links, a picture, HTML, a rule, wide and joined characters, tabs, CRLF) in every
+order, and draws each text at three widths: at once, and as it would come from a model, by one byte and by 3, 7 and 2, with 4 and 9 rows kept open. The rules: no row is wider than the screen, every word is drawn, and the
+parts give the rows of the whole. `cargo test` runs two pieces, 992 texts; three are 30,783:
+
+```
+cargo test -p tongs-tui --lib pieces -- --include-ignored
+```
+
+Not in it: colours and link targets, a resize while text comes, fewer than 4 open rows (there a line is final before the next one can make a title or a table of it), a line underlined into a title.
+
 ## A disk that fails
 
 `tools/explore/disk.py` makes every write of a run or chat fail, one at a time, and what goes with a write. `faults.c`, a small library that it builds with `cc`
@@ -221,6 +233,9 @@ looked idle, where Esc stopped nothing; and a message stopped there was not said
 
 With the tree and the list of sessions in the orders it found three more: a draft was gone once an earlier message was chosen for an edit; an edited message whose branch
 was refused was not said to be unsent; and what was typed while a move was out was gone when the chat ended before the move did.
+
+The pieces of Markdown found three in how a long answer is drawn while it comes: a list numbered `1.` throughout began again at 1, blanks or a closing mark at the end of a paragraph became a row
+of their own before code, a table or a title, and CRLF in code drew an empty row. It also found that a table on a narrow screen, drawn with its cells one under another, cut the long ones.
 
 ## What a clean run does not show
 
