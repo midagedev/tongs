@@ -25,6 +25,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   stopped left without a word; what was typed while `/new` ran was gone when a signal ended the chat.
 - **A message sent in the moment a run ends runs on a screen that shows it.** Where that run returned with an error, the chat looked idle and Esc
   did not stop the new turn. A message or `!` line stopped in that moment is said not to be sent.
+- **A paste on a card or a list rings the bell.** It was dropped without a sign, and still is not taken.
+- **A session whose file is gone says so.** Where the journal of the open session was deleted or moved, the error named only a session that is not in the store.
 
 ## 0.1.16 — 2027-01-01
 
