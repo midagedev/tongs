@@ -97,7 +97,10 @@ runtime between them. All acts, three or more of them, on a release candidate:
 TONGS_ORDERS=4 cargo test -p tongs-cli --bin tongs orders::every_longer -- --ignored --nocapture
 ```
 
-Not in it: letters, jobs, a compaction by the policy, a switch to an existing branch, the keys of the tree or the list while a session opens or a move is out. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
+Two more sets have a letter from another session come at every place of an order, and a job that the model starts and that ends: a letter is read once or said to be unread, and a quit names a job that still runs before it
+ends it. 3,684 and 32,824 orders by default, 225,381 of two acts for the job. A build that dropped the letter of a stopped turn was found in 733 orders.
+
+Not in it: a letter and a job in one order, two letters, a compaction by the policy, a switch to an existing branch, the keys of the tree or the list while a session opens or a move is out. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
 message of a run that failed or was dropped is in the session (the chat says that the run failed); and which message a `not_sent` row is about.
 
 ### Markdown, in parts

@@ -4,6 +4,7 @@ use crate::chat::engines::Connected;
 use tongs_core::entry::{CommandEnd, CommandEntry};
 use tongs_core::journal::Lost;
 use tongs_core::run::{CommandOutcome, RunEnd};
+use tongs_core::tools::JobEnd;
 
 use super::*;
 
@@ -34,9 +35,12 @@ enum Act {
     Fails,
     Done,
     Dropped,
+    Letter,
+    JobStarts,
+    JobEnds,
 }
 
-const ACTS: [Act; 25] = [
+const ACTS: [Act; 28] = [
     Act::Say,
     Act::Bang,
     Act::Draft,
@@ -62,6 +66,9 @@ const ACTS: [Act; 25] = [
     Act::Fails,
     Act::Done,
     Act::Dropped,
+    Act::Letter,
+    Act::JobStarts,
+    Act::JobEnds,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -120,6 +127,10 @@ struct World {
     answer: Option<Result<Decision, oneshot::error::TryRecvError>>,
     faults: Vec<String>,
     screen: String,
+    letters: Vec<String>,
+    letters_read: Vec<String>,
+    job: Option<bool>,
+    had_a_job: bool,
 }
 
 impl World {
@@ -145,6 +156,10 @@ impl World {
             answer: None,
             faults: Vec::new(),
             screen: String::new(),
+            letters: Vec::new(),
+            letters_read: Vec::new(),
+            job: None,
+            had_a_job: false,
         };
         world.take();
         world
@@ -192,6 +207,9 @@ impl World {
             }
             Act::Done => out.is_some() && (!in_run || stage == Some(Stage::Ended)),
             Act::Dropped => stopped,
+            Act::Letter => self.letters.is_empty(),
+            Act::JobStarts => in_run && stage == Some(Stage::Heard) && !self.had_a_job,
+            Act::JobEnds => self.job == Some(true),
         }
     }
 
@@ -283,6 +301,16 @@ impl World {
             }
             Act::Done => self.done(),
             Act::Dropped => self.dropped(),
+            Act::Letter => {
+                let text = format!("letter{}.", self.letters.len() + 1);
+                self.letters.push(text.clone());
+                self.rig.chat.post.arrived(text);
+            }
+            Act::JobStarts => {
+                self.job = Some(true);
+                self.had_a_job = true;
+            }
+            Act::JobEnds => self.job = Some(false),
         }
         self.take();
         self.hear_the_answer();
@@ -367,6 +395,7 @@ impl World {
                 out.was_heard = true;
                 if let Work::Turn(text) = &out.work {
                     self.heard.push(text.clone());
+                    self.letters_read.push(text.clone());
                 }
                 (Event::TurnStarted { turn: 1 }, Stage::Heard)
             }
@@ -434,8 +463,13 @@ impl World {
                 };
                 self.rig.chat.connected(Finish::Returned(end));
             }
-            Work::Opening => self.rig.chat.made(Ok((session(2), Replay::default()))),
+            // WHY: a job belongs to the session that started it.
+            Work::Opening => {
+                self.job = None;
+                self.rig.chat.made(Ok((session(2), Replay::default())));
+            }
             Work::Visit => {
+                self.job = None;
                 self.rig
                     .chat
                     .opened(Ok((session(3), Replay::default(), Held::Empty)));
@@ -578,6 +612,21 @@ impl World {
     }
 
     fn take(&mut self) {
+        self.take_what_is_asked();
+        // WHY: the runtime asks these after each thing that it told the chat.
+        if self.rig.chat.ending().is_none() {
+            self.rig.chat.letter_due();
+            self.take_what_is_asked();
+            let jobs = self
+                .job
+                .map(|runs| super::jobs::view(3, "serve", (!runs).then_some(JobEnd::Stopped), 7));
+            self.rig.chat.jobs_now(jobs.into_iter().collect());
+            self.rig.chat.job_ended(u64::from(self.job == Some(false)));
+            self.take_what_is_asked();
+        }
+    }
+
+    fn take_what_is_asked(&mut self) {
         for action in self.asked() {
             self.is_a_retry = self.acted == Some(Act::Retry);
             let (work, cancel) = if let Action::Prompt { text, cancel } = action {
@@ -748,6 +797,19 @@ impl World {
             self.faults
                 .push("a question is left without an answer".to_owned());
         }
+        for text in &self.letters {
+            let times = self
+                .letters_read
+                .iter()
+                .filter(|heard| heard.contains(text.as_str()))
+                .count();
+            if times == 0 && !self.rig.chat.post.is_unread() {
+                self.faults.push(format!("{text} is lost without a word"));
+            }
+            if times > 1 {
+                self.faults.push(format!("{text} was sent {times} times"));
+            }
+        }
         let lives = self.rig.chat.ending().is_none();
         if !lives {
             let last = self.rig.chat.finish();
@@ -802,6 +864,14 @@ impl World {
             self.rig.key(Key::ctrl('c'));
             self.rig.key(Key::ctrl('d'));
             self.take();
+            if self.job == Some(true) {
+                if self.rig.chat.ending().is_some() && !self.screen.contains("(jobs_running)") {
+                    self.faults
+                        .push("a quit says nothing of a job that runs".to_owned());
+                }
+                self.rig.key(Key::ctrl('d'));
+                self.take();
+            }
             if self.rig.chat.ending().is_none() {
                 self.faults.push("an idle chat does not quit".to_owned());
             }
@@ -834,6 +904,7 @@ fn played(order: &[Act]) -> World {
 struct Acts {
     any: usize,
     often_in_a_fault: usize,
+    besides: &'static [Act],
 }
 
 type Found = BTreeMap<String, (usize, Vec<Act>)>;
@@ -876,6 +947,9 @@ fn longer(order: &[Act], acts: Acts, world: &World) -> Vec<Vec<Act>> {
         .iter()
         .all(|act| !act.is_a_person_s() || act.is_often_in_a_fault());
     let may = |act: Act| {
+        if matches!(act, Act::Letter | Act::JobStarts | Act::JobEnds) {
+            return acts.besides.contains(&act);
+        }
         !act.is_a_person_s()
             || typed < acts.any
             || (typed < acts.often_in_a_fault && are_often && act.is_often_in_a_fault())
@@ -1000,6 +1074,7 @@ fn every_short_order_of_acts_and_of_the_runtime_s_answers_keeps_the_promises() {
     report(Acts {
         any: 2,
         often_in_a_fault: 3,
+        besides: &[],
     });
 }
 
@@ -1014,5 +1089,46 @@ fn every_longer_order_keeps_them_too() {
     report(Acts {
         any: acts,
         often_in_a_fault: acts,
+        besides: &[],
+    });
+}
+
+const JOBS: &[Act] = &[Act::JobStarts, Act::JobEnds];
+
+#[test]
+fn a_letter_in_every_short_order_is_read_once_or_said_to_be_unread() {
+    report(Acts {
+        any: 1,
+        often_in_a_fault: 1,
+        besides: &[Act::Letter],
+    });
+}
+
+#[test]
+fn a_job_in_every_short_order_is_told_before_a_quit_ends_it() {
+    report(Acts {
+        any: 1,
+        often_in_a_fault: 2,
+        besides: JOBS,
+    });
+}
+
+#[test]
+#[ignore = "hundreds of thousands of orders: run it on a release candidate"]
+fn a_letter_in_every_longer_order_is_read_once_too() {
+    report(Acts {
+        any: 2,
+        often_in_a_fault: 2,
+        besides: &[Act::Letter],
+    });
+}
+
+#[test]
+#[ignore = "hundreds of thousands of orders: run it on a release candidate"]
+fn a_job_in_every_longer_order_is_told_too() {
+    report(Acts {
+        any: 2,
+        often_in_a_fault: 2,
+        besides: JOBS,
     });
 }

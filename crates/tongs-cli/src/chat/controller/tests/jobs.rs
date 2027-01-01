@@ -11,7 +11,7 @@ use crate::chat::controller::JobsAsk;
 
 use super::*;
 
-fn view(number: u64, command: &str, end: Option<JobEnd>, ran: u64) -> JobView {
+pub(super) fn view(number: u64, command: &str, end: Option<JobEnd>, ran: u64) -> JobView {
     JobView {
         number,
         command: command.to_owned(),
