@@ -489,6 +489,11 @@ impl Controller {
         self.hook_manager = Some(manager);
     }
 
+    pub(crate) fn has_end_hooks(&self) -> bool {
+        let at_end = crate::hooks::event_words(tongs_core::hooks::HookEvent::SessionEnd);
+        self.hooks.hooks.iter().any(|row| row.event == at_end)
+    }
+
     fn manage_project_hooks(&mut self, trust: bool, confirm_hash: Option<&str>) {
         let Some(manager) = &mut self.hook_manager else {
             self.show(UiEvent::Info {

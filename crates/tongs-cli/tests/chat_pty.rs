@@ -2639,6 +2639,32 @@ fn a_stop_hook_runs_at_each_turn_end_in_a_new_chat_and_in_one_reopened_with_cont
 }
 
 #[test]
+fn a_quit_says_that_it_ended_a_session_end_hook_that_ran_over_the_chat_s_wait() -> Res<()> {
+    let dir = Tmp::new("end-hook")?;
+    let config = dir.0.join("config.json");
+    fs::write(
+        &config,
+        r#"{"hooks":{"session_end":[{"name":"slow","command":["/bin/sh","-c","sleep 30"],"timeout":40}]}}"#,
+    )?;
+    let config = config.display().to_string();
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let more = &["--config", config.as_str()][..];
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &Start { more, ..PLAIN })?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let text = flat(&chat.text());
+    assert!(
+        text.contains("the chat waits 5 s for session_end hooks"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
 fn the_first_screen_says_which_project_file_a_new_session_read_when_it_is_the_claude_md_or_both_are_there()
 -> Res<()> {
     let dir = Tmp::new("claude-md")?;
