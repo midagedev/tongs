@@ -38,6 +38,13 @@ pub(crate) struct Basis {
     pub(crate) config: OpenAiConfig,
     owed: Option<Failure>,
     asked: bool,
+    goes_on_with_a_budget: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LastRun {
+    pub(crate) engine: Option<EngineEntry>,
+    pub(crate) had_a_budget: bool,
 }
 
 impl Basis {
@@ -74,6 +81,7 @@ impl Basis {
             config,
             owed,
             asked: names_server(flags),
+            goes_on_with_a_budget: false,
         })
     }
 
@@ -95,7 +103,9 @@ impl Basis {
         told: &mut impl FnMut(AskAgain),
     ) -> Result<(Settled, Option<String>), Failure> {
         let ask = Ask::of(&self.settings);
-        let may_ask = may_probe && self.settings.ask_budget.may_ask();
+        // WHY: a session that had a budget where no fact is kept lost the fact (a full disk, a removed file): it is asked for again.
+        let may_ask =
+            (may_probe || self.goes_on_with_a_budget) && self.settings.ask_budget.may_ask();
         let learning = if ask.ends_if_unsettled() {
             effort::learn_while_busy(asker, harness, id, &ask, may_ask, limit, told).await
         } else {
@@ -103,6 +113,10 @@ impl Basis {
         }
         .map_err(Failure::Open)?;
         Ok((self.effort_with(learning.learned)?, learning.not_kept))
+    }
+
+    pub(crate) const fn goes_on_from(&mut self, last: &LastRun) {
+        self.goes_on_with_a_budget = last.had_a_budget;
     }
 
     fn resolve(
@@ -153,6 +167,7 @@ impl Basis {
             Ok(basis) => {
                 *self = Self {
                     asked: self.asked,
+                    goes_on_with_a_budget: self.goes_on_with_a_budget,
                     ..basis
                 };
                 None
@@ -341,9 +356,14 @@ fn shown(text: &str) -> String {
         .collect()
 }
 
-pub(crate) async fn last_entry(store: &dyn Store, session: SessionId) -> Option<EngineEntry> {
-    let tree = Journal::view(store, session).await.ok()?;
-    tree.engine_entry().cloned()
+pub(crate) async fn last_run(store: &dyn Store, session: SessionId) -> LastRun {
+    Journal::view(store, session).await.map_or_else(
+        |_unread| LastRun::default(),
+        |tree| LastRun {
+            engine: tree.engine_entry().cloned(),
+            had_a_budget: tree.last_request_had_a_budget(),
+        },
+    )
 }
 
 #[derive(Clone, Debug)]

@@ -1439,6 +1439,85 @@ async fn a_start_by_an_endpoint_alone_asks_once_whether_the_field_is_refused_kee
 }
 
 #[tokio::test]
+async fn a_session_with_a_budget_whose_engine_facts_are_gone_asks_the_server_again_and_goes_on()
+-> Res<()> {
+    for (more, budget) in [(&[][..], 4_096), (&["--effort", "high"][..], 16_384)] {
+        let server = budgeted(None, (0..5).map(|_| Reply::text("ok")).collect()).await?;
+        let state = Tmp::new()?;
+        let work = state.path().to_str().ok_or("a path that is not text")?;
+        let first = asking_in(&server.url(), &state, &[&["--work", work], more].concat()).await?;
+        assert_eq!(first.code, Some(0), "stderr: {}", first.stderr);
+        std::fs::remove_dir_all(state.path().join("state/sessions/facts"))?;
+        for _ in 0..2 {
+            let on = [&["--work", work, "-c"], more].concat();
+            let on = asking_in(&server.url(), &state, &on).await?;
+            assert_eq!(on.code, Some(0), "stderr: {}", on.stderr);
+        }
+        assert_eq!(
+            budgets_of(&server)?,
+            [4_096, budget, 4_096, budget, budget].map(Some),
+            "a question and its turn, the same once the fact is gone, and then the turn alone"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_with_a_budget_says_that_the_server_did_not_settle_it_again() -> Res<()> {
+    let busy = Reply::error(StatusCode::SERVICE_UNAVAILABLE, "busy");
+    let server = budgeted(None, vec![Reply::text("ok"), Reply::text("ok"), busy]).await?;
+    let state = Tmp::new()?;
+    let work = state.path().to_str().ok_or("a path that is not text")?;
+    let first = asking_in(&server.url(), &state, &["--work", work]).await?;
+    assert_eq!(first.code, Some(0), "stderr: {}", first.stderr);
+    std::fs::remove_dir_all(state.path().join("state/sessions/facts"))?;
+    let on = asking_in(&server.url(), &state, &["--work", work, "-c"]).await?;
+    assert_eq!(on.code, Some(75), "stderr: {}", on.stderr);
+    assert!(
+        on.stderr.contains("effort_unsettled") && on.stderr.contains("503"),
+        "{}",
+        on.stderr
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_with_a_budget_is_refused_where_no_fact_is_kept_and_asking_is_off() -> Res<()> {
+    let server = budgeted(None, (0..3).map(|_| Reply::text("ok")).collect()).await?;
+    let state = Tmp::new()?;
+    let work = state.path().to_str().ok_or("a path that is not text")?;
+    let first = asking_in(&server.url(), &state, &["--work", work]).await?;
+    assert_eq!(first.code, Some(0), "stderr: {}", first.stderr);
+    std::fs::remove_dir_all(state.path().join("state/sessions/facts"))?;
+    let url = server.url();
+    let place = state.path().join("state");
+    let args = [
+        "run",
+        "--endpoint",
+        &url,
+        "--work",
+        work,
+        "-c",
+        "on",
+        "--state-dir",
+    ]
+    .map(OsStr::new);
+    let off = [("TONGS_ASK_BUDGET", "off")];
+    let on = tongs(DEADLINE, &[&args[..], &[place.as_os_str()]].concat(), &off).await?;
+    assert_eq!(on.code, Some(64), "stderr: {}", on.stderr);
+    assert!(
+        on.stderr.contains("session_effort_not_taken"),
+        "{}",
+        on.stderr
+    );
+    assert_eq!(posts(&server), 2, "nothing was sent");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_level_asked_on_a_first_start_is_carried_by_the_question_too_and_the_start_still_says_it_asked()
 -> Res<()> {
     let server = budgeted(None, (0..3).map(|_| Reply::text("ok")).collect()).await?;

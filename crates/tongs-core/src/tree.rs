@@ -1148,6 +1148,12 @@ impl Tree {
         self.facts.last_request_engine.as_ref()
     }
 
+    #[must_use]
+    pub fn last_request_had_a_budget(&self) -> bool {
+        self.last_request_fields()
+            .is_some_and(|fields| fields.reasoning_of().budget.is_some())
+    }
+
     pub(crate) fn has_unanswered_started(&self) -> bool {
         !self.facts.open_started.is_empty()
     }
