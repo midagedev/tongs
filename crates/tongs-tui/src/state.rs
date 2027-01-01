@@ -854,8 +854,22 @@ impl State {
     pub(crate) fn leave(&mut self) -> bool {
         self.mode.close_overlay();
         let has_queued = matches!(&self.mode, Mode::Running(run) if !run.queued.is_empty());
-        let has_text = !self.is_editing() && self.composer.leaves().is_some();
-        has_queued || has_text
+        self.composer.uncover_draft();
+        has_queued || (self.composer.has_own_text() && !self.is_untouched_edit())
+    }
+
+    fn is_untouched_edit(&self) -> bool {
+        let Mode::Idle {
+            compose: Compose::Branch(editing),
+            ..
+        } = &self.mode
+        else {
+            return false;
+        };
+        self.tree
+            .node(editing.node)
+            .and_then(|node| node.prompt.as_deref())
+            == Some(self.composer.text())
     }
 
     #[must_use]
@@ -1254,7 +1268,7 @@ impl State {
         let Some(first) = queued.first() else {
             return;
         };
-        self.composer.end_search();
+        self.composer.uncover_draft();
         let mut text = queued
             .iter()
             .map(Queued::typed)
@@ -3024,13 +3038,54 @@ mod tests {
         event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
         assert_eq!(s.composer.text(), "first");
-        assert!(!s.leave(), "a recalled prompt was sent");
+        assert!(!s.leave(), "a recalled prompt is in the history");
+        assert_eq!(s.composer.text(), "first", "and stays on the screen");
+        type_text(&mut s, " more");
+        assert!(s.leave(), "a recalled prompt with new words");
+        let mut s = state(60, 12);
         type_text(&mut s, " ");
         assert!(!s.leave(), "a blank is nothing to send");
         type_text(&mut s, "draft");
         reduce(&mut s, Msg::Key(Key::ctrl('x')));
         assert!(s.leave(), "a draft under a view");
         assert!(!s.holds_keys(), "the view is closed, so the draft is drawn");
+    }
+
+    #[test]
+    fn the_draft_under_a_recalled_prompt_comes_back_with_the_queue() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "one");
+        enter(&mut s);
+        type_text(&mut s, "two");
+        enter(&mut s);
+        type_text(&mut s, "draft");
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        assert_ne!(s.composer.text(), "draft", "a prompt stands over the draft");
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+        event(
+            &mut s,
+            UiEvent::TurnEnded {
+                stop: Stop::Cancelled,
+            },
+        );
+        assert_eq!(s.composer.text(), "two\ndraft");
+    }
+
+    #[test]
+    fn an_edit_is_left_unsent_once_its_words_differ_from_the_prompt() {
+        let mut s = state(60, 12);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        assert!(s.is_editing(), "the prompt is in the composer");
+        assert!(!s.leave(), "the prompt as it was sent");
+        type_text(&mut s, " more");
+        assert!(s.leave(), "new words");
     }
 
     #[test]
