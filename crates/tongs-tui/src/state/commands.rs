@@ -140,8 +140,7 @@ impl State {
         let Some(written) = written else {
             return false;
         };
-        self.composer.clear();
-        self.composer.insert(&written);
+        self.composer.write_over(&written);
         self.slash_pick.reset();
         true
     }

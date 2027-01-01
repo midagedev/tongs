@@ -136,6 +136,7 @@ pub(crate) struct Composer {
     cursor: usize,
     history: VecDeque<String>,
     recall: Recall,
+    covered: String,
     edits: EditHistory,
 }
 
@@ -459,6 +460,14 @@ impl Recall {
     }
 }
 
+fn joined(first: &str, second: &str) -> String {
+    match (first.trim().is_empty(), second.is_empty()) {
+        (true, _) => second.to_owned(),
+        (false, true) => first.to_owned(),
+        (false, false) => format!("{first}\n{second}"),
+    }
+}
+
 fn recallable(entry: &str) -> String {
     normalise(entry).nfc().collect()
 }
@@ -493,14 +502,23 @@ impl Composer {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.uncover_draft();
+        self.write_over("");
+    }
+
+    pub(crate) fn write_over(&mut self, text: &str) {
         self.end_search();
-        if !self.text.is_empty() {
-            self.edits
-                .record(&self.text, self.cursor, InsertRecord::Discrete);
+        if self.text.is_empty() {
+            self.edited();
+            self.insert(text);
+        } else {
+            self.replace(0, self.text.len(), text);
         }
-        self.text.clear();
-        self.cursor = 0;
-        self.edited();
+    }
+
+    pub(crate) fn let_go(&mut self) {
+        self.write_over("");
+        self.return_covered();
     }
 
     fn undo(&mut self) -> Outcome {
@@ -519,8 +537,22 @@ impl Composer {
         outcome
     }
 
+    // WHY: a prompt brought back by Up is somebody's words once it is changed, and the draft it stands over is nowhere else.
     fn edited(&mut self) {
-        self.recall = Recall::Typed;
+        if let Recall::Recalled { draft, .. } = mem::take(&mut self.recall)
+            && !draft.text.trim().is_empty()
+        {
+            self.covered = joined(&draft.text, &self.covered);
+        }
+    }
+
+    fn return_covered(&mut self) -> bool {
+        if self.covered.is_empty() {
+            return false;
+        }
+        self.text = mem::take(&mut self.covered);
+        self.cursor = self.text.len();
+        true
     }
 
     pub(crate) fn insert(&mut self, text: &str) {
@@ -553,6 +585,7 @@ impl Composer {
         self.cursor = 0;
         self.edits.clear();
         self.edited();
+        self.return_covered();
         let pushed = if self.history.back() == Some(&line) {
             Pushed::Repeat
         } else {
@@ -576,6 +609,10 @@ impl Composer {
             stays @ (Recall::Typed | Recall::Recalled { .. } | Recall::Searching(_)) => {
                 self.recall = stays;
             }
+        }
+        if !self.covered.is_empty() {
+            self.text = joined(&self.text, &mem::take(&mut self.covered));
+            self.cursor = self.text.len();
         }
     }
 
@@ -817,7 +854,10 @@ impl Composer {
                 }
             }
             Binding::Down => {
-                if self.move_vertical(width, true) || self.history_step(Way::Newer) {
+                if self.move_vertical(width, true)
+                    || self.history_step(Way::Newer)
+                    || (self.text.is_empty() && self.return_covered())
+                {
                     Outcome::Edited
                 } else {
                     Outcome::Ignored
@@ -847,6 +887,7 @@ impl Composer {
                 .record(&self.text, self.cursor, InsertRecord::Discrete);
             self.text.replace_range(from..to, "");
             self.cursor = from;
+            self.edited();
             self.insert_recorded(text, InsertRecord::AlreadyRecorded);
         }
     }
@@ -973,6 +1014,7 @@ impl Composer {
             }
             SearchKey::Type(c) if !c.is_control() => {
                 search.query.push(c);
+                search.query = search.query.nfc().collect();
                 search.found = self.find(&search.query, self.history.len());
             }
             SearchKey::Erase => {
@@ -1047,6 +1089,31 @@ mod tests {
         fn used(&mut self) -> String {
             let line = self.text.clone();
             self.used_as(line).0
+        }
+
+        pub(crate) fn covered_texts(&self) -> Vec<String> {
+            let draft = |draft: &Draft| draft.text.clone();
+            let mut texts = vec![self.text.clone(), self.covered.clone()];
+            match &self.recall {
+                Recall::Typed => {}
+                Recall::Recalled { draft: under, .. } => texts.push(draft(under)),
+                Recall::Searching(search) => {
+                    texts.push(search.before.text.clone());
+                    if let Walk::Recalled { draft: under, .. } = &search.before.walk {
+                        texts.push(draft(under));
+                    }
+                }
+            }
+            texts
+        }
+
+        pub(crate) fn sent_texts(&self) -> Vec<String> {
+            self.history.iter().cloned().collect()
+        }
+
+        pub(crate) fn undone_texts(&self) -> Vec<String> {
+            let steps = self.edits.undo.iter().chain(&self.edits.redo);
+            steps.map(|(text, _)| text.clone()).collect()
         }
 
         fn take_submit(&mut self) -> Option<String> {
@@ -1387,6 +1454,43 @@ mod tests {
             c.text, "m5",
             "the five oldest were dropped, so the walk ends at the sixth"
         );
+    }
+
+    #[test]
+    fn a_draft_under_a_recalled_prompt_comes_back_once_that_prompt_is_sent_or_cleared() {
+        for changes in [false, true] {
+            for clears in [false, true] {
+                let mut c = Composer::default();
+                typed(&mut c, "sent");
+                c.take_submit();
+                typed(&mut c, "draft");
+                press(&mut c, KeyCode::Up);
+                if changes {
+                    typed(&mut c, "!");
+                }
+                if clears {
+                    c.let_go();
+                } else {
+                    assert_eq!(
+                        c.take_submit().as_deref(),
+                        Some(if changes { "sent!" } else { "sent" })
+                    );
+                }
+                assert_eq!(c.text, "draft", "changes {changes}, clears {clears}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_typed_in_jamo_finds_the_syllables_of_the_history() {
+        let mut c = Composer::default();
+        typed(&mut c, "한글 메시지");
+        c.take_submit();
+        c.begin_search();
+        for jamo in ['\u{1112}', '\u{1161}', '\u{11ab}'] {
+            c.search_key(Key::char(jamo));
+        }
+        assert_eq!(c.text, "한글 메시지");
     }
 
     #[test]

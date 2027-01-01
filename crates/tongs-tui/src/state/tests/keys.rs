@@ -1,0 +1,377 @@
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::super::*;
+use super::{drawn, enter, event, state, type_text};
+use crate::event::{Cut, Edited, Engine, FileListing, Held};
+
+const COLS: u16 = 24;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Word,
+    Query,
+    Mention,
+    Command,
+    Model,
+    Theme,
+    Shell,
+    Jamo,
+    Paste,
+    NewLine,
+    Enter,
+    Backspace,
+    DeleteWord,
+    DeleteToStart,
+    DeleteToEnd,
+    Undo,
+    Redo,
+    Up,
+    Down,
+    Left,
+    Start,
+    Tab,
+    Esc,
+    CtrlC,
+    Search,
+    Editor,
+    Help,
+    Done,
+    Stopped,
+    Read,
+    Listed,
+    Narrow,
+}
+
+const ACTS: [Act; 32] = [
+    Act::Word,
+    Act::Query,
+    Act::Mention,
+    Act::Command,
+    Act::Model,
+    Act::Theme,
+    Act::Shell,
+    Act::Jamo,
+    Act::Paste,
+    Act::NewLine,
+    Act::Enter,
+    Act::Backspace,
+    Act::DeleteWord,
+    Act::DeleteToStart,
+    Act::DeleteToEnd,
+    Act::Undo,
+    Act::Redo,
+    Act::Up,
+    Act::Down,
+    Act::Left,
+    Act::Start,
+    Act::Tab,
+    Act::Esc,
+    Act::CtrlC,
+    Act::Search,
+    Act::Editor,
+    Act::Help,
+    Act::Done,
+    Act::Stopped,
+    Act::Read,
+    Act::Listed,
+    Act::Narrow,
+];
+
+impl Act {
+    const fn takes_words_away(self) -> bool {
+        matches!(
+            self,
+            Act::Backspace
+                | Act::DeleteWord
+                | Act::DeleteToStart
+                | Act::DeleteToEnd
+                | Act::Undo
+                | Act::Redo
+                | Act::Esc
+                | Act::CtrlC
+        )
+    }
+}
+
+struct Desk {
+    state: State,
+    words: usize,
+}
+
+impl Desk {
+    fn new() -> Desk {
+        let mut state = state(COLS, 14);
+        event(
+            &mut state,
+            UiEvent::Opened {
+                model: "m".to_owned(),
+                engine: "e".to_owned(),
+                folder: "~/f".to_owned(),
+                held: Held::Empty,
+            },
+        );
+        let engines = ["fast", "local"].map(|name| Engine {
+            name: name.to_owned(),
+        });
+        event(
+            &mut state,
+            UiEvent::Engines {
+                engines: engines.to_vec(),
+                chosen: Some("local".to_owned()),
+            },
+        );
+        type_text(&mut state, "sent before");
+        enter(&mut state);
+        event(&mut state, UiEvent::TurnStarted);
+        event(&mut state, UiEvent::TurnEnded { stop: Stop::Done });
+        Desk { state, words: 0 }
+    }
+
+    fn word(&mut self) -> String {
+        self.words += 1;
+        format!("Q{}", self.words)
+    }
+
+    fn key(&mut self, key: Key) -> Vec<Effect> {
+        reduce(&mut self.state, Msg::Key(key))
+    }
+
+    fn act(&mut self, act: Act) {
+        match act {
+            Act::Word => {
+                let word = self.word();
+                type_text(&mut self.state, &format!("{word} "));
+            }
+            Act::Query => type_text(&mut self.state, "e"),
+            Act::Mention => type_text(&mut self.state, "@a"),
+            Act::Command => type_text(&mut self.state, "/mo"),
+            Act::Model => type_text(&mut self.state, "/model"),
+            Act::Theme => type_text(&mut self.state, "/theme"),
+            Act::Shell => type_text(&mut self.state, "!ls"),
+            Act::Jamo => type_text(&mut self.state, "\u{1100}\u{1161}"),
+            Act::Paste => {
+                let text = format!("{}\r\n\t{} ", self.word(), self.word());
+                reduce(&mut self.state, Msg::Paste { text });
+            }
+            Act::NewLine => drop(self.key(Key::ctrl('j'))),
+            Act::Enter => drop(self.key(Key::plain(KeyCode::Enter))),
+            Act::Backspace => drop(self.key(Key::plain(KeyCode::Backspace))),
+            Act::DeleteWord => drop(self.key(Key::ctrl('w'))),
+            Act::DeleteToStart => drop(self.key(Key::ctrl('u'))),
+            Act::DeleteToEnd => drop(self.key(Key::ctrl('k'))),
+            Act::Undo => drop(self.key(Key::ctrl('z'))),
+            Act::Redo => drop(self.key(Key {
+                code: KeyCode::Char('z'),
+                mods: crate::msg::Mods {
+                    alt: true,
+                    ..crate::msg::Mods::default()
+                },
+            })),
+            Act::Up => drop(self.key(Key::plain(KeyCode::Up))),
+            Act::Down => drop(self.key(Key::plain(KeyCode::Down))),
+            Act::Left => drop(self.key(Key {
+                code: KeyCode::Left,
+                mods: crate::msg::Mods {
+                    alt: true,
+                    ..crate::msg::Mods::default()
+                },
+            })),
+            Act::Start => drop(self.key(Key::ctrl('a'))),
+            Act::Tab => drop(self.key(Key::plain(KeyCode::Tab))),
+            Act::Esc => drop(self.key(Key::plain(KeyCode::Esc))),
+            Act::CtrlC => drop(self.key(Key::ctrl('c'))),
+            Act::Search => drop(self.key(Key::ctrl('r'))),
+            Act::Editor => {
+                let opened = self.key(Key::ctrl('g'));
+                if let Some(Effect::OpenEditor { text }) = opened.into_iter().next() {
+                    let text = format!("{text}{} ", self.word());
+                    let edited = Edited::Text { text };
+                    event(&mut self.state, UiEvent::Edited { edited });
+                }
+            }
+            Act::Help => type_text(&mut self.state, "?"),
+            Act::Done => self.ends(Stop::Done),
+            Act::Stopped => self.ends(Stop::Cancelled),
+            Act::Read => {
+                let entries = vec!["older one".to_owned(), "가 older".to_owned()];
+                event(&mut self.state, UiEvent::HistoryRead { entries });
+            }
+            Act::Listed => {
+                let listing = FileListing {
+                    files: vec!["a/b.rs".to_owned(), "a c.md".to_owned()],
+                    cut: Cut::Whole,
+                    left_out: 0,
+                };
+                event(&mut self.state, UiEvent::FilesListed { listing });
+            }
+            Act::Narrow => {
+                reduce(&mut self.state, Msg::Resize { cols: 9, rows: 6 });
+            }
+        }
+    }
+
+    fn ends(&mut self, stop: Stop) {
+        if matches!(self.state.mode, Mode::Running(_)) {
+            event(&mut self.state, UiEvent::TurnStarted);
+            event(&mut self.state, UiEvent::TurnEnded { stop });
+        }
+    }
+
+    fn kept(&self) -> String {
+        let mut kept = self.state.composer.covered_texts();
+        kept.extend(super::queued(&self.state));
+        kept.push(self.state.draft_under_edit.text.clone());
+        kept.join("\n")
+    }
+
+    fn live(&self) -> Vec<String> {
+        let kept = self.kept();
+        (1..=self.words)
+            .map(|n| format!("Q{n}"))
+            .filter(|word| kept.contains(word.as_str()))
+            .collect()
+    }
+}
+
+fn judged(order: &[Act]) -> Option<String> {
+    let (last, before) = order.split_last()?;
+    let mut desk = Desk::new();
+    for act in before {
+        desk.act(*act);
+    }
+    let live = desk.live();
+    let was_searching = desk.state.composer.is_searching();
+    let was = (
+        desk.state.composer.text().to_owned(),
+        desk.state.composer.caret_byte(),
+    );
+    desk.act(*last);
+    let mut holds = desk.kept();
+    holds.push('\n');
+    holds.push_str(&desk.state.composer.sent_texts().join("\n"));
+    if last.takes_words_away() {
+        holds.push('\n');
+        holds.push_str(&desk.state.composer.undone_texts().join("\n"));
+    }
+    // WHY: a caret that Up put inside a word splits that word with what is typed next.
+    let splits_a_word = was.0.get(..was.1).is_some_and(|head| head.ends_with('Q'));
+    if !splits_a_word && live.iter().any(|word| !holds.contains(word.as_str())) {
+        return Some("a word that was typed is nowhere".to_owned());
+    }
+    let (text, at) = (
+        desk.state.composer.text().to_owned(),
+        desk.state.composer.caret_byte(),
+    );
+    if !text.is_char_boundary(at) {
+        return Some("the caret is inside a character".to_owned());
+    }
+    let (col, row) = desk.state.composer.caret(desk.state.cols);
+    let rows = desk.state.composer.rows(desk.state.cols);
+    if row >= rows.len()
+        || col
+            >= desk
+                .state
+                .cols
+                .saturating_sub(crate::composer::PROMPT_WIDTH)
+    {
+        return Some(format!("the caret stands at {col}, outside its rows"));
+    }
+    for cells in drawn(&desk.state) {
+        if cells.len() != usize::from(desk.state.cols) {
+            return Some("a row is not as wide as the screen".to_owned());
+        }
+    }
+    if *last == Act::Undo && !was_searching && text != was.0 {
+        desk.act(Act::Redo);
+        if desk.state.composer.text() != was.0 {
+            return Some("redo does not bring back what undo took".to_owned());
+        }
+    }
+    if *last == Act::Search && !was_searching && desk.state.composer.is_searching() {
+        desk.act(Act::Query);
+        desk.act(Act::Esc);
+        if (desk.state.composer.text(), desk.state.composer.caret_byte()) != (was.0.as_str(), was.1)
+        {
+            return Some("a search that is left changes the text".to_owned());
+        }
+    }
+    let enters = order.iter().filter(|act| **act == Act::Enter).count();
+    if desk.state.menu.is_none() && enters < 2 && desk.state.palette != Desk::new().state.palette {
+        return Some("a theme that was only looked at is kept".to_owned());
+    }
+    let live = desk.live();
+    let sent = desk.state.composer.sent_texts().join("\n");
+    let queued = super::queued(&desk.state).join("\n");
+    desk.state.leave();
+    let shown = format!("{}\n{queued}\n{sent}", desk.state.composer.text());
+    if live.iter().any(|word| !shown.contains(word.as_str())) {
+        return Some("the end of the chat does not show a word that was not sent".to_owned());
+    }
+    None
+}
+
+type Found = BTreeMap<String, (usize, Vec<Act>)>;
+
+fn explored(depth: u32) -> (usize, Found) {
+    let count = (1..=depth).map(|n| ACTS.len().pow(n)).sum::<usize>();
+    let next = AtomicUsize::new(0);
+    let total = Mutex::new(Found::new());
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, std::num::NonZero::get) {
+            scope.spawn(|| {
+                let mut found = Found::new();
+                loop {
+                    let mut at = next.fetch_add(1, Ordering::Relaxed);
+                    if at >= count {
+                        break;
+                    }
+                    let mut length = 1;
+                    while at >= ACTS.len().pow(length) {
+                        at -= ACTS.len().pow(length);
+                        length += 1;
+                    }
+                    let order: Vec<Act> = (0..length)
+                        .map(|place| ACTS[at / ACTS.len().pow(place) % ACTS.len()])
+                        .collect();
+                    if let Some(kind) = judged(&order) {
+                        let kind = format!("{kind}, by {:?}", order.last());
+                        let entry = found.entry(kind).or_insert_with(|| (0, order.clone()));
+                        entry.0 += 1;
+                    }
+                }
+                let mut all = total.lock().unwrap();
+                for (kind, (times, order)) in found {
+                    let entry = all.entry(kind).or_insert_with(|| (0, order.clone()));
+                    entry.0 += times;
+                    if order.len() < entry.1.len() {
+                        entry.1 = order;
+                    }
+                }
+            });
+        }
+    });
+    (count, total.into_inner().unwrap())
+}
+
+fn hold(depth: u32) {
+    let (count, found) = explored(depth);
+    let told: Vec<String> = found
+        .iter()
+        .map(|(kind, (times, order))| format!("{times} x {kind}: {order:?}"))
+        .collect();
+    println!("{count} orders of up to {depth} acts");
+    assert!(told.is_empty(), "{count} orders\n{}", told.join("\n"));
+}
+
+#[test]
+fn no_order_of_two_acts_loses_a_word_or_breaks_the_composer() {
+    hold(2);
+}
+
+#[test]
+#[ignore = "longer orders"]
+fn no_longer_order_of_acts_loses_a_word_or_breaks_the_composer() {
+    hold(4);
+}

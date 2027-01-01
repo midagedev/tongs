@@ -1990,7 +1990,7 @@ impl State {
                 ..
             } => {
                 if !self.composer.is_empty() {
-                    self.composer.clear();
+                    self.composer.let_go();
                 } else if !self.dismiss_menu() {
                     self.quit_armed = Some(self.now);
                 }
@@ -2313,13 +2313,11 @@ impl State {
         match mem::take(&mut self.lent).take_back(self.composer.text(), text) {
             Put::Stray => return,
             Put::Replace(text) => {
-                self.composer.clear();
-                self.composer.insert(&text);
+                self.composer.write_over(&text);
             }
             Put::After(text) => {
                 let held = self.composer.text().to_owned();
-                self.composer.clear();
-                self.composer.insert(&format!("{held}\n{text}"));
+                self.composer.write_over(&format!("{held}\n{text}"));
             }
             Put::Keep => {}
         }
@@ -2430,8 +2428,7 @@ impl State {
         let message = self.composer.text().to_owned();
         let written = slash::escaped_with(&message, &self.skills);
         if written != message {
-            self.composer.clear();
-            self.composer.insert(&written);
+            self.composer.write_over(&written);
         }
     }
 }
@@ -6903,6 +6900,7 @@ mod tests {
     mod edit_diff;
     mod editor;
     mod fold;
+    mod keys;
     mod leftover;
     mod mcp;
     mod memory;
