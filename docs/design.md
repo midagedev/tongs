@@ -1670,9 +1670,7 @@ larger context). A turn whose last round is unread, with a round of it
 before that one, is cut before its last round (`compaction::unread_round_or_turn_cut`, `kept: round`, as inside a run,
 below), whether or not a message follows it and whether or not a turn stands before it (2027-01-01: before, a run stopped while
 it wrote its summary left a session whose next message ended `context_full`, every time when the loop was the only turn: the
-message closed the open round, so the cut inside a run found none, and the turn was kept whole; found by `tools/explore`). Still
-open: a last prompt so near the window that a summary has no room after it (`summary_no_room`) leaves such a session with no
-way on but a branch. The same split
+message closed the open round, so the cut inside a run found none, and the turn was kept whole; found by `tools/explore`). The same split
 is what a refusal as too long names as its next step, typed (`Relief`, from `compaction::unread_round_or_turn_cut`, carried by
 `RunError::ContextFull` and `Refusal::relief`): `/compact` where a cut exists, the three above where it does not; no
 words are chosen from the refusal's text. A run that was on
@@ -1785,13 +1783,20 @@ before); a window of 8,192 cannot afford more at 75 %, and its summaries rest on
 it: a long loop marched to the window's end with no compaction (a measured run reached 235,334 prompt tokens of a 262,144
 window at its 57th turn, with no compaction) [m: a benchmark record that is not public]. So a run compacts its own loop. The host says
 whether it may (`Session::set_upkeep`: `Upkeep::Armed(Line)`, the window and the share; `Off` by default, and nothing is
-journaled); the one owner of the arithmetic is `compaction::Line` (`due`, `limit`, `room`), which the chat's policy uses
+journaled); the one owner of the arithmetic is `compaction::Line` (`due`, `limit`, `again_after`), which the chat's policy uses
 too. After the calls of an answer are answered, the run reads the prompt the engine counted for that answer's request:
 at the line, it cuts (`compaction::round_cut`) before the open round (that answer and its results, which the model has
 not read), and keeps the turn's opening (the notes and the prompt that opened it, `compaction::opening`) as it stands.
 The summary request is the list of the open round's request plus the instruction, so the engine has read every message
-of it but the instruction; its `max_tokens` is `Line::room`: `Line::limit`, or what the window leaves after that list
-and the longest instruction a try sends when smaller. The header is the same entry with `tail_start` at the open round's answer,
+of it but the instruction; its `max_tokens` is `Line::limit`, or what the window leaves after that list
+and the longest instruction a try sends when smaller. Where that is under 1,024 tokens (`TIGHT`) the cut steps back
+(`compaction::Fitting`, 2027-01-01): the summary is asked before the nearest earlier answer whose own list leaves it enough, if what is then
+kept, with the summary, is still under the line. If no cut does both, the nearest cut is taken with 512 tokens or more (the
+shorter summary that is asked for after a cut one fits there), then an earlier one that is at least under the window, then the
+one with the most room, and last one that leaves no room for the longest summary but does for a short one. A list's size is the prompt its answer was counted at; where no count holds (a round that an
+earlier compaction kept, a cut before a turn), it is its share of the bytes of the nearest counted list, an image taken as 4,096. Before, a prompt within 705 tokens of the window
+ended the run as `context_full`, though rounds before it could be summarized (found by `tools/explore` at other window sizes).
+`/compact` chooses in the same way where the window is known. The header is the same entry with `tail_start` at the open round's answer,
 and the projection sends the opening, the summary (one user message with the opening) and the kept tail; a header whose
 `tail_start` is an answer is this kind, read from the path, so the journal format is unchanged. A build older than this
 reads such a journal and sends the summary without the opening: no refusal, a different list. The run's own state is
@@ -1801,7 +1806,7 @@ with no earlier turn sent) leaves it armed; a summary the model or the server di
 grown by a quarter of the way from the line to the window (`Line::again_after`) from the first size measured after the
 failure, a count or the next answer's prompt, since the round it failed in may hold a large result no size covers yet; with one `compaction_stopped` event each
 time, and which keeps the line, so a refusal as too long still has its one compaction and retry; a request for it that is
-itself too long or meets a spent quota (`summary_too_long`, `quota_spent`), a window that leaves it no room (`summary_no_room`), or a compaction
+itself too long or meets a spent quota (`summary_too_long`, `quota_spent`), a window that leaves it no room before any answer (`summary_no_room`), or a compaction
 after which the next request is still at the line (`compaction_short`) puts it `Off` for the rest of the run, with one
 `compaction_stopped` event, and the run goes on. A request then too long for the context is refused by the engine as
 before (`context_full`); a compaction and a retry on that refusal is not built. One `compaction_short` (2026-12-14,

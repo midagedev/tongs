@@ -252,7 +252,9 @@ and owned there, and the chat adds nothing to it.
   to keep them as a record, which a model can still fail to do.
 - **A turn with no answer.** The last turn is kept whole whether or not it has its answer, but for a tool loop whose last
   results no answer has read (a run that was stopped or refused there): its earlier rounds are summarized with the turns
-  before it, and its prompt and its last round stay. After `context_full` the path
+  before it, and its prompt and its last round stay. Where the request before the kept part comes so near the window that
+  its summary would have under 1,024 tokens, and the window is known, the cut moves back to an earlier answer whose
+  request leaves room: then more than the last turn is kept, and it may start inside a turn, with that turn's prompt. After `context_full` the path
   ends in your message, or in a tool result inside a tool loop, and `/compact` summarizes the turns before that one and
   leaves it as it was, unfinished. The row under the compaction row says so:
   `the last turn has no answer yet · send a message to go on` (shorter forms on a narrow screen; none under 19 columns). The
