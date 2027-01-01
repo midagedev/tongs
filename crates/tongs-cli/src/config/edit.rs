@@ -1,6 +1,8 @@
-use std::fs::{self, OpenOptions};
+use std::fs::{self, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tongs_core::wire::ReasoningEffort;
 use tongs_tui::ShowKey;
@@ -864,6 +866,7 @@ impl<'a> Turn<'a> {
         let temporary = folder.join(format!(".{}.tongs-new", name.unwrap_or("config")));
         let write = |error| not_written(path, error);
         fs::create_dir_all(folder).map_err(write)?;
+        let began = Instant::now();
         loop {
             refuse_symlink(&temporary)?;
             let file = OpenOptions::new()
@@ -871,9 +874,23 @@ impl<'a> Turn<'a> {
                 .create(true)
                 .truncate(false)
                 .open(&temporary)
-                .map_err(write)?;
-            file.lock().map_err(write)?;
-            if names_it(&file, &temporary).map_err(write)? {
+                .map_err(|error| match fs::symlink_metadata(&temporary) {
+                    Ok(_) => in_the_way(&temporary, error.to_string()),
+                    Err(_) => write(error),
+                })?;
+            let is_ours = match file.try_lock() {
+                Ok(()) => names_it(&file, &temporary).map_err(write)?,
+                Err(TryLockError::WouldBlock) => false,
+                Err(TryLockError::Error(error)) => {
+                    // WHY: the refusal is what the person is told; a file that stays is named in it.
+                    fs::remove_file(&temporary).ok();
+                    return Err(in_the_way(
+                        &temporary,
+                        format!("it cannot be locked: {error}"),
+                    ));
+                }
+            };
+            if is_ours {
                 return Ok(Self {
                     place,
                     temporary,
@@ -881,6 +898,13 @@ impl<'a> Turn<'a> {
                     is_done: false,
                 });
             }
+            if began.elapsed() > LONGEST_WAIT {
+                return Err(in_the_way(
+                    &temporary,
+                    format!("another tongs has held it for {} s", LONGEST_WAIT.as_secs()),
+                ));
+            }
+            thread::sleep(BETWEEN_TRIES);
         }
     }
 
@@ -891,12 +915,17 @@ impl<'a> Turn<'a> {
         self.file.set_len(0).map_err(write)?;
         self.file.write_all(text.as_bytes()).map_err(write)?;
         self.file.sync_all().map_err(write)?;
-        if let Some(meta) = existing {
-            fs::set_permissions(&self.temporary, meta.permissions()).map_err(write)?;
+        let kept = existing.map(|meta| meta.permissions());
+        if let Some(mode) = &kept {
+            // WHY: a temporary file that cannot be written would stop the next writer, if this one is killed before the rename.
+            fs::set_permissions(&self.temporary, writable(mode)).map_err(write)?;
         }
         fs::rename(&self.temporary, path).map_err(write)?;
         self.is_done = true;
-        Ok(())
+        match kept {
+            Some(mode) if mode.readonly() => fs::set_permissions(path, mode).map_err(write),
+            Some(_) | None => Ok(()),
+        }
     }
 }
 
@@ -908,6 +937,27 @@ impl Drop for Turn<'_> {
         }
         self.file.unlock().ok();
     }
+}
+
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
+const BETWEEN_TRIES: Duration = Duration::from_millis(5);
+
+#[cfg(unix)]
+fn writable(mode: &fs::Permissions) -> fs::Permissions {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::Permissions::from_mode(mode.mode() | 0o200)
+}
+
+#[cfg(not(unix))]
+fn writable(mode: &fs::Permissions) -> fs::Permissions {
+    mode.clone()
+}
+
+fn in_the_way(path: &Path, why: String) -> Error {
+    Error::EditRefused(EditRefused::InTheWay {
+        path: path.to_path_buf(),
+        why,
+    })
 }
 
 fn not_written(path: &Path, error: io::Error) -> Error {

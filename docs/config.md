@@ -196,7 +196,7 @@ check (what such a call changed is not known), runs its command, once, before th
   pages and the checks share those two returns. `tongs config` lists each check as `stop_checks
   NAME=COMMAND after WHEN; TIMEOUT s`.
 - **What it costs.** A check runs at the end of a turn in which a file it names changed, and again after each return,
-  so the most a turn waits is three times the sum of the timeouts of the checks that were due, and once more where
+  so the most a turn waits is three times the sum of the timeouts of the checks that were due, and once more for each time that
   tongs then sends the model on for a job that still runs, an open todo or a `stop` hook. `tongs run --timeout` and
   a signal end a running check with the run. Keep the checks incremental.
 - **What makes it due.** A check is due when a file its `when` glob names was written or edited since the last
@@ -255,7 +255,7 @@ outcome of a tool call. Those are not choices.
   of the rest stay exactly as they were, a key a comment line only mentions is not a key, and a file that does not exist
   yet is made. The file is checked again as the typed parser reads it before anything is written, and replaced by a
   rename of a finished file, so a refusal leaves the old file. Two that write at the same time, two
-  `tongs config set` or a chat that keeps a trust decision, take turns, and each keeps what the other wrote. A key that holds several values (`engines` or
+  `tongs config set` or a chat that keeps a trust decision, take turns, and each keeps what the other wrote; one that waits over 5 s, or cannot lock the file it writes first, is refused as `config_edit_blocked` with that file's name. A key that holds several values (`engines` or
   `engines.NAME` as a whole, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `hooks`, `trusted_project_hooks`, `trusted_folder_configs`, `show` as a
   whole), an unknown key (whose refusal names the closest valid keys), a file whose top level is not one object and a
   file that is a symbolic link are refused by name.

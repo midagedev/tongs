@@ -427,3 +427,46 @@ fn a_half_made_file_of_a_killed_writer_is_taken_over_and_a_refused_change_makes_
     assert_eq!(read_text(&place).unwrap().as_deref(), Some("{}"));
     assert!(!left.exists());
 }
+
+#[test]
+fn a_change_that_cannot_have_its_turn_says_what_is_in_the_way() {
+    let dir = TempDir::new("config-edit-blocked");
+    let place = Place {
+        path: dir.path().join("config.json"),
+        named: Named::Platform,
+    };
+    let new = dir.path().join(".config.json.tongs-new");
+    fs::create_dir(&new).unwrap();
+    let told = write(&place, "{}").unwrap_err().to_string();
+    assert!(
+        told.contains("config_edit_blocked") && told.contains(".config.json.tongs-new"),
+        "{told}"
+    );
+    fs::remove_dir(&new).unwrap();
+    let held = fs::File::create(&new).unwrap();
+    held.lock().unwrap();
+    let told = write(&place, "{}").unwrap_err().to_string();
+    assert!(told.contains("another tongs has held it for 5 s"), "{told}");
+    assert!(read_text(&place).unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_config_that_is_read_only_stays_so_and_can_be_changed_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("config-edit-read-only");
+    let path = dir.write("config.json", "{}");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let place = Place {
+        path: path.clone(),
+        named: Named::Flag,
+    };
+    for text in ["{\n}", "{}"] {
+        write(&place, text).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+    }
+}

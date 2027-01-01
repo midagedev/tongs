@@ -126,6 +126,10 @@ pub(crate) enum EditRefused {
     Symlink {
         path: PathBuf,
     },
+    InTheWay {
+        path: PathBuf,
+        why: String,
+    },
 }
 
 impl Error {
@@ -381,6 +385,11 @@ impl fmt::Display for EditRefused {
             Self::Symlink { path } => write!(
                 f,
                 "config_edit_symlink: {} is a symbolic link, and a change would replace the link and not the file it points to — change that file, or name it with --config",
+                path.display()
+            ),
+            Self::InTheWay { path, why } => write!(
+                f,
+                "config_edit_blocked: {} is what a change is written to first, and it cannot be used: {why} — nothing was changed; try again, and if no other tongs runs, remove that file",
                 path.display()
             ),
         }
