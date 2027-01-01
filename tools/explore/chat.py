@@ -346,13 +346,13 @@ class Server(base.Server):
 class Chat:
     """`tongs chat` on a pseudo-terminal."""
 
-    def __init__(self, binary, folder, port, more=()):
+    def __init__(self, binary, folder, port, more=(), variables=()):
         self.folder, self.work = folder, os.path.join(folder, "work")
         self.screen, self.raw, self.last_output = Screen(COLS, ROWS), b"", time.monotonic()
         self.master, self.slave = pty.openpty()
         self.size(COLS, ROWS)
         environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, "LANG": "C.UTF-8", "TERM": "xterm-256color",
-                       "TONGS_ASK_BUDGET": "off", "TONGS_REDUCED_MOTION": "1"}
+                       "TONGS_ASK_BUDGET": "off", "TONGS_REDUCED_MOTION": "1", **dict(variables)}
         command = [binary, "chat", *more, "--endpoint", f"http://127.0.0.1:{port}/v1", "--model", "m", "--state-dir", os.path.join(folder, "state"),
                    "--work", self.work]
         self.before = termios.tcgetattr(self.slave)

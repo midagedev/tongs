@@ -16,4 +16,6 @@ for what in "--depth 1" "--limit 1000"; do
     # shellcheck disable=SC2086 # as above
     python3 "$here/chat.py" --binary "$1" $what || status=1
 done
+echo "== disk"
+python3 "$here/disk.py" --binary "$1" || status=1
 exit "$status"

@@ -54,6 +54,7 @@ Every change, before it is pushed (seconds to a few minutes): `just check`, whic
     python3 tools/bench/harbor/tongs_command.py --self-test  # the command a benchmark trial runs, byte for byte
     python3 tools/explore/explore.py --self-test  # the rules of the explorer, on runs it makes up
     python3 tools/explore/chat.py --self-test  # the same for the chat, and the part of a terminal it reads the screen with
+    python3 tools/explore/disk.py --self-test  # the same for a disk that fails
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace
@@ -63,8 +64,8 @@ and each script's own `--self-test` first, which plants a violation and fails on
 
 A change that adds code or a dependency also builds the release binary (`cargo build --release --locked -p tongs-cli`),
 runs `tools/check-size.sh target/release/tongs`, and puts the size before and after in its description (R43). On Linux
-`tools/explore/run.sh target/release/tongs` takes about a minute on 20 cores [m: 55 s, aarch64, 2027-01-01]: every short order of model and
-server events, with a stop or a torn journal and `tongs run -c` after it too, and 1,200 orders of a person's acts in the chat, with no model
+`tools/explore/run.sh target/release/tongs` takes a minute and a half on 20 cores [m: 93 s, aarch64, 2027-01-01]: every short order of model and
+server events, with a stop or a torn journal and `tongs run -c` after it too, 1,200 orders of a person's acts in the chat and each write made to fail, with no model
 (`docs/explore.md`); CI runs it on every pull request.
 CI runs the same on every pull request, and `cargo deny` (R35). A change to `install.sh`, to `tools/check-size.sh` or to
 `tools/release/` also runs `tools/release/test-install.sh sh dash bash`, `tools/release/test-sign.sh`, `tools/release/test-formula.sh` and
