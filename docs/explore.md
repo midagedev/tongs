@@ -102,9 +102,9 @@ message of a run that failed or was dropped is in the session (the chat says tha
 
 ### Markdown, in parts
 
-`crates/tongs-tui/src/stream/tests/pieces.rs` joins 37 pieces of Markdown (words, emphasis, code, fences, lists, titles, a table, links, a picture, HTML, a rule, wide and joined characters, tabs, CRLF) in every
+`crates/tongs-tui/src/stream/tests/pieces.rs` joins 39 pieces of Markdown (words, emphasis, code, fences, lists, titles, a table, links, a picture, HTML, a rule, wide and joined characters, tabs, CRLF) in every
 order, and draws each text at three widths: at once, and as it would come from a model, by one byte with 4 and with 9 rows kept open, and by 3, 7 and 2 with 4. The rules: no row is wider than the screen, every word is drawn, and the
-parts give the rows of the whole. `cargo test` runs two pieces, 1,406 texts; three are 52,059:
+parts give the rows of the whole. `cargo test` runs two pieces, 1,560 texts; three are 60,879:
 
 ```
 cargo test -p tongs-tui --lib pieces -- --include-ignored
