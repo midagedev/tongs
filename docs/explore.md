@@ -97,7 +97,7 @@ runtime between them. All acts, three or more of them, on a release candidate:
 TONGS_ORDERS=4 cargo test -p tongs-cli --bin tongs orders::every_longer -- --ignored --nocapture
 ```
 
-Not in it: the tree and its moves, the list of sessions, edits, letters, jobs, a compaction by the policy. Left out of the rules: with Up in an order, a text that is lost or sent twice; whether the
+Not in it: the tree and its moves, the list of sessions, edits, letters, jobs, a compaction by the policy. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
 message of a run that failed or was dropped is in the session (the chat says that the run failed); and which message a `not_sent` row is about.
 
 ## A disk that fails
