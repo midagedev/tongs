@@ -852,6 +852,12 @@ impl State {
     }
 
     #[must_use]
+    pub fn has_unsent(&self) -> bool {
+        !self.composer.is_empty()
+            || matches!(&self.mode, Mode::Running(run) if !run.queued.is_empty())
+    }
+
+    #[must_use]
     pub fn untouched(&self) -> bool {
         self.empty() && self.takes_letters() && self.menu.is_none()
     }
@@ -2278,9 +2284,9 @@ impl State {
             }
             Msg::Paste { text } => {
                 self.quit_armed = None;
-                if self.holds_keys() || self.lent.is_out() {
+                if self.lent.is_out() {
                     Vec::new()
-                } else if self.composer.is_searching() {
+                } else if self.holds_keys() || self.composer.is_searching() {
                     vec![Effect::Bell]
                 } else {
                     self.composer.insert(&text);
@@ -3006,6 +3012,34 @@ mod tests {
                 .any(|r| r.contains("working") || r.contains("waiting")),
             "the status line stops saying the turn is running: {rows:?}"
         );
+    }
+
+    #[test]
+    fn a_paste_on_a_card_rings_the_bell_and_is_not_taken() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "run");
+        enter(&mut s);
+        event(
+            &mut s,
+            UiEvent::ApprovalRequested {
+                id: 7,
+                tool: "shell".to_owned(),
+                ask: Ask::Command {
+                    command: "cargo test".to_owned(),
+                    folder: None,
+                },
+                always: None,
+                guard: None,
+            },
+        );
+        let pasted = reduce(
+            &mut s,
+            Msg::Paste {
+                text: "more".to_owned(),
+            },
+        );
+        assert_eq!(pasted, [Effect::Bell]);
+        assert!(!s.has_unsent());
     }
 
     #[test]
