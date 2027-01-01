@@ -95,6 +95,7 @@ struct World {
     typed: Vec<String>,
     heard: Vec<String>,
     cleared: Vec<String>,
+    typed_before_opening: usize,
     unheard: Vec<String>,
     has_recalled: bool,
     question: Option<oneshot::Receiver<Decision>>,
@@ -116,6 +117,7 @@ impl World {
             typed: Vec::new(),
             heard: Vec::new(),
             cleared: Vec::new(),
+            typed_before_opening: 0,
             unheard: Vec::new(),
             has_recalled: false,
             question: None,
@@ -187,10 +189,16 @@ impl World {
                 let before = self.composer();
                 self.rig.key(Key::ctrl('c'));
                 let after = self.composer();
-                let cleared = self.typed.iter().filter(|text| {
-                    is_opening || (before.contains(text.as_str()) && !after.contains(text.as_str()))
+                let held_from = if is_opening {
+                    self.typed_before_opening
+                } else {
+                    self.typed.len()
+                };
+                let cleared = self.typed.iter().enumerate().filter(|(at, text)| {
+                    *at >= held_from
+                        || (before.contains(text.as_str()) && !after.contains(text.as_str()))
                 });
-                self.cleared.extend(cleared.cloned());
+                self.cleared.extend(cleared.map(|(_, text)| text.clone()));
             }
             Act::CtrlD => self.rig.key(Key::ctrl('d')),
             Act::Up => {
@@ -433,6 +441,7 @@ impl World {
             } else if let Action::Connect { cancel, .. } = action {
                 (Work::Switch, cancel)
             } else if matches!(action, Action::New) {
+                self.typed_before_opening = self.typed.len();
                 (Work::Opening, CancellationToken::new())
             } else {
                 continue;
@@ -474,6 +483,15 @@ impl World {
                 "the chat takes itself for {turn:?}, not {wanted:?}"
             ));
         }
+        let may_ask = self.question.is_some()
+            && self
+                .out
+                .as_ref()
+                .is_some_and(|out| out.stage != Stage::Ended);
+        if self.rig.chat.ui.state().holds_keys() && !may_ask {
+            self.faults
+                .push("a card stands and nothing asks".to_owned());
+        }
         let runs = self.rig.chat.ui.state().is_running();
         let works = self
             .out
@@ -487,6 +505,16 @@ impl World {
             self.faults
                 .push("the screen shows work and none is out".to_owned());
         }
+    }
+
+    fn may_be_recalled(&self, text: &str) -> bool {
+        let was_sent = !text.starts_with("draft")
+            || self
+                .heard
+                .iter()
+                .chain(&self.unheard)
+                .any(|sent| sent.contains(text));
+        self.has_recalled && was_sent
     }
 
     fn finish_work(&mut self) {
@@ -566,7 +594,11 @@ impl World {
         if !lives && !composer.contains("›  ") && composer.contains("› ") {
             if rows.contains("the text below was not sent") {
                 told = told.saturating_sub(1);
-            } else if self.typed.iter().any(|text| composer.contains(text)) {
+            } else if self
+                .typed
+                .iter()
+                .any(|text| composer.contains(text) && !self.may_be_recalled(text))
+            {
                 self.faults
                     .push("the chat ends and does not say that a text was not sent".to_owned());
             }
