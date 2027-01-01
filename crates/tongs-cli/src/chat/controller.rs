@@ -3106,12 +3106,12 @@ impl Controller {
     }
 }
 
+// WHY: a note and not a refusal: a refusal ends the turn on the screen, and the next message may have begun there.
 fn stopped_unheard() -> UiEvent {
-    UiEvent::Refusal {
-        reason: named_last(
-            "stopped before your message was in the session: the model does not read it",
-            "not_sent",
-        ),
+    UiEvent::Note {
+        id: Some("not_sent".to_owned()),
+        reason: "the message you stopped is not in the session: the model does not read it"
+            .to_owned(),
         next_step: "↑ goes back to it, to send it again".to_owned(),
     }
 }
