@@ -60,7 +60,7 @@ class Model:
     """What is on the disk, decided and in force; `None` is no version."""
 
     def __init__(self):
-        self.native, self.compat, self.decided, self.force = "A", None, None, None
+        self.native, self.compat, self.decided, self.force, self.waits = "A", None, None, None, None
 
     def disk(self):
         """The version that a start would read. A file that cannot be used stands before the other one."""
@@ -88,15 +88,21 @@ class Model:
             if self.asks():
                 self.decided = (on, answer == "yes")
             self.force = on if self.decided[1] else None
+        self.waits = on if self.force is None else None
 
     def trust(self):
         if self.usable():
-            self.decided, self.force = (self.usable(), True), self.usable()
+            self.decided, self.force, self.waits = (self.usable(), True), self.usable(), None
+
+    def review(self):
+        """A look at the file, or a hash that is not its own."""
+        if self.usable():
+            self.waits = self.usable() if self.usable() != self.force else None
 
     def untrust(self):
         about = self.usable() or self.force
         if about:
-            self.decided = (about, False)
+            self.decided, self.waits = (about, False), about
         self.force = None
 
     def run(self, flag=None):
@@ -148,7 +154,7 @@ def judge_runs(came, want, force):
         f"ran: {one} did not run, with {force} in force" for one in want - came]
 
 
-def judge_listing(rows, force):
+def judge_listing(rows, force, waits=None):
     """What /hooks says, with no blanks in it."""
     active, _, waiting = rows.partition("untrustedrepositoryhooks")
     broken = []
@@ -158,6 +164,8 @@ def judge_listing(rows, force):
         broken.append("listed: /hooks does not name the person's own hooks")
     if force and f"{force}-stop" in waiting:
         broken.append("listed: /hooks names hooks in force as ones that wait for trust too")
+    if {name for name in "ABCL" if f"{name}-stop" in waiting} - {force} != set(filter(None, [waits])):
+        broken.append("listed: /hooks does not name just the hooks that wait for trust")
     return broken
 
 
@@ -266,10 +274,13 @@ class Session:
             model.trust()
             self.command(words)
         elif name == "trustOther":
+            model.review()
             self.command(self.trust_words("B" if model.usable() != "B" else "A"))
         elif name == "review":
+            model.review()
             self.command("/hooks trust\r")
         elif name == "deny":
+            model.review()
             self.command("/hooks trust yes\r")
         elif name == "new":
             before = runs_of(self.folder)
@@ -342,7 +353,7 @@ class Session:
         here.settle_keys()
         self.person.rest("after /hooks")
         rows = re.sub(r"\s", "", here.screen.text()).rpartition("commandsthatrunatsetmoments")[2]
-        self.broken += judge_listing(rows, self.model.force)
+        self.broken += judge_listing(rows, self.model.force, self.model.waits)
 
     def named(self, kept):
         if not kept:
@@ -451,7 +462,8 @@ def self_test():
         ("a hook that is not in force", len(judge_runs(a_stop, collections.Counter(), None)), 1),
         ("a hook that did not run", len(judge_runs(collections.Counter(), a_stop, "A")), 1),
         ("a hook that ran twice", len(judge_runs(a_stop + a_stop, a_stop, "A")), 1),
-        ("a list as it should be", judge_listing("ownA-stopuntrustedrepositoryhooksB-stop", "A"), []),
+        ("a list as it should be", judge_listing("ownA-stopuntrustedrepositoryhooksB-stop", "A", "B"), []),
+        ("a list that hides the hooks that wait", len(judge_listing("own", None, "A")), 1),
         ("a list without the hooks in force", len(judge_listing("own", "A")), 1),
         ("a list that takes a waiting hook for one in force", len(judge_listing("ownB-stop", None)), 1),
         ("a list with a hook twice", len(judge_listing("ownA-stopuntrustedrepositoryhooksA-stop", "A")), 1),

@@ -120,8 +120,8 @@ place is come to, a failure is told each time by its name, nothing that a failed
 adds is in the requests once, and the model is sent back at most twice. `stop` stops the run while a hook is running, in the five ways of `explore.py`.
 
 `chat.py --places hooks` has a person act while a hook runs: one that holds the chat at one of seven places (all but `notify`) and then passes, adds,
-denies, blocks, sends back, fails, or hangs until its timeout. The acts and the rules are the chat's, and: a failed hook is on the screen, what a hook adds is in a
-request, a blocked message is in none, and a message that a stop kept out of the session is said to be out of it. 551 orders of one act, 14,413 of one or two.
+denies, blocks, sends back, fails, or hangs until its timeout (a `session_end` hook also past the 5 s that a chat waits). The acts and the rules are the chat's, and: a failed hook is on the screen, what a hook adds is in a
+request, a blocked message is in none, and a message that a stop kept out of the session is said to be out of it. 570 orders of one act, 14,910 of one or two.
 
 Not in it: `stop_checks`, a `notify` hook in the chat, battle's own hooks, the words of the rows.
 
