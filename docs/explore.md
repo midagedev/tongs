@@ -86,17 +86,19 @@ terminal back with it (8 and 9 of 600 such runs in two orders). Ctrl-C again and
 ### The chat's controller, in the process
 
 `chat.py` cannot aim at an instant between two events. `crates/tongs-cli/src/chat/controller/tests/orders.rs` can: it is a unit test that puts events into the
-chat's controller itself, in every order. The person sends a message or a `!` line, types, presses Enter, Esc, Ctrl-C, Ctrl-D or Up, asks for `/compact` or `/new`; a signal comes;
-the runtime starts the work, takes the message into the session, ends the run, returns, fails, or is dropped. After every event: one piece of work at most is out, and the chat and its
-screen know whether it runs; three Esc stop it. In the end: every text was sent once, stands in the composer, was cleared by Ctrl-C, or a row says that it was not sent; and the chat quits.
+chat's controller itself, in every order. The person sends a message or a `!` line, types, presses Enter, Esc, Ctrl-C, Ctrl-D or Up, asks for `/compact`, `/new` or `/model`, and allows a command; a signal comes;
+the runtime starts the work, takes the message into the session, asks for an approval, ends the run, returns, fails, or is dropped. After every event: one piece of work at most is out, and the chat and its
+screen know whether it runs; Esc, at most four times, stops it. In the end: every text was sent once, stands in the composer, was cleared by Ctrl-C, or a row says that it was not sent; and the chat quits.
 
-`cargo test` runs the orders of up to three acts of a person, with every step of the runtime between them. More acts, on a release candidate:
+`cargo test` runs the orders of up to two acts of a person, and of three where they are a message, a `!` line, Esc, Ctrl-C, Ctrl-D, `/new` or a signal, with every step of the
+runtime between them. All acts, three or more of them, on a release candidate:
 
 ```
 TONGS_ORDERS=4 cargo test -p tongs-cli --bin tongs orders::every_longer -- --ignored --nocapture
 ```
 
-Not in it: approvals, the tree and its moves, `/model`, the list of sessions, edits, letters, jobs, a compaction by the policy. With Up in an order, no text counts as lost or sent twice.
+Not in it: the tree and its moves, the list of sessions, edits, letters, jobs, a compaction by the policy. Left out of the rules: with Up in an order, a text that is lost or sent twice; whether the
+message of a run that failed or was dropped is in the session (the chat says that the run failed); and which message a `not_sent` row is about.
 
 ## A disk that fails
 
