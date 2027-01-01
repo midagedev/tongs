@@ -88,3 +88,17 @@ fn the_design_s_list_of_user_renders_that_merge_names_a_command_s_note() {
          `a_command_is_journaled_synced_and_the_next_request_reads_its_note_with_the_prompt`: {item}"
     );
 }
+
+#[test]
+fn every_file_that_the_promises_name_is_there() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("docs/promises.md")).unwrap();
+    let named: Vec<&str> = text
+        .split('`')
+        .filter(|word| word.starts_with("crates/") || word.starts_with("tools/"))
+        .collect();
+    assert!(named.len() > 40, "{}", named.len());
+    for path in named {
+        assert!(root.join(path).is_file(), "{path} is not there");
+    }
+}
