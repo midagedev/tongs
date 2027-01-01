@@ -68,7 +68,7 @@ PLACES = ("waiting", "thinking", "streaming", "calling", "early", "card", "runni
 # A hook that runs while the person acts, and then answers so; `hang` is ended by its timeout of 2 s, `over` by the chat after 5 s, and the others wait for the acts.
 AT_A_HOOK = {"session_start": ("pass", "context", "exit1", "hang"), "user_prompt": ("pass", "context", "block", "exit1", "hang"),
              "pre_tool": ("pass", "deny", "ask", "exit1", "hang"), "post_tool": ("pass", "feedback", "exit1", "hang"),
-             "stop": ("pass", "continue", "exit1", "hang"), "pre_compact": ("pass", "instruction", "exit1", "hang"), "session_end": ("pass", "exit1", "hang", "over")}
+             "stop": ("pass", "continue", "exit1", "hang"), "pre_compact": ("pass", "instruction", "exit1", "hang"), "session_end": ("pass", "exit1", "hang", "over"), "notify": ("pass", "exit1", "hang")}
 HOOKED = tuple(f"{place}={act}" for place, acts in AT_A_HOOK.items() for act in acts)
 # A call to an MCP server: `asked` holds at its card, and at the others the server holds the call while the person acts and then does so.
 SERVED = {"served-echo": "SAID", "served-big": "xxxxxxxx", "served-fail": "mcp_tool_error", "served-refuse": "mcp_server_error",
@@ -76,6 +76,8 @@ SERVED = {"served-echo": "SAID", "served-big": "xxxxxxxx", "served-fail": "mcp_t
 SERVING = ("asked", *SERVED)
 HELD = ("waiting", "thinking", "streaming", "calling", "running", *SERVED)
 CARDS = ("early", "card", "asked")
+ASKS_AT_A_HOOK = tuple(f"notify={act}" for act in AT_A_HOOK["notify"])
+CARDS = (*CARDS, *ASKS_AT_A_HOOK)
 RUNNING = ("running", *SERVED)
 BEFORE_THE_ANSWER = ("session_start", "user_prompt", "pre_tool", "post_tool")
 TOLD = {"exit1": "exited with status 1", "hang": "timed out", "over": "the chat waits 5 s for session_end hooks"}
@@ -345,7 +347,7 @@ class Server(base.Server):
             begin_call(f"mcp__one__{place.partition('-')[2] or 'echo'}")
             arguments(json.dumps({"mark": f"RAN-{number}.", "go": f"go-{number}" if place in SERVED else ""}))
             end("tool_calls")
-        elif place in ("early", "card", "running") or place.startswith("pre_tool"):
+        elif place in ("early", "card", "running") or place.startswith(("pre_tool", "notify")):
             wait = f"; while [ ! -e go-{number} ]; do sleep 0.02; done" if place == "running" else ""
             begin_call("shell")
             arguments(json.dumps({"command": f"echo RAN-{number}. >> ran.txt{wait}"}))
@@ -644,6 +646,9 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                     person.rest("before the session's end")
                     play.renewed = True
                     first.write("/new\r")
+                if at_a_hook == "notify":
+                    first.until(lambda: first.screen.state == "blocked", 8)
+                    first.until(lambda: False, ARMED_S)
                 if first.until(lambda: read(os.path.join(folder, "hooks.txt")), 8):
                     play.reached.set()
             elif person.always and place in ("asked", "served-echo"):
@@ -684,7 +689,7 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                     if base.processes_in(folder):
                         broken.append(f"processes: one outlives the chat after {person.ended}")
             open(os.path.join(first.work, f"go-{number}"), "w", encoding="utf-8").close()
-            held = {"session_end=hang": 2.5, "session_end=over": 5.5}.get(place, 0)
+            held = {"session_end=hang": 2.5, "notify=hang": 2.5, "session_end=over": 5.5}.get(place, 0)
             if not person.ended and acts.count("ctrlC") > 1 and first.until(lambda: first.child.poll() is not None, held + 0.5):
                 person.ended = "quit"
             if person.ended:
@@ -858,7 +863,10 @@ def judge_hook(place, acts, facts):
     broken, sent = [], "\n".join(json.dumps(messages) for messages in facts["requests"])
     if hooked.LEAK in sent:
         broken.append("hook: what a failed one printed is in a request")
-    if {*ENDS, "esc", "ctrlC"} & set(acts) and (act != "over" or set(ENDS) & set(acts)):
+    if {*ENDS, *(("esc", "ctrlC") if hook != "notify" else ())} & set(acts) and (act != "over" or set(ENDS) & set(acts)):
+        return broken
+    # A notify hook that still runs is ended with its session.
+    if hook == "notify" and ("new" in acts or acts.count("ctrlC") > 1):
         return broken
     if act in TOLD and TOLD[act] not in re.sub(r"\s+", " ", facts["screen"]):
         broken.append(f"hook: that one {act} at {hook} is not on the screen")
@@ -997,7 +1005,7 @@ def steps_of(text):
 def acts_at(place):
     if place == "early":
         return ("yes", "no", "esc", "ctrlC")
-    if place in ("card", "asked"):
+    if place in ("card", "asked", *ASKS_AT_A_HOOK):
         return (*(("always",) if place == "asked" else ()), "yes", "no", "esc", "ctrlC", "mode", "resize", "inspect")
     return (*ACTS, "ctrlB") if place in RUNNING else ACTS
 
@@ -1186,6 +1194,8 @@ def self_test():
         ("a failed hook that is told", at_hook("stop=exit1", screen="hook held exited with\nstatus 1"), 0),
         ("a failed hook that is not told", at_hook("stop=exit1"), 1),
         ("what a failed hook printed, sent", at_hook("stop=hang", ("esc",), sent=hooked.LEAK), 1),
+        ("a failed notify hook after a stop that is not told", at_hook("notify=exit1", ("esc",)), 1),
+        ("a notify hook ended with its session", at_hook("notify=exit1", ("esc", "new")), 0),
         ("a hook's context that is sent", at_hook("user_prompt=context", sent=hooked.SAID), 0),
         ("a hook's context that is not", at_hook("user_prompt=context"), 1),
         ("a blocked message that was sent", at_hook("user_prompt=block", sent="PROMPT-1. go"), 1),

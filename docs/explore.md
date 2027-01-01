@@ -168,11 +168,11 @@ Every hook is run with 14 orders of model and server events, and the session the
 place is come to, a failure is told each time by its name, nothing that a failed hook printed is sent, a denied command does not run and any other does, what a hook
 adds is in the requests once, and the model is sent back at most twice. `stop` stops the run while a hook is running, in the five ways of `explore.py`.
 
-`chat.py --places hooks` has a person act while a hook runs: one that holds the chat at one of seven places (all but `notify`) and then passes, adds,
+`chat.py --places hooks` has a person act while a hook runs: one that holds the chat at one of seven places, or runs beside a card (`notify`), and then passes, adds,
 denies, blocks, sends back, fails, or hangs until its timeout (a `session_end` hook also past the 5 s that a chat waits). The acts and the rules are the chat's, and: a failed hook is on the screen, what a hook adds is in a
-request, a blocked message is in none, and a message that a stop kept out of the session is said to be out of it. 570 orders of one act, 14,910 of one or two.
+request, a blocked message is in none, and a message that a stop kept out of the session is said to be out of it. 606 orders of one act, 15,618 of one or two.
 
-Not in it: a `notify` hook in the chat, battle's own hooks, the words of the rows.
+Not in it: a `notify` hook at the end of a turn or a question, battle's own hooks, the words of the rows.
 
 ## MCP servers in the chat
 
