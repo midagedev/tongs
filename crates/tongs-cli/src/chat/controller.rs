@@ -3135,6 +3135,7 @@ impl Controller {
     }
 
     fn end_without_writing(&mut self, exit: Exit, why: &dyn Display) {
+        self.draft_what_is_held();
         let owed = match &mut self.out {
             Out::Live(lanes) => mem::take(&mut lanes.mode),
             Out::Open(_) | Out::Ended(_) => Recording::Settled,

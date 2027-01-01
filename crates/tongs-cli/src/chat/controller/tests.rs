@@ -2794,6 +2794,30 @@ fn esc_then_a_refused_edit_branch_brings_the_breadcrumb_back() {
 }
 
 #[test]
+fn what_was_typed_behind_a_move_stands_in_the_composer_when_the_chat_ends() {
+    for is_dropped in [false, true] {
+        let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+        rig.choose(1, Key::plain(KeyCode::Enter));
+        assert_eq!(rig.chat.actions().len(), 1, "the move is out");
+        rig.typed("behind");
+        rig.signal(Exit::Terminated);
+        if is_dropped {
+            rig.chat.move_dropped();
+        } else {
+            rig.chat.move_done(Ok(()));
+        }
+        assert_eq!(rig.chat.ending(), Some(Exit::Terminated));
+        let last = rig.chat.finish();
+        rig.screen.feed(&last);
+        let text = rig.draw();
+        assert!(
+            text.contains("› behind") && text.contains("not_sent"),
+            "dropped: {is_dropped}\n{text}"
+        );
+    }
+}
+
+#[test]
 fn a_quit_while_a_move_is_out_waits_for_its_end_within_its_grace_and_the_end_starts_nothing() {
     for (key, refused) in [
         (Key::char('r'), false),
