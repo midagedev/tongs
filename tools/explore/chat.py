@@ -72,7 +72,7 @@ AT_A_HOOK = {"session_start": ("pass", "context", "exit1", "hang"), "user_prompt
 HOOKED = tuple(f"{place}={act}" for place, acts in AT_A_HOOK.items() for act in acts)
 BEFORE_THE_ANSWER = ("session_start", "user_prompt", "pre_tool", "post_tool")
 TOLD = {"exit1": "exited with status 1", "hang": "timed out", "over": "the chat waits 5 s for session_end hooks"}
-UNHEARD = "stopped before your message was in the session"
+UNHEARD = "the message you stopped is not in the session"
 UNSENT = "the chat ended before the request was sent"
 TEXTS = {"say": ("MSG", "MSG-{0}. go on\r"), "bang": ("BANG", "!echo BANG-{0}. >> bang.txt\r"), "draft": ("DRAFT", "DRAFT-{0}. "),
          "paste": ("PASTE", "\x1b[200~PASTE-{0}. one\nPART-{0}. two\x1b[201~\r")}
@@ -647,12 +647,13 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                     if base.processes_in(folder):
                         broken.append(f"processes: one outlives the chat after {person.ended}")
             open(os.path.join(first.work, f"go-{number}"), "w", encoding="utf-8").close()
-            if not person.ended and acts.count("ctrlC") > 1 and first.until(lambda: first.child.poll() is not None, 0.5):
+            held = {"session_end=hang": 2.5, "session_end=over": 5.5}.get(place, 0)
+            if not person.ended and acts.count("ctrlC") > 1 and first.until(lambda: first.child.poll() is not None, held + 0.5):
                 person.ended = "quit"
             if person.ended:
                 break
-            if place in ("session_end=hang", "session_end=over"):
-                first.until(lambda: False, 2.5 if place.endswith("hang") else 5.5)
+            if held:
+                first.until(lambda: False, held)
             person.rest(f"after {place}")
             if pace == "slow":
                 broken += judge_acts(place, acts, prompt, person.typed[typed_before:], newest(folder)[entries_before if place == "summarizing" or at_a_hook == "pre_compact" else 0 :], "\n".join(first.screen.rows()[-first.screen.height :]))
