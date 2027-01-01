@@ -694,6 +694,10 @@ mod tests {
             "1. a\n>\n1. b\n1. c\n1. d\n1. e\n",
             "1. a\n- b\n1. c\n1. d\n1. e\n1. f\n",
             "1. a\n# b\n1. c\n1. d\n1. e\n1. f\n",
+            "1. x\n> 1. a\n1. b\n1. c\n1. d\n1. e\n",
+            "1.  a\n   ```\n   ```\n1. b\n1. c\n1. d\n1. e\n",
+            "1. a\n\t```\n\t```\n1. b\n1. c\n1. d\n1. e\n",
+            "10. a\n    ```\n    ```\n10. b\n10. c\n10. d\n10. e\n",
         ] {
             for budget in [1, 2, 4] {
                 assert_eq!(

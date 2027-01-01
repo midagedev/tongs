@@ -164,7 +164,6 @@ pub(crate) fn render_with(
     next_item: Option<NextItem>,
     header: CodeHeader,
 ) -> Vec<Row> {
-    let is_code_resumed = code_resume.is_some();
     let mut renderer = Renderer {
         width: width.max(1),
         palette,
@@ -174,7 +173,7 @@ pub(crate) fn render_with(
         styles: vec![Style::DEFAULT],
         leaf: ActiveLeaf::None,
         lists: Vec::new(),
-        list_mark: 0,
+        list_mark: None,
         code_resume,
         next_item,
         table: None,
@@ -189,7 +188,7 @@ pub(crate) fn render_with(
     };
     parser::parse(src, &mut |event, start, end| {
         let is_on_top = renderer.lists.is_empty() && renderer.containers.is_empty();
-        if is_on_top && !(is_code_resumed && start == 0) {
+        if is_on_top {
             renderer.meets(&event, src.get(start..).unwrap_or(""));
         }
         renderer.event(event, start, end);
@@ -235,7 +234,7 @@ struct Renderer {
     styles: Vec<Style>,
     leaf: ActiveLeaf,
     lists: Vec<Option<u64>>,
-    list_mark: u8,
+    list_mark: Option<u8>,
     code_resume: Option<CodeResume>,
     next_item: Option<NextItem>,
     table: Option<TableState>,
@@ -356,23 +355,19 @@ impl Renderer {
 
     fn item_after(&self) -> Option<NextItem> {
         let number = self.lists.first().copied().flatten()?;
-        Some(NextItem {
-            number,
-            mark: self.list_mark,
-        })
+        let mark = self.list_mark?;
+        Some(NextItem { number, mark })
     }
 
     fn meets(&mut self, event: &Event<'_>, rest: &str) {
-        let is_inside_the_item = rest.starts_with("   ");
         match event {
             Event::Start(Tag::List(Some(_))) => {
                 let mark = rest
                     .trim_start_matches(|c: char| c == ' ' || c.is_ascii_digit())
                     .bytes()
-                    .next()
-                    .unwrap_or_default();
+                    .next();
                 self.list_mark = mark;
-                self.next_item = self.next_item.filter(|next| next.mark == mark);
+                self.next_item = self.next_item.filter(|next| Some(next.mark) == mark);
             }
             Event::Rule
             | Event::Start(
@@ -382,9 +377,7 @@ impl Renderer {
                 | Tag::Table(_)
                 | Tag::List(None),
             ) => {
-                if !is_inside_the_item {
-                    self.next_item = None;
-                }
+                self.next_item = None;
             }
             Event::Start(
                 Tag::Paragraph
@@ -466,6 +459,9 @@ impl Renderer {
                 }
             }
             Tag::BlockQuote => {
+                if self.lists.is_empty() {
+                    self.list_mark = None;
+                }
                 let gutter = Line::styled("▎ ", palette.style(Role::Dim));
                 self.containers.push(Container {
                     first: gutter.clone(),
@@ -532,6 +528,9 @@ impl Renderer {
             }
             TagEnd::Item => {
                 self.flush_leaf(end);
+                if let Some(src_end) = self.rows.last_mut().and_then(|row| row.src_end.as_mut()) {
+                    *src_end = end.max(*src_end);
+                }
                 self.containers.pop();
             }
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {

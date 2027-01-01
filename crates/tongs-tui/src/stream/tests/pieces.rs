@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 
 // WHY: `@` is a word of its own in every place, so a word that is not drawn has a name.
-const PIECES: [&str; 37] = [
+const PIECES: [&str; 39] = [
     "@ ",
     "@\n",
     "\n",
@@ -38,6 +38,8 @@ const PIECES: [&str; 37] = [
     "👩‍👩‍👧@\t",
     "abcdefghijklmnopqrstuvwxyz@\r\n",
     "1) @\n",
+    "> 1. @\n",
+    "\t```\n\t```\n",
     "===\n",
     "# @ #\n",
     ">\n",
@@ -67,8 +69,10 @@ fn written(order: &[usize]) -> (String, Vec<String>) {
 // WHY: a fence that holds no line is not drawn, and neither is the language it names.
 fn names_a_language(text: &str, word: &str) -> bool {
     text.lines()
-        .filter_map(|line| line.split_once("```"))
-        .any(|(_, behind)| behind.contains(word))
+        .filter(|line| line.len() - line.trim_start_matches(' ').len() < 4)
+        .filter_map(|line| line.trim_start_matches(' ').strip_prefix("```"))
+        .map(|behind| behind.trim_start_matches('`'))
+        .any(|info| !info.contains('`') && info.contains(word))
 }
 
 type Found = BTreeMap<String, (usize, String)>;
