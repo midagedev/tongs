@@ -75,7 +75,7 @@ python3 tools/explore/chat.py --binary PATH --order 'idle: say term' --pace fast
 
 `run.sh` runs each act alone and 1,000 orders of one or two acts, the same ones every time, with every stop of a queued text among them.
 
-Not in it: the words and colours of a screen, Markdown, the editor, the prompt search, `/model`, MCP, a changed scheme, how another
+Not in it: the words and colours of a screen, Markdown, the editor, the prompt search, `/model`, a changed scheme, how another
 terminal wraps lines again after a resize (the script's own does not). Left out of the rules: an answer
 drawn twice after a resize; the order of the texts once Up is used, and a draft that Up put an earlier prompt over (Down brings it back);
 processes left by SIGKILL; what was typed and not yet sent when the chat is ended. One thing is known: where a Ctrl-C byte and a
@@ -172,7 +172,15 @@ adds is in the requests once, and the model is sent back at most twice. `stop` s
 denies, blocks, sends back, fails, or hangs until its timeout (a `session_end` hook also past the 5 s that a chat waits). The acts and the rules are the chat's, and: a failed hook is on the screen, what a hook adds is in a
 request, a blocked message is in none, and a message that a stop kept out of the session is said to be out of it. 570 orders of one act, 14,910 of one or two.
 
-Not in it: `stop_checks`, a `notify` hook in the chat, battle's own hooks, the words of the rows.
+Not in it: a `notify` hook in the chat, battle's own hooks, the words of the rows.
+
+## MCP servers in the chat
+
+`chat.py --places mcp` gives the chat two scripted MCP servers, one of which ends at its start, and has a person act at the card of a call (`asked`) and while a server holds a call and then answers, answers
+with 200,000 bytes, fails, refuses, ends, closes its output or writes what is no JSON (`served-echo` and the rest). The acts and the rules are the chat's, and: the call ends in its result or in the name
+that `docs/mcp.md` gives, `a` on the card lets the next call of that tool go without one, a call that was refused does not reach the server, and the server that failed is told. 153 orders of one act.
+
+Not in it: a signal or a key while the servers start (`chat_pty.rs` has those), the rows of `/mcp`, a server that is gone or offers other tools when the session is opened again, a server that the chat must kill at its end.
 
 ## The hooks of a repository
 
