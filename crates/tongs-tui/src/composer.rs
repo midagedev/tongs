@@ -579,6 +579,16 @@ impl Composer {
         }
     }
 
+    pub(crate) fn set_aside(&mut self) -> String {
+        self.uncover_draft();
+        let draft = self.submission().unwrap_or_default().to_owned();
+        self.clear();
+        if !draft.is_empty() {
+            self.edits.clear();
+        }
+        draft
+    }
+
     pub(crate) fn holds_as_inserted(&self, text: &str) -> bool {
         normalise(text).nfc().eq(self.text.chars())
     }
