@@ -117,6 +117,7 @@ struct Job {
     news: u64,
     was_started: bool,
     is_named: bool,
+    is_after_a_quit: bool,
 }
 
 struct World {
@@ -216,9 +217,7 @@ impl World {
             Act::Done => out.is_some() && (!in_run || stage == Some(Stage::Ended)),
             Act::Dropped => stopped,
             Act::Letter => self.letters.is_empty(),
-            Act::JobStarts => {
-                in_run && !stopped && stage == Some(Stage::Heard) && !self.job.was_started
-            }
+            Act::JobStarts => in_run && stage == Some(Stage::Heard) && !self.job.was_started,
             Act::JobEnds => self.job.runs == Some(true),
         }
     }
@@ -261,7 +260,11 @@ impl World {
                     self.cleared_once_through.extend(stood);
                 }
             }
-            Act::CtrlD => self.rig.key(Key::ctrl('d')),
+            Act::CtrlD => {
+                // WHY: a job that a turn starts while the quit already stops it cannot be named before that quit.
+                self.job.is_after_a_quit |= !self.job.was_started && self.out.is_some();
+                self.rig.key(Key::ctrl('d'));
+            }
             Act::Up => {
                 self.has_recalled = true;
                 self.rig.key(Key::plain(KeyCode::Up));
@@ -320,6 +323,11 @@ impl World {
             Act::JobStarts => {
                 self.job.runs = Some(true);
                 self.job.was_started = true;
+                self.job.is_named = self.job.is_after_a_quit
+                    && self
+                        .out
+                        .as_ref()
+                        .is_some_and(|out| out.cancel.is_cancelled());
             }
             Act::JobEnds => {
                 self.job.runs = Some(false);
@@ -407,8 +415,11 @@ impl World {
             ),
             Stage::Started if !out.cancel.is_cancelled() => {
                 out.was_heard = true;
-                // WHY: a request of a turn tells the model of a job's end, and a turn that ends well has told it.
-                self.job.news = 0;
+                self.was_refused = false;
+                // WHY: a job's end is told where a request of a turn opens, not where the turn ends, and never to a summary.
+                if !matches!(out.work, Work::Compaction) {
+                    self.job.news = 0;
+                }
                 if let Work::Turn(text) = &out.work {
                     self.heard.push(text.clone());
                     self.letters_read.push(text.clone());
@@ -416,12 +427,6 @@ impl World {
                 (Event::TurnStarted { turn: 1 }, Stage::Heard)
             }
             Stage::Started | Stage::Heard | Stage::Ended => {
-                if out.was_heard
-                    && !out.cancel.is_cancelled()
-                    && !matches!(out.work, Work::Compaction)
-                {
-                    self.job.news = 0;
-                }
                 out.stop = match (&out.work, out.cancel.is_cancelled()) {
                     (_, true) => Stop::Cancelled,
                     (Work::Compaction, false) => Stop::Compacted,

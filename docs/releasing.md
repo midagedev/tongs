@@ -50,6 +50,15 @@ tools/strip-comments.py --self-test
    shellcheck install.sh tools/release/*.sh
    ```
 
+   On Linux, on the release build of the commit that will be tagged, the explorations whole and the long orders of the chat ([promises.md](promises.md)
+   says what they hold and what they do not):
+
+   ```
+   tools/explore/run.sh target/release/tongs --whole
+   cargo test -p tongs-cli --bin tongs orders:: -- --ignored --nocapture --test-threads 1
+   cargo test -p tongs-tui --lib -- --ignored --nocapture --test-threads 1
+   ```
+
 5. **The signing secrets** are set in the repository's settings (Secrets and variables, Actions), and are still good:
    `MAC_CERT_P12_BASE64` and `MAC_CERT_PASSWORD` (the Developer ID Application certificate with its private key, a
    `.p12` export in base64, and its password), `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` and `NOTARY_KEY_P8_BASE64` (an App

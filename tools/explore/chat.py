@@ -74,6 +74,8 @@ HOOKED = tuple(f"{place}={act}" for place, acts in AT_A_HOOK.items() for act in 
 SERVED = {"served-echo": "SAID", "served-big": "xxxxxxxx", "served-fail": "mcp_tool_error", "served-refuse": "mcp_server_error",
           "served-crash": "mcp_server_exited", "served-close": "mcp_server_exited", "served-garbage": "mcp_protocol_error"}
 SERVING = ("asked", *SERVED)
+# A server that did this is gone for the rest of the chat: a later call to it ends at once with the same name.
+DYING = ("served-crash", "served-close", "served-garbage")
 HELD = ("waiting", "thinking", "streaming", "calling", "running", *SERVED)
 CARDS = ("early", "card", "asked")
 ASKS_AT_A_HOOK = tuple(f"notify={act}" for act in AT_A_HOOK["notify"])
@@ -662,7 +664,10 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                 if first.until(lambda: first.screen.state == "blocked", 8):
                     first.until(lambda: False, 0 if person.too_early else ARMED_S)
                     play.reached.set()
-                    if place in RUNNING:
+                    if gone_before(steps, number):
+                        first.write("y")
+                        person.rest("after a call to a server that is gone")
+                    elif place in RUNNING:
                         person.allow()
                         first.write("y")
                         ran = os.path.join(first.work, "ran.txt")
@@ -700,7 +705,7 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                 first.until(lambda: False, held)
             person.rest(f"after {place}")
             if pace == "slow":
-                broken += judge_acts(place, acts, prompt, person.typed[typed_before:], newest(folder)[entries_before if place == "summarizing" or at_a_hook == "pre_compact" else 0 :], "\n".join(first.screen.rows()[-first.screen.height :]))
+                broken += judge_acts("idle" if gone_before(steps, number) else place, acts, prompt, person.typed[typed_before:], newest(folder)[entries_before if place == "summarizing" or at_a_hook == "pre_compact" else 0 :], "\n".join(first.screen.rows()[-first.screen.height :]))
             person.empty(f"after {place}, with what the composer held sent")
         if person.ended:
             if not first.until(lambda: first.child.poll() is not None, base.STOP_S):
@@ -894,6 +899,15 @@ def judge_served(place, acts, facts):
     return broken
 
 
+def judge_gone(place, number, facts):
+    """A call to a server that went at `place` ends in the name of that, and does not reach it."""
+    messages = [message for request in facts["requests"] for message in request]
+    calls = {call["id"] for message in messages for call in message.get("tool_calls") or () if f"RAN-{number}." in call["function"]["arguments"]}
+    ends = [base.content(message) for message in messages if message["role"] == "tool" and message["tool_call_id"] in calls]
+    broken = [] if ends and all(SERVED[place] in text for text in ends) else [f"mcp: a call after {place} does not end in {SERVED[place]}"]
+    return broken + ([f"mcp: a call after {place} reached the server"] if f"RAN-{number}." in facts["ran"] else [])
+
+
 def judge(facts):
     """The rules on a chat that came to rest every time; pure, so that --self-test can plant each one."""
     acts = [act for _, some in facts["steps"] for act in some]
@@ -901,8 +915,9 @@ def judge(facts):
     broken = list(dict.fromkeys(facts["faults"]))
     said = said_in(entries)
     broken += sorted(facts["odd"])
-    for place, some in facts["steps"]:
-        broken += judge_hook(place, some, facts) if "=" in place else judge_served(place, some, facts) if place in SERVING else []
+    for number, (place, some) in enumerate(facts["steps"], 1):
+        gone = gone_before(facts["steps"], number)
+        broken += judge_hook(place, some, facts) if "=" in place else judge_gone(gone, number, facts) if gone else judge_served(place, some, facts) if place in SERVING else []
     shown = re.sub(r"\s+", " ", screen)
     out_of_it = {"PROMPT-1."} if UNHEARD in shown or "blocked the prompt" in shown else set()
     if UNHEARD in shown and "up" not in acts and "PROMPT-1." in said:
@@ -1046,10 +1061,21 @@ def stops_a_queue(steps):
     return any(place in HELD and len(acts) == 2 and acts[0] in TEXTS and acts[1] in ("esc", "ctrlC") for place, acts in steps)
 
 
+def gone_before(steps, number):
+    """The place, if any, at which the server went before the call at the place with this number."""
+    return next((place for place, _ in steps[: number - 1] if place in DYING), None) if steps[number - 1][0] in SERVED else None
+
+
+def is_clear(steps):
+    """Whether it is known if the server lives at the second place: a call that was stopped may or may not end it."""
+    (before, acts), (after, _) = steps
+    return not (before in DYING and (after == "asked" or after in SERVED and {"esc", "ctrlC"} & set(acts)))
+
+
 def orders(places, depth, steps=1):
     if steps == 2:
         one = [(place, (act,)) for place in places for act in (("always", "yes", "no", "esc", "ctrlC") if place == "asked" else ("yes", "no", "esc", "ctrlC") if place in CARDS else PAIRED)]
-        return [(pair, pace) for pair in itertools.product(one, repeat=2) for pace in ("slow",)]
+        return [(pair, pace) for pair in itertools.product(one, repeat=2) if is_clear(pair) for pace in ("slow",)]
     return [(((place, acts),), pace) for place in places for acts in sequences(place, depth) for pace in ("slow", "fast") if pace == "slow" or len(acts) > 1]
 
 
@@ -1142,6 +1168,10 @@ def self_test():
     def at_server(place, acts=(), sent="", screen="dead: x (mcp_start_failed)", **more):
         return len(judge_served(place, acts, {"requests": [[{"role": "tool", "content": sent}]], "screen": screen, **more}))
 
+    def after_the_server_went(sent, ran=""):
+        call = {"role": "assistant", "tool_calls": [{"id": "c2", "function": {"name": "x", "arguments": '{"mark": "RAN-2."}'}}]}
+        return len(judge_gone("served-crash", 2, {"requests": [[call, {"role": "tool", "tool_call_id": "c2", "content": sent}]], "ran": ran}))
+
     def heard(place, screen, acts=("esc",)):
         return fault(acts, entries=good, typed=("PROMPT-1.", "MSG-1.", "MSG-2."), steps=[(place, acts)], screen="ANSWER-1. TAIL-1.\nANSWER-2. TAIL-2." + screen)
 
@@ -1153,6 +1183,9 @@ def self_test():
     one = collections.Counter({"RAN-1.": 1})
     plants = [
         ("a clean chat", fault(), []),
+        ("a call to a server that is gone", after_the_server_went("one stopped (mcp_server_exited)"), 0),
+        ("a call to a server that is gone, ended otherwise", after_the_server_went("SAID"), 1),
+        ("a call that reached a server that is gone", after_the_server_went("(mcp_server_exited)", "RAN-2."), 1),
         ("a lost message", fault(entries=good[:2], seen={"ANSWER-1."}), ["said"]),
         ("a message that was sent and is not in the journal", fault(entries=good[:2], seen={"ANSWER-1."}, cleared={"MSG-2."}, asked=("MSG-2. go on",)), ["said"]),
         ("a message with no answer", fault(entries=[first, second, good[3]], seen=set()), ["answer"]),

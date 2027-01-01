@@ -7,6 +7,7 @@ reason or cannot go on in its session? It needs Linux (it reads `/proc`), Python
 
 ```
 tools/explore/run.sh target/release/tongs                                        # the standard explorations
+tools/explore/run.sh target/release/tongs --whole                                # nothing sampled, for a release candidate
 python3 tools/explore/explore.py --binary PATH --events core --depth 3           # 19,683 orders
 python3 tools/explore/explore.py --binary PATH --order 'cut > callCut > read' --dump /tmp/run.json
 python3 tools/explore/explore.py --binary PATH --order 'read > stopRunning > text' --how kill
@@ -181,7 +182,7 @@ Not in it: a `notify` hook at the end of a turn or a question, battle's own hook
 
 `chat.py --places mcp` gives the chat two scripted MCP servers, one of which ends at its start, and has a person act at the card of a call (`asked`) and while a server holds a call and then answers, answers
 with 200,000 bytes, fails, refuses, ends, closes its output or writes what is no JSON (`served-echo` and the rest). The acts and the rules are the chat's, and: the call ends in its result or in the name
-that `docs/mcp.md` gives, `a` on the card lets the next call of that tool go without one, a call that was refused does not reach the server, and the server that failed is told. 153 orders of one act; `run.sh` has one of two places for `a`.
+that `docs/mcp.md` gives, `a` on the card lets the next call of that tool go without one, a call that was refused does not reach the server, and the server that failed is told. 153 orders of one act, and 3,265 of one act at each of two places, where a call to a server that is gone ends in the same name and does not reach it; `run.sh` has one of two places for `a`.
 
 Not in it: a signal or a key while the servers start (`chat_pty.rs` has those), the rows of `/mcp`, a server that is gone or offers other tools when the session is opened again, a server that the chat must kill at its end.
 
