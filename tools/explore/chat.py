@@ -690,7 +690,9 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                         broken.append(f"processes: one outlives the chat after {person.ended}")
             open(os.path.join(first.work, f"go-{number}"), "w", encoding="utf-8").close()
             held = {"session_end=hang": 2.5, "notify=hang": 2.5, "session_end=over": 5.5}.get(place, 0)
-            if not person.ended and acts.count("ctrlC") > 1 and first.until(lambda: first.child.poll() is not None, held + 0.5):
+            # This server stays after it closed its output, and a chat that leaves gives it its time to end.
+            leaving = held + (3.5 if place == "served-close" else 0.5)
+            if not person.ended and acts.count("ctrlC") > 1 and first.until(lambda: first.child.poll() is not None, leaving):
                 person.ended = "quit"
             if person.ended:
                 break
@@ -729,7 +731,8 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
             raise Stuck("alive: still running after the last quit")
         last.drain()
         broken += judge_terminal(last.screen, termios.tcgetattr(last.slave)[3] == last.before[3], "quit")
-        again = Chat(binary, folder, port, ("-c", *config))
+        begun = any(entry["kind"] == "user" for entry in newest(folder))
+        again = Chat(binary, folder, port, (*(["-c"] if begun else []), *config))
         chats.append(again)
         person.chat = again
         person.rest("opened again")
