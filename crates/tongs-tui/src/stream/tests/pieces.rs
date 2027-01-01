@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 
 // WHY: `@` is a word of its own in every place, so a word that is not drawn has a name.
-const PIECES: [&str; 39] = [
+const PIECES: [&str; 40] = [
     "@ ",
     "@\n",
     "\n",
@@ -38,6 +38,7 @@ const PIECES: [&str; 39] = [
     "👩‍👩‍👧@\t",
     "abcdefghijklmnopqrstuvwxyz@\r\n",
     "1) @\n",
+    "1.\n",
     "> 1. @\n",
     "\t```\n\t```\n",
     "===\n",

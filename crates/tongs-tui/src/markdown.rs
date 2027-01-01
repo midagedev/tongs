@@ -528,10 +528,12 @@ impl Renderer {
             }
             TagEnd::Item => {
                 self.flush_leaf(end);
-                if let Some(src_end) = self.rows.last_mut().and_then(|row| row.src_end.as_mut()) {
+                let has_drawn = self.containers.pop().is_some_and(|item| item.used);
+                if has_drawn
+                    && let Some(src_end) = self.rows.last_mut().and_then(|row| row.src_end.as_mut())
+                {
                     *src_end = end.max(*src_end);
                 }
-                self.containers.pop();
             }
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
                 self.styles.pop();
