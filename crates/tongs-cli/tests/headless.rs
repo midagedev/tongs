@@ -2667,6 +2667,42 @@ async fn sigterm_in_the_middle_of_a_tool_leaves_no_child_and_a_journal_that_reop
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sigterm_in_a_hook_at_the_end_of_a_run_ends_the_hook_and_keeps_the_result() -> Res<()> {
+    for place in ["session_end", "notify"] {
+        let rig = Rig::new()?;
+        let pid = rig.work().join("sh.pid");
+        let hook = format!("echo $$ > {}; sleep 40", pid.display());
+        let hooks = json!({"hooks": {place: [
+            {"name": "slow", "command": ["/bin/sh", "-c", hook], "timeout": 45}
+        ]}});
+        let config = rig.work().join("hooks.json");
+        std::fs::write(&config, hooks.to_string())?;
+        let config = config.to_str().ok_or("a path that is not text")?;
+        let server = fake(vec![Reply::text("the whole answer")]).await?;
+        let child = rig.spawn(&server.url(), &["--config", config, "--json"], "go")?;
+        let tongs =
+            Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
+        pid_in(&pid)?;
+        kill_process(tongs, Signal::TERM)?;
+        let out = timeout(DEADLINE, child.wait_with_output()).await??;
+        gone(&pid)?;
+        let lines = objects(&String::from_utf8_lossy(&out.stdout))?;
+        let result = lines.last().ok_or("no lines")?;
+        assert_eq!(
+            (&result["exit"], &result["text"], out.status.code()),
+            (&json!("ok"), &json!("the whole answer"), Some(OK)),
+            "{place}: the run had ended well"
+        );
+        let told = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            told.contains("was cut short, and the result stands"),
+            "{place}: {told}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sigterm_while_the_model_is_still_answering_ends_the_request_and_the_session_reopens()
 -> Res<()> {
     let rig = Rig::new()?;
