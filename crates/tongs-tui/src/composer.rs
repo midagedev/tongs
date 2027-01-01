@@ -135,6 +135,8 @@ pub(crate) struct Composer {
     text: String,
     cursor: usize,
     history: VecDeque<String>,
+    // WHY: undo can bring a prompt back as it was sent, and then it is not the person's draft; over one that Up shows, this is of the draft.
+    is_old: bool,
     recall: Recall,
     covered: String,
     is_due: bool,
@@ -161,6 +163,7 @@ struct Step {
     text: String,
     cursor: usize,
     covered: String,
+    is_old: bool,
 }
 
 #[derive(Debug, Default)]
@@ -542,6 +545,7 @@ impl Composer {
             text: self.text.clone(),
             cursor: self.cursor,
             covered: self.covered.clone(),
+            is_old: self.is_old,
         }
     }
 
@@ -552,6 +556,7 @@ impl Composer {
         self.cursor = step.cursor.min(step.text.len());
         self.text = step.text;
         self.covered = step.covered;
+        self.is_old = step.is_old;
         Outcome::Edited
     }
 
@@ -571,10 +576,12 @@ impl Composer {
 
     fn record(&mut self, kind: InsertRecord) {
         self.cover();
+        let is_old = mem::take(&mut self.is_old);
         let step = || Step {
             text: self.text.clone(),
             cursor: self.cursor,
             covered: self.covered.clone(),
+            is_old,
         };
         self.edits.record(step, kind);
     }
@@ -588,12 +595,14 @@ impl Composer {
                 return;
             }
         };
+        let is_old = mem::replace(&mut self.is_old, true);
         self.edits.lay_under(Step {
             text: draft.text.clone(),
             cursor: draft.cursor,
             covered: self.covered.clone(),
+            is_old,
         });
-        if !draft.text.trim().is_empty() && draft.text != self.given {
+        if !is_old && !draft.text.trim().is_empty() && draft.text != self.given {
             self.covered = joined(&draft.text, &self.covered);
         }
     }
@@ -608,6 +617,7 @@ impl Composer {
         if self.covered.is_empty() || !self.text.is_empty() {
             return false;
         }
+        self.is_old = false;
         self.text = mem::take(&mut self.covered);
         self.cursor = self.text.len();
         self.edits.break_coalesce();
@@ -642,6 +652,7 @@ impl Composer {
         self.cover();
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
+        self.is_old = false;
         self.given.clear();
         self.edits.clear();
         self.is_due = true;
@@ -673,7 +684,7 @@ impl Composer {
             }
         }
         if !self.covered.is_empty() {
-            if self.holds_a_sent_prompt() {
+            if mem::take(&mut self.is_old) {
                 self.text.clear();
             }
             self.text = joined(&self.text, &mem::take(&mut self.covered));
@@ -704,7 +715,7 @@ impl Composer {
     }
 
     pub(crate) fn holds_a_sent_prompt(&self) -> bool {
-        self.is_recalled() || self.history.contains(&self.text)
+        self.is_recalled() || self.is_old
     }
 
     pub(crate) fn kept(&mut self) {

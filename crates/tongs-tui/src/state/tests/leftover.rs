@@ -240,3 +240,23 @@ fn a_prompt_that_undo_brought_back_is_not_joined_to_the_draft_under_it() {
     assert!(s.leave(), "the draft was not sent");
     assert_eq!(s.composer.text(), "draft");
 }
+
+#[test]
+fn a_text_that_equals_an_old_prompt_is_the_person_s_own_when_they_typed_it() {
+    let mut s = state(60, 14);
+    type_text(&mut s, "go");
+    enter(&mut s);
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    type_text(&mut s, "go on");
+    enter(&mut s);
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    type_text(&mut s, "draft");
+    reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+    for _ in 0..3 {
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Backspace)));
+    }
+    assert_eq!(s.composer.text(), "go");
+    s.leave();
+    let kept = s.composer.text();
+    assert!(kept.contains("go") && kept.contains("draft"), "{kept}");
+}
