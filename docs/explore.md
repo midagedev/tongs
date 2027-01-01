@@ -6,7 +6,7 @@ order of answers, tool results, server failures and stops after which tongs lose
 reason or cannot go on in its session? It needs Linux (it reads `/proc`), Python 3 and the standard library; no model, no GPU, no network.
 
 ```
-tools/explore/run.sh target/release/tongs                                        # the nine standard explorations
+tools/explore/run.sh target/release/tongs                                        # the standard explorations
 python3 tools/explore/explore.py --binary PATH --events core --depth 3           # 19,683 orders
 python3 tools/explore/explore.py --binary PATH --order 'cut > callCut > read' --dump /tmp/run.json
 python3 tools/explore/explore.py --binary PATH --order 'read > stopRunning > text' --how kill
@@ -105,6 +105,42 @@ python3 tools/explore/disk.py --binary PATH --events chat --order 'say' --fault 
 Not in it: reads, locks and the removal of the temporary folder; what the model's commands write, and the creating and renaming of the file tools (`write`, `edit`), which call the system without the C
 library; their writes and syncs are in it. Nor a disk that says a write is done and loses it.
 
+## Hooks
+
+`tools/explore/hooks.py` gives a run hooks that answer, fail, hang or leave a process behind, at each of their eight places.
+
+```
+python3 tools/explore/hooks.py --binary PATH                                      # every hook alone, and a stop inside each: 1,534 orders
+python3 tools/explore/hooks.py --binary PATH --events two                         # every pair of hooks, 5,763
+python3 tools/explore/hooks.py --binary PATH --hooks 'pre_tool=deny post_tool=exit1' --order 'shellRan > text' --dump FILE
+```
+
+Every hook is run with 14 orders of model and server events, and the session then goes on with the same hooks. The rules: the first hook of a place runs as often as the
+place is come to, a failure is told each time by its name, nothing that a failed hook printed is sent, a denied command does not run and any other does, what a hook
+adds is in the requests once, and the model is sent back at most twice. `stop` stops the run while a hook is running, in the five ways of `explore.py`.
+
+Not in it: hooks of a repository and their trust, hooks in the chat, `stop_checks`, the words of the rows.
+
+## Pictures
+
+`tools/explore/images.py` has the model read pictures, 1, 8, 20 or 21 in an answer, the same one again, and files that cannot be sent (half a
+PNG, a GIF, one too wide), among answers, cuts and failures. The session then goes on with `tongs run -c` on the same server, on one that takes no pictures,
+with a picture's bytes gone from the session, or with the files changed. The rules: no request holds over 20, each picture that was read is in the next
+request with the bytes it had then, none goes while there is room, and what cannot go on is refused by name before anything is sent.
+One or two events make 840 orders, `--depth 3` makes 11,816.
+
+Not in it: a JPEG, a picture from an MCP server, a summary of a path with pictures, a server that refuses them in its own words.
+
+## Several at once
+
+`tools/explore/pair.py` runs several tongs over one state directory. `held` keeps a run at one of five places (before the answer, in it, in a
+command, in the wait after a 503, in a hook) and starts another command beside it, or kills it and goes on at once; `race` starts 2, 3 or 6 runs at the same
+instant, in one session or each in its own; `notes` has 2, 4 or 8 sessions save notes of one folder at the same instant. The rules: a second run of an open session is refused as
+`locked` and sends nothing, reading commands work beside it, no journal is written by two, each message is in a journal as often as its run says, and every note
+that a run was told is saved is in the file once.
+
+Not in it: two chats, two machines over one network folder, the config file written by two.
+
 ## What it has found
 
 Run on 0.1.9, the first four explorations find the defects that benchmark runs had found one at a time: the
@@ -131,6 +167,11 @@ defects were put in, each in a build of its own: a failed write or a failed sync
 not cut, a half made file that stays, and one that takes the place of the whole. It named each of the five (aarch64 Linux, 2027-01-01). A
 real file system of 4 MiB with 0 to 128 KiB left, 36 runs, ended as the made-up faults do.
 
+In 0.1.15 the hooks found two that were not known. A hook that had given its verdict and ended, but had left a process that held its output open, was waited for
+until its timeout and then told as `hook_timeout`, its verdict lost: a command that a `pre_tool` hook had denied ran. And a signal during a `session_end` or `notify` hook was not
+heard until the hook ended, up to its timeout of at most 60 s. Pictures and several at once found nothing. Eight builds with one rule broken on purpose
+(a denial ignored, a third return, exit 1 taken for 0, 21 pictures, one picture too many let go, half a PNG sent, no session lock, no lock on the notes) were each found.
+
 ## What a clean run does not show
 
 - **Nothing about scores.** The model's next step is fixed by the order, so the effect of a prompt or of a tool's wording is not
@@ -139,5 +180,5 @@ real file system of 4 MiB with 0 to 128 KiB left, 36 runs, ended as the made-up 
   has or lacks (an unset `GOPATH`, say) is found only if an event looks for it.
 - **Not how often.** A rare failure is played as often as a common answer: the share of orders that end badly says nothing about
   real runs.
-- **Not covered yet**: hooks, images, two runs in one session at once. What the chat does not cover
+- **Not covered yet**: what the sections above name. What the chat does not cover
   is in its section.
