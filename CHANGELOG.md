@@ -21,6 +21,10 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **The chat says when it ends a `session_end` hook.** It waits 5 s for them at a quit, at `/new` and at a change of session, whatever
   their timeout, and ended one that took longer without a word.
 - **`/hooks trust` with a wrong hash** no longer calls hooks untrusted that are trusted and running, nor lists them twice.
+- **The end of a chat says what was not sent.** A message that waited for the turn, a text in the composer, and a message sent while a `!` line was being
+  stopped left without a word; what was typed while `/new` ran was gone when a signal ended the chat.
+- **A message sent in the moment a run ends runs on a screen that shows it.** Where that run returned with an error, the chat looked idle and Esc
+  did not stop the new turn. A message or `!` line stopped in that moment is said not to be sent.
 
 ## 0.1.16 — 2027-01-01
 
