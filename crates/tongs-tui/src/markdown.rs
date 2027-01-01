@@ -80,6 +80,7 @@ struct Container {
     first: Line,
     rest: Line,
     used: bool,
+    rows_before: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -467,6 +468,7 @@ impl Renderer {
                     first: gutter.clone(),
                     rest: gutter,
                     used: false,
+                    rows_before: self.rows.len(),
                 });
                 self.quote_depth += 1;
                 self.push_style(Style::italic);
@@ -496,6 +498,7 @@ impl Renderer {
                     first: Line::styled(&marker, palette.style(Role::Accent)),
                     rest: Line::styled(&pad, Style::DEFAULT),
                     used: false,
+                    rows_before: self.rows.len(),
                 });
             }
             Tag::Emphasis => {
@@ -528,7 +531,8 @@ impl Renderer {
             }
             TagEnd::Item => {
                 self.flush_leaf(end);
-                let has_drawn = self.containers.pop().is_some_and(|item| item.used);
+                let item = self.containers.pop();
+                let has_drawn = item.is_some_and(|item| item.rows_before < self.rows.len());
                 if has_drawn
                     && let Some(src_end) = self.rows.last_mut().and_then(|row| row.src_end.as_mut())
                 {
@@ -766,9 +770,11 @@ impl Renderer {
                     let fresh = self.is_fresh(kind == TextKind::Paragraph);
                     let (first, rest) = self.take_prefix();
                     let cuttable = kind == TextKind::Paragraph && self.containers.is_empty();
+                    let rows_before = self.rows.len();
                     self.layout(&atoms, &first, &rest, fresh, cuttable);
                     if kind == TextKind::Heading
-                        && let Some(row) = self.rows.last_mut()
+                        && let Some(row) =
+                            self.rows.get_mut(rows_before..).and_then(<[Row]>::last_mut)
                     {
                         row.src_end = Some(end);
                     }

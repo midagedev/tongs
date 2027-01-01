@@ -696,6 +696,8 @@ mod tests {
             "1. a\n# b\n1. c\n1. d\n1. e\n1. f\n",
             "1. a\n1.\n1. c\n1. d\n1. e\n1. f\n",
             "# T\n1.\n1. b\n1. c\n1. d\n1. e\n",
+            "1. a\n1. ` `\n1. c\n1. d\n1. e\n1. f\n",
+            "1. a\n# ` `\n1. b\n1. c\n1. d\n1. e\n",
             "1. x\n> 1. a\n1. b\n1. c\n1. d\n1. e\n",
             "1.  a\n   ```\n   ```\n1. b\n1. c\n1. d\n1. e\n",
             "1. a\n\t```\n\t```\n1. b\n1. c\n1. d\n1. e\n",
