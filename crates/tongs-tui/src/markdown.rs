@@ -33,6 +33,12 @@ impl CodeHeader {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NextItem {
+    number: u64,
+    mark: u8,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
     pub(crate) line: Line,
@@ -41,7 +47,7 @@ pub(crate) struct Row {
     pub(crate) code: Option<CodeResume>,
     pub(crate) leaf: u32,
     pub(crate) fresh: bool,
-    pub(crate) next_item: Option<u64>,
+    pub(crate) next_item: Option<NextItem>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -155,9 +161,10 @@ pub(crate) fn render_with(
     palette: Palette,
     cont: Option<&Line>,
     code_resume: Option<CodeResume>,
-    next_item: Option<u64>,
+    next_item: Option<NextItem>,
     header: CodeHeader,
 ) -> Vec<Row> {
+    let is_code_resumed = code_resume.is_some();
     let mut renderer = Renderer {
         width: width.max(1),
         palette,
@@ -167,6 +174,7 @@ pub(crate) fn render_with(
         styles: vec![Style::DEFAULT],
         leaf: ActiveLeaf::None,
         lists: Vec::new(),
+        list_mark: 0,
         code_resume,
         next_item,
         table: None,
@@ -180,6 +188,10 @@ pub(crate) fn render_with(
         leaf_count: 0,
     };
     parser::parse(src, &mut |event, start, end| {
+        let is_on_top = renderer.lists.is_empty() && renderer.containers.is_empty();
+        if is_on_top && !(is_code_resumed && start == 0) {
+            renderer.meets(&event, src.get(start..).unwrap_or(""));
+        }
         renderer.event(event, start, end);
     });
     renderer.rows
@@ -223,8 +235,9 @@ struct Renderer {
     styles: Vec<Style>,
     leaf: ActiveLeaf,
     lists: Vec<Option<u64>>,
+    list_mark: u8,
     code_resume: Option<CodeResume>,
-    next_item: Option<u64>,
+    next_item: Option<NextItem>,
     table: Option<TableState>,
     links: Vec<ActiveLink>,
     cont: Option<Line>,
@@ -318,7 +331,6 @@ impl Renderer {
                 }
             }
             Event::Rule => {
-                self.ends_the_list_before();
                 let rule: String = "─".repeat(usize::from(self.width.min(40)));
                 let fresh = self.containers.is_empty() && self.cont.is_none();
                 let prefix = self.take_prefix();
@@ -332,7 +344,7 @@ impl Renderer {
                     code: None,
                     leaf,
                     fresh,
-                    next_item: self.lists.first().copied().flatten(),
+                    next_item: self.item_after(),
                 });
             }
             Event::TaskListMarker(done) => {
@@ -342,9 +354,56 @@ impl Renderer {
         }
     }
 
-    fn ends_the_list_before(&mut self) {
-        if self.containers.is_empty() {
-            self.next_item = None;
+    fn item_after(&self) -> Option<NextItem> {
+        let number = self.lists.first().copied().flatten()?;
+        Some(NextItem {
+            number,
+            mark: self.list_mark,
+        })
+    }
+
+    fn meets(&mut self, event: &Event<'_>, rest: &str) {
+        let is_inside_the_item = rest.starts_with("   ");
+        match event {
+            Event::Start(Tag::List(Some(_))) => {
+                let mark = rest
+                    .trim_start_matches(|c: char| c == ' ' || c.is_ascii_digit())
+                    .bytes()
+                    .next()
+                    .unwrap_or_default();
+                self.list_mark = mark;
+                self.next_item = self.next_item.filter(|next| next.mark == mark);
+            }
+            Event::Rule
+            | Event::Start(
+                Tag::Heading(_)
+                | Tag::CodeBlock(_)
+                | Tag::BlockQuote
+                | Tag::Table(_)
+                | Tag::List(None),
+            ) => {
+                if !is_inside_the_item {
+                    self.next_item = None;
+                }
+            }
+            Event::Start(
+                Tag::Paragraph
+                | Tag::Item
+                | Tag::TableHead
+                | Tag::TableRow
+                | Tag::TableCell
+                | Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough
+                | Tag::Link { .. }
+                | Tag::Image { .. },
+            )
+            | Event::End(_)
+            | Event::Text(_)
+            | Event::Code(_)
+            | Event::SoftBreak
+            | Event::HardBreak
+            | Event::TaskListMarker(_) => {}
         }
     }
 
@@ -356,7 +415,6 @@ impl Renderer {
                 atoms: Vec::new(),
             }),
             Tag::Heading(level) => {
-                self.ends_the_list_before();
                 self.begin_leaf(ActiveLeaf::Text {
                     kind: TextKind::Heading,
                     atoms: Vec::new(),
@@ -420,7 +478,10 @@ impl Renderer {
             Tag::List(first) => {
                 self.flush_leaf(self.leaf_end);
                 let goes_on = first.filter(|_| self.lists.is_empty());
-                let first = goes_on.and_then(|_| self.next_item.take()).or(first);
+                let first = goes_on
+                    .and_then(|_| self.next_item.take())
+                    .map(|next| next.number)
+                    .or(first);
                 self.lists.push(first);
             }
             Tag::Item => {
@@ -695,7 +756,7 @@ impl Renderer {
         (first, rest)
     }
 
-    fn flush_leaf(&mut self, _end: usize) {
+    fn flush_leaf(&mut self, end: usize) {
         let leaf = std::mem::replace(&mut self.leaf, ActiveLeaf::None);
         match leaf {
             ActiveLeaf::None => {}
@@ -705,6 +766,11 @@ impl Renderer {
                     let (first, rest) = self.take_prefix();
                     let cuttable = kind == TextKind::Paragraph && self.containers.is_empty();
                     self.layout(&atoms, &first, &rest, fresh, cuttable);
+                    if kind == TextKind::Heading
+                        && let Some(row) = self.rows.last_mut()
+                    {
+                        row.src_end = Some(end);
+                    }
                 }
             }
             ActiveLeaf::Code { info, lines } => self.layout_code(&info, lines),
@@ -780,7 +846,7 @@ impl Renderer {
                 }),
                 leaf,
                 fresh: row_fresh,
-                next_item: self.lists.first().copied().flatten(),
+                next_item: self.item_after(),
             });
         }
         for code in lines {
@@ -805,7 +871,7 @@ impl Renderer {
                     }),
                     leaf,
                     fresh: row_fresh,
-                    next_item: self.lists.first().copied().flatten(),
+                    next_item: self.item_after(),
                 });
             }
             hl_state = next_state;
@@ -836,6 +902,7 @@ impl Renderer {
             .unwrap_or(u16::MAX)
             .saturating_mul(4)
             .saturating_add(total_gaps);
+        let next_item = self.item_after();
         let mut push_table_row = |content: Line, is_last: bool| {
             let is_first = self.rows.len() == first_row;
             let mut line = if is_first {
@@ -851,7 +918,7 @@ impl Renderer {
                 code: None,
                 leaf,
                 fresh: fresh && is_first,
-                next_item: self.lists.first().copied().flatten(),
+                next_item,
             });
         };
 
@@ -949,7 +1016,7 @@ impl Renderer {
             end: Some(0),
             leaf,
             fresh,
-            next_item: self.lists.first().copied().flatten(),
+            next_item: self.item_after(),
             ids: Vec::new(),
             head: None,
             tail: 0,
@@ -1027,7 +1094,7 @@ struct Wrap {
     end: Option<usize>,
     leaf: u32,
     fresh: bool,
-    next_item: Option<u64>,
+    next_item: Option<NextItem>,
     ids: Vec<(u32, u32)>,
     head: Option<u32>,
     tail: u32,

@@ -1,6 +1,6 @@
 use std::mem;
 
-use crate::markdown::{CodeHeader, CodeResume, Row, fence_at, render_with, split_chunks};
+use crate::markdown::{CodeHeader, CodeResume, NextItem, Row, fence_at, render_with, split_chunks};
 use crate::style::Palette;
 use crate::text::Line;
 
@@ -16,7 +16,7 @@ pub(crate) struct Layout {
 pub(crate) struct Stream {
     open: String,
     committed: Committed,
-    next_item: Option<u64>,
+    next_item: Option<NextItem>,
     tail: TailState,
 }
 
@@ -515,11 +515,7 @@ impl Stream {
             Resume::Block => remainder.trim_start_matches('\n').to_owned(),
         };
         self.committed = Committed::Part(cut.resume);
-        let is_same_list = rows.get(count).is_some_and(|row| row.next_item.is_some());
-        self.next_item = rows
-            .get(count - 1)
-            .and_then(|row| row.next_item)
-            .filter(|_| is_same_list);
+        self.next_item = rows.get(count - 1).and_then(|row| row.next_item);
         true
     }
 }
@@ -686,6 +682,40 @@ mod tests {
                 texts(&stream_in_chunks(text, &[1], layout(40, budget), false)),
                 ["1. a", "2. b", "3. c", "4. d", "5. e", "6. f"],
                 "budget {budget}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_list_after_a_cut_has_its_own_numbers() {
+        for text in [
+            "1. a\n2. b\n1) c\n2) d\n3) e\n4) f\n",
+            "1. a\n```\n```\n1. b\n1. c\n1. d\n1. e\n",
+            "1. a\n>\n1. b\n1. c\n1. d\n1. e\n",
+            "1. a\n- b\n1. c\n1. d\n1. e\n1. f\n",
+            "1. a\n# b\n1. c\n1. d\n1. e\n1. f\n",
+        ] {
+            for budget in [1, 2, 4] {
+                assert_eq!(
+                    texts(&stream_in_chunks(text, &[1], layout(40, budget), false)),
+                    texts(&render_message(text, layout(40, 40))),
+                    "budget {budget}: {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_s_underline_and_closing_marks_are_no_row_after_a_cut() {
+        for text in [
+            "Title\n===\n- a\n- b\n- c\n- d\n- e\n",
+            "Title\n---\n- a\n- b\n- c\n- d\n- e\n",
+            "# Title #\n- a\n- b\n- c\n- d\n- e\n",
+        ] {
+            assert_eq!(
+                texts(&stream_in_chunks(text, &[1], layout(40, 4), false)),
+                texts(&render_message(text, layout(40, 40))),
+                "{text:?}"
             );
         }
     }

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 
 // WHY: `@` is a word of its own in every place, so a word that is not drawn has a name.
-const PIECES: [&str; 31] = [
+const PIECES: [&str; 37] = [
     "@ ",
     "@\n",
     "\n",
@@ -37,6 +37,12 @@ const PIECES: [&str; 31] = [
     "한글은@ ",
     "👩‍👩‍👧@\t",
     "abcdefghijklmnopqrstuvwxyz@\r\n",
+    "1) @\n",
+    "===\n",
+    "# @ #\n",
+    ">\n",
+    "1. a long item of ten words that goes on @\n",
+    "- a long item of ten words that goes on @\n",
 ];
 
 const WIDTHS: [u16; 3] = [9, 20, 61];
@@ -56,6 +62,13 @@ fn written(order: &[usize]) -> (String, Vec<String>) {
         }
     }
     (text, words)
+}
+
+// WHY: a fence that holds no line is not drawn, and neither is the language it names.
+fn names_a_language(text: &str, word: &str) -> bool {
+    text.lines()
+        .filter_map(|line| line.split_once("```"))
+        .any(|(_, behind)| behind.contains(word))
 }
 
 type Found = BTreeMap<String, (usize, String)>;
@@ -79,9 +92,10 @@ fn judged(order: &[usize], found: &mut Found) {
             .chars()
             .filter(char::is_ascii_alphanumeric)
             .collect();
-        // WHY: here the word is the language of a fence that may hold no line, and such a fence is not drawn.
-        let has_an_empty_fence = text.contains("````");
-        if !has_an_empty_fence && words.iter().any(|word| !drawn.contains(word.as_str())) {
+        if words
+            .iter()
+            .any(|word| !drawn.contains(word.as_str()) && !names_a_language(&text, word))
+        {
             fault(format!("width {width}: a word is not drawn"));
         }
         // WHY: with fewer rows kept open a line is final before the one that changes its meaning (a table's) has come.
