@@ -110,7 +110,9 @@ struct World {
     typed: Vec<String>,
     heard: Vec<String>,
     cleared: Vec<String>,
+    cleared_once_through: Vec<String>,
     typed_before_opening: usize,
+    acted: Option<Act>,
     unheard: Vec<String>,
     has_recalled: bool,
     question: Option<oneshot::Receiver<Decision>>,
@@ -132,7 +134,9 @@ impl World {
             typed: Vec::new(),
             heard: Vec::new(),
             cleared: Vec::new(),
+            cleared_once_through: Vec::new(),
             typed_before_opening: 0,
+            acted: None,
             unheard: Vec::new(),
             has_recalled: false,
             question: None,
@@ -185,11 +189,12 @@ impl World {
                     || (in_run && stage != Some(Stage::Ended))
             }
             Act::Done => out.is_some() && (!in_run || stage == Some(Stage::Ended)),
-            Act::Dropped => stopped && !out.is_some_and(|out| out.work.is_a_passage()),
+            Act::Dropped => stopped,
         }
     }
 
     fn act(&mut self, act: Act) {
+        self.acted = Some(act);
         match act {
             Act::Say => self.write("say", true),
             Act::Bang => self.write("!echo bang", true),
@@ -201,21 +206,29 @@ impl World {
             }
             Act::Esc => {
                 let before = self.composer();
+                let is_an_edit = self.rig.draw().contains(EDITS);
                 self.rig.key(Key::plain(KeyCode::Esc));
-                if before.contains("╰─ branch from") {
-                    self.excuse_what_left(&before, self.typed.len());
+                if is_an_edit {
+                    self.excuse_what_left(&before);
                 }
             }
             Act::CtrlC => {
                 let is_opening = self.out.as_ref().is_some_and(|out| out.work.is_a_passage());
                 let before = self.composer();
                 self.rig.key(Key::ctrl('c'));
-                let held_from = if is_opening {
-                    self.typed_before_opening
-                } else {
-                    self.typed.len()
-                };
-                self.excuse_what_left(&before, held_from);
+                self.excuse_what_left(&before);
+                // WHY: a Ctrl-C that is held is played once the passage has gone well, and clears what stands there then.
+                if is_opening && self.typed_before_opening < usize::MAX {
+                    let stood = self
+                        .typed
+                        .iter()
+                        .enumerate()
+                        .filter(|(at, text)| {
+                            *at >= self.typed_before_opening || before.contains(text.as_str())
+                        })
+                        .map(|(_, text)| text.clone());
+                    self.cleared_once_through.extend(stood);
+                }
             }
             Act::CtrlD => self.rig.key(Key::ctrl('d')),
             Act::Up => {
@@ -277,12 +290,13 @@ impl World {
         self.check();
     }
 
-    fn excuse_what_left(&mut self, before: &str, held_from: usize) {
+    fn excuse_what_left(&mut self, before: &str) {
         let after = self.composer();
-        let cleared = self.typed.iter().enumerate().filter(|(at, text)| {
-            *at >= held_from || (before.contains(text.as_str()) && !after.contains(text.as_str()))
-        });
-        self.cleared.extend(cleared.map(|(_, text)| text.clone()));
+        let cleared = self
+            .typed
+            .iter()
+            .filter(|text| before.contains(*text) && !after.contains(*text));
+        self.cleared.extend(cleared.cloned());
     }
 
     fn composer(&mut self) -> String {
@@ -384,6 +398,10 @@ impl World {
 
     fn done(&mut self) {
         let Some(out) = self.out.take() else { return };
+        let cleared = std::mem::take(&mut self.cleared_once_through);
+        if out.work.is_a_passage() && !out.cancel.is_cancelled() {
+            self.cleared.extend(cleared);
+        }
         if out.has_failed {
             self.rig
                 .chat
@@ -449,6 +467,7 @@ impl World {
     }
 
     fn fail(&mut self) {
+        self.cleared_once_through.clear();
         let Some(out) = &mut self.out else { return };
         let refusal = tongs_core::events::Refusal::of(&"connect: the engine went away");
         if matches!(out.work, Work::Opening) {
@@ -508,7 +527,8 @@ impl World {
             }
             Work::Shell(_) => self.rig.chat.shell_done(Finish::Dropped),
             Work::Switch => self.rig.chat.connected(Finish::Dropped),
-            Work::Opening | Work::Move | Work::Visit => {}
+            Work::Move => self.rig.chat.move_dropped(),
+            Work::Opening | Work::Visit => {}
         }
     }
 
@@ -568,7 +588,12 @@ impl World {
             } else if let Action::Resume { cancel, .. } = action {
                 (Work::Resume, cancel)
             } else if let Action::Branch { leave, .. } | Action::Switch { leave, .. } = action {
-                self.typed_before_opening = self.typed.len();
+                // WHY: an edit that waits for its branch holds no keys: what is typed then is the running screen's.
+                self.typed_before_opening = if matches!(self.acted, Some(Act::Go | Act::Retry)) {
+                    self.typed.len()
+                } else {
+                    usize::MAX
+                };
                 (Work::Move, leave)
             } else if matches!(action, Action::New | Action::Open { .. }) {
                 self.typed_before_opening = self.typed.len();
@@ -599,7 +624,7 @@ impl World {
     fn check(&mut self) {
         if self.rig.chat.ending().is_some() {
             if let Some(out) = &self.out
-                && !out.work.is_a_passage()
+                && !matches!(out.work, Work::Opening | Work::Visit)
             {
                 self.faults
                     .push(format!("the chat ended with work out: {:?}", out.work));
@@ -780,8 +805,10 @@ impl World {
     }
 }
 
+const EDITS: &str = "\nediting turn ";
+
 fn parts(screen: &str) -> (&str, &str) {
-    let Some(at) = screen.rfind("\n──") else {
+    let Some(at) = screen.rfind("\n──").max(screen.rfind(EDITS)) else {
         return (screen, "");
     };
     let (rows, rest) = screen.split_at(at + 1);
