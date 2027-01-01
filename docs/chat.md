@@ -116,7 +116,7 @@ is built.
   sign and drops the movement (the winking eyes hold one frame, the right one shut, and a turn that ended well has its
   words at once); a counter on screen turns on the second.
 - **Keys typed too early do nothing.** An approval card takes `y`, `a`, `n` and Enter only 400 ms after it showed,
-  judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while a
+  judged by when each key was typed, so type-ahead never answers a card you had not seen. A text pasted on a card or a list is not taken, and the bell says so. Keys typed while a
   session opens or a move is drawn wait and are played on it when it is there; an Enter that would run a command is
   kept back, and when the opening fails they all come back as a draft, with nothing sent.
 - **Your own editor.** `Ctrl-G` (or `/edit`, on an empty file) hands the terminal to the editor named by `$VISUAL`,

@@ -565,6 +565,28 @@ impl Composer {
         (text, pushed)
     }
 
+    // WHY: a prompt brought back by Up is in the history still; the draft it stands over is nowhere else.
+    pub(crate) fn uncover_draft(&mut self) {
+        self.end_search();
+        match mem::take(&mut self.recall) {
+            Recall::Recalled { draft, .. } if !draft.text.trim().is_empty() => {
+                self.text = draft.text;
+                self.cursor = draft.cursor;
+            }
+            stays @ (Recall::Typed | Recall::Recalled { .. } | Recall::Searching(_)) => {
+                self.recall = stays;
+            }
+        }
+    }
+
+    pub(crate) fn holds_as_inserted(&self, text: &str) -> bool {
+        normalise(text).nfc().eq(self.text.chars())
+    }
+
+    pub(crate) fn has_own_text(&self) -> bool {
+        matches!(self.recall, Recall::Typed) && self.submission().is_some()
+    }
+
     pub(crate) fn kept(&mut self) {
         self.end_search();
         self.cursor = self.text.len();

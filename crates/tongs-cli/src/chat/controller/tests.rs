@@ -2700,8 +2700,8 @@ fn keys_after_ctrl_o_are_the_composer_s_until_the_list_is_on_screen() {
         let text = rig.draw();
         if list_first {
             assert!(
-                matches!(typed.as_slice(), [Action::Open { session: chosen, .. }] if chosen.session() == session(2)),
-                "the list on screen takes the keys: Enter opens its card: {typed:?}"
+                matches!(typed.as_slice(), [Action::Bytes(_), Action::Open { session: chosen, .. }] if chosen.session() == session(2)),
+                "the list on screen rings for the paste and takes the keys: Enter opens its card: {typed:?}"
             );
         } else {
             assert!(
@@ -5419,6 +5419,7 @@ mod notices {
 }
 
 mod modes;
+mod orders;
 mod program_status;
 mod sandbox;
 mod speeds;
@@ -5732,7 +5733,7 @@ mod model_switch {
         (rig, cancel)
     }
 
-    fn moved() -> Connected {
+    pub(super) fn moved() -> Connected {
         Connected::Moved(Box::new(Moved {
             effort: crate::effort::Settled::default(),
             cache_release: crate::config::CacheRelease::Off,

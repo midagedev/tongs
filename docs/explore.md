@@ -83,6 +83,23 @@ signal that ends the chat arrive within microseconds, the kernel can throw away 
 terminal back with it (8 and 9 of 600 such runs in two orders). Ctrl-C again and again, 2, 10 or 33 ms apart, until the chat was gone never did
 (2,400 runs; both aarch64 Linux, 2027-01-01).
 
+### The chat's controller, in the process
+
+`chat.py` cannot aim at an instant between two events. `crates/tongs-cli/src/chat/controller/tests/orders.rs` can: it is a unit test that puts events into the
+chat's controller itself, in every order. The person sends a message or a `!` line, types, presses Enter, Esc, Ctrl-C, Ctrl-D or Up, asks for `/compact`, `/new` or `/model`, and allows a command; a signal comes;
+the runtime starts the work, takes the message into the session, asks for an approval, ends the run, returns, fails, or is dropped. After every event: one piece of work at most is out, and the chat and its
+screen know whether it runs; Esc, at most four times, stops it. In the end: every text was sent once, stands in the composer, was cleared by Ctrl-C, or a row says that it was not sent; and the chat quits.
+
+`cargo test` runs the orders of up to two acts of a person, and of three where they are a message, a `!` line, Esc, Ctrl-C, Ctrl-D, `/new` or a signal, with every step of the
+runtime between them. All acts, three or more of them, on a release candidate:
+
+```
+TONGS_ORDERS=4 cargo test -p tongs-cli --bin tongs orders::every_longer -- --ignored --nocapture
+```
+
+Not in it: the tree and its moves, the list of sessions, edits, letters, jobs, a compaction by the policy. Left out of the rules: with Up in an order, a text that is lost or sent twice, and whether the end of the chat tells of a text that Up may have brought back; whether the
+message of a run that failed or was dropped is in the session (the chat says that the run failed); and which message a `not_sent` row is about.
+
 ## A disk that fails
 
 `tools/explore/disk.py` makes every write of a run or chat fail, one at a time, and what goes with a write. `faults.c`, a small library that it builds with `cc`
@@ -197,6 +214,10 @@ heard until the hook ended, up to its timeout of at most 60 s. Pictures and seve
 In 0.1.16 the hooks in the chat and of a repository found four that were not known. A message that was stopped while its `user_prompt` or `session_start` hook ran
 stayed on the screen and was not in the session, and nothing said so; the context of a `session_start` hook stopped so was never added. A chat ended a `session_end` hook
 after 5 s, whatever its timeout, and did not say so. `/hooks trust` with a wrong hash, where the hooks were trusted and running, called them not trusted and listed them twice.
+
+The orders of the controller found five more. Where the chat ended, a message that waited for the turn was not said to be unsent; one sent while a `!` line was being stopped was
+drawn as sent and thrown away; and what was typed while `/new` ran was gone. Where a run had ended but not returned, and returned with an error, the next message ran on a screen that
+looked idle, where Esc stopped nothing; and a message stopped there was not said to be out of the session.
 
 ## What a clean run does not show
 

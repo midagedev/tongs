@@ -56,6 +56,11 @@ impl Ui {
         self.presenter.present(&lines, &self.buf, frame)
     }
 
+    #[must_use]
+    pub fn leave(&mut self) -> bool {
+        self.state.leave()
+    }
+
     pub fn finish(&mut self) -> Vec<u8> {
         self.state.end_motion();
         self.state.release();

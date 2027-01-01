@@ -98,7 +98,9 @@ impl fmt::Display for StoreOp {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("not_found: no session {session} in the store — list the store's sessions for the id")]
+    #[error(
+        "not_found: no session {session} in the store; if it is open here, its file was deleted or moved — `tongs sessions` lists the ones there are"
+    )]
     NotFound { session: SessionId },
     #[error("exists: session {session} is already in the store — make the session with a new id")]
     Exists { session: SessionId },

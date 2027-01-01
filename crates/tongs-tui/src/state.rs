@@ -851,6 +851,27 @@ impl State {
             && !self.composer.is_searching()
     }
 
+    pub(crate) fn leave(&mut self) -> bool {
+        self.mode.close_overlay();
+        let has_queued = matches!(&self.mode, Mode::Running(run) if !run.queued.is_empty());
+        self.composer.uncover_draft();
+        has_queued || (self.composer.has_own_text() && !self.is_untouched_edit())
+    }
+
+    fn is_untouched_edit(&self) -> bool {
+        let Mode::Idle {
+            compose: Compose::Branch(editing),
+            ..
+        } = &self.mode
+        else {
+            return false;
+        };
+        self.tree
+            .node(editing.node)
+            .and_then(|node| node.prompt.as_deref())
+            .is_some_and(|prompt| self.composer.holds_as_inserted(prompt))
+    }
+
     #[must_use]
     pub fn untouched(&self) -> bool {
         self.empty() && self.takes_letters() && self.menu.is_none()
@@ -1247,7 +1268,7 @@ impl State {
         let Some(first) = queued.first() else {
             return;
         };
-        self.composer.end_search();
+        self.composer.uncover_draft();
         let mut text = queued
             .iter()
             .map(Queued::typed)
@@ -2278,9 +2299,9 @@ impl State {
             }
             Msg::Paste { text } => {
                 self.quit_armed = None;
-                if self.holds_keys() || self.lent.is_out() {
+                if self.lent.is_out() {
                     Vec::new()
-                } else if self.composer.is_searching() {
+                } else if self.holds_keys() || self.composer.is_searching() {
                     vec![Effect::Bell]
                 } else {
                     self.composer.insert(&text);
@@ -3006,6 +3027,95 @@ mod tests {
                 .any(|r| r.contains("working") || r.contains("waiting")),
             "the status line stops saying the turn is running: {rows:?}"
         );
+    }
+
+    #[test]
+    fn a_text_is_left_unsent_when_it_was_typed_and_not_when_it_was_only_recalled() {
+        let mut s = state(60, 12);
+        assert!(!s.leave(), "nothing was typed");
+        type_text(&mut s, "first");
+        enter(&mut s);
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        assert_eq!(s.composer.text(), "first");
+        assert!(!s.leave(), "a recalled prompt is in the history");
+        assert_eq!(s.composer.text(), "first", "and stays on the screen");
+        type_text(&mut s, " more");
+        assert!(s.leave(), "a recalled prompt with new words");
+        let mut s = state(60, 12);
+        type_text(&mut s, " ");
+        assert!(!s.leave(), "a blank is nothing to send");
+        type_text(&mut s, "draft");
+        reduce(&mut s, Msg::Key(Key::ctrl('x')));
+        assert!(s.leave(), "a draft under a view");
+        assert!(!s.holds_keys(), "the view is closed, so the draft is drawn");
+    }
+
+    #[test]
+    fn the_draft_under_a_recalled_prompt_comes_back_with_the_queue() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "one");
+        enter(&mut s);
+        type_text(&mut s, "two");
+        enter(&mut s);
+        type_text(&mut s, "draft");
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        assert_ne!(s.composer.text(), "draft", "a prompt stands over the draft");
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+        event(
+            &mut s,
+            UiEvent::TurnEnded {
+                stop: Stop::Cancelled,
+            },
+        );
+        assert_eq!(s.composer.text(), "two\ndraft");
+    }
+
+    #[test]
+    fn an_edit_is_left_unsent_once_its_words_differ_from_the_prompt() {
+        let mut s = state(60, 12);
+        let mut tree = tree_with_prompts();
+        for node in &mut tree.nodes {
+            if let Some(prompt) = &mut node.prompt {
+                prompt.push_str("\ta\r\ncafe\u{301}");
+            }
+        }
+        event(&mut s, UiEvent::TreeChanged { tree });
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        assert!(s.is_editing(), "the prompt is in the composer");
+        assert!(s.composer.text().contains("caf\u{e9}"), "and composed");
+        assert!(!s.leave(), "the prompt as it was sent");
+        type_text(&mut s, " more");
+        assert!(s.leave(), "new words");
+    }
+
+    #[test]
+    fn a_paste_on_a_card_rings_the_bell_and_is_not_taken() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "run");
+        enter(&mut s);
+        event(
+            &mut s,
+            UiEvent::ApprovalRequested {
+                id: 7,
+                tool: "shell".to_owned(),
+                ask: Ask::Command {
+                    command: "cargo test".to_owned(),
+                    folder: None,
+                },
+                always: None,
+                guard: None,
+            },
+        );
+        let pasted = reduce(
+            &mut s,
+            Msg::Paste {
+                text: "more".to_owned(),
+            },
+        );
+        assert_eq!(pasted, [Effect::Bell]);
+        assert!(!s.leave());
     }
 
     #[test]

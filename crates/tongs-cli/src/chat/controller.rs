@@ -50,7 +50,7 @@ use super::letters::{Letters, Post};
 use super::listing::Listing;
 use super::map::{
     Chat, Mapper, Now, Running, StopOf, core_mode, mode_not_recorded, mode_refused, mode_reopened,
-    move_read_event, named_last, near, refusal_of, start_note, ui_mode,
+    move_read_event, named_last, near, refusal_of, refusal_texts, start_note, ui_mode,
 };
 
 use super::memory::memory_event;
@@ -1496,24 +1496,24 @@ impl Controller {
             }
             Cancel::Armed(_) | Cancel::Fired => None,
         };
+        let own_end = matches!(shows, Shows::Run);
         match (finish, start) {
             (Finish::Returned(Err(error)), Start::Asked | Start::Spawned) => {
                 if compaction != Some((By::Policy, Some(Unworked::NotYet)))
                     && !matches!(error, RunError::PromptBlocked { .. })
                 {
-                    self.show(refusal_of(&Refusal::of(&error)));
+                    self.show_end(refusal_texts(&Refusal::of(&error)), own_end);
                 }
             }
             (Finish::Returned(Ok(_)), Start::Asked | Start::Spawned | Start::Started)
             | (Finish::Returned(Err(_)), Start::Started) => {}
             (Finish::Dropped, Start::Asked | Start::Spawned | Start::Started) => {
-                self.show(UiEvent::Refusal {
-                    reason: named_last(
-                        "the run did not end after its cancel and was dropped",
-                        "dropped",
-                    ),
-                    next_step: "the session's next message repairs its journal first".to_owned(),
-                });
+                let reason = named_last(
+                    "the run did not end after its cancel and was dropped",
+                    "dropped",
+                );
+                let next = "the session's next message repairs its journal first".to_owned();
+                self.show_end((reason, next), own_end);
             }
         }
         match compaction {
@@ -1525,7 +1525,6 @@ impl Controller {
             )
             | None => {}
         }
-        let own_end = matches!(shows, Shows::Run);
         if own_end {
             self.show(UiEvent::TurnEnded { stop });
         }
@@ -1562,6 +1561,15 @@ impl Controller {
             self.settle();
         }
         self.pacer.mark_dirty();
+    }
+
+    // WHY: a refusal ends the turn on the screen, and there the next one may have begun before this run returned.
+    fn show_end(&mut self, (reason, next_step): (String, String), own_end: bool) {
+        self.show(if own_end {
+            UiEvent::Refusal { reason, next_step }
+        } else {
+            UiEvent::ModeRefused { reason, next_step }
+        });
     }
 
     fn move_done(&mut self, result: Result<(), SessionError>) {
@@ -2349,7 +2357,7 @@ impl Controller {
                 Job::Shell(_) | Job::Connect(_) | Job::Move(_) | Job::Leaving(_) => self.not_sent(),
             },
             Out::Open(_) => self.not_sent(),
-            Out::Ended(_) => {}
+            Out::Ended(_) => self.unsent_at_quit(),
         }
     }
 
@@ -2426,7 +2434,7 @@ impl Controller {
                 }
             },
             Out::Open(_) => self.not_sent(),
-            Out::Ended(_) => {}
+            Out::Ended(_) => self.unsent_at_quit(),
         }
     }
 
@@ -2608,6 +2616,13 @@ impl Controller {
     }
 
     pub(crate) fn finish(&mut self) -> Vec<u8> {
+        if self.ui.leave() {
+            self.show(UiEvent::Note {
+                id: Some("not_sent".to_owned()),
+                reason: "the text below was not sent".to_owned(),
+                next_step: "open the session again and send it".to_owned(),
+            });
+        }
         self.ui.finish()
     }
 
@@ -2757,7 +2772,7 @@ impl Controller {
         let lanes = match &mut self.out {
             Out::Live(lanes) => lanes,
             Out::Open(_) => return self.command_not_run(),
-            Out::Ended(_) => return,
+            Out::Ended(_) => return self.unsent_at_quit(),
         };
         match &mut lanes.job {
             Job::Idle => {
@@ -2937,14 +2952,19 @@ impl Controller {
             Out::Live(lanes) => lanes,
             Out::Open(_) | Out::Ended(_) => return,
         };
+        let mut unheard = None;
         let stopped = match mem::take(&mut lanes.job) {
             Job::Run(mut run) => {
                 let stopped = match mem::replace(&mut run.shows, Shows::Run) {
-                    Shows::Prompt(_)
-                    | Shows::Edit(_)
-                    | Shows::Compaction
-                    | Shows::Shell(_)
-                    | Shows::Connect(_) => true,
+                    Shows::Prompt(_) | Shows::Edit(_) => {
+                        unheard = Some(stopped_unheard());
+                        true
+                    }
+                    Shows::Shell(_) => {
+                        unheard = Some(stopped_unrun());
+                        true
+                    }
+                    Shows::Compaction | Shows::Connect(_) => true,
                     Shows::Run => {
                         run.cancel = run.cancel.fire();
                         false
@@ -2963,7 +2983,10 @@ impl Controller {
                 lanes.job = Job::Connect(errand);
                 false
             }
-            Job::Edit(_) => true,
+            Job::Edit(_) => {
+                unheard = Some(stopped_unheard());
+                true
+            }
             Job::Move(Move {
                 then: Then::Send(_),
                 owed,
@@ -2977,6 +3000,7 @@ impl Controller {
                     leave,
                 });
                 lanes.hold = Hold::Drawn(Waiting::default());
+                unheard = Some(stopped_unheard());
                 true
             }
             out @ Job::Move(Move {
@@ -2996,6 +3020,9 @@ impl Controller {
             self.show(UiEvent::TurnEnded {
                 stop: Stop::Cancelled,
             });
+        }
+        if let Some(unheard) = unheard {
+            self.show(unheard);
         }
     }
 
@@ -3062,7 +3089,7 @@ impl Controller {
         match then {
             Quit::Waits => {}
             Quit::Leaves => self.leave(exit),
-            Quit::Ends => self.out = Out::Ended(exit),
+            Quit::Ends => self.end_while_opening(exit),
         }
     }
 
@@ -3081,9 +3108,16 @@ impl Controller {
                     lanes.job = job;
                 }
             },
-            Out::Open(_) => self.out = Out::Ended(exit),
+            Out::Open(_) => self.end_while_opening(exit),
             Out::Ended(_) => {}
         }
+    }
+
+    fn end_while_opening(&mut self, exit: Exit) {
+        if let Out::Open(waiting) = mem::take(&mut self.out) {
+            self.draft(waiting, false);
+        }
+        self.out = Out::Ended(exit);
     }
 
     fn end_without_writing(&mut self, exit: Exit, why: &dyn Display) {
@@ -3113,6 +3147,14 @@ fn stopped_unheard() -> UiEvent {
         reason: "the message you stopped is not in the session: the model does not read it"
             .to_owned(),
         next_step: "↑ goes back to it, to send it again".to_owned(),
+    }
+}
+
+fn stopped_unrun() -> UiEvent {
+    UiEvent::Note {
+        id: Some("not_sent".to_owned()),
+        reason: "the command you stopped was not run".to_owned(),
+        next_step: "↑ goes back to it, to run it".to_owned(),
     }
 }
 
