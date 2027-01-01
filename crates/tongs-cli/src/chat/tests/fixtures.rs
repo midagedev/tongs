@@ -148,5 +148,6 @@ pub(crate) fn run_end(stop: tongs_core::run::Stop) -> tongs_core::run::RunEnd {
                 image: None,
             }),
         }),
+        lost: None,
     }
 }

@@ -13,6 +13,7 @@ use tongs_core::hooks::{
     SessionEndInput, SessionEndReason, SessionEndVerdict, SessionStartInput, SessionStartVerdict,
     StopInput, StopVerdict, UserPromptInput, UserPromptVerdict,
 };
+use tongs_core::journal::Lost;
 use tongs_core::projection::Projection;
 use tongs_core::run::{RunError, SessionSpec, Stop, UserInput};
 use tongs_core::store::MemStore;
@@ -175,7 +176,7 @@ impl Hooks for ScriptedHooks {
             .push(format!("session_end:{}", input.reason.name()));
         let failures = self.session_end_failures.lock().unwrap().clone();
         Box::pin(std::future::ready(HookReport {
-            verdict: SessionEndVerdict,
+            verdict: SessionEndVerdict::Ended,
             failures,
         }))
     }
@@ -667,6 +668,7 @@ async fn pre_compact_session_start_replay_and_session_end_full_lifecycle() {
         .end_session(SessionEndReason::Exit, CancellationToken::new())
         .await
         .1
+        .map(|ended| assert_eq!(ended, SessionEndVerdict::Ended))
         .unwrap();
     assert_eq!(r.entries(session.id()).await.len(), entries_before_end);
 
@@ -1456,8 +1458,44 @@ async fn carry_cut_runs_before_session_start_continue_hook_preserving_prefix() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn the_end_of_a_session_says_whether_its_hooks_were_cut() {
+    for (script, wanted) in [
+        ("sleep 30", SessionEndVerdict::Cut),
+        ("true", SessionEndVerdict::Ended),
+        // WHY: it ends by itself, and the wait for its open output goes over the cancel.
+        ("sleep 30 & sleep 0.8", SessionEndVerdict::Ended),
+    ] {
+        let spec = HookSpec::new(
+            "slow".to_owned(),
+            HookEvent::SessionEnd,
+            None,
+            vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
+            DEFAULT_TIMEOUT,
+            Vec::new(),
+        )
+        .unwrap();
+        let hooks =
+            CommandHooks::new(vec![spec], ShellEnv::new([("PATH", "/usr/bin:/bin")])).unwrap();
+        let r = rig().hooks(Arc::new(hooks)).build(Vec::new());
+        let session = r.harness.new_session(SessionSpec::new()).await.unwrap();
+        let cancel = CancellationToken::new();
+        let ending = session.end_session(SessionEndReason::Exit, cancel.clone());
+        tokio::pin!(ending);
+        let in_time = tokio::time::timeout(std::time::Duration::from_secs(1), &mut ending).await;
+        cancel.cancel();
+        let (_, ended) = match in_time {
+            Ok(ended) => ended,
+            Err(_) => ending.await,
+        };
+        assert_eq!(ended.unwrap(), wanted, "{script}");
+    }
+}
+
 struct CancelOnceStartHooks {
     cancel_next: Mutex<bool>,
+    starts: Mutex<Vec<&'static str>>,
 }
 
 impl Hooks for CancelOnceStartHooks {
@@ -1467,9 +1505,10 @@ impl Hooks for CancelOnceStartHooks {
 
     fn session_start<'a>(
         &'a self,
-        _input: &'a SessionStartInput,
+        input: &'a SessionStartInput,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, HookReport<SessionStartVerdict>> {
+        self.starts.lock().unwrap().push(input.source.name());
         let mut armed = self.cancel_next.lock().unwrap();
         if *armed {
             *armed = false;
@@ -1483,6 +1522,7 @@ impl Hooks for CancelOnceStartHooks {
 async fn cancel_during_session_start_after_carry_cut_keeps_cut_idempotent() {
     let hooks = Arc::new(CancelOnceStartHooks {
         cancel_next: Mutex::new(false),
+        starts: Mutex::new(Vec::new()),
     });
     let r = rig()
         .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
@@ -1510,6 +1550,11 @@ async fn cancel_during_session_start_after_carry_cut_keeps_cut_idempotent() {
         (Stop::Cancelled, 0),
         "cancellation during SessionStart stops before sending"
     );
+    assert_eq!(
+        cancelled.lost,
+        Some(Lost::Message),
+        "the end says that the message is not in the session"
+    );
     assert!(
         matches!(cancelled.last.body, EntryBody::Cut(_)),
         "CutEntry is already committed before SessionStart runs"
@@ -1520,6 +1565,12 @@ async fn cancel_during_session_start_after_carry_cut_keeps_cut_idempotent() {
         .await
         .unwrap();
     assert_eq!(end.stop, Stop::EndTurn, "next prompt completes cleanly");
+    assert_eq!(end.lost, None);
+    assert_eq!(
+        *hooks.starts.lock().unwrap(),
+        ["new", "continue", "continue"],
+        "a start hook that was stopped runs again with the next message"
+    );
 
     let seen = r.engine.seen();
     assert_eq!(seen.len(), 2, "cancelled request + third prompt request");

@@ -27,7 +27,7 @@ use crate::events::{Channel, Event, EventStream, HookOutcome, Refusal, RunStart}
 use crate::facts::{EngineFacts, Facts};
 use crate::hooks::{
     CompactTrigger, HookContext, HookEvent, Hooks, NotifyInput, NotifyKind, SessionEndInput,
-    SessionEndReason, SessionStartSource, head_line,
+    SessionEndReason, SessionEndVerdict, SessionStartSource, head_line,
 };
 use crate::ids::{CacheKey, EntryId, Ids, SessionId};
 use crate::image::ImageRoom;
@@ -631,7 +631,7 @@ impl Session {
         &self,
         reason: SessionEndReason,
         cancel: CancellationToken,
-    ) -> (JobsLeft, Result<(), SessionError>) {
+    ) -> (JobsLeft, Result<SessionEndVerdict, SessionError>) {
         let hooked = self.end_hooks(reason, cancel).await;
         let left = match &self.inner.seats.tools {
             Some(seat) => seat.set.jobs().end(self.inner.id).await,
@@ -657,10 +657,10 @@ impl Session {
         &self,
         reason: SessionEndReason,
         cancel: CancellationToken,
-    ) -> Result<(), SessionError> {
+    ) -> Result<SessionEndVerdict, SessionError> {
         let hooks = &self.inner.seats.hooks;
         if !hooks.has_hooks(HookEvent::SessionEnd) {
-            return Ok(());
+            return Ok(SessionEndVerdict::Ended);
         }
         let work_folder = self
             .inner
@@ -690,7 +690,7 @@ impl Session {
                 },
             });
         }
-        Ok(())
+        Ok(report.verdict)
     }
 
     pub fn notify_detached(&self, kind: NotifyKind, session_name: String, reason: &str) {

@@ -929,14 +929,13 @@ impl HookManager {
             ProjectHooksDiscovery::Found(file) => file,
         };
         let short = short_sha256(&file.sha256).to_owned();
+        let in_force = self
+            .trusted_project
+            .as_ref()
+            .is_some_and(|cur| cur.sha256 == file.sha256);
+        let waiting = (!in_force).then(|| file.clone());
         let Some(given) = confirm_hash else {
-            if self
-                .trusted_project
-                .as_ref()
-                .is_none_or(|cur| cur.sha256 != file.sha256)
-            {
-                self.untrusted_project = Some(file.clone());
-            }
+            self.untrusted_project = waiting;
             let mut lines = format_review_lines(&file);
             lines.push(format!(
                 "Trust these repository hooks for this folder? Run /hooks trust {short} to confirm."
@@ -947,13 +946,21 @@ impl HookManager {
         let matches_hash = normalized.eq_ignore_ascii_case(&file.sha256)
             || normalized.eq_ignore_ascii_case(&short);
         if !matches_hash {
-            self.untrusted_project = Some(file.clone());
+            self.untrusted_project = waiting;
+            let stand = if in_force {
+                "they stay trusted as they are"
+            } else {
+                "not trusted"
+            };
             let mut lines = vec![format!(
-                "repository hooks in {} do not match hash `{}` (current sha256 {short}); not trusted:",
+                "repository hooks in {} do not match hash `{}` (current sha256 {short}); {stand}:",
                 file.rel_path,
                 crate::printed::inert(normalized)
             )];
             lines.extend(format_review_lines(&file));
+            if in_force {
+                return Ok(lines);
+            }
             lines.push(format!("Run /hooks trust {short} to confirm."));
             return Ok(lines);
         }
@@ -1259,6 +1266,32 @@ mod tests {
         assert!(un.contains("untrusted"), "{un}");
         assert!(mgr.listing().hooks.is_empty());
         assert!(mgr.listing().untrusted_project.is_some());
+    }
+
+    #[test]
+    fn a_wrong_hash_leaves_hooks_in_force_and_lists_them_once() {
+        let dir = TmpDir::new("wrong-hash");
+        let (work, hooks_path, _, folder_key, settings, v1) = sample_repo_hooks(&dir);
+        let trusted = sha256_hex(v1.as_bytes());
+        let mut mgr = HookManager::init_chat(
+            &settings,
+            ShellEnv::default(),
+            work,
+            folder_key,
+            Some(&trusted),
+            None,
+        )
+        .unwrap();
+        fs::write(&hooks_path, v1.replace("--strict", "--lenient")).unwrap();
+        mgr.trust_project(None).unwrap();
+        assert!(mgr.listing().untrusted_project.is_some());
+        fs::write(&hooks_path, &v1).unwrap();
+        let said = mgr.trust_project(Some("000000000000")).unwrap().join("\n");
+        assert!(said.contains("they stay trusted as they are"), "{said}");
+        assert!(!said.contains("not trusted"), "{said}");
+        let listing = mgr.listing();
+        assert_eq!(listing.hooks.len(), 2);
+        assert!(listing.untrusted_project.is_none());
     }
 
     #[test]

@@ -1251,7 +1251,12 @@ async fn drive_turn(
             }));
             (Ended::Failed, Ok(()), Some(failure))
         }
-        Driven::Ended(Ok(end)) => (Ended::Stopped(end.stop), Incomplete::of_end(&end), None),
+        Driven::Ended(Ok(end)) => {
+            if end.lost.is_some() {
+                driver.sink.stderr_always(PROMPT_UNHEARD)?;
+            }
+            (Ended::Stopped(end.stop), Incomplete::of_end(&end), None)
+        }
     })
 }
 
@@ -1291,6 +1296,8 @@ async fn validate_or_repair(
         }
     }
 }
+
+const PROMPT_UNHEARD: &str = "the run was stopped before the prompt was in the session: a run that goes on with it does not read that prompt";
 
 const HOOKS_HURRIED: &str = "a signal came after the run had ended: any session_end or notify hook still to finish was cut short, and the result stands";
 

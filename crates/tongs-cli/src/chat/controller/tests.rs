@@ -651,6 +651,32 @@ fn esc_on_a_queued_message_that_waits_for_the_run_to_return_drops_it_unsent() {
     assert!(rig.chat.facts().turn == Turn::Idle, "and no run is on");
 }
 
+#[test]
+fn a_lost_message_is_told_and_the_next_one_that_waits_for_the_run_still_runs() {
+    let mut rig = Rig::new();
+    rig.typed("first");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert_eq!(rig.prompts().remove(0).0, "first");
+    rig.core(&Event::RunEnded {
+        stop: Stop::Cancelled,
+        turns: 0,
+    });
+    rig.typed("second");
+    rig.key(Key::plain(KeyCode::Enter));
+    rig.chat
+        .run_done(Finish::Returned(Ok(tongs_core::run::RunEnd {
+            lost: Some(tongs_core::journal::Lost::Message),
+            ..run_end(Stop::Cancelled)
+        })));
+    let text = rig.draw();
+    assert!(text.contains("(not_sent)"), "{text}");
+    assert_eq!(rig.prompts().remove(0).0, "second");
+    assert!(
+        rig.chat.facts().turn != Turn::Idle,
+        "the screen shows a run:\n{text}"
+    );
+}
+
 fn entry(n: u8) -> EntryId {
     EntryId::from_bytes([n; 16])
 }
@@ -6418,6 +6444,29 @@ mod shed_tree {
             "blocked prompt must draw exactly one row, got {hits}:\n{text}"
         );
         assert_eq!(rig.chat.facts().turn, Turn::Idle);
+    }
+
+    #[test]
+    fn a_message_stopped_in_its_hook_is_said_not_to_be_in_the_session() {
+        for lost in [Some(tongs_core::journal::Lost::Message), None] {
+            let mut rig = Rig::new();
+            rig.typed("fix the test");
+            rig.key(Key::plain(KeyCode::Enter));
+            rig.chat
+                .run_done(Finish::Returned(Ok(tongs_core::run::RunEnd {
+                    lost,
+                    ..run_end(tongs_core::run::Stop::Cancelled)
+                })));
+            let text = rig.draw();
+            assert_eq!(
+                (
+                    text.contains("not_sent"),
+                    text.contains("the model does not read it")
+                ),
+                (lost.is_some(), lost.is_some()),
+                "{text}"
+            );
+        }
     }
 
     #[test]

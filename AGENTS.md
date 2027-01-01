@@ -55,9 +55,10 @@ Every change, before it is pushed (seconds to a few minutes): `just check`, whic
     python3 tools/explore/explore.py --self-test  # the rules of the explorer, on runs it makes up
     python3 tools/explore/chat.py --self-test  # the same for the chat, and the part of a terminal it reads the screen with
     python3 tools/explore/disk.py --self-test  # the same for a disk that fails
-    python3 tools/explore/hooks.py --self-test  # the same for a person's hooks, and so are images.py and pair.py
+    python3 tools/explore/hooks.py --self-test  # the same for a person's hooks, and so are images.py, pair.py and trust.py
     python3 tools/explore/images.py --self-test
     python3 tools/explore/pair.py --self-test
+    python3 tools/explore/trust.py --self-test
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace

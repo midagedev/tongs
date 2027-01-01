@@ -1478,10 +1478,13 @@ impl Controller {
             Finish::Returned(Ok(end)) => Some(end.stop),
             Finish::Returned(Err(_)) | Finish::Dropped => None,
         };
-        self.post.run_ended(matches!(
+        let was_letter = self.post.run_ended(matches!(
             &finish,
             Finish::Returned(Err(RunError::PromptBlocked { .. }))
         ));
+        // WHY: a letter that a stop kept out of the session waits and goes again by itself.
+        let unheard =
+            !was_letter && matches!(&finish, Finish::Returned(Ok(end)) if end.lost.is_some());
         let compaction = match doing {
             Doing::Compaction(by) => Some((by, Unworked::of(&finish))),
             Doing::Turn => None,
@@ -1523,8 +1526,17 @@ impl Controller {
             | None => {}
         }
         let own_end = matches!(shows, Shows::Run);
+        if own_end {
+            self.show(UiEvent::TurnEnded { stop });
+        }
+        if unheard {
+            match leaving {
+                Some(_) => self.unsent_at_quit(),
+                None => self.show(stopped_unheard()),
+            }
+        }
         match (leaving, shows) {
-            (Some(_) | None, Shows::Run) => self.show(UiEvent::TurnEnded { stop }),
+            (Some(_) | None, Shows::Run) => {}
             (
                 Some(_),
                 Shows::Prompt(_)
@@ -3091,6 +3103,16 @@ impl Controller {
             reason: named_last("the chat ended before the request was sent", "not_sent"),
             next_step: "open the session again and send it".to_owned(),
         });
+    }
+}
+
+// WHY: a note and not a refusal: a refusal ends the turn on the screen, and the next message may have begun there.
+fn stopped_unheard() -> UiEvent {
+    UiEvent::Note {
+        id: Some("not_sent".to_owned()),
+        reason: "the message you stopped is not in the session: the model does not read it"
+            .to_owned(),
+        next_step: "↑ goes back to it, to send it again".to_owned(),
     }
 }
 

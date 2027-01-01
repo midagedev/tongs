@@ -55,6 +55,7 @@ import unicodedata
 from http.server import ThreadingHTTPServer
 
 import explore as base
+import hooks as hooked
 
 REST_S = 20
 QUIET_S = 0.12
@@ -64,6 +65,15 @@ WINDOW = 32768
 QUERY = b"\x1b[?u\x1b[c"
 PLACES = ("waiting", "thinking", "streaming", "calling", "early", "card", "running", "retrying", "cut", "ended", "idle", "summarizing")
 HELD = ("waiting", "thinking", "streaming", "calling", "running")
+# A hook that runs while the person acts, and then answers so; `hang` is ended by its timeout of 2 s, `over` by the chat after 5 s, and the others wait for the acts.
+AT_A_HOOK = {"session_start": ("pass", "context", "exit1", "hang"), "user_prompt": ("pass", "context", "block", "exit1", "hang"),
+             "pre_tool": ("pass", "deny", "ask", "exit1", "hang"), "post_tool": ("pass", "feedback", "exit1", "hang"),
+             "stop": ("pass", "continue", "exit1", "hang"), "pre_compact": ("pass", "instruction", "exit1", "hang"), "session_end": ("pass", "exit1", "hang", "over")}
+HOOKED = tuple(f"{place}={act}" for place, acts in AT_A_HOOK.items() for act in acts)
+BEFORE_THE_ANSWER = ("session_start", "user_prompt", "pre_tool", "post_tool")
+TOLD = {"exit1": "exited with status 1", "hang": "timed out", "over": "the chat waits 5 s for session_end hooks"}
+UNHEARD = "the message you stopped is not in the session"
+UNSENT = "the chat ended before the request was sent"
 TEXTS = {"say": ("MSG", "MSG-{0}. go on\r"), "bang": ("BANG", "!echo BANG-{0}. >> bang.txt\r"), "draft": ("DRAFT", "DRAFT-{0}. "),
          "paste": ("PASTE", "\x1b[200~PASTE-{0}. one\nPART-{0}. two\x1b[201~\r")}
 KEYS = {"esc": "\x1b", "ctrlC": "\x03", "up": "\x1b[A", "down": "\x1b[B", "new": "/new\r", "compact": "/compact\r", "mode": "\x1b[Z", "inspect": "\x18",
@@ -320,7 +330,11 @@ class Server(base.Server):
             play.hold()
             arguments('"a.txt"}')
             end("tool_calls")
-        elif place in ("early", "card", "running"):
+        elif place.startswith("post_tool"):
+            begin_call("read")
+            arguments('{"path":"a.txt"}')
+            end("tool_calls")
+        elif place in ("early", "card", "running") or place.startswith("pre_tool"):
             wait = f"; while [ ! -e go-{number} ]; do sleep 0.02; done" if place == "running" else ""
             begin_call("shell")
             arguments(json.dumps({"command": f"echo RAN-{number}. >> ran.txt{wait}"}))
@@ -434,6 +448,12 @@ class Person:
         self.chat, self.play, self.pace = chat, play, pace
         self.typed, self.cleared, self.kept, self.seen, self.allowed = [], set(), set(), set(), collections.Counter()
         self.number, self.ended, self.odd, self.too_early, self.refused = 0, None, set(), False, False
+        self.holds_keys = False
+
+    def undrawn(self):
+        """A draft typed while a session_end hook holds the chat: it is drawn after the hook, and a Ctrl-C of then clears it."""
+        text = self.chat.screen.text()
+        return {mark for mark in self.typed if self.holds_keys and mark.startswith("DRAFT") and mark not in text}
 
     def look(self):
         """What is on the screen of the answers, before an act that may end them."""
@@ -460,7 +480,7 @@ class Person:
             self.quit()
         else:
             if name == "ctrlC":
-                self.cleared |= set(self.typed) if self.pace == "fast" else set(MARK.findall(chat.screen.composer()))
+                self.cleared |= set(self.typed) if self.pace == "fast" else set(MARK.findall(chat.screen.composer())) | self.undrawn()
             if name == "new":
                 self.play.renewed = True
             if name == "yes" and chat.screen.state == "blocked" and not self.too_early:
@@ -492,7 +512,7 @@ class Person:
                 self.chat.write("\x1b")
                 self.chat.until(lambda: False, 0.1)
             if self.chat.child.poll() is None and self.chat.screen.composer().strip("› \n"):
-                self.cleared |= set(MARK.findall(self.chat.screen.composer()))
+                self.cleared |= set(MARK.findall(self.chat.screen.composer())) | self.undrawn()
                 self.chat.write("\x03")
                 self.chat.settle_keys()
 
@@ -539,16 +559,33 @@ class Person:
         self.chat.write("x\x03")
         self.chat.settle_keys()
 
-    def say(self, text):
+    def say(self, text, waits=True):
         asked = self.play.requests
         self.typed.append(text)
         self.chat.write(f"{text} go\r")
-        self.chat.until(lambda: self.play.requests > asked, 3)
+        if waits:
+            self.chat.until(lambda: self.play.requests > asked, 3)
+
+
+def with_hook(folder, steps):
+    """The config of the one hook of an order: it holds and answers the first time that it runs, and passes after that."""
+    hook = next((place for place, _ in steps if "=" in place), None)
+    if not hook:
+        return ()
+    place, act = hook.split("=")
+    does = "sleep 25" if act == "over" else hooked.FAILS[act][0] if act in hooked.FAILS else {**hooked.PASSES, **hooked.ACTS[place]}[act]
+    hold = "" if act in ("hang", "over") else f"while [ ! -e {folder}/go ]; do sleep 0.02; done; "
+    command = ["/bin/sh", "-c", f"echo ran >> {folder}/hooks.txt; mkdir {folder}/first 2> /dev/null || exit 0; {hold}{does}"]
+    path = os.path.join(folder, "config.json")
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump({"hooks": {place: [{"name": "held", "command": command, "timeout": 2 if act == "hang" else 30}]}}, file)
+    return ("--config", path)
 
 
 def play_order(binary, folder, port, play, steps, pace, dump=None):
     """One order from its first prompt to the reopened session: the faults found while it ran, and what the rules read."""
-    first = Chat(binary, folder, port)
+    config = with_hook(folder, steps)
+    first = Chat(binary, folder, port, config)
     person = Person(first, play, pace)
     chats, broken, reached = [first], [], 0
     try:
@@ -557,18 +594,27 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
             prompt = f"PROMPT-{number}."
             play.reached.clear()
             play.release.clear()
-            if place == "summarizing":
+            at_a_hook = place.partition("=")[0] if "=" in place else None
+            if place == "summarizing" or at_a_hook == "pre_compact":
                 for turn in (1, 2):
                     person.say(f"LAST-{number}{turn}.")
                     first.settle_keys()
                     person.rest("before the summary")
-                play.hold_summary = True
+                play.hold_summary = place == "summarizing"
                 first.write("/compact\r")
             else:
-                person.say(prompt)
+                person.say(prompt, at_a_hook is None or at_a_hook == "session_end")
             if place == "idle":
                 person.rest("after the answer")
                 play.reached.set()
+            elif at_a_hook:
+                if at_a_hook == "session_end":
+                    person.holds_keys = True
+                    person.rest("before the session's end")
+                    play.renewed = True
+                    first.write("/new\r")
+                if first.until(lambda: read(os.path.join(folder, "hooks.txt")), 8):
+                    play.reached.set()
             elif place in ("early", "card", "running"):
                 person.too_early = place == "early"
                 if first.until(lambda: first.screen.state == "blocked", 8):
@@ -594,19 +640,23 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
                     break
             play.hold_summary = False
             play.release.set()
+            open(os.path.join(folder, "go"), "w", encoding="utf-8").close()
             if person.ended and person.ended != "kill":
                 if first.until(lambda: first.child.poll() is not None, base.STOP_S):
                     first.until(lambda: not base.processes_in(folder), 0.5)
                     if base.processes_in(folder):
                         broken.append(f"processes: one outlives the chat after {person.ended}")
             open(os.path.join(first.work, f"go-{number}"), "w", encoding="utf-8").close()
-            if not person.ended and acts.count("ctrlC") > 1 and first.until(lambda: first.child.poll() is not None, 0.5):
+            held = {"session_end=hang": 2.5, "session_end=over": 5.5}.get(place, 0)
+            if not person.ended and acts.count("ctrlC") > 1 and first.until(lambda: first.child.poll() is not None, held + 0.5):
                 person.ended = "quit"
             if person.ended:
                 break
+            if held:
+                first.until(lambda: False, held)
             person.rest(f"after {place}")
             if pace == "slow":
-                broken += judge_acts(place, acts, prompt, person.typed[typed_before:], newest(folder)[entries_before if place == "summarizing" else 0 :], "\n".join(first.screen.rows()[-first.screen.height :]))
+                broken += judge_acts(place, acts, prompt, person.typed[typed_before:], newest(folder)[entries_before if place == "summarizing" or at_a_hook == "pre_compact" else 0 :], "\n".join(first.screen.rows()[-first.screen.height :]))
             person.empty(f"after {place}, with what the composer held sent")
         if person.ended:
             if not first.until(lambda: first.child.poll() is not None, base.STOP_S):
@@ -619,7 +669,8 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
             person.kept |= set(person.typed) if person.ended != "quit" or by_ctrl_c else set(MARK.findall(first.screen.text()))
             play.last = play.last if person.ended != "kill" else None
             time.sleep(0.05)
-            chats.append(Chat(binary, folder, port, ("-c",)))
+            begun = any(entry["kind"] == "user" for entry in newest(folder))
+            chats.append(Chat(binary, folder, port, (*(["-c"] if begun else []), *config)))
             person.chat = chats[-1]
             person.ended, asked = None, play.requests
             person.rest("opened again after the end")
@@ -636,7 +687,7 @@ def play_order(binary, folder, port, play, steps, pace, dump=None):
             raise Stuck("alive: still running after the last quit")
         last.drain()
         broken += judge_terminal(last.screen, termios.tcgetattr(last.slave)[3] == last.before[3], "quit")
-        again = Chat(binary, folder, port, ("-c",))
+        again = Chat(binary, folder, port, ("-c", *config))
         chats.append(again)
         person.chat = again
         person.rest("opened again")
@@ -738,14 +789,15 @@ def judge_acts(place, acts, prompt, typed, entries, shown):
     """That an act did what it is for, at rest after one place; for acts typed one after the other."""
     broken, said = [], said_in(entries)
     after = next((entries[at + 1 :] for at, entry in enumerate(entries) if entry["kind"] == "user" and prompt in entry["text"]), [])
+    hook = place.partition("=")[0]
     if acts[-1] in ("esc", "ctrlC") and set(acts[:-1]) <= {*TEXTS, "mode"}:
-        if place in HELD and "ANSWER-" in answers_in(after, ("assistant",)):
+        if (place in HELD or hook in BEFORE_THE_ANSWER) and "ANSWER-" in answers_in(after, ("assistant",)):
             broken.append("stop: the turn went on to its answer though it was stopped")
-        if place in HELD and any(mark in said for mark in typed):
+        if (place in HELD or hook in (*BEFORE_THE_ANSWER, "stop")) and any(mark in said for mark in typed):
             broken.append("said: what was queued went though the turn was stopped")
-        if place == "summarizing" and compacted(entries):
+        if (place == "summarizing" or hook == "pre_compact") and compacted(entries):
             broken.append("stop: the session was compacted though that was stopped")
-    if place == "summarizing" and not {"esc", "ctrlC", "new", *ENDS} & set(acts) and not compacted(entries):
+    if (place == "summarizing" or hook == "pre_compact") and not {"esc", "ctrlC", "new", *ENDS} & set(acts) and not compacted(entries):
         broken.append("acts: /compact compacted nothing")
     if acts == ("mode",) and "edits" not in shown:
         broken.append("acts: Shift-Tab did not change the mode")
@@ -763,6 +815,23 @@ def said_in(entries):
     return "\n".join(texts + [json.dumps(entry) for entry in entries if entry["kind"] == "command"])
 
 
+def judge_hook(place, acts, facts):
+    """What a hook's answer is to do, and that a failed one is told."""
+    hook, act = place.split("=")
+    broken, sent = [], "\n".join(json.dumps(messages) for messages in facts["requests"])
+    if hooked.LEAK in sent:
+        broken.append("hook: what a failed one printed is in a request")
+    if {*ENDS, "esc", "ctrlC"} & set(acts) and (act != "over" or set(ENDS) & set(acts)):
+        return broken
+    if act in TOLD and TOLD[act] not in re.sub(r"\s+", " ", facts["screen"]):
+        broken.append(f"hook: that one {act} at {hook} is not on the screen")
+    if act in ("context", "deny", "feedback", "continue", "instruction") and hooked.SAID not in sent:
+        broken.append(f"hook: what {hook}={act} says is not in a request")
+    if act == "block" and "up" not in acts and "PROMPT-1." in sent:
+        broken.append("hook: a blocked message was sent")
+    return broken
+
+
 def judge(facts):
     """The rules on a chat that came to rest every time; pure, so that --self-test can plant each one."""
     acts = [act for _, some in facts["steps"] for act in some]
@@ -770,12 +839,21 @@ def judge(facts):
     broken = list(dict.fromkeys(facts["faults"]))
     said = said_in(entries)
     broken += sorted(facts["odd"])
+    for place, some in facts["steps"]:
+        broken += judge_hook(place, some, facts) if "=" in place else []
+    shown = re.sub(r"\s+", " ", screen)
+    out_of_it = {"PROMPT-1."} if UNHEARD in shown or "blocked the prompt" in shown else set()
+    if UNHEARD in shown and "up" not in acts and "PROMPT-1." in said:
+        broken.append("said: a message of the session is said not to be in it")
+    unsent = shown.count(UNSENT) if "quit" in acts else 0
     for mark in facts["typed"]:
         times = said.count(mark)
         # Up puts an earlier prompt over a draft, and a `!` line typed while a screen was being drawn is a draft; Down brings it back.
         hidden = mark.startswith(("DRAFT", "BANG")) and "up" in acts and "down" not in acts
-        if not times and not hidden and mark not in facts["cleared"] | facts["kept"]:
-            broken.append(f"said: a {mark.split('-')[0]} is lost")
+        if not times and not hidden and mark not in facts["cleared"] | facts["kept"] | out_of_it:
+            unsent -= 1
+            if unsent < 0:
+                broken.append(f"said: a {mark.split('-')[0]} is lost")
         if mark.startswith("BANG"):
             times = facts["bang"].count(mark)
         if times > 1 + acts.count("up"):
@@ -932,6 +1010,7 @@ def report(rows, seconds, total):
 
 
 def explore(options):
+    options.places = ",".join(HOOKED) if options.places == "hooks" else options.places
     chosen = [(steps_of(options.order), options.pace or "slow")] if options.order else [
         one for one in orders(options.places.split(","), options.depth, options.steps) if options.pace in (None, one[1])]
     total = len(chosen) * options.times
@@ -957,7 +1036,7 @@ def one_order(options):
     steps = steps_of(options.order)
     for place, acts in steps:
         wrong = [name for name in acts if name not in (*KEYS, *TEXTS, *ENDS, "resize")]
-        if place not in PLACES or wrong:
+        if place not in (*PLACES, *HOOKED) or wrong:
             print(f"chat: no such place or act: {place} {' '.join(wrong)}", file=sys.stderr)
             return 2
     if options.times > 1:
@@ -993,6 +1072,13 @@ def self_test():
 
     def acted(place, acts, entries, typed=(), shown="mode edits"):
         return [line.split(":")[0] for line in judge_acts(place, acts, "PROMPT-1.", typed, entries, shown)]
+
+    def at_hook(place, acts=(), sent="", screen=""):
+        facts = {"requests": [[{"role": "user", "content": sent}]], "screen": screen}
+        return len(judge_hook(place, acts, facts))
+
+    def heard(place, screen, acts=("esc",)):
+        return fault(acts, entries=good, typed=("PROMPT-1.", "MSG-1.", "MSG-2."), steps=[(place, acts)], screen="ANSWER-1. TAIL-1.\nANSWER-2. TAIL-2." + screen)
 
     def ended(text="", cooked=True, how="quit"):
         screen = drawn("\x1b[?2004h\x1b[?25l" + text)
@@ -1043,6 +1129,21 @@ def self_test():
         ("an allowed command that was stopped", fault(("yes", "ctrlC"), allowed=one), []),
         ("a queue left on the screen", fault(odd={"rest: the screen says `· queued` though nothing runs"}), ["rest"]),
         ("a fault of a request", fault(faults=["pairs: a call without its result"]), ["pairs"]),
+        ("a failed hook that is told", at_hook("stop=exit1", screen="hook held exited with\nstatus 1"), 0),
+        ("a failed hook that is not told", at_hook("stop=exit1"), 1),
+        ("what a failed hook printed, sent", at_hook("stop=hang", ("esc",), sent=hooked.LEAK), 1),
+        ("a hook's context that is sent", at_hook("user_prompt=context", sent=hooked.SAID), 0),
+        ("a hook's context that is not", at_hook("user_prompt=context"), 1),
+        ("a blocked message that was sent", at_hook("user_prompt=block", sent="PROMPT-1. go"), 1),
+        ("a message stopped in its hook, and told", heard("user_prompt=pass", f" {UNHEARD}"), []),
+        ("a message stopped in its hook, and not told", heard("user_prompt=pass", ""), ["said"]),
+        ("a message stopped in a hook that would have blocked it", heard("user_prompt=block", ""), ["said"]),
+        ("a blocked message", heard("user_prompt=block", " hook held blocked the prompt"), []),
+        ("a message lost beside another that was not sent", heard("stop=pass", " (not_sent)"), ["said"]),
+        ("a message of the session that is said to be out of it", fault(("esc",), screen=f"ANSWER-1. TAIL-1.\nANSWER-2. TAIL-2. {UNHEARD}", entries=[prompt, *good]), ["said"]),
+        ("one message not sent at a quit, and told", heard("user_prompt=pass", f" {UNSENT}", ("quit",)), []),
+        ("two messages not sent at a quit, and one told", fault(("quit",), entries=good[:2], seen=set(), typed=("PROMPT-1.", "MSG-1.", "MSG-2."), screen=f"ANSWER-1. TAIL-1. {UNSENT}"), ["said"]),
+        ("a hook that the chat ended without a word", at_hook("session_end=over"), 1),
         ("a terminal given back", ended(given_back), []),
         ("a hidden cursor", ended(given_back.replace("\x1b[?25h", "")), ["terminal"]),
         ("line editing left off", ended(given_back, cooked=False), ["terminal"]),
@@ -1064,7 +1165,7 @@ def self_test():
         ("the composer", drawn("› old\r\nx\r\n› new").composer(), "› new"),
         ("a text typed in a view", [acts for acts in sequences("idle", 2) if acts == ("tree", "say")], []),
         ("a text typed on a card", [acts for acts in sequences("card", 2) if acts[:1] == ("resize",) and "say" in acts], []),
-        ("every place has its orders", sorted({steps[0][0] for steps, _ in orders(PLACES, 1)}), sorted(PLACES)),
+        ("every place has its orders", sorted({steps[0][0] for steps, _ in orders(PLACES + HOOKED, 1)}), sorted(PLACES + HOOKED)),
         ("an order read back", steps_of("idle: say esc > cut: up"), [("idle", ("say", "esc")), ("cut", ("up",))]),
     ]
     failed = [f"{name}: {got!r}, not {wanted!r}" for name, got, wanted in plants if got != wanted]

@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 
 use tokio::select;
 use tokio::sync::mpsc;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use tongs_core::clock::{Clock as _, SystemClock};
 use tongs_core::engine::CancellationToken;
 use tongs_core::events::{EventStream, Refusal};
-use tongs_core::hooks::SessionEndReason;
+use tongs_core::hooks::{SessionEndReason, SessionEndVerdict};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
 use tongs_core::memory::{MemoryError, Notebook};
@@ -990,7 +990,9 @@ async fn end_and_drain(
     controller: &mut Controller,
     now: Now,
 ) {
-    end_session_bounded(session, reason).await;
+    if end_session_bounded(session, reason).await == SessionEndVerdict::Cut {
+        controller.wake(Wake::Said(END_HOOKS_CUT.to_owned()), now);
+    }
     if release.at_end() {
         let row = match release::at_end(session).await {
             Ok(released) => release::released_row(&released),
@@ -1022,17 +1024,21 @@ async fn switch_to(
     session.id()
 }
 
-async fn end_session_bounded(session: &Session, reason: SessionEndReason) {
+const END_HOOKS_CUT: &str = "the chat waits 5 s for session_end hooks: one that still ran was ended, and any after it did not run";
+
+async fn end_session_bounded(session: &Session, reason: SessionEndReason) -> SessionEndVerdict {
     let cancel = CancellationToken::new();
-    let timer = cancel.clone();
-    let stopper = tokio::spawn(async move {
-        sleep(QUIT_GRACE).await;
-        timer.cancel();
-    });
     // WHY: session_end hooks are observe-only; a busy/closed session cannot run them, and any hook failure
     // is emitted on the session's event stream.
-    drop(session.end_session(reason, cancel).await);
-    stopper.abort();
+    let ending = session.end_session(reason, cancel.clone());
+    tokio::pin!(ending);
+    let (_, hooked) = if let Ok(ended) = timeout(QUIT_GRACE, &mut ending).await {
+        ended
+    } else {
+        cancel.cancel();
+        ending.await
+    };
+    hooked.unwrap_or(SessionEndVerdict::Ended)
 }
 
 fn first_cause(ended: Result<Exit, ChatError>, tasks: &mut Tasks) -> Result<Exit, ChatError> {

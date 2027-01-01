@@ -54,11 +54,13 @@ impl Run<'_, '_> {
                 stop: Stop::Compacted,
                 turns: 0,
                 last: entry,
+                lost: None,
             },
             Summarized::Cancelled => RunEnd {
                 stop: Stop::Cancelled,
                 turns: 0,
                 last,
+                lost: None,
             },
         })
     }

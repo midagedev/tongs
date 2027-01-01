@@ -511,6 +511,7 @@ impl CommandHooks {
         }
         let payload = encode_session_end(input);
         let mut failures = Vec::new();
+        let mut verdict = SessionEndVerdict::Ended;
         for spec in specs {
             match run_process(
                 spec,
@@ -521,7 +522,10 @@ impl CommandHooks {
             )
             .await
             {
-                Ok(ProcessOutcome::Cancelled) => break,
+                Ok(ProcessOutcome::Cancelled) => {
+                    verdict = SessionEndVerdict::Cut;
+                    break;
+                }
                 Ok(ProcessOutcome::Finished(raw)) => {
                     if let Err(failure) = decode_session_end(&raw) {
                         failures.push(HookFailureRecord {
@@ -538,7 +542,7 @@ impl CommandHooks {
                 }),
             }
         }
-        HookReport::new(SessionEndVerdict, failures)
+        HookReport::new(verdict, failures)
     }
 
     async fn run_notify(

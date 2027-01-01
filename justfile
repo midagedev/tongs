@@ -21,6 +21,7 @@ check:
     python3 tools/explore/hooks.py --self-test
     python3 tools/explore/images.py --self-test
     python3 tools/explore/pair.py --self-test
+    python3 tools/explore/trust.py --self-test
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace
