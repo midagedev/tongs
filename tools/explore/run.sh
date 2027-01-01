@@ -11,4 +11,9 @@ for what in "--events all" "--events core" "--events window" "--events window --
     # shellcheck disable=SC2086 # the words of one line of the list above
     python3 "$here/explore.py" --binary "$1" $what || status=1
 done
+for what in "--depth 1" "--limit 1000"; do
+    echo "== chat $what"
+    # shellcheck disable=SC2086 # as above
+    python3 "$here/chat.py" --binary "$1" $what || status=1
+done
 exit "$status"

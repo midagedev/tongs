@@ -16,12 +16,13 @@ check:
     python3 tools/bench/harbor/report.py --self-test
     python3 tools/bench/harbor/tongs_command.py --self-test
     python3 tools/explore/explore.py --self-test
+    python3 tools/explore/chat.py --self-test
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
-# every short order of model and server events against a tongs binary, with no model (docs/explore.md); Linux only
+# every short order of model and server events, and of a person's acts in the chat, against a tongs binary, with no model (docs/explore.md); Linux only
 explore BINARY:
     tools/explore/run.sh {{BINARY}}
 
