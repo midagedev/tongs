@@ -2018,6 +2018,10 @@ impl State {
         if text.is_empty() {
             return;
         }
+        self.composer.uncover_draft();
+        if self.composer.is_recalled() {
+            self.composer.clear();
+        }
         let (joined, is_a_message) = match self.composer.submission() {
             Some(words) => (format!("{words}\n{text}"), true),
             None => (text, is_an_edit_s),
@@ -2086,7 +2090,7 @@ impl State {
                     }
                     aside.text.push_str(&words);
                 }
-                self.composer.insert(&prompt);
+                self.composer.insert_given(&prompt);
                 Vec::new()
             }
         }
@@ -2400,6 +2404,10 @@ impl State {
                 Vec::new()
             }
         };
+        // WHY: an open menu has the keys only over an empty composer.
+        if self.menu.is_none() {
+            self.composer.show_due();
+        }
         if may_move_mention {
             effects.extend(self.follow_mention());
         }

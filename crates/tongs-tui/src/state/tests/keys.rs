@@ -7,6 +7,8 @@ use super::{drawn, enter, event, state, type_text};
 use crate::event::{Cut, Edited, Engine, FileListing, Held};
 
 const COLS: u16 = 24;
+const SENT: &str = "sent before";
+const EARLIER: &str = "earlier";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -100,8 +102,14 @@ struct Desk {
     words: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Start {
+    Message,
+    Edit,
+}
+
 impl Desk {
-    fn new() -> Desk {
+    fn new(start: Start) -> Desk {
         let mut state = state(COLS, 14);
         event(
             &mut state,
@@ -122,11 +130,23 @@ impl Desk {
                 chosen: Some("local".to_owned()),
             },
         );
-        type_text(&mut state, "sent before");
+        type_text(&mut state, SENT);
         enter(&mut state);
         event(&mut state, UiEvent::TurnStarted);
         event(&mut state, UiEvent::TurnEnded { stop: Stop::Done });
-        Desk { state, words: 0 }
+        let mut desk = Desk { state, words: 0 };
+        if start == Start::Edit {
+            let mut tree = super::tree_with_prompts();
+            for node in &mut tree.nodes {
+                node.prompt = node.prompt.take().map(|_| EARLIER.to_owned());
+            }
+            event(&mut desk.state, UiEvent::TreeChanged { tree });
+            desk.act(Act::Word);
+            desk.key(Key::ctrl('t'));
+            desk.key(Key::char('e'));
+            assert!(desk.state.is_editing());
+        }
+        desk
     }
 
     fn word(&mut self) -> String {
@@ -235,20 +255,42 @@ impl Desk {
     }
 }
 
-fn judged(order: &[Act]) -> Option<String> {
+fn judged(start: Start, order: &[Act]) -> Option<String> {
     let (last, before) = order.split_last()?;
-    let mut desk = Desk::new();
+    let mut desk = Desk::new(start);
     for act in before {
         desk.act(*act);
     }
     let live = desk.live();
+    let was_editing = desk.state.is_editing();
     let was_searching = desk.state.composer.is_searching();
     let was = (
         desk.state.composer.text().to_owned(),
         desk.state.composer.caret_byte(),
     );
+    let under = live
+        .iter()
+        .filter(|word| !was.0.contains(word.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
     desk.act(*last);
     let mut holds = desk.kept();
+    if matches!(last, Act::Undo | Act::Redo) && under.iter().any(|word| !holds.contains(word)) {
+        return Some("a word under the text went with an undo".to_owned());
+    }
+    if *last == Act::Enter
+        && was_editing
+        && !desk.state.is_editing()
+        && !before.contains(&Act::NewLine)
+        && desk
+            .state
+            .composer
+            .text()
+            .lines()
+            .any(|line| line == EARLIER)
+    {
+        return Some("the prompt of an edit comes back as a draft".to_owned());
+    }
     holds.push('\n');
     holds.push_str(&desk.state.composer.sent_texts().join("\n"));
     if last.takes_words_away() {
@@ -298,13 +340,26 @@ fn judged(order: &[Act]) -> Option<String> {
         }
     }
     let enters = order.iter().filter(|act| **act == Act::Enter).count();
-    if desk.state.menu.is_none() && enters < 2 && desk.state.palette != Desk::new().state.palette {
+    if desk.state.menu.is_none()
+        && enters < 2
+        && desk.state.palette != Desk::new(start).state.palette
+    {
         return Some("a theme that was only looked at is kept".to_owned());
     }
     let live = desk.live();
     let sent = desk.state.composer.sent_texts().join("\n");
     let queued = super::queued(&desk.state).join("\n");
-    desk.state.leave();
+    let unsent = live.iter().any(|word| !sent.contains(word.as_str()));
+    let is_recalled = desk.state.composer.is_recalled();
+    let covered = desk.state.composer.covered_texts();
+    let is_told = desk.state.leave();
+    if unsent && !is_told {
+        return Some("the end of the chat does not tell of a word that was not sent".to_owned());
+    }
+    let is_theirs = covered.iter().skip(1).any(|text| text.contains(SENT));
+    if is_recalled && unsent && !is_theirs && desk.state.composer.text().contains(SENT) {
+        return Some("a recalled prompt is joined to the draft".to_owned());
+    }
     let shown = format!("{}\n{queued}\n{sent}", desk.state.composer.text());
     if live.iter().any(|word| !shown.contains(word.as_str())) {
         return Some("the end of the chat does not show a word that was not sent".to_owned());
@@ -314,8 +369,8 @@ fn judged(order: &[Act]) -> Option<String> {
 
 type Found = BTreeMap<String, (usize, Vec<Act>)>;
 
-fn explored(depth: u32) -> (usize, Found) {
-    let count = (1..=depth).map(|n| ACTS.len().pow(n)).sum::<usize>();
+fn explored(acts: &[Act], depth: u32) -> (usize, Found) {
+    let count = (1..=depth).map(|n| acts.len().pow(n)).sum::<usize>();
     let next = AtomicUsize::new(0);
     let total = Mutex::new(Found::new());
     std::thread::scope(|scope| {
@@ -328,17 +383,19 @@ fn explored(depth: u32) -> (usize, Found) {
                         break;
                     }
                     let mut length = 1;
-                    while at >= ACTS.len().pow(length) {
-                        at -= ACTS.len().pow(length);
+                    while at >= acts.len().pow(length) {
+                        at -= acts.len().pow(length);
                         length += 1;
                     }
                     let order: Vec<Act> = (0..length)
-                        .map(|place| ACTS[at / ACTS.len().pow(place) % ACTS.len()])
+                        .map(|place| acts[at / acts.len().pow(place) % acts.len()])
                         .collect();
-                    if let Some(kind) = judged(&order) {
-                        let kind = format!("{kind}, by {:?}", order.last());
-                        let entry = found.entry(kind).or_insert_with(|| (0, order.clone()));
-                        entry.0 += 1;
+                    for start in [Start::Message, Start::Edit] {
+                        if let Some(kind) = judged(start, &order) {
+                            let kind = format!("{kind}, from {start:?}, by {:?}", order.last());
+                            let entry = found.entry(kind).or_insert_with(|| (0, order.clone()));
+                            entry.0 += 1;
+                        }
                     }
                 }
                 let mut all = total.lock().unwrap();
@@ -355,23 +412,47 @@ fn explored(depth: u32) -> (usize, Found) {
     (count, total.into_inner().unwrap())
 }
 
-fn hold(depth: u32) {
-    let (count, found) = explored(depth);
+fn hold(acts: &[Act], depth: u32) {
+    let (count, found) = explored(acts, depth);
     let told: Vec<String> = found
         .iter()
         .map(|(kind, (times, order))| format!("{times} x {kind}: {order:?}"))
         .collect();
-    println!("{count} orders of up to {depth} acts");
+    println!(
+        "{count} orders of up to {depth} of {} acts, twice",
+        acts.len()
+    );
     assert!(told.is_empty(), "{count} orders\n{}", told.join("\n"));
 }
 
+const RECALLS: [Act; 11] = [
+    Act::Word,
+    Act::Query,
+    Act::Model,
+    Act::Up,
+    Act::Down,
+    Act::CtrlC,
+    Act::DeleteToStart,
+    Act::Undo,
+    Act::Redo,
+    Act::Search,
+    Act::Enter,
+];
+
 #[test]
 fn no_order_of_two_acts_loses_a_word_or_breaks_the_composer() {
-    hold(2);
+    hold(&ACTS, 2);
+    hold(&RECALLS, 3);
 }
 
 #[test]
 #[ignore = "longer orders"]
 fn no_longer_order_of_acts_loses_a_word_or_breaks_the_composer() {
-    hold(4);
+    hold(&ACTS, 4);
+}
+
+#[test]
+#[ignore = "longer orders"]
+fn no_order_of_five_acts_around_a_recalled_prompt_loses_a_draft() {
+    hold(&RECALLS, 5);
 }
