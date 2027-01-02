@@ -211,7 +211,7 @@ impl AppliedChange {
         let mut total = 0usize;
         for line in unified.lines() {
             total += 1;
-            if kept.len() < APPLIED_DIFF_ROWS {
+            if kept.len() <= APPLIED_DIFF_ROWS {
                 let owned;
                 let row = if skip_lines > 0
                     && line.starts_with("@@ -")
@@ -226,11 +226,15 @@ impl AppliedChange {
                 kept.push(row.get(..end).unwrap_or("").to_owned());
             }
         }
+        // WHY: a row that says one line is left out takes the room of that line.
+        if total > APPLIED_DIFF_ROWS + 1 {
+            kept.truncate(APPLIED_DIFF_ROWS);
+        }
         Some(Self {
             added,
             removed,
+            more_lines: total - kept.len(),
             diff: kept.join("\n"),
-            more_lines: total.saturating_sub(APPLIED_DIFF_ROWS),
         })
     }
 
@@ -491,16 +495,19 @@ mod tests {
         let mut total = 0usize;
         for line in unified.lines() {
             total += 1;
-            if kept.len() < APPLIED_DIFF_ROWS {
+            if kept.len() <= APPLIED_DIFF_ROWS {
                 let end = line.floor_char_boundary(APPLIED_DIFF_LINE_BYTES);
                 kept.push(line.get(..end).unwrap_or(""));
             }
         }
+        if total > APPLIED_DIFF_ROWS + 1 {
+            kept.truncate(APPLIED_DIFF_ROWS);
+        }
         Some(AppliedChange {
             added,
             removed,
+            more_lines: total - kept.len(),
             diff: kept.join("\n"),
-            more_lines: total.saturating_sub(APPLIED_DIFF_ROWS),
         })
     }
 
