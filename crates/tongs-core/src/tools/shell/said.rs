@@ -6,10 +6,20 @@ use super::{
 
 const STATUS: &str = "exit_code: ";
 
-// WHY: the row of a call is read from the result's text in the chat that ran it and in a reopened one alike, so the two
-// cannot differ; a text with no form of this tool's is one another build wrote.
+// WHY: a result in no form of the tool's is one another build or a hook wrote; its whole text is read.
 #[must_use]
-pub fn said_in(text: &str) -> Option<Said> {
+pub fn said_of(text: &str, exit: Option<i32>) -> Said {
+    said_in(text).unwrap_or_else(|| match exit {
+        Some(0) | None => Said::Nothing,
+        Some(_) => Said::last_lines(text.lines()),
+    })
+}
+
+// WHY: the row of a call is read from the result's text in the chat that ran it and in a reopened one alike, so the two
+// do not differ. A job is read only from a result that is no more than the job's own line: under a status a command may
+// have printed the same words.
+#[must_use]
+pub(crate) fn said_in(text: &str) -> Option<Said> {
     let (has_stop, rest) = after_stop_line(text);
     if has_stop && rest.is_empty() {
         return Some(Said::Nothing);
@@ -26,9 +36,6 @@ pub fn said_in(text: &str) -> Option<Said> {
         let hint = level.hint();
         peel(&mut lines, |line| hint == Some(line.trim())).is_some()
     });
-    if let Some(row) = lines.last().and_then(|line| job_row(line)) {
-        return Some(Said::job(&row));
-    }
     if status == "0" || status.starts_with("none") {
         return Some(Said::Nothing);
     }
@@ -114,6 +121,7 @@ fn job_row(line: &str) -> Option<String> {
     ))
 }
 
+// WHY: a screen row names the log by its folder and file (`logs/shell-3.log`); the model's line keeps the whole path.
 fn near(path: &str) -> &str {
     path.rmatch_indices(['/', '\\'])
         .nth(1)

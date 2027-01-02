@@ -15,7 +15,7 @@ use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::skills::typed_form;
 use tongs_core::todo::{Edit, Edits, TodoList};
-use tongs_core::tools::{Recorded, Said, recorded_mode, said_in};
+use tongs_core::tools::{Recorded, Said, recorded_mode, said_of};
 use tongs_core::tree::Tree;
 use tongs_tui::{
     LONGEST_MOTION_MS, Mono, MoveKind, Msg, Reason, ShellEnd, Stop, TodoChange, ToolOutcome,
@@ -627,12 +627,7 @@ fn reason_of(result: &ToolResult, tool: &str) -> Reason {
             reason_of_refusal(&Refusal::of(&format!("{}: {message}", name.as_str())))
         }
         ToolResult::Output { text, exit, .. } if tool == "shell" => {
-            // WHY: a result in no form of the tool's is not one this build wrote; its whole text is read.
-            let said = said_in(text).unwrap_or_else(|| match exit {
-                Some(0) | None => Said::Nothing,
-                Some(_) => Said::last_lines(text.lines()),
-            });
-            reason_of_said(&said)
+            reason_of_said(&said_of(text, *exit))
         }
         ToolResult::Output { .. }
         | ToolResult::Rejected { .. }

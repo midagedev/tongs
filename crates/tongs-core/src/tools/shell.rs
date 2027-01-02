@@ -24,7 +24,8 @@ pub use jobs::{Jobs, JobsLeft, KeptJob, MoveRefused};
 pub use local::LocalExecutor;
 pub use log::KeptLog;
 pub use oom::{MEMORY_KILL_NOTICE, MemoryKill};
-pub use said::said_in;
+pub(crate) use said::said_in;
+pub use said::said_of;
 pub use sandbox::{
     Confine, Engine, Kept, Probe, Sandbox, SandboxChoice, SandboxError, SandboxState, Unavailable,
     WorkConfinement,
@@ -227,7 +228,15 @@ impl ShellReport {
 
     #[must_use]
     pub fn said(&self) -> Said {
-        said_in(&self.render()).unwrap_or_default()
+        self.said_beside(&self.render())
+    }
+
+    fn said_beside(&self, text: &str) -> Said {
+        match &self.job {
+            Some(job) => said_in(&job.line),
+            None => said_in(text),
+        }
+        .unwrap_or_default()
     }
 
     #[must_use]
@@ -927,7 +936,7 @@ impl Tool for ShellTool {
                 }
             };
             let text = report.render();
-            let said = said_in(&text).unwrap_or_default();
+            let said = report.said_beside(&text);
             let text = ToolOutput::new(text).with_said(said);
             match report.ended {
                 Ended::Cancelled => Err(ToolError::Cancelled {
@@ -941,7 +950,6 @@ impl Tool for ShellTool {
     }
 }
 
-// WHY: a screen row names the log by its folder and file (`logs/shell-3.log`); the model's line keeps the whole path.
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -1902,6 +1910,7 @@ mod tests {
     fn outputs() -> Vec<Captured> {
         let printed = [
             "",
+            "[3] running in the background: pid 41, log /s/logs/shell-3.log.\n",
             "boom\n",
             "one\ntwo",
             "\n \n",
@@ -1988,7 +1997,15 @@ mod tests {
         assert!(all.len() > 10_000, "{}", all.len());
         for report in all {
             let text = report.render();
-            assert_eq!(said_in(&text), Some(said_by_the_fields(&report)), "{text}");
+            assert_eq!(report.said(), said_by_the_fields(&report), "{text}");
+            if report.job.is_none() {
+                assert_eq!(said_in(&text), Some(said_by_the_fields(&report)), "{text}");
+            } else {
+                assert!(
+                    !matches!(said_in(&text), Some(Said::Job(_)) | None),
+                    "{text}"
+                );
+            }
         }
     }
 

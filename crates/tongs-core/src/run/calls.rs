@@ -25,7 +25,7 @@ use crate::tools::{
     Admission, Admitted, Allowance, Answer, ApprovalError, ApprovalRequest, Bar, Effect,
     FROZEN_ERROR_NAME, FROZEN_RESTORE_FAILED_NAME, FrozenRestoreError, FrozenVerdict,
     FrozenViolation, FrozenWatchError, Judgment, Plan, Prepared, ToolError, ToolOutput, Toolbox,
-    does_nothing,
+    does_nothing, said_of,
 };
 use crate::units::{Bytes, Millis};
 use crate::workfolder::{WorkFolder, WorkFolderError, WorkPath};
@@ -1060,6 +1060,12 @@ impl Run<'_, '_> {
                         post_additions,
                     )
                     .await;
+                // WHY: the person reads what the hook left, as the model does and as a reopened session shows it.
+                let said = if filtered_record.is_some() && call.name.as_str() == "shell" {
+                    said_of(&text, exit)
+                } else {
+                    said
+                };
                 let outcome = CallOutcome::Output {
                     exit,
                     bytes: Bytes::of_len(text.len()),

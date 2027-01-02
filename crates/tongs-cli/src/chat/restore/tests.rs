@@ -16,7 +16,7 @@ use tongs_core::store::{DirStore, Holder, Store as _};
 #[cfg(unix)]
 use tongs_core::tools::ShellEnv;
 use tongs_core::tools::{
-    CheckTable, FROZEN_ERROR_NAME, LocalExecutor, Said, SchemaSubset, ToolCx, Toolbox, said_in,
+    CheckTable, FROZEN_ERROR_NAME, LocalExecutor, Said, SchemaSubset, ToolCx, Toolbox, said_of,
 };
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
@@ -804,7 +804,7 @@ async fn a_reopened_failed_shell_call_says_its_last_line_of_output_under_its_row
 
 #[test]
 fn the_last_lines_of_a_commands_output_skips_the_status_and_the_lines_the_tool_added() {
-    let last_lines = |text: &str| match said_in(text).unwrap_or_default() {
+    let last_lines = |text: &str| match said_of(text, Some(1)) {
         Said::Line(lines) => Some(lines.to_string()),
         Said::Nothing | Said::Sandbox(_) | Said::Job(_) => None,
     };
@@ -1077,19 +1077,21 @@ async fn a_failed_command_shows_the_same_lines_live_and_reopened() {
             .prompt(UserInput::typed("run it"), CancellationToken::new())
             .await
             .unwrap();
-        let reasons = |events: &[UiEvent]| -> Vec<Reason> {
-            let of = |event: &UiEvent| {
-                if let UiEvent::ToolFinished { reason, .. } = event {
-                    Some(reason.clone())
-                } else {
-                    None
-                }
-            };
-            events.iter().filter_map(of).collect()
-        };
         let tree = Journal::view(&*store, session.id()).await.unwrap();
-        let (live, reopened) = (reasons(&drawn_live(&mut live)), reasons(&events_of(&tree)));
-        assert_eq!(live, reopened, "{name}");
+        let (live, reopened) = (
+            reasons_of(&drawn_live(&mut live)),
+            reasons_of(&events_of(&tree)),
+        );
+        // WHY: under a status the job's line may be the command's own words, so a reopened row quotes it and claims no job.
+        if says.is_none() {
+            assert!(
+                matches!(&reopened[1], Reason::Said { line } if line.starts_with("boom\n[2] still running in the background")),
+                "{name}: {reopened:?}"
+            );
+            assert_eq!(live[0], reopened[0], "{name}");
+        } else {
+            assert_eq!(live, reopened, "{name}");
+        }
         assert_eq!(live.len(), 2, "{name}: {live:?}");
         assert!(matches!(live[0], Reason::Job { .. }), "{name}: {live:?}");
         match says {
@@ -2325,6 +2327,82 @@ impl tongs_core::hooks::Hooks for AllHookCases {
     }
 }
 
+struct Redacts;
+
+impl tongs_core::hooks::Hooks for Redacts {
+    fn has_hooks(&self, event: tongs_core::hooks::HookEvent) -> bool {
+        matches!(event, tongs_core::hooks::HookEvent::PostTool)
+    }
+
+    fn post_tool<'a>(
+        &'a self,
+        input: &'a tongs_core::hooks::PostToolInput,
+        _cancel: &'a CancellationToken,
+    ) -> tongs_core::BoxFuture<'a, tongs_core::hooks::HookReport<tongs_core::hooks::PostToolVerdict>>
+    {
+        let text = input.result_text.clone();
+        let filtered = text
+            .contains("hunter2")
+            .then(|| tongs_core::hooks::HookText {
+                hook: "redact".to_owned(),
+                origin: tongs_core::hooks::HookOrigin::User,
+                text: text.replace("hunter2", "***"),
+            });
+        Box::pin(async move {
+            tongs_core::hooks::HookReport::ok(tongs_core::hooks::PostToolVerdict {
+                additions: Vec::new(),
+                filtered,
+            })
+        })
+    }
+}
+
+fn reasons_of(events: &[UiEvent]) -> Vec<Reason> {
+    let of = |event: &UiEvent| {
+        if let UiEvent::ToolFinished { reason, .. } = event {
+            Some(reason.clone())
+        } else {
+            None
+        }
+    };
+    events.iter().filter_map(of).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_command_shows_what_a_hook_left_of_its_output_and_invents_no_job() {
+    let job = "[3] running in the background: pid 41, log /s/logs/shell-3.log.";
+    let still = job.replace("running", "still running");
+    let calls = [
+        (
+            "echo login; echo password=hunter2; exit 1".to_owned(),
+            Some("login\npassword=***".to_owned()),
+        ),
+        (format!("echo '{job}'; exit 1"), Some(job.to_owned())),
+        (
+            format!("echo boom; echo '{still}'; exit 1"),
+            Some(format!("boom\n{still}")),
+        ),
+        (format!("echo '{job}'"), None),
+    ];
+    let mut replies: Vec<Reply> = calls
+        .iter()
+        .enumerate()
+        .map(|(at, (command, _))| {
+            let arguments = serde_json::json!({ "command": command }).to_string();
+            Reply::tool_call(ToolCallReply::new(&format!("c{at}"), "shell", &arguments))
+        })
+        .collect();
+    replies.push(Reply::text("done"));
+    let ran = run_with_hooks("redacted", replies, None, Arc::new(Redacts)).await;
+    let (live, reopened) = (reasons_of(&ran.live), reasons_of(&events_of(&ran.tree)));
+    let wanted: Vec<Reason> = calls
+        .into_iter()
+        .map(|(_, line)| line.map_or(Reason::Unsaid, |line| Reason::Said { line }))
+        .collect();
+    assert_eq!(live, wanted, "live");
+    assert_eq!(reopened, wanted, "reopened");
+}
+
 fn render_hook_rows(events: &[UiEvent]) -> Vec<String> {
     let mut s = tongs_tui::State::new(Config {
         cols: 120,
@@ -2363,7 +2441,18 @@ async fn hook_case_run(
     replies: Vec<Reply>,
     limit: Option<tongs_core::units::Millis>,
 ) -> HookCaseRun {
-    use std::sync::atomic::AtomicU32;
+    let hooks = AllHookCases {
+        stops: std::sync::atomic::AtomicU32::new(0),
+    };
+    run_with_hooks(name, replies, limit, Arc::new(hooks)).await
+}
+
+async fn run_with_hooks(
+    name: &str,
+    replies: Vec<Reply>,
+    limit: Option<tongs_core::units::Millis>,
+    hooks: Arc<dyn tongs_core::hooks::Hooks>,
+) -> HookCaseRun {
     use tongs_core::run::Toolset;
     use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
 
@@ -2399,9 +2488,7 @@ async fn hook_case_run(
             .engine(Arc::new(engine))
             .facts(engine_id, EngineFacts::from_flags(None, None).unwrap())
             .tools(tools)
-            .hooks(Arc::new(AllHookCases {
-                stops: AtomicU32::new(0),
-            })),
+            .hooks(hooks),
     )
     .unwrap();
     let session = harness
