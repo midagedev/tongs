@@ -1547,7 +1547,7 @@ pub(crate) fn tool_failed_edit() -> Vec<Msg> {
         },
         Some(4),
         Reason::Said {
-            line: "no_match: the text to replace is not in src/parse.rs".to_owned(),
+            line: "the text to replace is not in src/parse.rs (no_match)".to_owned(),
         },
     )
     .wait(160);
@@ -1560,7 +1560,7 @@ pub(crate) fn tool_failed_edit() -> Vec<Msg> {
         },
         Some(2),
         Reason::Said {
-            line: "outside_work_folder: /etc/hosts is outside the work folder".to_owned(),
+            line: "/etc/hosts is outside the work folder (outside_work_folder)".to_owned(),
         },
     )
     .wait(160);

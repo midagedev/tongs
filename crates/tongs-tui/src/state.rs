@@ -1160,7 +1160,8 @@ impl State {
                 return;
             }
             self.close_fold();
-            let end = ToolEnd::Outcome(outcome);
+            let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
+            let end = ToolEnd::above(outcome, why.as_ref());
             let shown =
                 command::split(&tool.name, tool.command.as_deref(), self.cols, self.palette);
             let command = shown.first;
@@ -1198,7 +1199,6 @@ impl State {
                     self.cols,
                     self.palette,
                 );
-                let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
                 std::iter::once(row).chain(shown.later).chain(why).collect()
             }
         } else {
@@ -3585,13 +3585,13 @@ mod tests {
                 ToolOutcome::Failed {
                     name: "no_match".to_owned()
                 },
-                said("no_match: the text to replace is not in src/a.rs")
+                said("the text to replace is not in src/a.rs (no_match)")
             ),
             [
-                "! edit src/a.rs  failed: no_match  1s",
-                "  no_match: the text to replace is not in src/a.rs"
+                "! edit src/a.rs  failed  1s",
+                "  the text to replace is not in src/a.rs (no_match)"
             ],
-            "a tool that failed by name says its first sentence"
+            "a tool that failed by name says its first sentence, and the name once"
         );
         assert_eq!(
             finished_rows(
@@ -3653,6 +3653,34 @@ mod tests {
                 "{outcome:?} has its one row and no reason row: {rows:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_reason_cut_before_its_name_leaves_the_name_in_the_row_above() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        let said = |line: &str| Reason::Said {
+            line: line.to_owned(),
+        };
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                30,
+                "edit",
+                "src/a.rs",
+                ToolOutcome::Failed {
+                    name: "no_match".to_owned()
+                },
+                said("the text to replace is nowhere in the whole of the file src/a.rs (no_match)")
+            ),
+            [
+                "! edit src/a.rs  failed: no_match  1s",
+                "  the text to replace is nowhere in the whole of the file s…"
+            ],
+            "where the reason is cut before the name, the row above keeps it"
+        );
     }
 
     #[test]

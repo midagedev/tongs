@@ -721,7 +721,37 @@ pub(crate) fn resume_card(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ToolEnd {
     Outcome(ToolOutcome),
+    FailedAsSaidBelow,
     Unknown,
+}
+
+impl ToolEnd {
+    pub(crate) fn above(outcome: ToolOutcome, reason: Option<&Line>) -> ToolEnd {
+        match &outcome {
+            ToolOutcome::Failed { name }
+                if failed_by_name(name) && reason.is_some_and(|row| row.plain().contains(name)) =>
+            {
+                ToolEnd::FailedAsSaidBelow
+            }
+            ToolOutcome::Failed { .. }
+            | ToolOutcome::Done { .. }
+            | ToolOutcome::Rejected
+            | ToolOutcome::DeniedByRule
+            | ToolOutcome::DeniedByHook { .. }
+            | ToolOutcome::PlanMode
+            | ToolOutcome::NeedsApproval
+            | ToolOutcome::Frozen
+            | ToolOutcome::Cancelled
+            | ToolOutcome::Interrupted
+            | ToolOutcome::NotRun => ToolEnd::Outcome(outcome),
+        }
+    }
+}
+
+const FAILED_BY_NAME: &str = "failed: ";
+
+fn failed_by_name(name: &str) -> bool {
+    !name.is_empty() && failed_words(name).starts_with(FAILED_BY_NAME)
 }
 
 pub(crate) fn failed_words(name: &str) -> String {
@@ -732,7 +762,7 @@ pub(crate) fn failed_words(name: &str) -> String {
         "todo_text_not_one_line" => "item not one line".to_owned(),
         "todo_two_doing" => "two items doing".to_owned(),
         "todo_no_such_item" => "no such item".to_owned(),
-        other => format!("failed: {}", clean(other)),
+        other => format!("{FAILED_BY_NAME}{}", clean(other)),
     }
 }
 
@@ -751,6 +781,7 @@ fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
             ("✗ ", Role::Error, format!("exit {code}"))
         }
         ToolEnd::Outcome(ToolOutcome::Failed { name }) => ("! ", Role::Error, failed_words(name)),
+        ToolEnd::FailedAsSaidBelow => ("! ", Role::Error, "failed".to_owned()),
         ToolEnd::Outcome(ToolOutcome::Rejected) => ("⊘ ", Role::Warn, "rejected".to_owned()),
         ToolEnd::Outcome(ToolOutcome::DeniedByRule) => {
             ("⊘ ", Role::Warn, "denied by rule".to_owned())
