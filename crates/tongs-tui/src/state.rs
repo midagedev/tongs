@@ -3354,7 +3354,7 @@ mod tests {
         );
     }
 
-    fn print_the_cost_of_frames(change: &str, tool: &str, ask: Ask) {
+    fn print_the_cost_of_frames(change: &str, tool: &str, question: Ask) {
         let mut s = state(100, 30);
         type_text(&mut s, "change it");
         enter(&mut s);
@@ -3363,7 +3363,7 @@ mod tests {
             UiEvent::ApprovalRequested {
                 id: 7,
                 tool: tool.to_owned(),
-                ask,
+                ask: question,
                 always: None,
                 guard: None,
             },
