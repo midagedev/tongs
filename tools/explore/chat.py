@@ -531,12 +531,15 @@ class Person:
                 self.cleared |= set(MARK.findall(self.chat.screen.composer())) | self.undrawn()
                 self.chat.write("\x03")
                 self.chat.settle_keys()
+        if self.chat.child.poll() is not None:
+            self.chat.drain()
 
     def rest(self, what):
         """Lets the chat come to rest: closes a view, allows a card that is left, and waits for the turns and the queue."""
         chat, end, closes = self.chat, time.monotonic() + REST_S, 0
         while time.monotonic() < end:
             if chat.child.poll() is not None:
+                chat.drain()
                 raise Stuck(f"alive: the chat ended by itself {what}, status {chat.child.returncode}")
             if not chat.quiet() or self.play.active:
                 chat.pump(0.01)
