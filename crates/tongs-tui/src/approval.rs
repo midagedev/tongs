@@ -5,9 +5,9 @@ use unicode_segmentation::GraphemeCursor;
 
 use crate::buffer::Buffer;
 use crate::command;
+use crate::diff_blanks::{changed_line, tabs_of};
 use crate::event::{Ask, Mono};
 use crate::highlight::{HlState, Lang, highlight_line};
-use crate::lookalike::{lines_to_spell_out, spelled_out};
 use crate::mcp_call::shown_name;
 use crate::msg::{Decision, Key, KeyCode};
 use crate::sessions::{hints, put_pair};
@@ -254,7 +254,7 @@ fn diff_size(diff: &str) -> (usize, usize) {
     (added, removed)
 }
 
-fn diff_lines(diff: &str) -> impl Iterator<Item = &str> {
+fn diff_lines(diff: &str) -> impl Iterator<Item = &str> + Clone {
     let mut in_hunk = false;
     diff.split_terminator('\n').filter(move |line| {
         in_hunk |= line.starts_with("@@");
@@ -385,7 +385,6 @@ enum DiffItem<'d> {
     Row {
         side: Side,
         number: Option<u32>,
-        raw: &'d str,
         body: Cow<'d, str>,
     },
     Mark {
@@ -394,6 +393,7 @@ enum DiffItem<'d> {
 }
 
 fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
+    let tabs = tabs_of(&diff_lines(diff));
     let mut items = Vec::new();
     let mut lines: Option<(u32, u32)> = None;
     let mut max_num = 0u32;
@@ -433,8 +433,10 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
         items.push(DiffItem::Row {
             side,
             number,
-            raw: body,
-            body: clean_cow(body.strip_suffix('\r').unwrap_or(body)),
+            body: match side {
+                Side::Both => clean_cow(body.strip_suffix('\r').unwrap_or(body)),
+                Side::Removed | Side::Added => changed_line(body, tabs),
+            },
         });
     }
     (items, max_num)
@@ -722,44 +724,7 @@ impl<'d> DiffRows<'d> {
             let says_a_line = look.digits.is_none() && at.is_some_and(|at| at > 1);
             items.drain(..parts - usize::from(says_a_line));
         }
-        let mut rows = Self { items, look };
-        rows.spell_out_lookalikes();
-        rows
-    }
-
-    fn spell_out_lookalikes(&mut self) {
-        let mut at = 0;
-        while at < self.items.len() {
-            let block = self.block_at(at);
-            if block.removed.is_empty() {
-                at += 1;
-                continue;
-            }
-            at = block.added.end.max(block.removed.end);
-            let (removed, added) = (self.raw(&block.removed), self.raw(&block.added));
-            let spelled = lines_to_spell_out(&removed, &added);
-            for (at, _) in block
-                .removed
-                .chain(block.added)
-                .zip(spelled)
-                .filter(|(_, spelled)| *spelled)
-            {
-                if let Some(DiffItem::Row { raw, body, .. }) = self.items.get_mut(at) {
-                    *body = Cow::Owned(spelled_out(raw));
-                }
-            }
-        }
-    }
-
-    fn raw(&self, rows: &Range<usize>) -> Vec<&'d str> {
-        let items = self.items.get(rows.clone()).unwrap_or_default();
-        items
-            .iter()
-            .filter_map(|item| match item {
-                DiffItem::Row { raw, .. } => Some(*raw),
-                DiffItem::Hunk { .. } | DiffItem::Mark { .. } => None,
-            })
-            .collect()
+        Self { items, look }
     }
 
     fn len(&self) -> usize {
@@ -822,9 +787,7 @@ impl<'d> DiffRows<'d> {
                         out.push(self.look.mark(text));
                     }
                 }
-                DiffItem::Row {
-                    side, number, body, ..
-                } => {
+                DiffItem::Row { side, number, body } => {
                     if *side == Side::Removed && at >= block.added.end {
                         block = self.block_at(at);
                     }
@@ -858,9 +821,7 @@ impl<'d> DiffRows<'d> {
                 let row = plain.mark(text);
                 wrap_cells(&row.line, &row.hang, width).len()
             }
-            DiffItem::Row {
-                side, number, body, ..
-            } => {
+            DiffItem::Row { side, number, body } => {
                 let lead = plain.code_from();
                 if lead < width {
                     return wrapped_count(body, (width - lead, width), hang_within(lead, width));
@@ -2034,37 +1995,86 @@ mod tests {
         DiffRows::new(diff, lang, inner, palette).rows(0, usize::MAX, None)
     }
 
+    fn change_of(removed: &[&str], added: &[&str]) -> String {
+        let (old, new) = (removed.len() + 1, added.len() + 1);
+        let mut diff = format!("--- a/f\n+++ b/f\n@@ -1,{old} +1,{new} @@\n \tkept\n");
+        for (sign, lines) in [('-', removed), ('+', added)] {
+            for line in lines {
+                diff.push(sign);
+                diff.push_str(line);
+                diff.push('\n');
+            }
+        }
+        diff
+    }
+
     #[test]
-    fn a_tab_made_four_spaces_shows_in_a_change_and_the_card_and_its_whole_view_agree() {
-        let diff = "--- a/Makefile\n+++ b/Makefile\n@@ -1,3 +1,3 @@\n all:\n-\tcc -o a a.c\n+    cc -o a a.c\n \techo done\n";
-        for lang in [Lang::Plain, Lang::Rust] {
-            let rows = rich_diff_rows(diff, lang, 60, palette());
-            let text: Vec<String> = rows
-                .iter()
-                .flat_map(|row| plain(std::slice::from_ref(&row.line)))
-                .collect();
-            assert_eq!(
-                text,
-                [
-                    " 1   all:",
-                    " 2 - ␉cc -o a a.c",
-                    " 2 +     cc -o a a.c",
-                    " 3       echo done"
-                ]
-            );
+    fn a_change_shows_its_blanks_where_they_could_be_missed_and_the_count_is_the_rows() {
+        let cases: [(&[&str], &[&str], &[&str]); 11] = [
+            (
+                &["\tcc a.c"],
+                &["# note", "    cc -O2 a.c"],
+                &["␉   cc a.c", "# note", "    cc -O2 a.c"],
+            ),
+            (
+                &["id1\tname1"],
+                &["id2    name2"],
+                &["id1␉   name1", "id2    name2"],
+            ),
+            (
+                &["\tcc a.c", "    echo b", "x"],
+                &["y", "\techo b", "    cc a.c"],
+                &[
+                    "␉   cc a.c",
+                    "    echo b",
+                    "x",
+                    "y",
+                    "␉   echo b",
+                    "    cc a.c",
+                ],
+            ),
+            (
+                &[],
+                &["ok = \"admin\u{200b}\"", "\tx"],
+                &[r#"ok = "admin\u{200b}""#, "    x"],
+            ),
+            (&["Note: x"], &["⚠️ Note: x"], &["Note: x", "⚠️ Note: x"]),
+            (&["a"], &["👩🏽‍💻 ❤️‍🔥 1️⃣ 🏴‍☠️"], &["a", "👩🏽‍💻 ❤️‍🔥 1️⃣ 🏴‍☠️"]),
+            (
+                &["ad\u{200d}min\u{fe0f}"],
+                &["⚠\u{fe0f}\u{fe0f}\u{200d}x"],
+                &[r"ad\u{200d}min\u{fe0f}", "⚠️\\u{fe0f}\\u{200d}x"],
+            ),
+            (
+                &["a\u{a0}b"],
+                &["a\u{3000}b"],
+                &[r"a\u{a0}b", r"a\u{3000}b"],
+            ),
+            (&["a\r"], &["a"], &["a␍", "a"]),
+            (
+                &["\treturn nil, err"],
+                &["\treturn nil, wrap(err)"],
+                &["    return nil, err", "    return nil, wrap(err)"],
+            ),
+            (&["\tgone", "\t\tgone"], &[], &["    gone", "        gone"]),
+        ];
+        for (removed, added, shown) in cases {
+            let diff = change_of(removed, added);
+            for lang in [Lang::Plain, Lang::Rust] {
+                let rows = rich_diff_rows(&diff, lang, 60, palette());
+                let lines: Vec<Line> = rows.into_iter().map(|row| row.line).collect();
+                let text = plain(&lines);
+                let bodies: Vec<&str> = text.iter().map(|row| &row[5..]).collect();
+                assert_eq!(bodies[0], "    kept", "the row that did not change");
+                assert_eq!(bodies[1..], *shown, "{removed:?} to {added:?}");
+            }
+            let path = "f.rs".to_owned();
+            let ask = Ask::Diff { path, diff };
+            let card = Approval::new(1, "edit".to_owned(), ask, None, Mono(0));
+            for width in 3..40 {
+                whole_rows(&card, width, palette());
+            }
         }
-        let ask = Ask::Diff {
-            path: "Makefile".to_owned(),
-            diff: diff.to_owned(),
-        };
-        let card = Approval::new(1, "edit".to_owned(), ask, None, Mono(0));
-        for width in [14, 20, 40, 80] {
-            let whole = whole_rows(&card, width, palette());
-            let whole = plain(&whole).concat();
-            assert!(whole.contains('␉'), "{width}: {whole}");
-        }
-        let small = plain(&approval_rows(&card, 20, 80, palette())).join("\n");
-        assert!(small.contains("␉cc"), "{small}");
     }
 
     fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
