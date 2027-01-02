@@ -116,3 +116,19 @@ fn every_place_that_shows_a_command_shows_each_space_and_tab_of_it() {
         assert!(screen.contains(&wanted), "{place}:\n{screen}");
     }
 }
+
+#[test]
+fn a_hooks_reason_in_korean_wraps_with_no_sign() {
+    let reason = "이 명령은 작업 폴더 밖의 파일을 지우므로 먼저 확인해 주세요 ".repeat(4);
+    let ask = format!(
+        r#"{{"event":"approval_requested","id":1,"tool":"shell","ask":{{"kind":"command","command":"ls","folder":null}},"guard":"{}"}}"#,
+        reason.trim()
+    );
+    let turn = r#"{"event":"turn_started"}"#.to_owned();
+    for lead in ["", "a"] {
+        let ask = ask.replace("이 명령은", &format!("{lead}이 명령은"));
+        let screen = shown(&[turn.clone(), ask], &[Key::char('v')]);
+        assert!(screen.contains("확인해"), "the reason is there:\n{screen}");
+        assert!(!screen.contains('\u{2420}'), "{screen}");
+    }
+}

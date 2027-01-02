@@ -9,8 +9,8 @@ use crate::sessions::{hints, put_pair};
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{
-    Long, clean, display_width, exact, exact_lines, prefix_within, suffix_within, wrap_exact,
-    wrap_words,
+    HANG_MIN_ROOM, Long, clean, command_lines, display_width, exact, exact_lines, prefix_within,
+    suffix_within, wrap_exact, wrap_words,
 };
 
 pub(crate) const ARM_MS: u64 = 400;
@@ -948,25 +948,9 @@ fn body_row(arm: Arm, content: &Line, width: u16, palette: Palette) -> Line {
 }
 
 fn command_parts(text: &str, inner: u16, palette: Palette) -> Vec<Line> {
-    let code = palette.style(Role::Code);
-    exact_lines(command::body(text))
-        .split('\n')
-        .flat_map(|line| {
-            let cleaned = clean(line);
-            let words = cleaned.trim_start_matches(' ');
-            let indent = u16::try_from(cleaned.len() - words.len()).unwrap_or(u16::MAX);
-            let hang = if indent.saturating_add(HANG_MIN_ROOM) <= inner {
-                indent
-            } else {
-                0
-            };
-            let pad = " ".repeat(usize::from(hang));
-            let words = if hang == indent { words } else { &cleaned };
-            wrap_exact(words, inner - hang, Long::OnItsOwnRow)
-                .into_iter()
-                .map(move |part| Line::styled(&format!("{pad}{part}"), code))
-                .collect::<Vec<_>>()
-        })
+    command_lines(command::body(text), inner)
+        .iter()
+        .map(|row| Line::styled(row, palette.style(Role::Code)))
         .collect()
 }
 
@@ -1021,7 +1005,7 @@ fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
         .guard
         .iter()
         .flat_map(|guard| {
-            wrap_exact(&clean(&exact_lines(guard)), inner, Long::OnItsOwnRow)
+            wrap_words(&clean(guard), inner)
                 .into_iter()
                 .map(|part| Line::styled(&part, palette.style(Role::Warn)))
         })
@@ -1237,7 +1221,6 @@ fn whole_inner(width: u16) -> u16 {
     width.saturating_sub(2).max(1)
 }
 
-const HANG_MIN_ROOM: u16 = 4;
 const COMMAND_MARK_CELLS: u16 = 2;
 
 fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
@@ -2614,6 +2597,7 @@ mod tests {
             None,
             Some("protected: .git".to_owned()),
             Some(HOOK.to_owned()),
+            Some("이 명령은 작업 폴더 밖의 파일을 지우므로 먼저 확인해 주세요".to_owned()),
             Some(STOPS.to_owned()),
             Some(format!("{STOPS} · {HOOK}")),
         ];
@@ -2632,7 +2616,7 @@ mod tests {
     }
 
     fn told(text: &str) -> String {
-        clean(text)
+        clean(&exact_lines(text))
             .chars()
             .filter(|c| !c.is_whitespace() && !('\u{2400}'..='\u{243f}').contains(c))
             .collect()

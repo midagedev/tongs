@@ -23,6 +23,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   and is not cut. A hook's reason and what a `shell` call does to jobs stand above the command, and a card that cuts one says so. A change with no preview names its file. In `tongs-tui`, `ANY_CALL` is new.
 - **A command and a path are shown with every space.** The approval card, its whole view and the `!` line drew `rm -rf "Client  A"` as `"Client A"`, which is another folder. Spaces are kept now.
   A tab is drawn as `␉`, and a space that the end of a row or of a line would hide as `␠`. The rows of a call, `/inspect`, `/jobs` and the hooks listed by `/hooks` do the same.
+  A hook's reason, a thought and a command's output wrap as plain text.
 - **A very long word no longer ends the chat.** A command, an argument, a hook's reason, a title or an answer with a word of some 65,000 characters or more (`echo <base64> | base64 -d > f`) stopped
   `tongs chat` with a panic. The time to wrap such a word grows with its length now and not with its square.
 - **A row shows its outcome at a glance.** The time is always dim and only a failure is red, and the error's name is said once. A stop check that passed has a green `✓` row, one that failed a red `✗` row.

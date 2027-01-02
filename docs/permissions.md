@@ -285,8 +285,10 @@ the card offers `y`, `n` and `v`, and `a` does nothing. In the whole view the sa
 as you scroll, and the one-row card never offers it. A warning stands above what it warns of, and where a small card has to cut one,
 the row that counts what is missing says `with a warning`.
 
-A command and a path are shown with every space they have. A tab is drawn as `␉`. A space is drawn as `␠` where it could not be
-seen: at the end of a line, before the first word of a path, or where a row ends inside a run of two or more.
+A command and a path are shown with every space they have. A tab is drawn as `␉`. A space is drawn as `␠` where it could
+not be seen: at the end of a line, before the first word of a path, or where a row ends inside a run of two or more. The
+reason a hook gives, a thought and what a command printed are text to read, not to decide on letter by letter: they wrap
+at their words and carry no such sign.
 
 ## Headless: `tongs run PROMPT`
 

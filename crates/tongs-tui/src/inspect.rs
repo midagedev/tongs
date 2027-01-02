@@ -9,7 +9,9 @@ use crate::sessions::{hints, put_pair};
 use crate::status::elapsed;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
-use crate::width::{Long, clean, exact, exact_lines, first_line, wrap_exact};
+use crate::width::{
+    HANG_MIN_ROOM, clean, command_lines, display_width, exact, first_line, wrap_words,
+};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_BYTES: usize = 64 * 1024;
@@ -79,8 +81,25 @@ impl EntryKind {
 pub(crate) struct InspectEntry {
     kind: EntryKind,
     title: String,
+    about: String,
+    command: String,
     body: String,
     took_ms: Option<u64>,
+}
+
+impl InspectEntry {
+    fn size(&self) -> usize {
+        self.title.len() + self.about.len() + self.command.len() + self.body.len()
+    }
+
+    fn rows(&self, width: u16) -> Vec<String> {
+        let mut rows = wrap_body(&self.about, width);
+        if !self.command.is_empty() {
+            rows.extend(command_lines(&self.command, width));
+        }
+        rows.extend(wrap_body(&self.body, width));
+        rows
+    }
 }
 
 #[derive(Debug, Default)]
@@ -154,6 +173,8 @@ impl InspectLog {
         self.push_entry(InspectEntry {
             kind: EntryKind::Thought,
             title: clean(&title),
+            about: String::new(),
+            command: String::new(),
             body: cap_utf8(trimmed, MAX_ENTRY_BYTES),
             took_ms: Some(took_ms),
         });
@@ -172,30 +193,30 @@ impl InspectLog {
             Some(cmd) if !cmd.is_empty() => format!("{name} {}", command::headline(&exact(cmd))),
             _ => name.to_owned(),
         };
-        let mut body = format!("tool: {name}\nstatus: {outcome}");
+        let mut about = format!("tool: {name}\nstatus: {outcome}");
         if let Some(filter) = filtered {
-            body.push_str("\nfiltered by hook ");
-            body.push_str(&clean(&filter.hook));
-            body.push_str(": ");
-            body.push_str(&format_commas(filter.original_bytes));
-            body.push_str(" → ");
-            body.push_str(&format_commas(filter.filtered_bytes));
-            body.push_str(" bytes");
+            about.push_str("\nfiltered by hook ");
+            about.push_str(&clean(&filter.hook));
+            about.push_str(": ");
+            about.push_str(&format_commas(filter.original_bytes));
+            about.push_str(" → ");
+            about.push_str(&format_commas(filter.filtered_bytes));
+            about.push_str(" bytes");
         }
         if let Some(reason) = reason {
-            body.push_str("\nreason: ");
-            body.push_str(&clean(reason.trim()));
+            about.push_str("\nreason: ");
+            about.push_str(&clean(reason.trim()));
         }
-        if let Some(cmd) = command
-            && !cmd.is_empty()
-        {
-            body.push_str("\ncommand:\n");
-            body.push_str(&exact_lines(cmd));
+        let command = command.unwrap_or("");
+        if !command.is_empty() {
+            about.push_str("\ncommand:");
         }
         self.push_entry(InspectEntry {
             kind: EntryKind::Tool,
             title: clean(&title),
-            body: cap_utf8(&body, MAX_ENTRY_BYTES),
+            about: cap_utf8(&about, MAX_ENTRY_BYTES),
+            command: cap_utf8(command, MAX_ENTRY_BYTES),
+            body: String::new(),
             took_ms,
         });
     }
@@ -207,7 +228,7 @@ impl InspectLog {
         output: &str,
         took_ms: Option<u64>,
     ) {
-        let mut body = format!("$ {}\nstatus: {summary}", exact(command));
+        let mut body = format!("status: {summary}");
         let trimmed = output.trim_end();
         if !trimmed.is_empty() {
             body.push_str("\n\n");
@@ -216,22 +237,22 @@ impl InspectLog {
         self.push_entry(InspectEntry {
             kind: EntryKind::Shell,
             title: clean(&exact(command)),
+            about: String::new(),
+            command: cap_utf8(&format!("$ {command}"), MAX_ENTRY_BYTES),
             body: cap_utf8(&body, MAX_ENTRY_BYTES),
             took_ms,
         });
     }
 
     fn push_entry(&mut self, entry: InspectEntry) {
-        let size = entry.title.len() + entry.body.len();
+        let size = entry.size();
         self.entries.push_front(entry);
         self.total_bytes = self.total_bytes.saturating_add(size);
         while self.entries.len() > MAX_ENTRIES
             || (self.total_bytes > MAX_BYTES && self.entries.len() > 1)
         {
             if let Some(old) = self.entries.pop_back() {
-                self.total_bytes = self
-                    .total_bytes
-                    .saturating_sub(old.title.len() + old.body.len());
+                self.total_bytes = self.total_bytes.saturating_sub(old.size());
             } else {
                 break;
             }
@@ -377,7 +398,7 @@ impl InspectView {
                 y += 1;
             }
             let wrap_w = w.saturating_sub(4).max(1);
-            let wrapped = wrap_body(&entry.body, wrap_w);
+            let wrapped = entry.rows(wrap_w);
             let has_header = y + 1 < body_limit;
             let body_top = if has_header { y + 1 } else { y };
             let content_top = if has_header && body_top + 1 < body_limit && h >= 14 {
@@ -622,10 +643,6 @@ fn format_list_row(entry: &InspectEntry, selected: bool, width: u16, palette: Pa
     }
 }
 
-// PIN(2026-12-14): design value, the room `approval.rs` keeps for a hung row (`HANG_MIN_ROOM`): a wrapped line keeps its
-// indent while this many cells of text still fit beside it.
-const INDENT_MIN_ROOM: u16 = 4;
-
 fn wrap_body(body: &str, width: u16) -> Vec<String> {
     let mut out = Vec::new();
     for raw in body.lines() {
@@ -636,14 +653,18 @@ fn wrap_body(body: &str, width: u16) -> Vec<String> {
             continue;
         }
         let indent = u16::try_from(cleaned.len() - text.len()).unwrap_or(u16::MAX);
-        let indent = if indent.saturating_add(INDENT_MIN_ROOM) <= width {
+        let indent = if indent.saturating_add(HANG_MIN_ROOM) <= width {
             indent
         } else {
             0
         };
         let pad = " ".repeat(usize::from(indent));
+        if display_width(text) <= width - indent {
+            out.push(format!("{pad}{text}"));
+            continue;
+        }
         out.extend(
-            wrap_exact(text, width - indent, Long::OnItsOwnRow)
+            wrap_words(text, width - indent)
                 .into_iter()
                 .map(|row| format!("{pad}{row}")),
         );
@@ -704,10 +725,10 @@ mod tests {
             None,
             Some(900),
         );
-        let bodies: Vec<&str> = log
+        let bodies: Vec<String> = log
             .entries
             .iter()
-            .map(|entry| entry.body.as_str())
+            .map(|entry| entry.rows(200).join("\n"))
             .collect();
         assert_eq!(
             bodies[0],
@@ -719,5 +740,37 @@ mod tests {
             "a call with nothing to say has no reason line: {}",
             bodies[1]
         );
+    }
+
+    #[test]
+    fn only_the_command_of_an_entry_is_drawn_exactly_and_output_and_prose_carry_no_sign() {
+        let deep = format!("{}rm  x", " ".repeat(60));
+        let command = format!("ls\n{deep}\ncp a\r\nmv \"ClientA\"");
+        let padded =
+            "CONTAINER ID   IMAGE          \n3f2a1b         한글 이미지 이름이 아주 긴 것   ";
+        let prose = "이 명령은 작업 폴더 밖의 파일을 지우므로 먼저 확인해 주세요";
+        for width in 2..80 {
+            let mut log = InspectLog::default();
+            log.push_shell(&command, "exit 0", padded, None);
+            log.push_tool("shell", Some(&command), "exit 1", Some(prose), None, None);
+            log.push_thought(prose, 1, 1);
+            let rows: Vec<Vec<String>> = log.entries.iter().map(|e| e.rows(width)).collect();
+            assert!(
+                !rows[0].concat().contains('\u{2420}'),
+                "a thought at {width}"
+            );
+            let (about, drawn) = (&rows[1], rows[1].concat());
+            let at = drawn.find("command:").expect("the command follows");
+            assert!(!drawn[..at].contains('\u{2420}'), "a reason at {width}");
+            let tail = about.concat();
+            assert!(tail.contains('\u{240d}'), "{width}: {about:?}");
+            let drawn = rows[2].concat();
+            let at = drawn.find("status:").unwrap_or(drawn.len());
+            assert!(!drawn[at..].contains('\u{2420}'), "output at {width}");
+            if width == 40 {
+                let blanks = drawn[..at].matches([' ', '\u{2420}']).count();
+                assert!(blanks >= 60, "the deep indent is there: {:?}", rows[2]);
+            }
+        }
     }
 }

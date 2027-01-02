@@ -331,6 +331,28 @@ pub(crate) fn wrap_exact(text: &str, width: u16, long: Long) -> Vec<String> {
     rows.done()
 }
 
+// PIN(2026-12-14): design value. A wrapped line keeps its indent while this many cells of text still fit beside it.
+pub(crate) const HANG_MIN_ROOM: u16 = 4;
+
+// WHY: one way to draw a command, on the card that asks about it and in the inspector that says what ran.
+pub(crate) fn command_lines(command: &str, width: u16) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in exact_lines(command).split('\n') {
+        let line = clean(line);
+        let words = line.trim_start_matches(' ');
+        let indent = u16::try_from(line.len() - words.len()).unwrap_or(u16::MAX);
+        let (pad, words) = if indent.saturating_add(HANG_MIN_ROOM) <= width {
+            (indent, words)
+        } else {
+            (0, line.as_str())
+        };
+        let lead = " ".repeat(usize::from(pad));
+        let parts = wrap_exact(words, width - pad, Long::OnItsOwnRow);
+        rows.extend(parts.iter().map(|part| format!("{lead}{part}")));
+    }
+    rows
+}
+
 impl Rows {
     fn takes(&self, word: &str, beside: u16, long: Long) -> bool {
         let is_long = prefix_within(word, self.width).len() < word.len();
