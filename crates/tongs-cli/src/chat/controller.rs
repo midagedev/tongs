@@ -264,7 +264,6 @@ pub(crate) struct Opening {
     pub(crate) replay: Replay,
     pub(crate) info: Vec<String>,
     pub(crate) notes: Vec<String>,
-    pub(crate) budget: Option<String>,
     pub(crate) start_mode: Option<ApprovalMode>,
 }
 
@@ -643,7 +642,6 @@ impl Controller {
     pub(crate) fn open(&mut self, opening: Opening) {
         self.home = opening.home;
         self.header = Some(opening.header);
-        self.budget = opening.budget;
         self.enter(
             opening.session,
             opening.replay,
@@ -676,6 +674,7 @@ impl Controller {
         self.here = Here::new(self.home.clone());
         self.context = self.context.armed();
         self.here.tools = std::mem::take(&mut replay.tools);
+        self.budget = replay.budget.take();
         let recorded = replay.mode;
         if let Some(Header {
             model,

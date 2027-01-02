@@ -944,19 +944,13 @@ impl Afloat<'_> {
             reasoning: self.engaged.basis.settings.reasoning,
             effort: effort.clone(),
         };
-        let (session, replay, began) = match Self::open_session(open, signals).await? {
+        let (session, mut replay, began) = match Self::open_session(open, signals).await? {
             Ok(started) => started,
             Err(exit) => return Ok(Err(exit)),
         };
-        let budget = crate::effort::default_row(&session, &effort).map_err(Failure::Open)?;
-        // WHY: a budget the engine refused or did not answer for is a fallback, which stays in sight (R4).
-        let (fell_back, budget): (Option<String>, Option<String>) =
-            if budget == effort.unlearned_line() {
-                (budget, None)
-            } else {
-                (None, budget)
-            };
-        info.extend(fell_back);
+        let budget = crate::effort::budget_rows(&session, &effort).map_err(Failure::Open)?;
+        info.extend(budget.fell_back);
+        replay.budget = budget.in_force;
         let first = session.id();
         let rules = if self.args.no_tools {
             Vec::new()
@@ -981,7 +975,6 @@ impl Afloat<'_> {
                 replay,
                 info,
                 notes: self.engaged.notes(&engine_id, notes),
-                budget,
                 start_mode: self.args.mode,
             },
             session,

@@ -6781,6 +6781,12 @@ fn a_chat_on_a_budget_engine_with_no_effort_says_its_default_at_the_start_and_at
         "/config says what the engine is asked for:\n{}",
         chat.text()
     );
+    chat.keys(b"/new\r")?;
+    chat.expect("new session · the old one stays")?;
+    chat.keys(b"/config\r")?;
+    chat.until("the new session's budget in /config", |text| {
+        one_line(text).matches(DEFAULT_ROW).count() == 2
+    })?;
     chat.keys(b"hello\r")?;
     chat.expect("One says.")?;
     chat.until_turn_over("start › hello")?;

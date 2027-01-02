@@ -926,6 +926,28 @@ pub(crate) fn default_row(
     Ok(settled.asked_line())
 }
 
+pub(crate) struct BudgetRows {
+    pub(crate) fell_back: Option<String>,
+    pub(crate) in_force: Option<String>,
+}
+
+// WHY: a budget the engine refused or did not answer for is a fallback, which stays in sight (R4); the others are in /config.
+pub(crate) fn budget_rows(
+    session: &Session,
+    settled: &Settled,
+) -> Result<BudgetRows, SessionError> {
+    let row = default_row(session, settled)?;
+    let (fell_back, in_force) = if row == settled.unlearned_line() {
+        (row, None)
+    } else {
+        (None, row)
+    };
+    Ok(BudgetRows {
+        fell_back,
+        in_force,
+    })
+}
+
 fn header_is_off(session: &Session) -> Result<bool, SessionError> {
     let settings = session.render_settings()?;
     Ok(settings.is_some_and(|text| {

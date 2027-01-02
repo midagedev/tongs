@@ -774,7 +774,6 @@ fn opening(began: Began) -> Opening {
         replay: Replay::default(),
         info: Vec::new(),
         notes: Vec::new(),
-        budget: None,
         start_mode: None,
     }
 }
@@ -1053,6 +1052,7 @@ fn a_switch_draws_the_uis_switch_line_then_the_path_it_went_to_and_keeps_the_com
             shown: at_one(&Target::Switch(head("b1"))),
             replay: Some(Replay {
                 todo: tongs_tui::TodoList::default(),
+                budget: None,
                 messages: vec![
                     Msg::Event(UiEvent::UserMessage {
                         text: "other two".into(),
@@ -1583,6 +1583,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
     );
     let transcript = Replay {
         todo: tongs_tui::TodoList::default(),
+        budget: None,
         messages: vec![
             Msg::Event(UiEvent::UserMessage {
                 text: "an earlier question".into(),
@@ -1821,6 +1822,7 @@ fn an_edit_outlives_a_switch_whose_path_is_drawn_again_and_enter_still_sends_its
         shown: at_one(&Target::Switch(head("b1"))),
         replay: Some(Replay {
             todo: tongs_tui::TodoList::default(),
+            budget: None,
             messages: vec![
                 Msg::Event(UiEvent::UserMessage {
                     text: "other two".into(),
@@ -1898,6 +1900,7 @@ fn an_edit_ends_when_another_session_opens_and_a_message_sent_meanwhile_goes_the
     rig.key(Key::plain(KeyCode::Enter));
     let transcript = Replay {
         todo: tongs_tui::TodoList::default(),
+        budget: None,
         messages: vec![
             Msg::Event(UiEvent::UserMessage {
                 text: "an earlier question".into(),
@@ -1997,6 +2000,7 @@ fn a_message_typed_while_a_switch_is_out_is_drawn_below_the_path_it_went_to_and_
             shown: at_one(&Target::Switch(head("b1"))),
             replay: Some(Replay {
                 todo: tongs_tui::TodoList::default(),
+                budget: None,
                 messages: vec![
                     Msg::Event(UiEvent::UserMessage {
                         text: "other two".into(),
@@ -4204,6 +4208,26 @@ fn an_opening_refused_because_this_process_still_holds_the_session_says_so_and_g
 fn command(rig: &mut Rig, line: &str) {
     rig.keyed(line);
     rig.key(Key::plain(KeyCode::Enter));
+}
+
+#[test]
+fn the_budget_in_config_is_the_one_of_the_open_session() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.chat.budget = Some("budget 4096 (medium, saved)".to_owned());
+    let config = |rig: &mut Rig| {
+        command(rig, "/config");
+        rig.draw()
+    };
+    assert!(config(&mut rig).contains("budget 4096"));
+    command(&mut rig, "/new");
+    rig.chat.actions();
+    rig.chat.made(Ok((session(2), Replay::default())));
+    let text = config(&mut rig);
+    let after = text.rsplit("new session").next().unwrap_or_default();
+    assert!(
+        !after.contains("budget 4096"),
+        "a session that is asked for no budget names none:\n{after}"
+    );
 }
 
 #[test]

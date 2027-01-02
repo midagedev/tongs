@@ -40,6 +40,7 @@ pub(crate) struct Replay {
     pub(crate) tools: SessionTools,
     pub(crate) mode: Recorded,
     pub(crate) todo: tongs_tui::TodoList,
+    pub(crate) budget: Option<String>,
 }
 
 impl Replay {
@@ -670,12 +671,11 @@ fn is_tool_line(line: &str) -> bool {
         })
 }
 
-fn command_lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
 fn is_cut_mark(line: &str) -> bool {
     line.starts_with("[... ") && line.contains(" output bytes not shown")
 }
 
-    // WHY: a result that does not lead with the status line is not one this build wrote; its whole text is read.
+fn command_lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
     // WHY: a call that stopped jobs first says so above the status line, which the live row does not show.
     let text = match text.split_once('\n') {
         Some((stopped, rest))
@@ -685,6 +685,7 @@ fn is_cut_mark(line: &str) -> bool {
         }
         Some(_) | None => text,
     };
+    // WHY: a result that does not lead with the status line is not one this build wrote; its whole text is read.
     let output = match text.strip_prefix("exit_code: ") {
         Some(status) => status.split_once('\n').map_or("", |(_, output)| output),
         None => text,

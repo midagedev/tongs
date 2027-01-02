@@ -87,7 +87,6 @@ fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
         },
         began: Began::New,
         home: None,
-        budget: None,
         start_mode: None,
         replay,
         info: Vec::new(),
@@ -221,7 +220,6 @@ async fn a_reopened_session_shows_the_todo_rows_it_committed_and_draws_no_live_c
         },
         began: Began::New,
         home: None,
-        budget: None,
         start_mode: None,
         replay: replay(&tree),
         info: Vec::new(),
@@ -1020,6 +1018,8 @@ async fn a_reopened_check_note_is_drawn_as_wrapped_check_rows_not_one_cut_note_r
         flat.contains("240 frames in 4 s"),
         "wrapped, the end of the line is on screen where a note row cut it:\n{text}"
     );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_command_shows_the_same_lines_live_and_reopened() {
     let cases = [
@@ -1088,8 +1088,6 @@ fn drawn_live(live: &mut EventStream) -> Vec<UiEvent> {
         mapper.map(&event, Running::Turns, now, &mut drawn);
     }
     drawn
-}
-
 }
 
 fn empty_rows(events: &[UiEvent]) -> Vec<&UiEvent> {
@@ -2052,7 +2050,6 @@ fn draw_replay_and_inspect(id: SessionId, replay: super::Replay) -> (String, Str
         },
         began: Began::New,
         home: None,
-        budget: None,
         start_mode: None,
         replay,
         info: Vec::new(),
