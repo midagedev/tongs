@@ -9,7 +9,7 @@ use crate::sessions::{hints, put_pair};
 use crate::status::elapsed;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
-use crate::width::{clean, first_line, wrap_words};
+use crate::width::{Long, clean, exact, exact_lines, first_line, wrap_exact};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_BYTES: usize = 64 * 1024;
@@ -169,7 +169,7 @@ impl InspectLog {
         took_ms: Option<u64>,
     ) {
         let title = match command {
-            Some(cmd) if !cmd.is_empty() => format!("{name} {}", command::headline(cmd)),
+            Some(cmd) if !cmd.is_empty() => format!("{name} {}", command::headline(&exact(cmd))),
             _ => name.to_owned(),
         };
         let mut body = format!("tool: {name}\nstatus: {outcome}");
@@ -190,7 +190,7 @@ impl InspectLog {
             && !cmd.is_empty()
         {
             body.push_str("\ncommand:\n");
-            body.push_str(cmd);
+            body.push_str(&exact_lines(cmd));
         }
         self.push_entry(InspectEntry {
             kind: EntryKind::Tool,
@@ -207,7 +207,7 @@ impl InspectLog {
         output: &str,
         took_ms: Option<u64>,
     ) {
-        let mut body = format!("$ {command}\nstatus: {summary}");
+        let mut body = format!("$ {}\nstatus: {summary}", exact(command));
         let trimmed = output.trim_end();
         if !trimmed.is_empty() {
             body.push_str("\n\n");
@@ -215,7 +215,7 @@ impl InspectLog {
         }
         self.push_entry(InspectEntry {
             kind: EntryKind::Shell,
-            title: clean(command),
+            title: clean(&exact(command)),
             body: cap_utf8(&body, MAX_ENTRY_BYTES),
             took_ms,
         });
@@ -643,7 +643,7 @@ fn wrap_body(body: &str, width: u16) -> Vec<String> {
         };
         let pad = " ".repeat(usize::from(indent));
         out.extend(
-            wrap_words(text, width - indent)
+            wrap_exact(text, width - indent, Long::OnItsOwnRow)
                 .into_iter()
                 .map(|row| format!("{pad}{row}")),
         );

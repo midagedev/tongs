@@ -272,6 +272,106 @@ impl Rows {
     }
 }
 
+const SHOWN_SPACE: char = '\u{2420}';
+const SHOWN_TAB: char = '\u{2409}';
+
+// WHY: a command or a path is read to decide on it, so a tab and a space at a line's end, which no one sees, are signs.
+pub(crate) fn exact_lines(text: &str) -> Cow<'_, str> {
+    if !text.contains('\t') && !text.ends_with(' ') && !text.contains(" \n") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for (at, line) in text.split('\n').enumerate() {
+        if at > 0 {
+            out.push('\n');
+        }
+        let seen = line.trim_end_matches(' ');
+        out.extend(seen.chars().map(|c| if c == '\t' { SHOWN_TAB } else { c }));
+        out.extend(std::iter::repeat_n(SHOWN_SPACE, line.len() - seen.len()));
+    }
+    Cow::Owned(out)
+}
+
+pub(crate) fn exact(text: &str) -> Cow<'_, str> {
+    let lines = exact_lines(text);
+    let rest = lines.trim_start_matches(' ');
+    let spaces = lines.len() - rest.len();
+    if spaces == 0 {
+        return lines;
+    }
+    let mut out: String = std::iter::repeat_n(SHOWN_SPACE, spaces).collect();
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Long {
+    OnItsOwnRow,
+    BesideTheLast,
+}
+
+// WHY: every space can be counted on the rows. A row that ends before its last cell ended at one space; a run of them
+// that a row's end would hide is drawn as signs.
+pub(crate) fn wrap_exact(text: &str, width: u16, long: Long) -> Vec<String> {
+    let mut rows = Rows::new(width);
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (word, after) = rest.split_at(rest.find(' ').unwrap_or(rest.len()));
+        let next = after.trim_start_matches(' ');
+        let spaces = after.len() - next.len();
+        if !rows.takes(word, u16::from(spaces == 1 && !next.is_empty()), long) {
+            rows.start();
+        }
+        rows.word(word);
+        if !next.is_empty() {
+            rows.spaces(spaces, next, long);
+        }
+        rest = next;
+    }
+    rows.done()
+}
+
+impl Rows {
+    fn takes(&self, word: &str, beside: u16, long: Long) -> bool {
+        let is_long = prefix_within(word, self.width).len() < word.len();
+        if is_long && long == Long::BesideTheLast {
+            let room = self.width.saturating_sub(self.used);
+            return !prefix_within(word, room).is_empty();
+        }
+        self.holds(word, beside)
+    }
+
+    fn spaces(&mut self, count: usize, next: &str, long: Long) {
+        let (word, after) = next.split_at(next.find(' ').unwrap_or(next.len()));
+        let beside = after.starts_with(' ') && !after.starts_with("  ") && after.len() > 1;
+        let cells = u16::try_from(count).unwrap_or(WIDEST).min(WIDEST);
+        let mut there = Rows::new(self.width);
+        there.used = self.used.saturating_add(cells);
+        if there.takes(word, u16::from(beside), long) {
+            self.push(&" ".repeat(count), cells);
+            return;
+        }
+        let left = self.width.saturating_sub(self.used);
+        // WHY: a wide letter leaves the last cell empty too, so a space there would look like none.
+        let is_told = left > 1 || left == 1 && !next.graphemes(true).next().is_some_and(is_wide);
+        if count == 1 && self.used > 0 && is_told {
+            self.start();
+            return;
+        }
+        for _ in 0..count {
+            if self.used >= self.width {
+                self.start();
+            }
+            self.row.push(SHOWN_SPACE);
+            self.used = self.used.saturating_add(1);
+        }
+    }
+}
+
+fn is_wide(grapheme: &str) -> bool {
+    grapheme_width(grapheme) > 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +534,64 @@ mod tests {
             "한",
             "NFD Hangul comes out as the one precomposed syllable"
         );
+    }
+
+    // WHY: what a reader can know from the rows alone: a row that stops short of its last cell ended at one space,
+    // and the one cell a wide letter leaves empty is no space.
+    fn read_back(rows: &[String], width: u16) -> String {
+        let mut out = String::new();
+        for (at, row) in rows.iter().enumerate() {
+            let seen = row.trim_end_matches(' ');
+            out.push_str(seen);
+            let Some(next) = rows.get(at + 1) else {
+                continue;
+            };
+            let left = width.saturating_sub(display_width(seen));
+            let is_sign = seen.ends_with(SHOWN_SPACE) || next.starts_with(SHOWN_SPACE);
+            let is_wide = next.graphemes(true).next().is_some_and(is_wide);
+            if !is_sign && (left > 1 || left == 1 && !is_wide) {
+                out.push(' ');
+            }
+        }
+        out.replace(SHOWN_SPACE, " ").replace(SHOWN_TAB, "\t")
+    }
+
+    #[test]
+    fn every_space_and_tab_can_be_read_back_from_the_rows_at_any_width() {
+        let letters = ['a', ' ', 'b', ' ', '한', '\t', ' ', '/'];
+        let mut texts: Vec<String> = [
+            "rm -rf \"Client  A\"",
+            "rm -rf notes ",
+            "a\tb",
+            "  two before",
+            "",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let mut seed = 7_u64;
+        for _ in 0..4_000 {
+            let mut text = String::new();
+            for _ in 0..=seed % 23 {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let at = usize::try_from(seed >> 61).unwrap();
+                text.push(letters[at]);
+            }
+            texts.push(text);
+        }
+        for text in texts {
+            for width in 2..=14 {
+                let rows = wrap_exact(&clean(&exact(&text)), width, Long::OnItsOwnRow);
+                assert!(
+                    rows.iter().all(|row| display_width(row) <= width),
+                    "{width}: {rows:?}"
+                );
+                assert_eq!(read_back(&rows, width), text, "{width}: {rows:?}");
+                let beside = wrap_exact(&clean(&exact(&text)), width, Long::BesideTheLast);
+                assert_eq!(read_back(&beside, width), text, "{width}: {beside:?}");
+            }
+        }
     }
 
     #[test]

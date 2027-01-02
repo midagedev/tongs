@@ -10,7 +10,7 @@ use crate::status::elapsed;
 use crate::stop_check::stop_check_rows;
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::{Line, Span, first_fitting};
-use crate::width::{clean, display_width, truncate_boundary, wrap_words};
+use crate::width::{clean, display_width, exact, truncate_boundary, wrap_words};
 
 const WORDMARK: &str = "tongs";
 const SERVED_GAP: &str = " ∙ ";
@@ -1196,7 +1196,7 @@ fn unique_path_suffixes(tool: &str, raw: &[String]) -> Vec<Target> {
     let mut unique: Vec<(String, Option<String>)> = Vec::new();
     let mut hrefs = Vec::new();
     for entry in raw {
-        let cleaned = clean(entry);
+        let cleaned = clean(&exact(entry));
         let (path_part, range_part) = split_read_range(&cleaned);
         let normalized = if path_part == "/" {
             "/".to_owned()
@@ -1284,7 +1284,7 @@ fn parse_quoted_grep(target: &str) -> Option<(&str, Option<&str>)> {
 fn grep_fold_targets(raw: &[String]) -> (Vec<Target>, Option<String>) {
     let cleaned: Vec<String> = raw
         .iter()
-        .map(|entry| clean(entry))
+        .map(|entry| clean(&exact(entry)))
         .filter(|entry| !entry.is_empty())
         .collect();
     if cleaned.is_empty() {

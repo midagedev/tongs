@@ -8,7 +8,7 @@ use crate::status::elapsed;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
 use crate::todo::{INDENT, NONE_AT, TEXT_MIN};
-use crate::width::{clean, display_width, truncate_boundary};
+use crate::width::{clean, display_width, exact, truncate_boundary};
 
 // PIN(2026-12-18): design value. A followed log is read again once a second: a person reads a server's lines at that
 // pace, and each read is at most 16 KiB of the file's end.
@@ -120,7 +120,7 @@ fn live_row(seen: &Seen, now: Mono, mark: (&str, Style), width: u16, palette: Pa
     if room < TEXT_MIN {
         return line_of(&[(INDENT, text), mark, (&head, text), (&time, dim)]).truncated(width);
     }
-    let command = truncate_boundary(&clean(first_line(&seen.line.command)), room);
+    let command = truncate_boundary(&clean(&exact(first_line(&seen.line.command))), room);
     let left = room - display_width(&command);
     let last = clean(seen.line.last.trim());
     let last = if left >= TEXT_MIN + 3 {
@@ -284,7 +284,7 @@ impl JobsView {
                 format!(
                     "[{}] {}",
                     follow.number,
-                    clean(first_line(&seen.line.command))
+                    clean(&exact(first_line(&seen.line.command)))
                 )
             });
             let keys = hints(&[("esc", "back")], palette);
@@ -376,7 +376,7 @@ impl JobsView {
                 (&format!("[{}] ", seen.line.number), text),
                 (&state_words(seen, now), said),
                 (" · ", faint),
-                (&clean(first_line(&seen.line.command)), text),
+                (&clean(&exact(first_line(&seen.line.command))), text),
                 (" · ", faint),
                 (&seen.line.log, dim),
             ]);

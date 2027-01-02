@@ -1,0 +1,118 @@
+use super::snapshots::play;
+use tongs_tui::{Depth, Key, KeyCode, Msg, Theme};
+
+// WHY: two spaces, a tab and a space at the end: what a row that puts words together would change or hide.
+const COMMAND: &str = "rm -rf \\\"Client  A\\\"\\tb ";
+const SHOWN: &str = "rm -rf \"Client  A\"␉b␠";
+
+fn shown(events: &[String], keys: &[Key]) -> String {
+    let event = |line: &String| {
+        let line = line.replacen('{', r#"{"msg":"event","#, 1);
+        serde_json::from_str(&line).unwrap_or_else(|why| panic!("{line}: {why}"))
+    };
+    let mut msgs: Vec<Msg> = events.iter().map(event).collect();
+    msgs.extend(keys.iter().map(|key| Msg::Key(*key)));
+    let mut played = play(&msgs, 80, 24, Theme::Dark, Depth::TrueColor);
+    played.term.all_lines().join("\n")
+}
+
+fn started(name: &str, command: &str) -> String {
+    format!(r#"{{"event":"tool_started","id":1,"name":"{name}","command":"{command}"}}"#)
+}
+
+fn finished() -> String {
+    r#"{"event":"tool_finished","id":1,"outcome":{"outcome":"done","exit":0},"took_ms":4}"#
+        .to_owned()
+}
+
+fn asked(ask: &str) -> String {
+    format!(
+        r#"{{"event":"approval_requested","id":1,"tool":"shell","ask":{ask},"always":"this exact command"}}"#
+    )
+}
+
+#[test]
+fn every_place_that_shows_a_command_shows_each_space_and_tab_of_it() {
+    let turn = r#"{"event":"turn_started"}"#.to_owned();
+    let job = format!(
+        r#"{{"event":"jobs","jobs":[{{"number":1,"command":"{COMMAND}","pid":4,"log":"/s/1.log","ran_ms":4}}]}}"#
+    );
+    let hook =
+        format!(r#"{{"name":"guard","event":"pre_tool","matcher":"shell","command":"{COMMAND}"}}"#);
+    let hooks = format!(
+        r#"{{"event":"hooks_listed","listing":{{"hooks":[],"untrusted_project":{{"path":"/w","short_hash":"ab","hooks":[{hook}]}}}}}}"#
+    );
+    let ran = format!(
+        r#"{{"event":"shell_ran","command":"{COMMAND}","end":{{"end":"exited","code":0}},"output":"ok"}}"#
+    );
+    let ask = asked(&format!(
+        r#"{{"kind":"command","command":"{COMMAND}","folder":null}}"#
+    ));
+    let inspect = [Key::ctrl('x')];
+    let opened = [Key::ctrl('x'), Key::plain(KeyCode::Enter)];
+    let whole = [Key::char('v')];
+    let cases: [(&str, Vec<String>, &[Key]); 11] = [
+        (
+            "running",
+            vec![turn.clone(), started("shell", COMMAND)],
+            &[],
+        ),
+        (
+            "done",
+            vec![turn.clone(), started("shell", COMMAND), finished()],
+            &[],
+        ),
+        (
+            "a later line",
+            vec![
+                turn.clone(),
+                started("shell", &format!("ls\\n{COMMAND}")),
+                finished(),
+            ],
+            &[],
+        ),
+        (
+            "an MCP call",
+            vec![
+                turn.clone(),
+                started(
+                    "mcp__a__b",
+                    &format!(
+                        r#"{{\"q\":\"{}\"}}"#,
+                        COMMAND.replace('\\', r"\\").replace('"', "\\\"")
+                    ),
+                ),
+                finished(),
+            ],
+            &[],
+        ),
+        ("the card", vec![turn.clone(), ask.clone()], &[]),
+        ("the whole card", vec![turn.clone(), ask], &whole),
+        (
+            "the inspector's list",
+            vec![turn.clone(), started("shell", COMMAND), finished()],
+            &inspect,
+        ),
+        (
+            "the inspector's text",
+            vec![
+                turn.clone(),
+                started("shell", &format!("ls\\n{COMMAND}")),
+                finished(),
+            ],
+            &opened,
+        ),
+        ("a command of the person's", vec![ran], &[]),
+        ("a job", vec![turn, job], &[]),
+        ("a hook to trust", vec![hooks], &[]),
+    ];
+    for (place, events, keys) in cases {
+        let screen = shown(&events, keys);
+        let wanted = if place == "an MCP call" {
+            SHOWN.replace('␉', "\\t")
+        } else {
+            SHOWN.to_owned()
+        };
+        assert!(screen.contains(&wanted), "{place}:\n{screen}");
+    }
+}

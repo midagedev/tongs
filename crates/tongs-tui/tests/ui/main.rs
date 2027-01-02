@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod anchor;
+mod exact;
 mod images;
 mod long;
 mod presenter;
