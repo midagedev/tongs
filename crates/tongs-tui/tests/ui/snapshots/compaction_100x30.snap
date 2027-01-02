@@ -11,7 +11,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 Updated the docs to say so.
 
-──┴─────────────────────────────────────────────────────────────────────
+──┴─────────────────────────────────────────────────────────────────────────────────────────────────
   ╰─ compacted 9 turns · 1.2k summary · read 41k
 
 
@@ -43,7 +43,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..15) bg:badge
-10: [0..2) faint [2..3) accent+bold [3..72) faint
+10: [0..2) faint [2..3) accent+bold [3..100) faint
 11: [0..22) accent+bold [22..25) faint [25..37) ash [37..40) faint [40..48) ash
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
@@ -58,7 +58,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..15) bg:badge
-10: [0..2) faint [2..3) accent+bold [3..72) faint
+10: [0..2) faint [2..3) accent+bold [3..100) faint
 11: [0..22) accent+bold [22..25) faint [25..37) ash [37..40) faint [40..48) ash
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold

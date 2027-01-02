@@ -266,7 +266,7 @@ pub(crate) enum ForkNote {
 }
 
 pub(crate) fn fork_rows(from_turn: u32, note: ForkNote, width: u16, palette: Palette) -> Vec<Line> {
-    let span = usize::from(width.min(72));
+    let span = usize::from(width);
     let mut rule = Line::new();
     if span >= 3 {
         rule.push_text("──", palette.style(Role::Faint));
@@ -313,7 +313,7 @@ pub(crate) fn compaction_rows(
     width: u16,
     palette: Palette,
 ) -> Vec<Line> {
-    let span = usize::from(width.min(72));
+    let span = usize::from(width);
     let mut rule = Line::new();
     if span >= 3 {
         rule.push_text("──", palette.style(Role::Faint));
@@ -1748,10 +1748,10 @@ mod tests {
         assert_eq!(
             compaction_text(9, Some(1_200), Some(84_000), 100),
             [
-                rule(72),
+                rule(100),
                 "  ╰─ compacted 9 turns · 1.2k summary · read 84k".to_owned()
             ],
-            "the rule is at most 72 cells, whatever the width; the counts are the engine's"
+            "the rule runs the width, as every other rule does; the counts are the engine's"
         );
         assert_eq!(
             compaction_text(1, Some(900), Some(84_000), 100)[1],
@@ -1899,10 +1899,10 @@ mod tests {
                 .map(Line::plain)
                 .collect()
         };
-        let wide = at(72);
+        let wide = at(100);
         assert!(
-            wide[0].starts_with("──┬───") && wide[0].chars().count() == 72,
-            "a rule with its branch point, as wide as the cap: {:?}",
+            wide[0].starts_with("──┬───") && wide[0].chars().count() == 100,
+            "a rule with its branch point, as wide as the screen: {:?}",
             wide[0]
         );
         assert_eq!(

@@ -4,7 +4,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ↺ resumed · 12 turns
   not cached · 0 tokens ready, reload up to 14k (~ 6 s)
 
-──┬─────────────────────────────────────────────────────────────────────
+──┬─────────────────────────────────────────────────────────────────────────────────────────────────
   ╰─ branch from turn 2 · 12k cached
 
 
@@ -40,7 +40,7 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent
  1: [2..12) cold [12..55) ash
- 3: [0..2) faint [2..3) accent+bold [3..72) faint
+ 3: [0..2) faint [2..3) accent+bold [3..100) faint
  4: [0..23) accent+bold [23..26) faint [26..36) ash
 27: [0..68) faint [69..90) ash [90..98) accent [98..100) faint
 28: [0..2) accent+bold
@@ -52,7 +52,7 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent
  1: [2..12) cold [12..55) ash
- 3: [0..2) faint [2..3) accent+bold [3..72) faint
+ 3: [0..2) faint [2..3) accent+bold [3..100) faint
  4: [0..23) accent+bold [23..26) faint [26..36) ash
 27: [0..68) faint [69..90) ash [90..98) accent [98..100) faint
 28: [0..2) accent+bold
