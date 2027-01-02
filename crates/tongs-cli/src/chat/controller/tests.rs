@@ -90,12 +90,16 @@ impl Rig {
     }
 
     fn draw(&mut self) -> String {
+        self.draw_unread();
+        self.screen.text()
+    }
+
+    fn draw_unread(&mut self) {
         self.now += FRAME_MS + 1;
         self.chat.clock(Mono(self.now));
         if let Some(bytes) = self.chat.frame(Mono(self.now)) {
             self.screen.feed(&bytes);
         }
-        self.screen.text()
     }
 
     fn key(&mut self, key: Key) {
@@ -3221,6 +3225,25 @@ fn a_refused_switch_gives_what_was_typed_behind_it_back_as_a_draft() {
             && text.contains("› after"),
         "the refusal, and the text back in the composer:\n{text}"
     );
+}
+
+#[test]
+fn an_answer_that_comes_after_its_command_was_drawn_is_drawn_with_no_key_pressed() {
+    for (wake, drawn) in [
+        (
+            Wake::Server("endpoint  http://127.0.0.1:1\n".to_owned()),
+            "endpoint",
+        ),
+        (Wake::Said("the log is gone".to_owned()), "the log is gone"),
+    ] {
+        let mut rig = Rig::with_tree(Shown::default());
+        let before = rig.run_until_quiet();
+        assert!(!before.contains(drawn), "{before}");
+        let now = rig.at();
+        rig.chat.wake(wake, now);
+        let text = rig.run_until_quiet();
+        assert!(text.contains(drawn), "{drawn:?} is not drawn:\n{text}");
+    }
 }
 
 #[test]

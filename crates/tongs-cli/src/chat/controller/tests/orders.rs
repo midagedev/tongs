@@ -733,7 +733,16 @@ impl World {
         }
     }
 
+    fn see_that_no_change_waits_undrawn(&mut self) {
+        let chat = &mut self.rig.chat;
+        if chat.pacer.wait(chat.local(chat.last), None).is_none() && !chat.ui.render().is_empty() {
+            self.faults
+                .push("the screen changed and no frame is due".to_owned());
+        }
+    }
+
     fn check(&mut self) {
+        self.see_that_no_change_waits_undrawn();
         if self.rig.chat.ending().is_some() {
             if self.rig.chat.ending() == Some(Exit::Ok) && !self.job.is_after_a_quit {
                 self.names_the_job("a quit");
@@ -968,7 +977,11 @@ fn parts(screen: &str) -> (&str, &str) {
 
 fn played(order: &[Act]) -> World {
     let mut world = World::new();
-    for act in order {
+    for (at, act) in order.iter().enumerate() {
+        if at + 1 == order.len() {
+            // WHY: a frame still due would hide a change that leaves none; the acts before were the last of a shorter order.
+            world.rig.draw_unread();
+        }
         world.act(*act);
     }
     world

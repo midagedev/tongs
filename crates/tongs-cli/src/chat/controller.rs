@@ -1248,11 +1248,10 @@ impl Controller {
         for event in events {
             self.show(event);
         }
-        self.pacer.mark_dirty();
     }
 
     fn show(&mut self, event: UiEvent) {
-        let effects = self.ui.apply(Msg::Event(event));
+        let effects = self.pacer.replay(&mut self.ui, Msg::Event(event));
         self.effects(effects);
     }
 
