@@ -12,9 +12,9 @@ Run this command?  in ~/src/parser
     old_name to new_name across every
     generated file in the parser crate
     and its tests"
-y allow once   a always   n reject
+y allow once   n reject        1-9 of 12
 --
-cursor (34, 11) hidden
+cursor (40, 11) hidden
 
 == styles, dark ==
 TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
@@ -30,7 +30,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  8: [2..4) faint [4..37) code
  9: [2..4) faint [4..38) code
 10: [2..4) faint [4..18) code
-11: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [26..27) hot+bold [28..34) ash
+11: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [31..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -46,4 +46,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  8: [2..4) faint [4..37) code
  9: [2..4) faint [4..38) code
 10: [2..4) faint [4..18) code
-11: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [26..27) hot+bold [28..34) ash
+11: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [31..40) ash

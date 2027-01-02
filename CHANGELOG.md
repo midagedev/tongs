@@ -18,8 +18,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **The screen says things in plainer words.** What the engine holds is `cached` or `not cached`, and what it must read again is `reload` (they were
   `warm`, `cold` and `re-read`): `99% cached`, `not cached · ~7 s to reload up to 18k`. The approval card asks a question (`Run this command?`) and says in the choice what "always" covers. The
   status line says `waiting for your answer`. An MCP call reads `files · search` and its arguments, in `tongs run` too; the card still shows every argument as sent.
-- **A small approval card still says what it asks about.** A long reason of a hook, or few rows, could leave the question with no tool, command or path on it. The name is always there now, cut with
-  `…` if need be; `v` is offered whenever something is cut, and "always" is offered only where the card says both the name and what "always" covers, so not on the one-row card. The choices get shorter before one of them is cut off.
+- **"Always" is offered only for what the card shows whole.** A card that had to cut the command, the path, a warning or the words of the "always" still took `a`. Now all of them must be on the
+  screen uncut; only the lines of a change and the arguments of an MCP call may be cut. Otherwise the card offers `y`, `n` and `v`, in the whole view and on the one-row card alike. A long path takes more rows
+  and is not cut. A hook's reason and what a `shell` call does to jobs stand above the command, and a card that cuts one says so. A change with no preview names its file. In `tongs-tui`, `ANY_CALL` is new.
 - **A row shows its outcome at a glance.** The time is always dim and only a failure is red, and the error's name is said once. A stop check that passed has a green `✓` row, one that failed a red `✗` row.
 - **`/mode`, `/model` and `/help` are easier to read.** `/mode` and `/model` mark the row `in use`, `/model` lists each engine's model and host, and `/help` groups the commands with one short row each and its shortcut at the right.
   `/` lists `/new` before `/sessions` now. In `tongs-tui`, `Engine` has `model` and `host`.

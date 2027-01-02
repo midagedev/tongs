@@ -3342,6 +3342,86 @@ mod tests {
         );
     }
 
+    fn asked_to_run(size: (u16, u16), command: &str, guard: Option<&str>) -> State {
+        let mut s = state(size.0, size.1);
+        type_text(&mut s, "run");
+        enter(&mut s);
+        event(
+            &mut s,
+            UiEvent::ApprovalRequested {
+                id: 7,
+                tool: "shell".to_owned(),
+                ask: Ask::Command {
+                    command: command.to_owned(),
+                    folder: Some("~/src/parser".to_owned()),
+                },
+                always: Some("this exact command".to_owned()),
+                guard: guard.map(str::to_owned),
+            },
+        );
+        at(&mut s, crate::approval::ARM_MS);
+        s
+    }
+
+    fn on_screen(s: &State) -> String {
+        let mut buf = Buffer::new(1, 1);
+        view(s, &mut buf);
+        let rows: Vec<String> = (0..buf.height()).map(|y| buf.row_text(y)).collect();
+        rows.join("\n")
+    }
+
+    #[test]
+    fn a_small_screen_shows_what_else_a_call_does_before_the_command() {
+        let stops = "stops the model's jobs first, except kept ones";
+        for (rows, guard) in [
+            (7, stops.to_owned()),
+            (
+                6,
+                format!("{stops} · hook `guard` asks: read it twice before you say yes"),
+            ),
+            (6, format!("{stops} · protected: .git")),
+        ] {
+            let mut s = asked_to_run((40, rows), "cargo test --workspace", Some(&guard));
+            let shown = on_screen(&s);
+            assert!(shown.contains("stops the model's"), "40x{rows}:\n{shown}");
+            assert!(
+                shown.contains("v all") || shown.contains("v shows all"),
+                "40x{rows}:\n{shown}"
+            );
+            let sent = reduce(&mut s, Msg::Key(Key::char('a')));
+            assert!(sent.is_empty(), "40x{rows}: no always here: {sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_small_whole_view_takes_an_always_only_once_its_words_are_in_view() {
+        let long = "cargo build --release && cargo test --workspace --all-targets";
+        for (command, rows, reaches) in [("ls", 7, true), ("ls", 5, false), (long, 5, false)] {
+            let mut s = asked_to_run((40, rows), command, None);
+            reduce(&mut s, Msg::Key(Key::char('v')));
+            let mut taken = false;
+            for _ in 0..8 {
+                let has_words = on_screen(&s).contains("a always allows this exact command");
+                let sent = reduce(&mut s, Msg::Key(Key::char('a')));
+                assert!(sent.is_empty() || has_words, "{}", on_screen(&s));
+                taken |= !sent.is_empty();
+                if taken {
+                    break;
+                }
+                reduce(&mut s, Msg::Key(Key::plain(KeyCode::Down)));
+            }
+            assert_eq!(taken, reaches, "{command} in {rows} rows");
+        }
+        for key in ['y', 'n'] {
+            let mut s = asked_to_run((40, 5), long, None);
+            reduce(&mut s, Msg::Key(Key::char('v')));
+            assert!(
+                !reduce(&mut s, Msg::Key(Key::char(key))).is_empty(),
+                "{key}"
+            );
+        }
+    }
+
     #[test]
     fn a_chord_on_an_armed_card_decides_nothing() {
         let mut s = state(60, 12);

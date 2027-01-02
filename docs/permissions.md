@@ -278,6 +278,13 @@ In `tongs chat` a card offers `y` (allow once), `a` (allow always, when the call
 the `n` is for this call only. A "reject always" is an answer a program that embeds `tongs-core` can give; the chat's
 card has no key for it, so step 4 matters to library hosts.
 
+**Where a card offers `a`.** Only where all of this is on the screen uncut: every row of the command and its folder, or the whole
+path, or the server and the tool; every warning (a hook's reason, a protected path, a job the call stops or leaves running);
+and the whole `a always allows …` line. Only the lines of a change, and the arguments of an MCP call, may be cut. Otherwise
+the card offers `y`, `n` and `v`, and `a` does nothing. In the whole view the same holds for the rows in view, so `a` comes and goes
+as you scroll, and the one-row card never offers it. A warning stands above what it warns of, and where a small card has to cut one,
+the row that counts what is missing says `with a warning`.
+
 ## Headless: `tongs run PROMPT`
 
 `tongs run PROMPT` has the same gate, the same four modes (`--mode ask|edits|plan|all`; the default is `ask`, as the

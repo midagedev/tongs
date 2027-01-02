@@ -24,7 +24,7 @@ tongs · Change this file?  src/lexer.rs  +37 −2              ↑↓ scroll  e
             drawn on, so the whole view wraps it whole.
   41    │ -    todo!()
   42    │ -    unreachable!()
-y allow once   a always   n reject                                   22-42 of 45
+y allow once   n reject                                              22-42 of 45
 --
 cursor (74, 23) hidden
 
@@ -54,7 +54,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 20: [10..11) bg:add [11..55) ok+bg:add
 21: [2..7) ash [7..9) faint [9..22) error+bg:del+bold
 22: [2..7) ash [7..9) faint [9..29) error+bg:del+bold
-23: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [26..27) hot+bold [28..34) ash [69..80) ash
+23: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [69..80) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -82,4 +82,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 20: [10..11) bg:add [11..55) ok+bg:add
 21: [2..7) ash [7..9) faint [9..22) error+bg:del+bold
 22: [2..7) ash [7..9) faint [9..29) error+bg:del+bold
-23: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [26..27) hot+bold [28..34) ash [69..80) ash
+23: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [69..80) ash

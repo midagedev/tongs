@@ -67,11 +67,10 @@ fit, and a name longer than the row keeps its end after `…`), and the choice s
 `a always allows any call of this tool` above the choices where they do not fit beside it
 (`crates/tongs-tui/tests/ui/snapshots/approval_mcp_40x12.snap`). The arguments the card shows are the head of one
 compact line of at most 2,048 bytes, then `… N more bytes`: a call with longer arguments is approved on that head, and
-the server gets all of them. A card that shows less than all of it says so with `v shows all`. Every card that has to cut, whatever it asks about, keeps
-the line `a always allows …`, which says what `a` covers, while one row of the rest and the `v` row fit beside it; where they do not, `a` is not offered and the key does nothing. At one row (`? NAME SUMMARY [y/n/v]`, no "always", for want of room to say what it covers) the choices win: a tool name
+the server gets all of them. A card that shows less than all of it says so with `v shows all`. `a` is offered only where all it rests on is on the screen uncut (`docs/permissions.md`);
+of an MCP call the arguments alone may be cut, since `a` covers any call of the tool. At one row (`? NAME SUMMARY [y/n/v]`, no "always", for want of room to say what it covers) the choices win: a tool name
 too long for the row loses its start and keeps its end (`…search`), since the end is what tells
-two tools of a server apart; a built-in tool's name gives way to the command or the path it asks about. A card too small
-to name what it asks about in six cells offers no `a` either, and neither does one for a command that is blank. Below 10 columns the `? ` goes, and the
+two tools of a server apart; a built-in tool's name gives way to the command or the path it asks about. Below 10 columns the `? ` goes, and the
 choices are cut only below their own width: seven columns for `[y/n/v]`, five for `[y/n]`
 (`the_one_row_card_keeps_the_tag_down_to_the_width_the_tag_itself_needs` in `crates/tongs-tui/src/approval.rs` pins
 both). After the call is allowed, its row in the transcript reads `SERVER · TOOL` and the arguments (the text alone when there is one, `key: value` pairs when

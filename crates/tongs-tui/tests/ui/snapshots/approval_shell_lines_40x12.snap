@@ -6,9 +6,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ╭─ Run this command?  in ~/src/parser
 │  $ for f in generated/*.rs; do
 │        echo "tidying $f"
+│        sed -i 's/old_name/new_name/g'
 │  … 7 more lines · v shows all
-│  a always allows this exact command
-╰─ y allow once   a always   n reject
+╰─ y allow once   n reject
 
 waiting for your answer 2s ─────────────
 ›
@@ -24,9 +24,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [0..3) accent [3..20) bold [22..37) ash
  3: [0..3) accent [3..5) faint [5..32) code
  4: [0..3) accent [3..5) faint [5..26) code
- 5: [0..3) accent [3..17) ash [17..20) faint [20..21) hot+bold [21..31) ash
- 6: [0..3) accent [3..4) hot+bold [4..37) ash
- 7: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash [29..30) hot+bold [31..37) ash
+ 5: [0..3) accent [3..5) faint [5..39) code
+ 6: [0..3) accent [3..17) ash [17..20) faint [20..21) hot+bold [21..31) ash
+ 7: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash
  9: [24..26) ash [27..29) Rgb(255, 196, 107) [29..31) accent [31..33) Rgb(232, 98, 44) [33..35) Rgb(194, 65, 42) [35..37) Rgb(160, 64, 42) [37..40) faint
 10: [0..2) faint
 11: [5..11) ash [15..22) ash [28..34) ash
@@ -39,9 +39,9 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [0..3) accent [3..20) bold [22..37) ash
  3: [0..3) accent [3..5) faint [5..32) code
  4: [0..3) accent [3..5) faint [5..26) code
- 5: [0..3) accent [3..17) ash [17..20) faint [20..21) hot+bold [21..31) ash
- 6: [0..3) accent [3..4) hot+bold [4..37) ash
- 7: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash [29..30) hot+bold [31..37) ash
+ 5: [0..3) accent [3..5) faint [5..39) code
+ 6: [0..3) accent [3..17) ash [17..20) faint [20..21) hot+bold [21..31) ash
+ 7: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash
  9: [24..26) ash [27..29) Rgb(156, 58, 0) [29..31) accent [31..33) Rgb(186, 82, 26) [33..35) Rgb(194, 94, 53) [35..37) Rgb(196, 122, 94) [37..40) faint
 10: [0..2) faint
 11: [5..11) ash [15..22) ash [28..34) ash
