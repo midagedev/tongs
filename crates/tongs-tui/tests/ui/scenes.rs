@@ -1570,11 +1570,10 @@ pub(crate) fn tool_failed_edit() -> Vec<Msg> {
 
 pub(crate) fn check_passed() -> Vec<Msg> {
     let mut s = Script::new();
-    s.typed("make the page").enter().wait(160);
-    s.text("The page is written.").wait(80);
+    s.typed("fix the parser").enter().wait(160);
+    s.text("The parser is fixed.").wait(80);
     s.ev(UiEvent::Checked {
-        line: "checked: index.html opened in Chrome 160 headless: no errors, 240 frames in 4 s"
-            .to_owned(),
+        line: "checked: test (cargo test) exited 0 in 12.3 s".to_owned(),
     })
     .wait(160);
     s.ended(Stop::Done).wait(80);
@@ -1583,11 +1582,10 @@ pub(crate) fn check_passed() -> Vec<Msg> {
 
 pub(crate) fn check_failed() -> Vec<Msg> {
     let mut s = Script::new();
-    s.typed("make the page").enter().wait(160);
-    s.text("The page is written.").wait(80);
+    s.typed("fix the parser").enter().wait(160);
+    s.text("The parser is fixed.").wait(80);
     s.ev(UiEvent::Checked {
-        line: "failing: index.html opened in Chrome 160 headless: 1 console error: TypeError: Cannot read properties of undefined (reading 'x')"
-            .to_owned(),
+        line: "failing: test (cargo test) exited 101 in 3.2 s".to_owned(),
     })
     .wait(160);
     s.ended(Stop::Done).wait(80);

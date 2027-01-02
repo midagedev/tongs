@@ -1,13 +1,13 @@
 ---
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
-› make the page
+› fix the parser
 
-The page is written.
+The parser is fixed.
 
-· note: failing:
-        index.html
-        opened in C…
+✗ stop check test
+  exit 101 3.2 s
+  (cargo test)
 
 ────────────────────
 ›

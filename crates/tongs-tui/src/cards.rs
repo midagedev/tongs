@@ -7,6 +7,7 @@ use crate::link;
 use crate::mcp_call::{shown_name, shown_target};
 use crate::meter::{at_most, format_tokens, push_estimate};
 use crate::status::elapsed;
+use crate::stop_check::stop_check_rows;
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::{Line, Span, first_fitting};
 use crate::width::{clean, display_width, truncate_boundary, wrap_words};
@@ -637,6 +638,9 @@ const CHECK_ROWS: usize = 3;
 const NOTE_LEAD: u16 = 8;
 
 pub(crate) fn check_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    if let Some(rows) = stop_check_rows(text, CHECK_ROWS, width, palette) {
+        return rows;
+    }
     let dim = palette.style(Role::Dim);
     let room = width.saturating_sub(NOTE_LEAD).max(1);
     let mut pieces = wrap_pieces(&[(text.to_owned(), dim)], room);
@@ -2228,7 +2232,7 @@ mod tests {
         glyph.width() == Some(1) && glyph.width_cjk() == Some(1)
     }
 
-    const STILL_AMBIGUOUS: [(&str, &str); 23] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 24] = [
         ("title.rs", "·●"),
         ("approval.rs", "·…↑↓─│╭╰"),
         ("cards.rs", "·×–─┬┴╰○◐"),
@@ -2247,6 +2251,7 @@ mod tests {
         ("shell.rs", "·…"),
         ("slash/rows.rs", "·—…"),
         ("status.rs", "·—•…─●"),
+        ("stop_check.rs", "…"),
         ("todo.rs", "·●—…"),
         ("text.rs", "…"),
         ("tree.rs", "·…↑↓─│└├○●"),

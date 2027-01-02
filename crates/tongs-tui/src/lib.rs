@@ -35,6 +35,7 @@ mod sort;
 mod speed;
 mod state;
 mod status;
+mod stop_check;
 mod stream;
 mod style;
 #[cfg(test)]
