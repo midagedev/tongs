@@ -190,9 +190,9 @@ check (what such a call changed is not known), runs its command, once, before th
   `shell(cargo check)`, or under an "always" you answered to a `shell` call with the very same command. In `ask` and
   `edits` a row no rule allows is not run: the turn ends with `not checked: check: …` and the ways to allow it, said
   once and not again while the reason is the same, and you are asked nothing. A deny rule or plan mode holds it the same way.
-- **What it says.** Exit 0 ends the turn with `checked: check (cargo check) exited 0 in 12.3 s`. Any other exit, a signal
+- **What it says.** Exit 0 ends the turn with the row `✓ stop check check (cargo check)  12.3 s` in the chat (`checked: check (cargo check) exited 0 in 12.3 s` in `tongs run`). Any other exit, a signal
   or the timeout is a finding: it goes back to the model as a note with the end of the command's output (the last 8 KiB;
-  a longer output is cut and the cut is said), at most twice in your turn, and then the turn ends with `failing: …`. The
+  a longer output is cut and the cut is said), at most twice in your turn, and then the turn ends with a red row, `✗ stop check check (cargo check)  exit 101  3.2 s` (`failing: …` in `tongs run`). The
   pages and the checks share those two returns. `tongs config` lists each check as `stop_checks
   NAME=COMMAND after WHEN; TIMEOUT s`.
 - **What it costs.** A check runs at the end of a turn in which a file it names changed, and again after each return,

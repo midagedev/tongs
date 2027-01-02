@@ -2,7 +2,8 @@
 
 A command is a line typed in the composer that starts with `/`. There is one table of them, in `tongs-tui`'s `slash`
 module; `/help`, the hint row's completion, the table of `docs/chat.md` and the table below are all read from it, and a test
-fails by name when one of them disagrees with it.
+fails by name when one of them disagrees with it. `/help` groups them (conversation, model and permissions, tools, state,
+look, other), a row each, with the key that does the same at the right.
 
 ## The commands
 
@@ -47,9 +48,10 @@ fails by name when one of them disagrees with it.
   is read again, the opening is drawn with Gleed idle, and the session that was open stays saved as it was, as when
   Ctrl-O opens another. A turn that is running refuses it by name (`refused: /new needs no turn running`); it waits
   for a tree read that is out, as opening a session from the list does.
-- `/model` names the model and engine the header names, then `(config: NAME)` when the chat is on an engine of the config
+- `/model` lists the engines of the config file as a menu, each with its model and host, and `in use` at the one the chat is
+  on. Where the file names one engine or none, or while a turn runs, it is a row: the model and engine the header names, then `(config: NAME)` when the chat is on an engine of the config
   file (`--engine NAME`, or the file's `default`, or the one a switch moved it to; a chat started with an address alone
-  names none), and, when the config file names more than one engine, their names.
+  names none).
 - `/model NAME` switches the chat to engine `NAME` of the config file, between turns, and the session goes on there with
   its whole history:
   - **What it does.** The chat connects to the engine (the same connect a start makes, bounded as it is), then moves the

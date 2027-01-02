@@ -26,7 +26,7 @@ $ echo $?
 80
 ```
 
-Each row is the chat's own row without colour: a mark (`✓` done, `✗` a command that exited with a code, `⊘` a call that
+Each row is the chat's own row without colour (an MCP call reads `SERVER · TOOL` and its arguments, as there): a mark (`✓` done, `✗` a command that exited with a code, `⊘` a call that
 was refused), the tool, its argument, then the time, or for a call that did not run the reason and no time. The last
 line is the totals (N is milliseconds, T the model turns taken, P, C and K token counts, `-` where the server reported
 none; with no `--reuse` every verdict is `no_floor`). On a server that releases a session's cache (`docs/servers.md`,

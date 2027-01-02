@@ -15,6 +15,12 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+- **The screen says things in plainer words.** What the engine holds is `cached` or `not cached`, and what it must read again is `reload` (they were
+  `warm`, `cold` and `re-read`): `99% cached`, `not cached · ~7 s to reload up to 18k`. The approval card asks a question (`Run this command?`) and says in the choice what "always" covers. The
+  status line says `waiting for your answer`. An MCP call reads `files · search` and its arguments, in `tongs run` too; the card still shows every argument as sent.
+- **A row shows its outcome at a glance.** The time is always dim and only a failure is red, and the error's name is said once. A stop check that passed has a green `✓` row, one that failed a red `✗` row.
+- **`/mode`, `/model` and `/help` are easier to read.** `/mode` and `/model` mark the row `in use`, `/model` lists each engine's model and host, and `/help` groups the commands with one short row each and its shortcut at the right.
+  `/` lists `/new` before `/sessions` now. In `tongs-tui`, `Engine` has `model` and `host`.
 - **A message stopped while its hook runs is said to be lost.** With Esc or Ctrl-C while a `user_prompt` or `session_start` hook ran, the message
   stayed on the screen of the chat, was not in the session, and the model never read it. The chat now says so, and that Up goes back to it;
   `tongs run` says it on stderr, unless a second signal ends it at once. A `session_start` hook that was stopped runs again with the next message. In `tongs-core`, `RunEnd::lost` says it, and `Session::end_session` returns whether its hooks were cut (`SessionEndVerdict`, an enum now).
