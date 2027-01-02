@@ -16,7 +16,7 @@ use tongs_core::store::{DirStore, Holder, Store as _};
 #[cfg(unix)]
 use tongs_core::tools::ShellEnv;
 use tongs_core::tools::{
-    CheckTable, FROZEN_ERROR_NAME, LocalExecutor, Said, SchemaSubset, ToolCx, Toolbox,
+    CheckTable, FROZEN_ERROR_NAME, LocalExecutor, Said, SchemaSubset, ToolCx, Toolbox, said_in,
 };
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
@@ -25,10 +25,7 @@ use tongs_tui::{
     UiEvent, UiImage,
 };
 
-use super::{
-    call_view, command_lines, firsts, partial_end, reason_of, replay, replay_entries,
-    shell_ran_event,
-};
+use super::{call_view, firsts, partial_end, reason_of, replay, replay_entries, shell_ran_event};
 use crate::chat::Began;
 use crate::chat::controller::{Controller, FRAME_MS, Header, Opening, Wake};
 use crate::chat::map::{Now, Running};
@@ -807,7 +804,7 @@ async fn a_reopened_failed_shell_call_says_its_last_line_of_output_under_its_row
 
 #[test]
 fn the_last_lines_of_a_commands_output_skips_the_status_and_the_lines_the_tool_added() {
-    let last_lines = |text: &str| match Said::last_lines(command_lines(text)) {
+    let last_lines = |text: &str| match said_in(text).unwrap_or_default() {
         Said::Line(lines) => Some(lines.to_string()),
         Said::Nothing | Said::Sandbox(_) | Said::Job(_) => None,
     };
@@ -938,13 +935,13 @@ fn a_reopened_plan_mode_row_and_every_other_result_say_nothing_under_the_row() {
         check: None,
     };
     let succeeded = ToolResult::Output {
-        text: "exit_code: 2\na\nb\n".to_owned(),
+        text: "exit_code: 0\na\nb\n".to_owned(),
         exit: Some(0),
         images: Vec::new(),
         check: None,
     };
     let timed_out = ToolResult::Output {
-        text: "exit_code: 2\na\nb\n".to_owned(),
+        text: "exit_code: none (timed_out after 2 s; the command and the processes it started were ended)\na\nb\n".to_owned(),
         exit: None,
         images: Vec::new(),
         check: None,
@@ -1022,25 +1019,50 @@ async fn a_reopened_check_note_is_drawn_as_wrapped_check_rows_not_one_cut_note_r
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_command_shows_the_same_lines_live_and_reopened() {
+    let said = |line: &str| Reason::Said {
+        line: line.to_owned(),
+    };
     let cases = [
         (
             "stop-first",
-            r#"{"command":"echo boom; exit 1","stop":"1"}"#.to_owned(),
-            "boom",
+            r#"{"command":"echo boom; exit 1","stop":"1"}"#,
+            Some(said("boom")),
+        ),
+        (
+            "nothing-to-stop",
+            r#"{"command":"echo boom; exit 1","stop":"7"}"#,
+            Some(said("boom")),
         ),
         (
             "cut",
-            r#"{"command":"echo first; seq 1 60000; echo last; exit 3"}"#.to_owned(),
-            "59997\n59998\n59999\n60000\nlast",
+            r#"{"command":"echo first; seq 1 60000; echo last; exit 3"}"#,
+            Some(said("59997\n59998\n59999\n60000\nlast")),
+        ),
+        (
+            "signal",
+            r#"{"command":"echo boom; kill -9 $$"}"#,
+            Some(said("boom")),
+        ),
+        ("silent", r#"{"command":"exit 4"}"#, Some(Reason::Unsaid)),
+        ("only-stop", r#"{"stop":"1"}"#, Some(Reason::Unsaid)),
+        (
+            "timeout",
+            r#"{"command":"echo boom; sleep 9","timeout_s":1}"#,
+            Some(Reason::Unsaid),
+        ),
+        (
+            "left-running",
+            r#"{"command":"sleep 9 & echo boom; exit 1"}"#,
+            None,
         ),
     ];
-    for (name, arguments, lines) in cases {
+    for (name, arguments, says) in cases {
         let dir = Dir::new(name);
         let job = r#"{"command":"sleep 30","run_in_background":true}"#;
         let fake = FakeServer::builder(Profile::Slot)
             .replies([
                 Reply::tool_call(ToolCallReply::new("c1", "shell", job)),
-                Reply::tool_call(ToolCallReply::new("c2", "shell", &arguments)),
+                Reply::tool_call(ToolCallReply::new("c2", "shell", arguments)),
                 Reply::text("It failed."),
             ])
             .start()
@@ -1055,15 +1077,10 @@ async fn a_failed_command_shows_the_same_lines_live_and_reopened() {
             .prompt(UserInput::typed("run it"), CancellationToken::new())
             .await
             .unwrap();
-        let said = |events: &[UiEvent]| -> Vec<String> {
+        let reasons = |events: &[UiEvent]| -> Vec<Reason> {
             let of = |event: &UiEvent| {
-                if let UiEvent::ToolFinished {
-                    reason: Reason::Said { line },
-                    outcome: ToolOutcome::Done { exit: Some(_) },
-                    ..
-                } = event
-                {
-                    Some(line.clone())
+                if let UiEvent::ToolFinished { reason, .. } = event {
+                    Some(reason.clone())
                 } else {
                     None
                 }
@@ -1071,9 +1088,14 @@ async fn a_failed_command_shows_the_same_lines_live_and_reopened() {
             events.iter().filter_map(of).collect()
         };
         let tree = Journal::view(&*store, session.id()).await.unwrap();
-        let (live, reopened) = (said(&drawn_live(&mut live)), said(&events_of(&tree)));
-        assert_eq!(live.last().map(String::as_str), Some(lines), "{name}, live");
-        assert_eq!(reopened.last(), live.last(), "{name}, reopened");
+        let (live, reopened) = (reasons(&drawn_live(&mut live)), reasons(&events_of(&tree)));
+        assert_eq!(live, reopened, "{name}");
+        assert_eq!(live.len(), 2, "{name}: {live:?}");
+        assert!(matches!(live[0], Reason::Job { .. }), "{name}: {live:?}");
+        match says {
+            Some(says) => assert_eq!(live[1], says, "{name}"),
+            None => assert!(matches!(live[1], Reason::Job { .. }), "{name}: {live:?}"),
+        }
     }
 }
 

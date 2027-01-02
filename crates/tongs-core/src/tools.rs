@@ -61,7 +61,7 @@ pub use shell::{
     ExitReport, JobEnd, JobStarted, JobView, Jobs, JobsLeft, Kept, KeptJob, KeptLog, LeftBehind,
     Limit, LocalExecutor, MEMORY_KILL_NOTICE, MemoryKill, MoveRefused, NoExecutor, OutputEnd,
     Probe, RunningCommand, STOPPED_BACKGROUND_NOTICE, Sandbox, SandboxChoice, SandboxError,
-    SandboxState, ShellReport, ShellTool, Unavailable, Which, WorkConfinement,
+    SandboxState, ShellReport, ShellTool, Unavailable, Which, WorkConfinement, said_in,
 };
 pub use skill::{SKILL_TOOL_DESCRIPTION, SKILL_TOOL_NAME, SkillTool};
 pub use spec::ToolSpec;

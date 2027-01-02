@@ -4,6 +4,7 @@ mod jobs;
 mod local;
 mod log;
 mod oom;
+mod said;
 mod sandbox;
 
 use std::future::{Future, poll_fn};
@@ -23,6 +24,7 @@ pub use jobs::{Jobs, JobsLeft, KeptJob, MoveRefused};
 pub use local::LocalExecutor;
 pub use log::KeptLog;
 pub use oom::{MEMORY_KILL_NOTICE, MemoryKill};
+pub use said::said_in;
 pub use sandbox::{
     Confine, Engine, Kept, Probe, Sandbox, SandboxChoice, SandboxError, SandboxState, Unavailable,
     WorkConfinement,
@@ -119,6 +121,12 @@ const LEFT_RUNNING: &str = "note: a background process was still running when th
 pub const STOPPED_BACKGROUND_NOTICE: &str =
     "a background process was still running when the command ended and was stopped";
 
+const NO_OUTPUT: &str = "(no output)";
+
+const INVALID_UTF8: &str = "[output had bytes that are not valid UTF-8; they are shown as U+FFFD]";
+
+const KEPT_JOB: &str = " It stays running after tongs ends.";
+
 const STOPPED_NOTHING: &str = "no running job of yours to stop";
 
 // WHY: a call that stops jobs and runs a command says both, the stop first, as it happened.
@@ -189,7 +197,6 @@ pub struct ShellReport {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobStarted {
     pub line: String,
-    pub row: String,
 }
 
 impl ShellReport {
@@ -220,25 +227,7 @@ impl ShellReport {
 
     #[must_use]
     pub fn said(&self) -> Said {
-        if let Some(job) = &self.job {
-            return Said::job(&job.row);
-        }
-        match self.ended {
-            Ended::Exited { code: 0 } | Ended::TimedOut | Ended::Cancelled => return Said::Nothing,
-            Ended::Exited { .. } | Ended::Signaled { .. } => {}
-        }
-        if let Some(forms) = self.denial_hint.and_then(Sandbox::hint_forms) {
-            return Said::Sandbox(forms);
-        }
-        let Captured { head, tail, .. } = &self.output;
-        if self.output.dropped_bytes == 0 {
-            return Said::last_lines(head.lines().chain(tail.lines()));
-        }
-        // WHY: bytes were left out between the two, so a line of the head beside one of the tail would read as its neighbour.
-        match Said::last_lines(tail.lines()) {
-            Said::Nothing => Said::last_lines(head.lines()),
-            said @ (Said::Line(_) | Said::Sandbox(_) | Said::Job(_)) => said,
-        }
+        said_in(&self.render()).unwrap_or_default()
     }
 
     #[must_use]
@@ -340,7 +329,7 @@ impl ShellReport {
 
     fn push_output(&self, out: &mut String) {
         if self.output.total_bytes == 0 {
-            out.push_str("(no output)");
+            out.push_str(NO_OUTPUT);
             return;
         }
         out.push_str(&self.output.head);
@@ -373,7 +362,7 @@ impl ShellReport {
             if !out.ends_with('\n') {
                 out.push('\n');
             }
-            out.push_str("[output had bytes that are not valid UTF-8; they are shown as U+FFFD]");
+            out.push_str(INVALID_UTF8);
         }
     }
 }
@@ -594,7 +583,6 @@ impl ShellTool {
             return match args.stop() {
                 Some(which) => Ok(Ran::Job(JobStarted {
                     line: self.stopping(which, cx).await?,
-                    row: String::new(),
                 })),
                 None => Err(plan.foreign()),
             };
@@ -797,10 +785,8 @@ impl Job<'_> {
                 .unwrap_or_default();
             let mut line =
                 format!("[{number}] {still}running in the background: pid {pgid}, log {shown}.");
-            let mut row = format!("[{number}] running · pid {pgid} · {}", near(&shown));
             if self.kept {
-                line.push_str(" It stays running after tongs ends.");
-                row.push_str(" · stays after tongs");
+                line.push_str(KEPT_JOB);
             }
             if !self.person && cx.jobs().woken(self.session) {
                 line.push_str(TOLD_AT_END);
@@ -818,7 +804,7 @@ impl Job<'_> {
                 running,
                 spool,
             });
-            Ok(JobStarted { line, row })
+            Ok(JobStarted { line })
         })
     }
 }
@@ -936,10 +922,13 @@ impl Tool for ShellTool {
             let report = match self.ran(&plan, cx, cancel).await? {
                 Ran::Report(report) => report,
                 Ran::Job(job) => {
-                    return Ok(ToolOutput::new(job.line).with_said(Said::job(&job.row)));
+                    let said = said_in(&job.line).unwrap_or_default();
+                    return Ok(ToolOutput::new(job.line).with_said(said));
                 }
             };
-            let text = ToolOutput::new(report.render()).with_said(report.said());
+            let text = report.render();
+            let said = said_in(&text).unwrap_or_default();
+            let text = ToolOutput::new(text).with_said(said);
             match report.ended {
                 Ended::Cancelled => Err(ToolError::Cancelled {
                     partial: Some(Box::new(text)),
@@ -953,12 +942,6 @@ impl Tool for ShellTool {
 }
 
 // WHY: a screen row names the log by its folder and file (`logs/shell-3.log`); the model's line keeps the whole path.
-fn near(path: &str) -> &str {
-    path.rmatch_indices(['/', '\\'])
-        .nth(1)
-        .map_or(path, |(at, _)| &path[at + 1..])
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -1897,6 +1880,134 @@ mod tests {
             Said::Nothing,
             "nor one with no output at all"
         );
+    }
+
+    fn said_by_the_fields(report: &ShellReport) -> Said {
+        if let Some(job) = &report.job {
+            return said_in(&job.line).expect("a job's line");
+        }
+        match report.ended {
+            Ended::Exited { code: 0 } | Ended::TimedOut | Ended::Cancelled => return Said::Nothing,
+            Ended::Exited { .. } | Ended::Signaled { .. } => {}
+        }
+        if let Some(forms) = report.denial_hint.and_then(Sandbox::hint_forms) {
+            return Said::Sandbox(forms);
+        }
+        match Said::last_lines(report.output.tail.lines()) {
+            Said::Nothing => Said::last_lines(report.output.head.lines()),
+            said @ (Said::Line(_) | Said::Sandbox(_) | Said::Job(_)) => said,
+        }
+    }
+
+    fn outputs() -> Vec<Captured> {
+        let printed = [
+            "",
+            "boom\n",
+            "one\ntwo",
+            "\n \n",
+            "stopped [1]\nexit_code: 1\nboom\n",
+            "note: the kernel killed a process for memory while this command ran\n[sandbox: x]\n[... 3 dots\nlast\n",
+        ];
+        let mut all: Vec<Captured> = printed.iter().map(|text| captured(text, 0)).collect();
+        for tail in ["tail\n", "", " \n", "no end"] {
+            let mut cut = captured("head\n", 70);
+            cut.tail = tail.to_owned();
+            all.push(cut);
+        }
+        let mut broken = captured("b\u{fffd}d", 0);
+        broken.invalid_utf8 = true;
+        all.push(broken);
+        all
+    }
+
+    fn every_form() -> Vec<ShellReport> {
+        let job = |line: &str| JobStarted {
+            line: line.to_owned(),
+        };
+        let stops = [None, Some("stopped [1] [2]"), Some(STOPPED_NOTHING)];
+        let ends = [
+            Ended::Exited { code: 0 },
+            Ended::Exited { code: 1 },
+            Ended::Signaled { signal: 9 },
+            Ended::TimedOut,
+            Ended::Cancelled,
+        ];
+        let lefts = [
+            (LeftBehind::Nothing, None),
+            (LeftBehind::Running, None),
+            (
+                LeftBehind::Running,
+                Some(job(
+                    "[2] still running in the background: pid 7, log /s/a b. c/logs/shell-2.log.",
+                )),
+            ),
+        ];
+        let notes = (0..32).map(|bits: u32| move |bit: u32| bits & (1 << bit) != 0);
+        let mut all = Vec::new();
+        for has in notes {
+            for (stop, ended) in stops
+                .iter()
+                .flat_map(|stop| ends.map(|ended| (stop, ended)))
+            {
+                for ((left, job), output) in lefts
+                    .iter()
+                    .flat_map(|left| outputs().into_iter().map(move |output| (left, output)))
+                {
+                    // WHY: a command the timeout or a cancel ended leaves nothing running, so no job comes of it.
+                    if job.is_some() && matches!(ended, Ended::TimedOut | Ended::Cancelled) {
+                        continue;
+                    }
+                    let log = KeptLog::Whole {
+                        path: "/s/logs/shell-4.log".to_owned(),
+                    };
+                    let held = if has(0) {
+                        OutputEnd::HeldOpen
+                    } else {
+                        OutputEnd::Closed
+                    };
+                    all.push(ShellReport {
+                        stopped: stop.map(str::to_owned),
+                        ended,
+                        left: *left,
+                        job: job.clone(),
+                        clamped_from: has(1).then(|| Millis::new(9000)),
+                        memory_kill: has(2).then_some(MemoryKill { limit: None }),
+                        denial_hint: has(3).then_some(Sandbox::WorkFolder),
+                        log: has(4).then_some(log),
+                        ..report(output, held)
+                    });
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn what_a_row_says_is_read_back_from_every_form_of_the_text() {
+        let all = every_form();
+        assert!(all.len() > 10_000, "{}", all.len());
+        for report in all {
+            let text = report.render();
+            assert_eq!(said_in(&text), Some(said_by_the_fields(&report)), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_result_that_only_starts_or_stops_jobs_says_its_job() {
+        let job = "[3] running in the background: pid 41, log /h/.tongs/s/logs/shell-3.log.";
+        let row = "[3] running · pid 41 · logs/shell-3.log";
+        let kept = format!("{job}{KEPT_JOB}{TOLD_AT_END}");
+        for (text, said) in [
+            ("stopped [1]".to_owned(), Said::Nothing),
+            (STOPPED_NOTHING.to_owned(), Said::Nothing),
+            (job.to_owned(), Said::job(row)),
+            (format!("{job}{TOLD_AT_END}"), Said::job(row)),
+            (format!("{STOPPED_NOTHING}\n{job}"), Said::job(row)),
+            (kept, Said::job(&format!("{row} · stays after tongs"))),
+        ] {
+            assert_eq!(said_in(&text), Some(said), "{text}");
+        }
+        assert_eq!(said_in("words of another tool"), None);
     }
 
     #[test]
