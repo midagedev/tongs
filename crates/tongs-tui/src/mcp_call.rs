@@ -2,7 +2,9 @@ use std::borrow::Cow;
 use std::fmt;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
-use serde_json::Value;
+use serde_json::value::RawValue;
+
+use crate::width::{is_invisible_format, is_terminal_hazard};
 
 const PREFIX: &str = "mcp__";
 const JOINT: &str = "__";
@@ -25,36 +27,54 @@ pub(crate) fn shown_target<'a>(name: &str, target: &'a str) -> Cow<'a, str> {
         return Cow::Borrowed(target);
     }
     // WHY: arguments cut at the card's bound, or that are no object, do not parse: they stay as they came.
-    let Ok(Arguments(pairs)) = serde_json::from_str::<Arguments>(target) else {
+    let Ok(Arguments(pairs)) = serde_json::from_str::<Arguments<'_>>(target) else {
         return Cow::Borrowed(target);
     };
-    Cow::Owned(match pairs.as_slice() {
-        [(_, Value::String(only))] if !only.trim().is_empty() => one_line(only),
-        pairs => pairs
+    let only = match pairs.as_slice() {
+        [(_, only)] => text_of(only),
+        _ => None,
+    };
+    Cow::Owned(only.unwrap_or_else(|| {
+        pairs
             .iter()
-            .map(|(key, value)| match value {
-                Value::String(text) if !text.trim().is_empty() => {
-                    format!("{}: {}", one_line(key), one_line(text))
-                }
-                Value::Null
-                | Value::Bool(_)
-                | Value::Number(_)
-                | Value::String(_)
-                | Value::Array(_)
-                | Value::Object(_) => format!("{}: {value}", one_line(key)),
+            .map(|(key, value)| {
+                let value = text_of(value).unwrap_or_else(|| value.get().to_owned());
+                format!("{}: {value}", visible(key))
             })
             .collect::<Vec<_>>()
-            .join(" · "),
-    })
+            .join(" · ")
+    }))
 }
 
-fn one_line(text: &str) -> String {
-    text.replace('\n', "\\n")
+fn text_of(value: &RawValue) -> Option<String> {
+    serde_json::from_str::<String>(value.get())
+        .ok()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| visible(&text))
 }
 
-struct Arguments(Vec<(String, Value)>);
+fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if draws_nothing(c) => out.extend(c.escape_unicode()),
+            c => out.push(c),
+        }
+    }
+    out
+}
 
-impl<'de> Deserialize<'de> for Arguments {
+fn draws_nothing(c: char) -> bool {
+    is_terminal_hazard(c)
+        || is_invisible_format(c)
+        || matches!(c, '\u{200c}' | '\u{200d}' | '\u{2028}' | '\u{2029}')
+}
+
+struct Arguments<'a>(Vec<(String, &'a RawValue)>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for Arguments<'a> {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         from.deserialize_map(InOrder)
     }
@@ -63,13 +83,13 @@ impl<'de> Deserialize<'de> for Arguments {
 struct InOrder;
 
 impl<'de> Visitor<'de> for InOrder {
-    type Value = Arguments;
+    type Value = Arguments<'de>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("an object")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Arguments, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Arguments<'de>, A::Error> {
         let mut pairs = Vec::new();
         while let Some(pair) = map.next_entry()? {
             pairs.push(pair);
@@ -126,5 +146,39 @@ mod tests {
             command,
             "only an MCP call's target is its arguments"
         );
+    }
+
+    #[test]
+    fn a_character_that_draws_nothing_or_turns_the_text_is_shown_by_its_code() {
+        for (arguments, shown) in [
+            (r#"{"q":"ab\u202etxt"}"#, r"ab\u{202e}txt"),
+            (
+                r#"{"q":"a\u200fb\u061cc\u200ed\u200be"}"#,
+                r"a\u{200f}b\u{61c}c\u{200e}d\u{200b}e",
+            ),
+            (r#"{"q":"a\u001b[2J\tb"}"#, r"a\u{1b}[2J\tb"),
+            (r#"{"q\u200b":1,"r":2}"#, r"q\u{200b}: 1 · r: 2"),
+            (r#"{"q":["\u200f"]}"#, r#"q: ["\u200f"]"#),
+            (r#"{"q":"\u200b"}"#, r"\u{200b}"),
+            (r#"{"q":"\ud55c\uae00 \"x\" \\d"}"#, r#"한글 "x" \d"#),
+        ] {
+            assert_eq!(shown_target("mcp__files__search", arguments), shown);
+        }
+    }
+
+    #[test]
+    fn a_value_keeps_the_spelling_it_was_sent_in() {
+        for (arguments, shown) in [
+            (
+                r#"{"in":{"b":1,"a":2,"b":3}}"#,
+                r#"in: {"b":1,"a":2,"b":3}"#,
+            ),
+            (
+                r#"{"id":12345678901234567890123,"x":1.0e2,"y":0.10}"#,
+                "id: 12345678901234567890123 · x: 1.0e2 · y: 0.10",
+            ),
+        ] {
+            assert_eq!(shown_target("mcp__files__search", arguments), shown);
+        }
     }
 }

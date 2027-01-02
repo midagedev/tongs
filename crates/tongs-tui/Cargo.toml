@@ -17,8 +17,8 @@ publish = false
 [dependencies]
 # serde: MIT OR Apache-2.0. `Msg` and `UiEvent` are the replay log's records, one JSON object per line.
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
-# serde_json: MIT OR Apache-2.0. Reads and writes that log.
-serde_json = { version = "1", default-features = false, features = ["std"] }
+# serde_json: MIT OR Apache-2.0. Reads and writes that log, and splits an MCP call's arguments with each value as sent.
+serde_json = { version = "1", default-features = false, features = ["std", "raw_value"] }
 # unicode-normalization: (MIT OR Apache-2.0) AND Unicode-3.0. Input and text are normalised to NFC (macOS sends NFD).
 unicode-normalization = { version = "0.1", default-features = false, features = ["std"] }
 # unicode-segmentation: MIT OR Apache-2.0. Grapheme clusters: the unit of the cursor, of a cell and of a wrap.
