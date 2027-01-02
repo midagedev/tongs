@@ -323,9 +323,9 @@ mod tests {
         };
         assert_eq!(
             row(Mark::InForce, 80),
-            "    edits  edits files here too; asks for commands, MCP calls, the rest  in use"
+            "    edits  edits here; asks for commands, MCP, outside, protected paths  in use"
         );
-        assert_eq!(row(Mark::InForce, 30), "    edits  edits file…  in use");
+        assert_eq!(row(Mark::InForce, 30), "    edits  edits here…  in use");
         assert_eq!(row(Mark::CursorInForce, 17), "  ▸ edits  in use");
         assert!(!row(Mark::Cursor, 80).contains("in use"));
         for width in 0..=90 {

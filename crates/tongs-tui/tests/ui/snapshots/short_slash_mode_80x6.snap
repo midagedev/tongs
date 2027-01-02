@@ -1,8 +1,8 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|    ask    reads files here; asks for everything else
- 1|  ▸ edits  edits files here too; asks for commands, MCP calls, the rest  in use
+ 0|    ask    reads here; asks for edits, commands, MCP, outside
+ 1|  ▸ edits  edits here; asks for commands, MCP, outside, protected paths  in use
  2|    plan   reads only, changes nothing
  3|    all    asks only about a frozen path or when a hook says so
  4|─────────────────────────────────────────────────────────── ▪▪▫▫▫ · mode edits ─

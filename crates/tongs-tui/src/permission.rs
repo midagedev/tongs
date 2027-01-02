@@ -35,8 +35,8 @@ impl ApprovalMode {
     #[must_use]
     pub const fn means(self) -> &'static str {
         match self {
-            Self::Ask => "reads files here; asks for everything else",
-            Self::Edits => "edits files here too; asks for commands, MCP calls, the rest",
+            Self::Ask => "reads here; asks for edits, commands, MCP, outside",
+            Self::Edits => "edits here; asks for commands, MCP, outside, protected paths",
             Self::Plan => "reads only, changes nothing",
             Self::All => "asks only about a frozen path or when a hook says so",
         }
@@ -205,7 +205,7 @@ fn mode_title(width: u16, palette: Palette) -> Line {
     title.push_text("mode", palette.style(Role::Text).bold());
     let mut full = title.clone();
     full.push_text(
-        "  what a rule or an earlier \"always\" allows is not asked",
+        "  a rule, a hook or an earlier \"always\" can change this",
         palette.style(Role::Dim),
     );
     first_fitting([full, title], width)

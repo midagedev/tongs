@@ -2,8 +2,8 @@
 source: crates/tongs-tui/tests/ui/short.rs
 ---
  0|  mode
- 1|    ask    reads files here; asks for e…
- 2|  ▸ edits  edits files here too…  in use
+ 1|    ask    reads here; asks for edits, …
+ 2|  ▸ edits  edits here; asks for…  in use
  3|    plan   reads only, changes nothing
  4|    all    asks only about a frozen pat…
  5|────────────────────────────────────────
