@@ -1065,11 +1065,11 @@ fn body(approval: &Approval, cols: u16, palette: Palette) -> Vec<BodyRow> {
     let inner = card_inner(cols);
     let place = place_of(approval, cols, palette);
     let mut rows = whole_body(approval, cols, (inner, inner), place, palette);
+    // WHY: the card starts a command at its first line that says something; the whole view has the blank ones above it.
+    let starts_late = matches!(&approval.ask, Ask::Command { command, .. }
+        if from_first_word(command).len() < command::body(command).len());
     for row in &mut rows {
-        // WHY: the card starts a command at its first line that says something; the whole view has the blank ones above it.
-        row.is_cut |= row.part == Part::Subject
-            && matches!(&approval.ask, Ask::Command { command, .. }
-                if from_first_word(command) != command::body(command));
+        row.is_cut |= starts_late && row.part == Part::Subject;
     }
     let room = cols.saturating_sub(BODY_LEAD);
     rows.into_iter().map(|row| row.within(room)).collect()
