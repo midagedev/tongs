@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use crate::art::Art;
-use crate::event::{Cost, Held, KeptTurn, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage};
+use crate::event::{
+    Cost, Held, KeptTurn, MoveKind, Price, Reason, Tail, Tokens, ToolOutcome, UiImage,
+};
 use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::link;
 use crate::mcp_call::{shown_name, shown_target};
@@ -1461,11 +1463,25 @@ pub(crate) fn fold_row(
     prefix.truncated(width)
 }
 
-pub(crate) fn tool_reason<'a>(
-    forms: impl IntoIterator<Item = &'a str>,
-    width: u16,
-    palette: Palette,
-) -> Line {
+pub(crate) fn reason_rows(reason: &Reason, width: u16, palette: Palette) -> Vec<Line> {
+    if let Reason::Said { line: said } = reason
+        && said.trim_end().contains('\n')
+    {
+        return said
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut row = Line::styled("  ", Style::DEFAULT);
+                let text = clean(&line.replace('\t', "    "));
+                row.push_text(text.trim_end(), palette.style(Role::Dim));
+                row.truncated(width)
+            })
+            .collect();
+    }
+    vec![tool_reason(reason.forms(), width, palette)]
+}
+
+fn tool_reason<'a>(forms: impl IntoIterator<Item = &'a str>, width: u16, palette: Palette) -> Line {
     let dim = palette.style(Role::Dim);
     first_fitting(
         forms

@@ -16,7 +16,7 @@ use tongs_core::store::{DirStore, Holder, Store as _};
 #[cfg(unix)]
 use tongs_core::tools::ShellEnv;
 use tongs_core::tools::{
-    CheckTable, FROZEN_ERROR_NAME, LocalExecutor, SchemaSubset, ToolCx, Toolbox,
+    CheckTable, FROZEN_ERROR_NAME, LocalExecutor, Said, SchemaSubset, ToolCx, Toolbox,
 };
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
@@ -26,7 +26,7 @@ use tongs_tui::{
 };
 
 use super::{
-    call_view, firsts, last_output_line, partial_end, reason_of, replay, replay_entries,
+    call_view, command_lines, firsts, partial_end, reason_of, replay, replay_entries,
     shell_ran_event,
 };
 use crate::chat::Began;
@@ -787,9 +787,9 @@ async fn a_reopened_failed_shell_call_says_its_last_line_of_output_under_its_row
                 outcome: ToolOutcome::Done { exit: Some(2) },
                 reason: Reason::Said { line },
                 ..
-            } if line == "b"
+            } if line == "a\nb"
         )),
-        "2026-12-13: a reopened failed `shell` call's row says the last line it wrote under it, as the live row did; \
+        "2026-12-13: a reopened failed `shell` call's row says the last lines it wrote under it, as the live row did; \
          before it said nothing: {events:?}"
     );
     assert_eq!(
@@ -800,52 +800,48 @@ async fn a_reopened_failed_shell_call_says_its_last_line_of_output_under_its_row
 }
 
 #[test]
-fn the_last_line_of_a_commands_output_skips_the_status_and_the_lines_the_tool_added() {
+fn the_last_lines_of_a_commands_output_skips_the_status_and_the_lines_the_tool_added() {
+    let last_lines = |text: &str| match Said::last_lines(command_lines(text)) {
+        Said::Line(lines) => Some(lines.to_string()),
+        Said::Nothing | Said::Sandbox(_) | Said::Job(_) => None,
+    };
     assert_eq!(
-        last_output_line("exit_code: 2\na\nb\n"),
-        Some("b"),
-        "the command's own last line"
+        last_lines("exit_code: 2\na\nb\n").as_deref(),
+        Some("a\nb"),
+        "the command's own last lines"
     );
     assert_eq!(
-        last_output_line(
-            "exit_code: 1\nnpm err! code ELIFECYCLE\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n"
-        ),
+        last_lines("exit_code: 1\nnpm err! code ELIFECYCLE\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n").as_deref(),
         Some("npm err! code ELIFECYCLE"),
         "the line the tool added after the output is not the command's"
     );
     assert_eq!(
-        last_output_line(
-            "exit_code: 137\nKilled\nnote: the kernel killed a process for memory while this command ran: one of this command's, or another in the same cgroup. That cgroup's memory limit is 8 GB, whatever `free` says.\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n"
-        ),
+        last_lines("exit_code: 137\nKilled\nnote: the kernel killed a process for memory while this command ran: one of this command's, or another in the same cgroup. That cgroup's memory limit is 8 GB, whatever `free` says.\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n").as_deref(),
         Some("Killed"),
         "nor is the line that says the kernel killed for memory, so the row reads as it did live"
     );
     assert_eq!(
-        last_output_line(
-            "exit_code: 1\nhead\n[... 7 of 12 output bytes not shown ...]\ntail\n[output may be incomplete: a process the command left behind still holds its output]"
-        ),
-        Some("tail"),
+        last_lines("exit_code: 1\nhead\n[... 7 of 12 output bytes not shown ...]\ntail\n[output may be incomplete: a process the command left behind still holds its output]").as_deref(),
+        Some("head\ntail"),
         "nor the cap's cut, nor the held-open line"
     );
     assert_eq!(
-        last_output_line("exit_code: 1\n(no output)\n"),
+        last_lines("exit_code: 1\n(no output)\n").as_deref(),
         None,
         "a command that wrote nothing has no line to say"
     );
     assert_eq!(
-        last_output_line(
-            "exit_code: 1\nnote: timeout_s 600s is above the limit; 120s was used\nerror[E0382]: borrow of moved value\nnote: run with `RUST_BACKTRACE=1` for a backtrace\n"
-        ),
-        Some("note: run with `RUST_BACKTRACE=1` for a backtrace"),
+        last_lines("exit_code: 1\nnote: timeout_s 600s is above the limit; 120s was used\nerror[E0382]: borrow of moved value\nnote: run with `RUST_BACKTRACE=1` for a backtrace\n").as_deref(),
+        Some("error[E0382]: borrow of moved value\nnote: run with `RUST_BACKTRACE=1` for a backtrace"),
         "a command's own `note:` line (such as rustc) is kept while the tool's timeout note is skipped"
     );
     assert_eq!(
-        last_output_line("exit_code: 1"),
+        last_lines("exit_code: 1").as_deref(),
         None,
         "a status-only line with no trailing newline has no output line"
     );
     assert_eq!(
-        last_output_line("exit_code: 137 (killed by signal 9)\n"),
+        last_lines("exit_code: 137 (killed by signal 9)\n").as_deref(),
         None,
         "nor one that was only killed"
     );

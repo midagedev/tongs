@@ -230,15 +230,7 @@ impl ShellReport {
         if let Some(forms) = self.denial_hint.and_then(Sandbox::hint_forms) {
             return Said::Sandbox(forms);
         }
-        [&self.output.tail, &self.output.head]
-            .into_iter()
-            .find_map(|part| {
-                part.lines()
-                    .rev()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-            })
-            .map_or(Said::Nothing, Said::line)
+        Said::last_lines(self.output.head.lines().chain(self.output.tail.lines()))
     }
 
     #[must_use]
@@ -1875,17 +1867,17 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_command_says_the_last_non_empty_line_it_wrote() {
+    fn a_failed_command_says_the_last_lines_it_wrote_that_are_not_blank() {
         let failed = |head: &str| ended(Ended::Exited { code: 1 }, captured(head, 0));
         assert_eq!(
             failed("making x\ncp: cannot create 'x': No such file\n").said(),
-            Said::Line(Arc::from("cp: cannot create 'x': No such file")),
-            "the last line, with stdout and stderr as one stream in arrival order"
+            Said::Line(Arc::from("making x\ncp: cannot create 'x': No such file")),
+            "the last lines, with stdout and stderr as one stream in arrival order"
         );
         assert_eq!(
             failed("error: first\n  \n\nerror: second  \n\n \n").said(),
-            Said::Line(Arc::from("error: second")),
-            "blank lines after it, and the space around it, are not the reason"
+            Said::Line(Arc::from("error: first\nerror: second")),
+            "blank lines and the space around a line are not the reason"
         );
         assert_eq!(
             failed("").said(),
@@ -1900,12 +1892,12 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_output_says_the_last_line_of_its_tail() {
+    fn a_cut_output_says_the_lines_of_its_tail_last() {
         let mut cut = captured("head line\n", 7);
         cut.tail = "middle of a li\nthe real error\n".to_owned();
         assert_eq!(
             ended(Ended::Exited { code: 2 }, cut).said(),
-            Said::Line(Arc::from("the real error")),
+            Said::Line(Arc::from("head line\nmiddle of a li\nthe real error")),
             "what the cap kept at the end is where the command stopped"
         );
         let mut blank_tail = captured("only head says\n", 4);

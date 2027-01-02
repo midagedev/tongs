@@ -184,7 +184,8 @@ impl InspectLog {
         }
         if let Some(reason) = reason {
             body.push_str("\nreason: ");
-            body.push_str(&clean(reason.trim()));
+            let lines: Vec<String> = reason.trim().lines().map(clean).collect();
+            body.push_str(&lines.join("\n"));
         }
         if let Some(cmd) = command
             && !cmd.is_empty()

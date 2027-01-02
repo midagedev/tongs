@@ -501,7 +501,7 @@ async fn an_always_answer_is_a_policy_entry_that_a_reopened_session_keeps() {
 }
 
 #[tokio::test]
-async fn a_failed_commands_finish_event_says_its_last_line_and_the_journal_holds_only_the_models_text()
+async fn a_failed_commands_finish_event_says_its_last_lines_and_the_journal_holds_only_the_models_text()
  {
     let dir = TempDir::new("said");
     let rig = rig().tools(Arc::new(AllowAll)).build(vec![
@@ -535,8 +535,8 @@ async fn a_failed_commands_finish_event_says_its_last_line_and_the_journal_holds
     assert_eq!(exit, Some(4));
     assert_eq!(
         said,
-        Said::line("cannot write x: no space left"),
-        "the event carries the last line for a screen"
+        Said::Line("step one\ncannot write x: no space left".into()),
+        "the event carries the last lines for a screen"
     );
     let entries = rig.entries(id).await;
     let ToolResult::Output { text, .. } = result_of(&entries, "c1") else {

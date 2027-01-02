@@ -16,9 +16,9 @@ use crate::cards::{
     ForkNote, HookTags, MoveRead, Opening, Took, ToolEnd, apply_read_range, check_rows,
     compaction_rows, copied_row, dim_rows, fold_row, fork_rows, header, hook_action_rows,
     hook_failed_rows, hook_note_row, info_rows, is_open_ended_read_range, move_read_row, note_row,
-    opening_form, prompt_echo, reasoning_done, refusal_rows, resume_card, splash, split_read_range,
-    stopped_line, switched_line, thought_head, thought_room, thought_rows, tool_done,
-    tool_done_annotated, tool_done_read, tool_done_sized, tool_reason,
+    opening_form, prompt_echo, reason_rows, reasoning_done, refusal_rows, resume_card, splash,
+    split_read_range, stopped_line, switched_line, thought_head, thought_room, thought_rows,
+    tool_done, tool_done_annotated, tool_done_read, tool_done_sized,
 };
 use crate::command;
 use crate::composer::{
@@ -1160,8 +1160,12 @@ impl State {
                 return;
             }
             self.close_fold();
-            let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
-            let end = ToolEnd::above(outcome, why.as_ref());
+            let why = if said.is_some() {
+                reason_rows(reason, self.cols, self.palette)
+            } else {
+                Vec::new()
+            };
+            let end = ToolEnd::above(outcome, why.first());
             let shown =
                 command::split(&tool.name, tool.command.as_deref(), self.cols, self.palette);
             let command = shown.first;
@@ -3701,6 +3705,34 @@ mod tests {
                 "{outcome:?} has its one row and no reason row: {rows:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_command_shows_its_last_lines_each_cut_at_the_width() {
+        let mut s = state(40, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                1,
+                "shell",
+                "sh test.sh && echo ok",
+                ToolOutcome::Done { exit: Some(1) },
+                Reason::Said {
+                    line: "test empty ... FAILED\n  left: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n\ttab\ntest one ... ok"
+                        .to_owned(),
+                },
+            ),
+            [
+                "✗ shell sh test.sh && echo …  exit 1  1s",
+                "  test empty ... FAILED",
+                "    left: [1, 2, 3, 4, 5, 6, 7, 8, 9, 1…",
+                "      tab",
+                "  test one ... ok",
+            ]
+        );
     }
 
     #[test]

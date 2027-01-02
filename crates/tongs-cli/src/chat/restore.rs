@@ -634,10 +634,7 @@ fn reason_of(result: &ToolResult, tool: &str) -> Reason {
         } if *code != 0 && tool == "shell" => {
             let said = sandbox_hint_of(text)
                 .and_then(Sandbox::hint_forms)
-                .map_or_else(
-                    || last_output_line(text).map_or(Said::Nothing, Said::line),
-                    Said::Sandbox,
-                );
+                .map_or_else(|| Said::last_lines(command_lines(text)), Said::Sandbox);
             reason_of_said(&said)
         }
         ToolResult::Output { .. }
@@ -673,7 +670,7 @@ fn is_tool_line(line: &str) -> bool {
         })
 }
 
-fn last_output_line(text: &str) -> Option<&str> {
+fn command_lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
     // WHY: a result that does not lead with the status line is not one this build wrote; its whole text is read.
     let output = match text.strip_prefix("exit_code: ") {
         Some(status) => status.split_once('\n').map_or("", |(_, output)| output),
@@ -681,8 +678,7 @@ fn last_output_line(text: &str) -> Option<&str> {
     };
     output
         .lines()
-        .map(str::trim)
-        .rfind(|line| !line.is_empty() && !is_tool_line(line))
+        .filter(|line| !is_tool_line(line.trim_start()))
 }
 
 pub(crate) fn shell_ran_event(command: &CommandEntry) -> UiEvent {
