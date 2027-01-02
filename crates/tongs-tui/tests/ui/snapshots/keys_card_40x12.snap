@@ -12,6 +12,8 @@ the keys (`tongs chat --help` lists…
   /          the commands; Tab writes
              the one that matches, Esc
              closes the list
+  ?          these keys, from an empty
+             composer
   ^D         quit, from an empty
              composer
   ⏎          send; beside a running
@@ -34,10 +36,10 @@ the keys (`tongs chat --help` lists…
   ^Y         copy the answer so far, or
              the last one
 
-  ↑ 19 lines above
+  ↑ 21 lines above
 ────────────────────────────────────────
 ›
-  / commands  ^D quit     qwen3.8-27b q4
+  / commands  ? keys      qwen3.8-27b q4
 --
 cursor (2, 10)
 
@@ -55,7 +57,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  8: [0..18) ash
  9: [0..40) faint
 10: [0..2) accent+bold
-11: [4..12) ash [17..21) ash [26..40) ash
+11: [4..12) ash [16..20) ash [26..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -71,4 +73,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  8: [0..18) ash
  9: [0..40) faint
 10: [0..2) accent+bold
-11: [4..12) ash [17..21) ash [26..40) ash
+11: [4..12) ash [16..20) ash [26..40) ash

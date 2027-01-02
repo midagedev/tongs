@@ -101,12 +101,13 @@ pub(crate) fn help_rows(echoed: bool, width: u16, palette: Palette) -> Vec<Line>
 
 // WHY: the idle hint row names its keys first and in this order, and a test holds every key of that row to a row here, so
 // the two lists cannot drift apart; `tongs chat --help` carries the rest.
-pub(crate) const fn key_card(keys: Keys) -> [(&'static str, &'static str); 11] {
+pub(crate) const fn key_card(keys: Keys) -> [(&'static str, &'static str); 12] {
     [
         (
             "/",
             "the commands; Tab writes the one that matches, Esc closes the list",
         ),
+        ("?", "these keys, from an empty composer"),
         ("^D", "quit, from an empty composer"),
         ("⏎", "send; beside a running turn, queue the message"),
         (keys.newline().hint, "a new line in the message"),

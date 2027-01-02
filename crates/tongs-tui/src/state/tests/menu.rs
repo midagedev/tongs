@@ -320,7 +320,7 @@ fn the_hint_row_names_the_menus_keys_while_it_has_them_and_the_composers_after()
     );
     press(&mut s, KeyCode::Esc);
     let hint = rows(&s).last().cloned().unwrap_or_default();
-    assert!(hint.contains("⏎ send"), "{hint:?}");
+    assert!(hint.contains("? keys"), "{hint:?}");
 }
 
 #[test]

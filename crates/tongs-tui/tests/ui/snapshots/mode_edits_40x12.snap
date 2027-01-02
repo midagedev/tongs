@@ -10,9 +10,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-─────────────────────────── mode edits ─
+────────────────────────────────────────
 › plan the change
-  ⏎ send  ⇧⏎ newline      qwen3.8-27b q4
+  ⏎ send  ⇧⏎ newline     edits · 44k ctx
 --
 cursor (17, 10)
 
@@ -24,9 +24,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
- 9: [0..27) faint [28..33) ash [33..38) accent+bold [38..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [26..40) ash
+11: [4..8) ash [13..20) ash [25..30) accent+bold [30..33) faint [36..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -36,6 +36,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
- 9: [0..27) faint [28..33) ash [33..38) accent+bold [38..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [26..40) ash
+11: [4..8) ash [13..20) ash [25..30) accent+bold [30..33) faint [36..40) ash

@@ -90,7 +90,7 @@ fn the_row_offers_the_best_match_and_tab_writes_the_path_in_place_of_the_word() 
     );
     assert_eq!(
         hint(&s).trim(),
-        "⏎ send  ⇧⏎ newline  ^T tree  ^O sessions",
+        "⏎ send  ⇧⏎ newline",
         "the row is the key hints again once the word is written"
     );
     let sent = enter(&mut s);

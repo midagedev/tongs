@@ -342,6 +342,16 @@ impl TreeModel {
         self.snapshot.active
     }
 
+    // WHY: in a session with no branch the path is its one line of questions, which says nothing of where the chat is.
+    pub(crate) fn branches(&self) -> bool {
+        let nodes = &self.snapshot.nodes;
+        let mut parents: Vec<NodeId> = nodes.iter().filter_map(|node| node.parent).collect();
+        let children = parents.len();
+        crate::sort::ord(&mut parents);
+        parents.dedup();
+        self.is_ahead() || parents.len() < children || parents.contains(&self.snapshot.active)
+    }
+
     pub(crate) fn breadcrumb(&self, width: u16, palette: Palette, heat: Option<u8>) -> Line {
         let end = heat.map_or_else(|| palette.style(Role::Accent), |level| palette.heat(level));
         let crumbs = self.crumbs.labels();

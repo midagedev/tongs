@@ -8,5 +8,5 @@ source: crates/tongs-tui/tests/ui/short.rs
  4|  ↑ 28 lines above
  5|────────────────────────────────────────────────────────────────────────────────
  6|›
- 7|  / commands  ^D quit  ⏎ send  ⇧⏎ newline    qwen3.8-27b q4 · 44k/131k ctx (33%)
+ 7|  / commands  ? keys                         qwen3.8-27b q4 · 44k/131k ctx (33%)
 cursor (2, 6)

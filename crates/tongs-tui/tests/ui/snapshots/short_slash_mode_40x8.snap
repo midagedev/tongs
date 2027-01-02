@@ -6,7 +6,7 @@ source: crates/tongs-tui/tests/ui/short.rs
  2|  ▸ edits  edits files here too…  in use
  3|    plan   reads only, changes nothing
  4|    all    asks only about a frozen pat…
- 5|─────────────────────────── mode edits ─
+ 5|────────────────────────────────────────
  6|›
- 7|  ↑↓ move  ⏎ choose       qwen3.8-27b q4
+ 7|  ↑↓ move  ⏎ choose      edits · 44k ctx
 cursor (2, 6)

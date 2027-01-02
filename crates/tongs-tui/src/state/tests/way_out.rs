@@ -61,25 +61,18 @@ fn the_constant_the_terminal_tests_wait_by_is_what_the_idle_row_opens_on() {
 }
 
 #[test]
-fn the_idle_hint_row_names_the_command_key_and_the_way_out_before_every_other_key() {
-    for (cols, wanted) in [
-        (
-            100,
-            "  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions",
-        ),
-        (40, "  / commands  ^D quit"),
-    ] {
-        let s = opened(cols, 24);
-        assert!(
-            hint(&s).starts_with(wanted),
-            "{cols} columns: the row opens on the two keys a stranger needs: {:?}",
-            hint(&s)
-        );
+fn the_idle_hint_row_names_the_commands_and_the_keys_and_says_the_mode_and_the_model_at_the_right()
+{
+    for cols in [100usize, 40] {
+        let s = opened(u16::try_from(cols).unwrap(), 24);
+        let (left, right) = ("  / commands  ? keys", "ask · qwen-27b");
+        let gap = cols - left.chars().count() - right.chars().count();
+        assert_eq!(hint(&s), format!("{left}{}{right}", " ".repeat(gap)));
     }
     let mut s = opened(100, 24);
     type_text(&mut s, "x");
     assert!(
-        hint(&s).starts_with("  ⏎ send") && !hint(&s).contains("^D quit"),
+        hint(&s).starts_with("  ⏎ send") && !hint(&s).contains("? keys"),
         "with text in the composer the row is the composer's: {:?}",
         hint(&s)
     );

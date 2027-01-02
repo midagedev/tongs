@@ -28,9 +28,9 @@ refused: mode all is not allowed in this chat — start the chat with --allow-al
 
 
 
-───────────────────────────────────────────────────────────────────────────────────────── mode ask ─
+────────────────────────────────────────────────────────────────────────────────────────────────────
 ›
-  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions  qwen3.8-27b q4 · 44k/131k ctx (33%)
+  / commands  ? keys                                       ask · qwen3.8-27b q4 · 44k/131k ctx (33%)
 --
 cursor (2, 28)
 
@@ -43,9 +43,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..8) error+bold [9..13) error+bold [14..17) error+bold [18..20) error+bold [21..24) error+bold [25..32) error+bold [33..35) error+bold [36..40) error+bold [41..45) error+bold [46..47) ash
-27: [0..89) faint [90..98) ash [98..100) faint
+27: [0..100) faint
 28: [0..2) accent+bold
-29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [55..63) ash [65..79) ash [79..82) faint [85..86) faint [86..100) ash
+29: [4..12) ash [16..20) ash [62..65) faint [65..79) ash [79..82) faint [85..86) faint [86..100) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -56,6 +56,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..8) error+bold [9..13) error+bold [14..17) error+bold [18..20) error+bold [21..24) error+bold [25..32) error+bold [33..35) error+bold [36..40) error+bold [41..45) error+bold [46..47) ash
-27: [0..89) faint [90..98) ash [98..100) faint
+27: [0..100) faint
 28: [0..2) accent+bold
-29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [55..63) ash [65..79) ash [79..82) faint [85..86) faint [86..100) ash
+29: [4..12) ash [16..20) ash [62..65) faint [65..79) ash [79..82) faint [85..86) faint [86..100) ash

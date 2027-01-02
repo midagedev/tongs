@@ -461,7 +461,7 @@ fn ctrl_d_on_an_empty_composer_quits_and_a_signal_quits_with_its_own_exit() {
     assert_eq!(
         rig.chat.ending(),
         None,
-        "Ctrl-D with text in the composer does not quit"
+        "ctrl+d with text in the composer does not quit"
     );
     rig.key(Key::ctrl('c'));
     rig.key(Key::ctrl('d'));
@@ -934,10 +934,13 @@ fn crumb(text: &str, crumb: &str) -> bool {
 }
 
 #[test]
-fn an_edit_whose_branch_is_refused_brings_the_breadcrumb_back() {
+fn an_edit_whose_branch_is_refused_takes_its_breadcrumb_away() {
     let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
     let text = rig.draw();
-    assert!(crumb(&text, "start › one › two"), "{text}");
+    assert!(
+        !text.contains(" › "),
+        "one line of turns has no path to say:\n{text}"
+    );
     rig.choose(1, Key::char('e'));
     rig.typed(" again");
     rig.key(Key::plain(KeyCode::Enter));
@@ -952,7 +955,7 @@ fn an_edit_whose_branch_is_refused_brings_the_breadcrumb_back() {
     }));
     let text = rig.draw();
     assert!(
-        crumb(&text, "start › one › two"),
+        !text.contains(" › "),
         "refused: back where the conversation is:\n{text}"
     );
 }
@@ -1510,7 +1513,7 @@ impl Rig {
         let actions = self.chat.actions();
         match actions.as_slice() {
             [Action::List { current, sent }] => (*current, *sent),
-            other => panic!("Ctrl-O reads the list: {other:?}"),
+            other => panic!("ctrl+o reads the list: {other:?}"),
         }
     }
 
@@ -1557,7 +1560,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
     rig.key(Key::ctrl('o'));
     assert!(
         rig.chat.actions().is_empty(),
-        "a second Ctrl-O while the read is out asks nothing more: the read out serves, and no bell"
+        "a second ctrl+o while the read is out asks nothing more: the read out serves, and no bell"
     );
     rig.chat.listed(Ok(listing_of(&[3, 2])));
     let text = rig.draw();
@@ -1638,7 +1641,7 @@ fn a_list_a_key_came_after_is_not_shown_and_a_refused_opening_keeps_this_session
     rig.chat.listed(Ok(listing_of(&[2])));
     assert!(
         rig.chat.actions().is_empty(),
-        "keys typed after Ctrl-O were the composer's: the list is withdrawn, with no bell"
+        "keys typed after ctrl+o were the composer's: the list is withdrawn, with no bell"
     );
     assert!(
         !rig.draw().contains("session number 2"),
@@ -1871,7 +1874,7 @@ fn ctrl_c_on_an_armed_card_fires_the_run_s_token_and_the_card_takes_no_more_keys
     rig.key(Key::ctrl('c'));
     assert!(
         cancel.is_cancelled(),
-        "Ctrl-C on the card fires the run's token"
+        "ctrl+c on the card fires the run's token"
     );
     rig.key(Key::char('y'));
     assert!(
@@ -2113,7 +2116,7 @@ fn a_run_dropped_at_the_end_of_its_grace_leaves_the_list_s_read_to_land() {
     assert_eq!(
         rig.list(),
         (session(1), Some(session(1))),
-        "the list's read landed, so Ctrl-O reads it again"
+        "the list's read landed, so ctrl+o reads it again"
     );
 }
 
@@ -2772,7 +2775,7 @@ fn an_edit_sent_after_a_run_s_end_is_drawn_branches_alone_and_the_tree_is_read_a
 }
 
 #[test]
-fn esc_then_a_refused_edit_branch_brings_the_breadcrumb_back() {
+fn esc_then_a_refused_edit_branch_takes_its_breadcrumb_away() {
     let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
     rig.choose(1, Key::char('e'));
     rig.typed(" again");
@@ -2787,7 +2790,7 @@ fn esc_then_a_refused_edit_branch_brings_the_breadcrumb_back() {
     }));
     let text = rig.draw();
     assert!(
-        crumb(&text, "start › one › two"),
+        !text.contains(" › "),
         "refused after a stop: back where the conversation is, as without one:\n{text}"
     );
 }
@@ -2904,16 +2907,16 @@ fn a_key_that_does_not_quit_on_the_screen_as_it_stands_waits_in_order() {
     assert_eq!(
         rig.chat.ending(),
         None,
-        "Ctrl-D on the composer the screen shows with text does not quit"
+        "ctrl+d on the composer the screen shows with text does not quit"
     );
     rig.key(Key::ctrl('c'));
-    assert_eq!(rig.chat.ending(), None, "nor does Ctrl-C there");
+    assert_eq!(rig.chat.ending(), None, "nor does ctrl+c there");
     rig.switch_lands();
     assert_eq!(rig.chat.ending(), None, "handed on in order: no quit");
     let text = rig.draw();
     assert!(
         !text.contains("› draft"),
-        "Ctrl-C cleared the composer once the switch was drawn:\n{text}"
+        "ctrl+c cleared the composer once the switch was drawn:\n{text}"
     );
 }
 
@@ -2928,7 +2931,7 @@ fn a_quit_handed_on_after_a_retried_request_was_asked_withdraws_it_and_ends_at_o
     assert_eq!(
         rig.chat.ending(),
         None,
-        "the screen shows text: Ctrl-D waits behind the Backspace"
+        "the screen shows text: ctrl+d waits behind the Backspace"
     );
     rig.core(&Event::Branched {
         head: head("b1"),
@@ -3271,7 +3274,7 @@ fn ctrl_o_and_a_key_that_moves_typed_behind_a_switch_show_the_list_moved() {
     let asked = rig.chat.actions();
     assert!(
         matches!(asked.as_slice(), [Action::List { .. }]),
-        "handed on once the switch is drawn, Ctrl-O asks the list: {asked:?}"
+        "handed on once the switch is drawn, ctrl+o asks the list: {asked:?}"
     );
     rig.chat.listed(Ok(listing_of(&[2, 3])));
     assert!(
@@ -3326,7 +3329,7 @@ fn a_quit_key_typed_behind_held_text_waits_with_it_and_is_judged_on_the_screen_i
     drop(rig.chat.actions());
     rig.keyed("abc");
     rig.key(Key::ctrl('c'));
-    assert_eq!(rig.chat.ending(), None, "Ctrl-C waits behind the text");
+    assert_eq!(rig.chat.ending(), None, "ctrl+c waits behind the text");
     rig.switch_lands();
     assert_eq!(rig.chat.ending(), None, "handed on, it clears the text");
     assert!(!rig.draw().contains("› abc"), "{}", rig.screen.text());
@@ -3336,7 +3339,7 @@ fn a_quit_key_typed_behind_held_text_waits_with_it_and_is_judged_on_the_screen_i
     rig.typed("hello");
     rig.key(Key::plain(KeyCode::Enter));
     rig.key(Key::ctrl('d'));
-    assert_eq!(rig.chat.ending(), None, "Ctrl-D waits behind the message");
+    assert_eq!(rig.chat.ending(), None, "ctrl+d waits behind the message");
     rig.switch_lands();
     assert_eq!(rig.chat.ending(), Some(Exit::Ok), "then quits");
     assert!(!acts(&rig.chat.actions()), "the run was never spawned");
@@ -3362,7 +3365,7 @@ fn a_quit_key_before_any_held_text_ends_the_chat_as_it_comes() {
         assert_eq!(
             rig.chat.ending(),
             Some(Exit::Ok),
-            "with {what} held, Ctrl-D on the empty composer ends the chat at once"
+            "with {what} held, ctrl+d on the empty composer ends the chat at once"
         );
         rig.typed("late");
         rig.chat
@@ -4282,7 +4285,7 @@ fn sessions_is_ctrl_o() {
     let actions = by_command.chat.actions();
     assert!(
         matches!(actions.as_slice(), [Action::List { current, sent }] if (*current, *sent) == asked),
-        "/sessions reads the list as Ctrl-O does: {actions:?} against {asked:?}"
+        "/sessions reads the list as ctrl+o does: {actions:?} against {asked:?}"
     );
 }
 
@@ -4420,7 +4423,7 @@ fn an_unreadable_tree_is_the_reason_row_for_ctrl_t_and_for_slash_tree_and_opens_
     command(&mut by_command, "/tree");
     let commanded = by_command.draw();
     for (how, rig, text) in [
-        ("Ctrl-T", &by_key, &keyed),
+        ("ctrl+t", &by_key, &keyed),
         ("/tree", &by_command, &commanded),
     ] {
         assert!(
@@ -4883,7 +4886,7 @@ mod editing {
         assert_eq!(
             edit(&mut rig),
             None,
-            "a Ctrl-G typed behind a session's opening opens no editor"
+            "a ctrl+g typed behind a session's opening opens no editor"
         );
     }
 
@@ -4900,7 +4903,7 @@ mod editing {
             rig.key(Key::ctrl('g'));
             assert!(
                 edit(&mut rig).is_some(),
-                "the Ctrl-G the list let through opens the editor"
+                "the ctrl+g the list let through opens the editor"
             );
         }
         rig.core(&Event::RunStarted {
@@ -4967,7 +4970,7 @@ mod editing {
             copied.iter().any(
                 |action| matches!(action, Action::Bytes(bytes) if bytes.bytes().starts_with(b"\x1b]52;"))
             ),
-            "premise: Ctrl-Y writes the answer as a clipboard sequence: {copied:?}"
+            "premise: ctrl+y writes the answer as a clipboard sequence: {copied:?}"
         );
         rig.key(Key::ctrl('g'));
         edit(&mut rig).expect("asked");
@@ -4977,7 +4980,7 @@ mod editing {
                 .actions()
                 .iter()
                 .all(|action| !matches!(action, Action::Bytes(_))),
-            "a Ctrl-Y read while the editor has the terminal is not the chat's: nothing is written"
+            "a ctrl+y read while the editor has the terminal is not the chat's: nothing is written"
         );
     }
 
@@ -5205,11 +5208,11 @@ mod held {
     fn a_ctrl_g_held_behind_a_kept_back_command_rings_the_bell_once_as_a_released_one_does() {
         for (what, keys) in [
             (
-                "a command, an Enter that is a new line, then Ctrl-G",
+                "a command, an Enter that is a new line, then ctrl+g",
                 &["/quit", "\r", "more", "\x07"][..],
             ),
             (
-                "a command, an Enter that goes nowhere, then Ctrl-G",
+                "a command, an Enter that goes nowhere, then ctrl+g",
                 &["/quit", "\r", "\r", "\x07"][..],
             ),
         ] {
@@ -5268,7 +5271,7 @@ mod held {
             assert_eq!(
                 rig.chat.ending(),
                 if waits { None } else { Some(Exit::Ok) },
-                "{key:?}: Ctrl-D waits behind a key that may change the text: {waits}"
+                "{key:?}: ctrl+d waits behind a key that may change the text: {waits}"
             );
         }
     }

@@ -11,6 +11,10 @@ the keys (`tongs…
     one that
     matches, Esc
     closes the list
+  ?
+    these keys, from
+    an empty
+    composer
   ^D
     quit, from an
     empty composer
@@ -56,7 +60,7 @@ the keys (`tongs…
     so far, or the
     last one
 
-  ↑ 53 lines above
+  ↑ 57 lines above
 ────────────────────
 ›
 --

@@ -63,9 +63,9 @@ fn shift_tab_asks_the_host_for_the_next_mode_and_the_label_changes_only_when_the
     let mut s = opened(100, 24, Some(ApprovalMode::Ask));
     assert_eq!(press(&mut s, shift_tab()), [Effect::CycleMode]);
     assert!(
-        rule_row(&s).contains("mode ask"),
+        hint_row(&s).contains("  ask · "),
         "the UI keeps the label it was told until the host says another: {:?}",
-        rule_row(&s)
+        hint_row(&s)
     );
     event(
         &mut s,
@@ -74,7 +74,7 @@ fn shift_tab_asks_the_host_for_the_next_mode_and_the_label_changes_only_when_the
             all_allowed: true,
         },
     );
-    assert!(rule_row(&s).contains("mode edits"), "{:?}", rule_row(&s));
+    assert!(hint_row(&s).contains("  edits · "), "{:?}", hint_row(&s));
 }
 
 #[test]
@@ -345,23 +345,62 @@ fn the_host_s_refusal_of_a_switch_is_drawn_as_a_refusal_and_ends_no_turn() {
     );
 }
 
+fn mode_asked(s: &mut State) {
+    event(
+        s,
+        UiEvent::ApprovalRequested {
+            id: 1,
+            tool: "shell".to_owned(),
+            ask: Ask::Command {
+                command: "make".to_owned(),
+                folder: None,
+            },
+            always: None,
+            guard: None,
+        },
+    );
+}
+
 #[test]
-fn the_mode_word_is_on_the_rule_at_all_four_sizes_and_the_left_words_give_way_to_it() {
-    for (cols, rows) in [(100, 30), (80, 24), (40, 12), (20, 3)] {
-        for mode in ApprovalMode::MODES {
-            let s = opened(cols, rows, Some(mode));
-            let rule = rule_row(&s);
-            assert!(
-                rule.contains(mode.word()),
-                "{cols}x{rows} {}: the rule says the mode in words: {rule:?}",
-                mode.word()
-            );
-            assert!(
-                rule.ends_with(" ─") && rule.chars().count() <= usize::from(cols),
-                "{cols}x{rows}: the word sits at the rule's right end: {rule:?}"
-            );
+fn the_mode_is_said_once_at_every_size_at_rest_in_a_turn_and_beside_a_question() {
+    for cols in [20, 24, 30, 40, 60, 80, 100] {
+        for rows in [3, 7, 8, 12, 24] {
+            for mode in ApprovalMode::MODES {
+                let mut s = opened(cols, rows, Some(mode));
+                let said = |s: &State, when: &str| {
+                    let shown = [rule_row(s), hint_row(s)];
+                    let rows_of_it = screen(s)
+                        .0
+                        .iter()
+                        .filter(|row| row.split([' ', '·', '─']).any(|word| word == mode.word()))
+                        .count();
+                    assert_eq!(rows_of_it, 1, "{cols}x{rows} {when}: {shown:?}");
+                };
+                said(&s, "at rest");
+                type_text(&mut s, "x");
+                said(&s, "typing");
+                enter(&mut s);
+                said(&s, "in a turn");
+                // WHY: with no row for the card the question has the rule, and it outranks the mode.
+                if rows > 3 {
+                    mode_asked(&mut s);
+                    said(&s, "asked");
+                }
+            }
         }
     }
+}
+
+#[test]
+fn mode_all_keeps_the_word_mode_before_it_in_bold_beside_the_model() {
+    let s = opened(80, 24, Some(ApprovalMode::All));
+    assert!(hint_row(&s).ends_with("  mode all · qwen-27b"));
+    let s = opened(80, 24, Some(ApprovalMode::Plan));
+    assert!(hint_row(&s).ends_with("  plan · qwen-27b"));
+}
+
+#[test]
+fn the_left_words_give_way_to_the_mode_word_on_the_rule_of_a_screen_with_no_hint_row() {
     let mut s = opened(20, 3, Some(ApprovalMode::Edits));
     type_text(&mut s, "x");
     enter(&mut s);
@@ -746,7 +785,7 @@ fn workspace_info_and_context_micro_bar_appear_on_status_rule_when_room_allows()
     );
     let narrow_rule = rule_row(&narrow);
     assert!(
-        narrow_rule.contains("edits") && !narrow_rule.contains("git:"),
+        hint_row(&narrow).contains("edits") && !narrow_rule.contains("git:"),
         "narrow status rule drops cockpit badges first: {narrow_rule:?}"
     );
 }

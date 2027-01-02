@@ -50,14 +50,8 @@ fn done_row(cols: u16, figures: Option<Figures>) -> String {
 #[test]
 fn the_end_of_turn_line_carries_the_rates_and_gives_them_up_before_the_time() {
     let cases = [
-        (
-            100,
-            "done in 17s · ~142 tok/s · pp 2.1k tok/s · first token 0.4s",
-        ),
-        (
-            80,
-            "done in 17s · ~142 tok/s · pp 2.1k tok/s · first token 0.4s",
-        ),
+        (100, "done in 17s · ~142 tok/s · pp 2.1k tok/s"),
+        (80, "done in 17s · ~142 tok/s · pp 2.1k tok/s"),
         (60, "done in 17s · ~142 tok/s · pp 2.1k tok/s"),
     ];
     for (cols, wanted) in cases {
@@ -262,7 +256,7 @@ fn the_card_wraps_at_forty_columns_and_cuts_no_figure() {
 }
 
 #[test]
-fn a_sample_is_not_on_the_end_of_turn_line_and_the_wait_stays() {
+fn a_sample_is_not_on_the_end_of_turn_line() {
     let sampled = Figures {
         decode: Some(DecodeRate {
             milli: 54_000,
@@ -275,7 +269,7 @@ fn a_sample_is_not_on_the_end_of_turn_line_and_the_wait_stays() {
     };
     let row = done_row(100, Some(sampled));
     assert!(
-        row.starts_with("done in 17s · pp 2.1k tok/s · first token 0.4s ") && !row.contains("54"),
+        row.starts_with("done in 17s · pp 2.1k tok/s ") && !row.contains("54"),
         "the decode rate is a sample and is left out; the prompt rate passes its floor: {row:?}"
     );
 }
@@ -297,8 +291,8 @@ fn quick() -> Figures {
 fn a_turn_under_a_second_says_its_line_when_it_measured_a_rate_that_is_no_sample() {
     let row = rule_after(100, Some(quick()), 400).expect("a quick turn with rates says its line");
     assert!(
-        row.starts_with("done in 0.4s · 224 tok/s · pp 3.7k tok/s · first token 2ms")
-            && row["done in 0.4s · 224 tok/s · pp 3.7k tok/s · first token 2ms".len()..]
+        row.starts_with("done in 0.4s · 224 tok/s · pp 3.7k tok/s")
+            && row["done in 0.4s · 224 tok/s · pp 3.7k tok/s".len()..]
                 .chars()
                 .all(|c| c == ' ' || c == '─'),
         "{row:?}"
@@ -321,7 +315,7 @@ fn a_turn_under_a_second_says_its_line_when_it_measured_a_rate_that_is_no_sample
     let row =
         rule_after(100, Some(prompt_only), 400).expect("a prompt rate that is no sample speaks");
     assert!(
-        row.starts_with("done in 0.4s · pp 3.7k tok/s · first token 2ms"),
+        row.starts_with("done in 0.4s · pp 3.7k tok/s"),
         "the sample is left out of the line, the prompt rate is not: {row:?}"
     );
     let narrow = rule_after(40, Some(quick()), 400).expect("the time is said");

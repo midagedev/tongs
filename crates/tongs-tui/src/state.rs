@@ -5423,7 +5423,7 @@ mod tests {
                 .find(|r| r.ends_with(" ─") && r.contains(" › "))
                 .unwrap_or_default()
         };
-        assert!(crumb(&s).ends_with("start › fix parser › add test ─"));
+        assert_eq!(crumb(&s), "", "with no branch the path says nothing");
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
         reduce(&mut s, Msg::Key(Key::char('e')));
@@ -5645,8 +5645,12 @@ mod tests {
             node.label = format!("{} and then a good deal more and more", node.label);
             node.price.reread = None;
         }
+        let mut aside = tree.nodes[2].clone();
+        aside.id = NodeId(9);
+        tree.nodes.insert(2, aside);
         event(&mut s, UiEvent::TreeChanged { tree });
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
         reduce(&mut s, Msg::Key(Key::char('e')));
         let (rows, _) = screen(&s);
