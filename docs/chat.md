@@ -216,7 +216,8 @@ is built.
   above and below each hunk, at most 8 diff rows per call, and one dim row (`… N more lines not shown`)
   when more lines were changed (the chat keeps no more of a change than it draws). Each row has one line number, the new one (the old one on a removed row), then `+`, `-` or nothing; a `⋮` row stands
   between two parts of the file that are not next to each other. On a terminal that draws the tints (true colour) the code of a language tongs
-  knows wears its syntax colours, on the approval card too (a line longer than 4 KiB keeps one colour and has no mark on the changed word); elsewhere an added row is green and a removed one red. Failed, rejected, or interrupted writes show no diff. The journal format is unchanged
+  knows wears its syntax colours, on the approval card too (a line longer than 4 KiB keeps one colour and has no mark on the changed word); elsewhere an added row is green and a removed one red. A tab is drawn as four spaces; where a removed and an added row differ only in what
+  no one sees (a tab made four spaces, a space or a carriage return at the end), it is drawn: `␉`, `␠`, `␍`, or the letter's number. Failed, rejected, or interrupted writes show no diff. The journal format is unchanged
   and does not store the before-bytes or applied diff, so a resumed session shows the edit row as before, with no size
   and no diff.
 - **The reuse meter.** How many prompt tokens of the last request the server reused and how many it read again, as the

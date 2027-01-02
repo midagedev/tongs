@@ -7,6 +7,7 @@ use crate::buffer::Buffer;
 use crate::command;
 use crate::event::{Ask, Mono};
 use crate::highlight::{HlState, Lang, highlight_line};
+use crate::lookalike::{lines_to_spell_out, spelled_out};
 use crate::mcp_call::shown_name;
 use crate::msg::{Decision, Key, KeyCode};
 use crate::sessions::{hints, put_pair};
@@ -255,7 +256,7 @@ fn diff_size(diff: &str) -> (usize, usize) {
 
 fn diff_lines(diff: &str) -> impl Iterator<Item = &str> {
     let mut in_hunk = false;
-    diff.lines().filter(move |line| {
+    diff.split_terminator('\n').filter(move |line| {
         in_hunk |= line.starts_with("@@");
         in_hunk || !(line.starts_with("---") || line.starts_with("+++"))
     })
@@ -384,6 +385,7 @@ enum DiffItem<'d> {
     Row {
         side: Side,
         number: Option<u32>,
+        raw: &'d str,
         body: Cow<'d, str>,
     },
     Mark {
@@ -431,7 +433,8 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
         items.push(DiffItem::Row {
             side,
             number,
-            body: clean_cow(body),
+            raw: body,
+            body: clean_cow(body.strip_suffix('\r').unwrap_or(body)),
         });
     }
     (items, max_num)
@@ -719,7 +722,44 @@ impl<'d> DiffRows<'d> {
             let says_a_line = look.digits.is_none() && at.is_some_and(|at| at > 1);
             items.drain(..parts - usize::from(says_a_line));
         }
-        Self { items, look }
+        let mut rows = Self { items, look };
+        rows.spell_out_lookalikes();
+        rows
+    }
+
+    fn spell_out_lookalikes(&mut self) {
+        let mut at = 0;
+        while at < self.items.len() {
+            let block = self.block_at(at);
+            if block.removed.is_empty() {
+                at += 1;
+                continue;
+            }
+            at = block.added.end.max(block.removed.end);
+            let (removed, added) = (self.raw(&block.removed), self.raw(&block.added));
+            let spelled = lines_to_spell_out(&removed, &added);
+            for (at, _) in block
+                .removed
+                .chain(block.added)
+                .zip(spelled)
+                .filter(|(_, spelled)| *spelled)
+            {
+                if let Some(DiffItem::Row { raw, body, .. }) = self.items.get_mut(at) {
+                    *body = Cow::Owned(spelled_out(raw));
+                }
+            }
+        }
+    }
+
+    fn raw(&self, rows: &Range<usize>) -> Vec<&'d str> {
+        let items = self.items.get(rows.clone()).unwrap_or_default();
+        items
+            .iter()
+            .filter_map(|item| match item {
+                DiffItem::Row { raw, .. } => Some(*raw),
+                DiffItem::Hunk { .. } | DiffItem::Mark { .. } => None,
+            })
+            .collect()
     }
 
     fn len(&self) -> usize {
@@ -782,7 +822,9 @@ impl<'d> DiffRows<'d> {
                         out.push(self.look.mark(text));
                     }
                 }
-                DiffItem::Row { side, number, body } => {
+                DiffItem::Row {
+                    side, number, body, ..
+                } => {
                     if *side == Side::Removed && at >= block.added.end {
                         block = self.block_at(at);
                     }
@@ -816,7 +858,9 @@ impl<'d> DiffRows<'d> {
                 let row = plain.mark(text);
                 wrap_cells(&row.line, &row.hang, width).len()
             }
-            DiffItem::Row { side, number, body } => {
+            DiffItem::Row {
+                side, number, body, ..
+            } => {
                 let lead = plain.code_from();
                 if lead < width {
                     return wrapped_count(body, (width - lead, width), hang_within(lead, width));
@@ -1988,6 +2032,39 @@ mod tests {
 
     fn rich_diff_rows(diff: &str, lang: Lang, inner: u16, palette: Palette) -> Vec<Hung> {
         DiffRows::new(diff, lang, inner, palette).rows(0, usize::MAX, None)
+    }
+
+    #[test]
+    fn a_tab_made_four_spaces_shows_in_a_change_and_the_card_and_its_whole_view_agree() {
+        let diff = "--- a/Makefile\n+++ b/Makefile\n@@ -1,3 +1,3 @@\n all:\n-\tcc -o a a.c\n+    cc -o a a.c\n \techo done\n";
+        for lang in [Lang::Plain, Lang::Rust] {
+            let rows = rich_diff_rows(diff, lang, 60, palette());
+            let text: Vec<String> = rows
+                .iter()
+                .flat_map(|row| plain(std::slice::from_ref(&row.line)))
+                .collect();
+            assert_eq!(
+                text,
+                [
+                    " 1   all:",
+                    " 2 - ␉cc -o a a.c",
+                    " 2 +     cc -o a a.c",
+                    " 3       echo done"
+                ]
+            );
+        }
+        let ask = Ask::Diff {
+            path: "Makefile".to_owned(),
+            diff: diff.to_owned(),
+        };
+        let card = Approval::new(1, "edit".to_owned(), ask, None, Mono(0));
+        for width in [14, 20, 40, 80] {
+            let whole = whole_rows(&card, width, palette());
+            let whole = plain(&whole).concat();
+            assert!(whole.contains('␉'), "{width}: {whole}");
+        }
+        let small = plain(&approval_rows(&card, 20, 80, palette())).join("\n");
+        assert!(small.contains("␉cc"), "{small}");
     }
 
     fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {

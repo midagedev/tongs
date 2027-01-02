@@ -16,6 +16,7 @@ mod jobs;
 mod layout;
 mod link;
 mod log;
+mod lookalike;
 mod markdown;
 mod mcp_call;
 mod mention;
