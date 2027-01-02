@@ -13,8 +13,8 @@ use crate::sessions::{hints, put_pair};
 use crate::style::{Color, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{
-    clean, clean_cow, display_width, fit_ending_path, path_tail, prefix_within, suffix_within,
-    wrap_words,
+    clean, clean_cow, display_width, fit_ending_path, path_tail, prefix_and_width, prefix_within,
+    suffix_within, wrap_words,
 };
 
 pub(crate) const ARM_MS: u64 = 400;
@@ -284,7 +284,13 @@ fn is_word_char(c: char) -> bool {
 
 // WHY: a span that ends inside a letter of several characters has its width counted in two parts, which is not its width.
 fn splits_no_letter(text: &str, at: usize) -> bool {
-    text.is_ascii()
+    let is_plain = |at: usize| {
+        text.as_bytes()
+            .get(at)
+            .is_none_or(|byte| (0x20..=0x7e).contains(byte))
+    };
+    at == 0
+        || is_plain(at - 1) && is_plain(at)
         || GraphemeCursor::new(at, text.len(), true)
             .is_boundary(text, 0)
             .unwrap_or(true)
@@ -296,13 +302,8 @@ fn inline_changed_spans(a: &str, b: &str) -> Option<((usize, usize), (usize, usi
     if max_len == 0 {
         return None;
     }
-    let mut pre = 0usize;
-    for ((ia, ca), (_, cb)) in a.char_indices().zip(b.char_indices()) {
-        if ca != cb {
-            break;
-        }
-        pre = ia + ca.len_utf8();
-    }
+    let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+    let mut pre = a.floor_char_boundary(same);
     if pre > 0
         && pre < min_len
         && a.get(..pre)
@@ -326,15 +327,9 @@ fn inline_changed_spans(a: &str, b: &str) -> Option<((usize, usize), (usize, usi
     }
     let a_tail = a.get(pre..).unwrap_or("");
     let b_tail = b.get(pre..).unwrap_or("");
-    let mut suf = 0usize;
-    let mut back_a = a_tail.chars().rev();
-    let mut back_b = b_tail.chars().rev();
-    while let (Some(ca), Some(cb)) = (back_a.next(), back_b.next()) {
-        if ca != cb {
-            break;
-        }
-        suf += ca.len_utf8();
-    }
+    let back = a_tail.bytes().rev().zip(b_tail.bytes().rev());
+    let same = back.take_while(|(a, b)| a == b).count();
+    let mut suf = a_tail.len() - a_tail.ceil_char_boundary(a_tail.len() - same);
     if suf > 0 && suf < a_tail.len().min(b_tail.len()) {
         let a_suf_start = a.len().saturating_sub(suf);
         let b_suf_start = b.len().saturating_sub(suf);
@@ -442,6 +437,10 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
 // 20-column card keeps 12 of code beside it. Where it does not fit, the row between two parts says the line instead.
 const DIFF_CODE_MIN_COLS: u16 = 14;
 
+// PIN(2027-01-02): design value. A line past this is written by a program (a minified file), and to colour one of a
+// megabyte took 40 ms a frame.
+const COLOURED_LINE_MAX: usize = 4096;
+
 pub(crate) const TRANSCRIPT_DIFF_MAX_ROWS: usize = 8;
 
 fn format_diff_size(added: usize, removed: usize) -> Option<String> {
@@ -496,7 +495,7 @@ pub(crate) fn transcript_diff_rows(
     let prefix = " ".repeat(usize::from(pad));
     let mut out =
         Vec::with_capacity(total.min(TRANSCRIPT_DIFF_MAX_ROWS) + usize::from(omitted > 0));
-    for hung in all.rows(0, TRANSCRIPT_DIFF_MAX_ROWS) {
+    for hung in all.rows(0, TRANSCRIPT_DIFF_MAX_ROWS, Some(inner)) {
         let mut line = Line::styled(&prefix, Style::DEFAULT);
         line.append(&hung.line);
         out.push(line.truncated(width).with_fill_color(hung.line.fill()));
@@ -569,7 +568,7 @@ impl DiffLook {
     }
 
     fn runs<'b>(&self, side: Side, body: &'b str, state: &mut Sides) -> Vec<(&'b str, Role)> {
-        if self.lang == Lang::Plain {
+        if self.lang == Lang::Plain || body.len() > COLOURED_LINE_MAX {
             let role = match side {
                 Side::Both => Role::Dim,
                 Side::Removed => Role::Error,
@@ -753,7 +752,7 @@ impl<'d> DiffRows<'d> {
 
     // WHY: a diff may have thousands of rows and the card is drawn many times a second: only the rows that show are built,
     // and the highlighter's state runs from the top as far as the last of them.
-    fn rows(&self, from: usize, count: usize) -> Vec<Hung> {
+    fn rows(&self, from: usize, count: usize, cols: Option<u16>) -> Vec<Hung> {
         let mut state = Sides::default();
         let mut block = Block::default();
         let mut out = Vec::new();
@@ -781,6 +780,13 @@ impl<'d> DiffRows<'d> {
                     }
                     if at >= from {
                         let changed = self.changed(&block, at);
+                        // WHY: one cell more than there is room for, so that a row that is cut still says so.
+                        let body = match cols {
+                            Some(cols) if body.len() > COLOURED_LINE_MAX => {
+                                prefix_within(body, cols.saturating_add(1))
+                            }
+                            Some(_) | None => body,
+                        };
                         out.push(self.look.row((*side, *number, body), changed, &mut state));
                     } else {
                         self.look.runs(*side, body, &mut state);
@@ -803,8 +809,9 @@ impl<'d> DiffRows<'d> {
                 wrap_cells(&row.line, &row.hang, width).len()
             }
             DiffItem::Row { side, number, body } => {
-                if display_width(body).saturating_add(plain.code_from()) <= width {
-                    return 1;
+                let lead = plain.code_from();
+                if lead < width {
+                    return wrapped_count(body, (width - lead, width), hang_within(lead, width));
                 }
                 let row = plain.row((*side, *number, body), None, &mut Sides::default());
                 wrap_cells(&row.line, &row.hang, width).len()
@@ -1174,7 +1181,7 @@ impl Body<'_> {
         let mut out: Vec<BodyRow> = self.lead.iter().skip(from).take(count).cloned().collect();
         if let Some(diff) = &self.diff {
             let skipped = from.saturating_sub(self.lead.len());
-            let rest = diff.rows(skipped, count - out.len());
+            let rest = diff.rows(skipped, count - out.len(), Some(self.room));
             out.extend(rest.into_iter().map(|hung| {
                 let row = BodyRow {
                     part: Part::Detail,
@@ -1388,12 +1395,52 @@ fn whole_inner(width: u16) -> u16 {
 const HANG_MIN_ROOM: u16 = 4;
 const COMMAND_MARK_CELLS: u16 = 2;
 
+fn hang_within(hang: u16, width: u16) -> u16 {
+    if hang.saturating_add(HANG_MIN_ROOM) <= width {
+        hang
+    } else {
+        0
+    }
+}
+
+// WHY: the rows `wrap_cells` makes of a text behind a lead, counted and not made: a change may have a line of a megabyte.
+fn wrapped_count(text: &str, (first, width): (u16, u16), hang: u16) -> usize {
+    let mut count = 1;
+    let (mut cap, mut room) = (width, first);
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (piece, cells) = prefix_and_width(rest, room);
+        let taken = if !piece.is_empty() {
+            piece.len()
+        } else if room < cap {
+            count += 1;
+            cap = width - hang;
+            room = cap;
+            continue;
+        } else {
+            rest.ceil_char_boundary(1)
+        };
+        let cells = if piece.is_empty() {
+            display_width(&rest[..taken])
+        } else {
+            cells
+        };
+        room = room.saturating_sub(cells);
+        rest = &rest[taken..];
+    }
+    count
+}
+
 fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
+    wrap_to(line, hang, width, usize::MAX)
+}
+
+fn wrap_to(line: &Line, hang: &Line, width: u16, most: usize) -> Vec<Line> {
     let mut out = vec![Line::new()];
     if width == 0 {
         return vec![line.clone()];
     }
-    let hang = if hang.width().saturating_add(HANG_MIN_ROOM) <= width {
+    let hang = if hang_within(hang.width(), width) > 0 {
         hang.clone()
     } else {
         Line::new()
@@ -1404,9 +1451,12 @@ fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
     for span in line.spans() {
         let mut rest = span.text();
         while !rest.is_empty() {
-            let mut piece = prefix_within(rest, room);
+            let (mut piece, mut cells) = prefix_and_width(rest, room);
             if piece.is_empty() {
                 if room < cap {
+                    if out.len() >= most {
+                        return out;
+                    }
                     out.push(hang.clone());
                     cap = later;
                     room = later;
@@ -1416,11 +1466,12 @@ fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
                     .char_indices()
                     .nth(1)
                     .map_or(rest, |(end, _)| &rest[..end]);
+                cells = display_width(piece);
             }
             if let Some(row) = out.last_mut() {
-                row.push_known(piece.to_owned(), span.style());
+                row.push_measured(piece.to_owned(), span.style(), cells);
             }
-            room = room.saturating_sub(display_width(piece));
+            room = room.saturating_sub(cells);
             rest = &rest[piece.len()..];
         }
     }
@@ -1477,10 +1528,11 @@ impl WholeView<'_> {
                     gone
                 })
                 .count();
-            let drawn = diff.rows(first, room - out.len() + 1);
+            let drawn = diff.rows(first, room - out.len() + 1, None);
+            let most = above + room;
             let wrapped = drawn
                 .iter()
-                .flat_map(|row| wrap_cells(&row.line, &row.hang, self.inner));
+                .flat_map(|row| wrap_to(&row.line, &row.hang, self.inner, most));
             out.extend(wrapped.skip(above).take(room - out.len()));
             above = if first < self.heights.len() { 0 } else { above };
         }
@@ -1974,7 +2026,7 @@ mod tests {
     use crate::style::{Color, Depth, Theme};
 
     fn rich_diff_rows(diff: &str, lang: Lang, inner: u16, palette: Palette) -> Vec<Hung> {
-        DiffRows::new(diff, lang, inner, palette).rows(0, usize::MAX)
+        DiffRows::new(diff, lang, inner, palette).rows(0, usize::MAX, None)
     }
 
     fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
@@ -3378,7 +3430,7 @@ mod tests {
             for width in widths.map(|width| u16::try_from(width).expect("small")) {
                 let rows = DiffRows::new(&change, lang, width, p);
                 let drawn: Vec<usize> = rows
-                    .rows(0, rows.len())
+                    .rows(0, rows.len(), None)
                     .iter()
                     .map(|row| wrap_cells(&row.line, &row.hang, width).len())
                     .collect();

@@ -3354,14 +3354,7 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "prints the cost of a card with a large change; run by hand with --release"]
-    fn cost_of_a_frame_of_a_large_change() {
-        use std::fmt::Write as _;
-        let mut diff = String::from("@@ -1,8000 +1,8000 @@\n");
-        for at in 0..4000 {
-            writeln!(diff, " fn item_{at}(src: &str) -> Result<Vec<u8>, Error> {{\n-    let x = src.len() + {at};\n+    let y = src.len() * {at}; // why").unwrap();
-        }
+    fn print_the_cost_of_frames(change: &str, path: &str, diff: String) {
         let mut s = state(100, 30);
         type_text(&mut s, "change it");
         enter(&mut s);
@@ -3371,7 +3364,7 @@ mod tests {
                 id: 7,
                 tool: "edit".to_owned(),
                 ask: Ask::Diff {
-                    path: "src/items.rs".to_owned(),
+                    path: path.to_owned(),
                     diff,
                 },
                 always: None,
@@ -3380,7 +3373,7 @@ mod tests {
         );
         let mut buf = Buffer::new(1, 1);
         let mut frames = |s: &mut State, name: &str, key: Option<Key>| {
-            let mut took: Vec<_> = (0..40)
+            let mut took: Vec<_> = (0..20)
                 .map(|_| {
                     let began = std::time::Instant::now();
                     if let Some(key) = key {
@@ -3391,7 +3384,7 @@ mod tests {
                 })
                 .collect();
             took.sort_unstable();
-            println!("cost {name}: median {:?} a frame", took[20]);
+            println!("cost {change}, {name}: median {:?} a frame", took[10]);
         };
         frames(&mut s, "card", None);
         at(&mut s, crate::approval::ARM_MS);
@@ -3404,6 +3397,38 @@ mod tests {
         );
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::End)));
         frames(&mut s, "whole view, end", None);
+    }
+
+    #[test]
+    #[ignore = "prints the cost of a card with a large change; run by hand with --release"]
+    fn cost_of_a_frame_of_a_large_change() {
+        use std::fmt::Write as _;
+        let mut diff = String::from("@@ -1,8000 +1,8000 @@\n");
+        for at in 0..4000 {
+            writeln!(diff, " fn item_{at}(src: &str) -> Result<Vec<u8>, Error> {{\n-    let x = src.len() + {at};\n+    let y = src.len() * {at}; // why").unwrap();
+        }
+        print_the_cost_of_frames("12,000 rows", "src/items.rs", diff);
+    }
+
+    #[test]
+    #[ignore = "prints the cost of a card with a change of one long line; run by hand with --release"]
+    fn cost_of_a_frame_of_a_change_of_one_long_line() {
+        use std::fmt::Write as _;
+        for (name, word) in [("one long line", "name"), ("one long line, wide", "이름")] {
+            let mut items = String::new();
+            for at in 0..22_000 {
+                write!(
+                    items,
+                    "{{\"id\":{at},\"{word}\":\"item {at}\",\"on\":true}},"
+                )
+                .unwrap();
+            }
+            let (front, back) = items.split_at(items.find("{\"id\":11000,").unwrap());
+            let diff = format!(
+                "@@ -1,1 +1,1 @@\n-[{front}{{\"id\":1}},{back}0]\n+[{front}{{\"id\":2}},{back}0]\n"
+            );
+            print_the_cost_of_frames(name, "data.json", diff);
+        }
     }
 
     #[test]

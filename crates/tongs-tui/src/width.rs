@@ -30,9 +30,14 @@ pub fn display_width(text: &str) -> u16 {
         let count = text.bytes().filter(|b| (0x20..=0x7e).contains(b)).count();
         return u16::try_from(count).unwrap_or(u16::MAX);
     }
-    text.graphemes(true).fold(0u16, |sum, grapheme| {
-        sum.saturating_add(grapheme_width(grapheme))
-    })
+    let mut sum = 0u16;
+    for grapheme in text.graphemes(true) {
+        sum = sum.saturating_add(grapheme_width(grapheme));
+        if sum == u16::MAX {
+            break;
+        }
+    }
+    sum
 }
 
 #[must_use]
@@ -93,20 +98,29 @@ pub(crate) fn clean(text: &str) -> String {
 }
 
 pub(crate) fn prefix_within(text: &str, max: u16) -> &str {
-    if is_printable_ascii(text) {
-        return text.get(..usize::from(max).min(text.len())).unwrap_or("");
+    prefix_and_width(text, max).0
+}
+
+pub(crate) fn prefix_and_width(text: &str, max: u16) -> (&str, u16) {
+    // WHY: a text may be a line of a megabyte that is asked for one row at a time, so only what may fit is looked at.
+    let most = usize::from(max);
+    if let Some(row) = text.get(..most.saturating_add(1).min(text.len()))
+        && is_printable_ascii(row)
+    {
+        let row = row.get(..most.min(row.len())).unwrap_or("");
+        return (row, u16::try_from(row.len()).unwrap_or(max));
     }
     let mut used = 0u16;
     let mut end = 0usize;
     for (start, grapheme) in text.grapheme_indices(true) {
         let next = used.saturating_add(grapheme_width(grapheme));
         if next > max {
-            return text.get(..start).unwrap_or("");
+            return (text.get(..start).unwrap_or(""), used);
         }
         used = next;
         end = start + grapheme.len();
     }
-    text.get(..end).unwrap_or("")
+    (text.get(..end).unwrap_or(""), used)
 }
 
 fn trim_trailing_cut(text: &str) -> &str {
