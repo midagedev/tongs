@@ -2,8 +2,8 @@ use tongs_tui::{Key, KeyCode, Keys, NodeId};
 
 pub(crate) const KEYS: [(&str, &str); 20] = [
     (
-        "Ctrl-T",
-        "the tree: arrows move, Enter goes there, Esc closes",
+        "ctrl+t",
+        "the tree: arrows move, enter goes there, esc closes",
     ),
     (
         "e",
@@ -11,12 +11,12 @@ pub(crate) const KEYS: [(&str, &str); 20] = [
     ),
     ("r", "the tree: retry the answer at the node"),
     (
-        "Ctrl-O",
-        "the saved sessions: arrows move, Enter resumes one in this chat's place, Esc closes",
+        "ctrl+o",
+        "the saved sessions: arrows move, enter resumes one in this chat's place, esc closes",
     ),
     (
-        "Shift-Tab",
-        "the next mode: ask, edits, plan, ask (never all); the status line says which",
+        "shift+tab",
+        "the next mode: ask, edits, plan, ask (never all); the row under the input line says which",
     ),
     ("y", "an approval: allow this call once"),
     (
@@ -25,42 +25,42 @@ pub(crate) const KEYS: [(&str, &str); 20] = [
     ),
     (
         "n",
-        "an approval: reject it; the model is told (Esc does the same, at once)",
+        "an approval: reject it; the model is told (esc does the same, at once)",
     ),
     (
-        "Esc, Ctrl-C",
+        "esc, ctrl+c",
         "stop the running turn; the answer so far is kept and marked",
     ),
     (
-        "Enter",
-        "send; while a turn runs, queue it to send when the turn ends (Esc gives it back)",
+        "enter",
+        "send; while a turn runs, queue it to send when the turn ends (esc gives it back)",
     ),
     (
-        "Up",
+        "up",
         "on an empty composer: take the last queued message back",
     ),
     (
         "@",
-        "a file of the work folder: type @ and a few letters of its path; Tab writes the path in the text (Enter still sends what you typed), Ctrl-N and Ctrl-P pick another match, Esc closes the row",
+        "a file of the work folder: type @ and a few letters of its path; tab writes the path in the text (enter still sends what you typed), ctrl+n and ctrl+p pick another match, esc closes the row",
     ),
     (
-        "Ctrl-R",
-        "search the prompts you sent before in this project: type to narrow, Ctrl-R for the next older one, Enter takes it, Esc puts back what you had typed",
+        "ctrl+r",
+        "search the prompts you sent before in this project: type to narrow, ctrl+r for the next older one, enter takes it, esc puts back what you had typed",
     ),
     (
         Keys::Legacy.newline().help,
-        "a new line in the composer (Shift-Enter too, in a terminal that speaks the kitty keyboard protocol)",
+        "a new line in the composer (shift+enter too, in a terminal that speaks the kitty keyboard protocol)",
     ),
     (
-        "Tab",
+        "tab",
         "after `/` and a few letters: write out the command that matches (`/help` lists them)",
     ),
     (
-        "Ctrl-G",
+        "ctrl+g",
         "write the message in your editor ($VISUAL, else $EDITOR), as /edit does; nothing is sent",
     ),
     (
-        "Ctrl-Y",
+        "ctrl+y",
         "copy the running turn's answer so far, or the last turn's, as an OSC 52 sequence; the bell when there is none",
     ),
     (
@@ -68,12 +68,12 @@ pub(crate) const KEYS: [(&str, &str); 20] = [
         "on an empty composer: the keys, as a short card; `help`, `exit`, `quit` and `:q` typed alone are `/help` and `/quit`",
     ),
     (
-        "Ctrl-D",
+        "ctrl+d",
         "quit from an empty composer, stopping a running turn first",
     ),
     (
-        "Ctrl-C",
-        "stop a running turn; clear the text in the composer; close an open menu or view; on an idle chat with an empty composer the first press asks `Ctrl-C again to quit` and a second within a second quits (any other key takes the question back); a second Ctrl-C while a stop lands quits",
+        "ctrl+c",
+        "stop a running turn; clear the text in the composer; close an open menu or view; on an idle chat with an empty composer the first press asks `ctrl+c again to quit` and a second within a second quits (any other key takes the question back); a second ctrl+c while a stop lands quits",
     ),
 ];
 

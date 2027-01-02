@@ -474,7 +474,7 @@ pub(crate) fn transcript_diff_rows(
         let noun = if omitted == 1 { "line" } else { "lines" };
         let mut cut = Line::styled(&prefix, Style::DEFAULT);
         cut.push_text(
-            &format!("… {omitted} more {noun} · ctrl-x shows the call"),
+            &format!("… {omitted} more {noun} · ctrl+x shows all"),
             palette.style(Role::Dim),
         );
         out.push(cut.truncated(width));
@@ -1521,6 +1521,7 @@ fn name_within(text: &str, style: Style, room: u16) -> Line {
 mod tests {
     use super::*;
     use crate::style::{Color, Depth, Theme};
+    use std::fmt::Write as _;
 
     fn palette() -> Palette {
         Palette::new(Theme::Dark, Depth::TrueColor)
@@ -2090,9 +2091,11 @@ mod tests {
     fn cost_of_a_large_diff() {
         let mut change = String::from("@@ -1,4000 +1,8000 @@\n");
         for at in 0..4000 {
-            change.push_str(&format!(
+            write!(
+                change,
                 " fn item_{at}(src: &str) -> Result<Vec<u8>, Error> {{\n-    let x = src.len() + {at};\n+    let y = src.len() * {at}; // why\n"
-            ));
+            )
+            .expect("a String takes every write");
         }
         for (name, lang) in [("plain", Lang::Plain), ("rust", Lang::Rust)] {
             let began = std::time::Instant::now();

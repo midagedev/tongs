@@ -84,7 +84,7 @@ fn grep_grep_read_read_read_folds_into_two_rows() {
     let (inspect_rows, _) = screen(&s);
     assert!(
         inspect_rows.iter().any(|row| row.contains("5 tools")),
-        "Ctrl-X inspect still holds one entry per call: {inspect_rows:?}"
+        "ctrl+x inspect still holds one entry per call: {inspect_rows:?}"
     );
 }
 

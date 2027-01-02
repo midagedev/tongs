@@ -5,7 +5,7 @@ use crate::command;
 use crate::event::ToolFilter;
 use crate::layout::window_slice;
 use crate::msg::{Key, KeyCode};
-use crate::sessions::{hints, put_pair};
+use crate::sessions::{hints_within, put_pair};
 use crate::status::elapsed;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
@@ -449,16 +449,15 @@ fn draw_overlay_bar(active_tab: InspectTab, buf: &mut Buffer, palette: Palette) 
         title.push_text(tab.label(), style);
         title.push_text(if active { "]" } else { " " }, style);
     }
-    let key_hints = hints(
-        &[
-            ("tab", "filter"),
-            ("n/p", "item"),
-            ("j/k", "scroll"),
-            ("esc", "close"),
-        ],
-        palette,
-    );
-    put_pair(buf, 0, &title, Some(&key_hints));
+    let pairs = [
+        ("tab", "filter"),
+        ("n/p", "item"),
+        ("j/k", "scroll"),
+        ("esc", "close"),
+    ];
+    let room = buf.width().saturating_sub(title.width() + 2);
+    let key_hints = hints_within(&pairs, room, palette);
+    put_pair(buf, 0, &title, key_hints.as_ref());
 }
 
 fn draw_footer(

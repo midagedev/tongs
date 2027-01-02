@@ -118,19 +118,19 @@ table! {
     Help: "help", Shape::NoArgument, true, Group::Other, None,
         "list these commands",
         "nothing: its rows are drawn in the transcript, never journaled and never sent";
-    Quit: "quit", Shape::NoArgument, false, Group::Other, Some("^D"),
+    Quit: "quit", Shape::NoArgument, false, Group::Other, Some("ctrl+d"),
         "leave the chat",
-        "the chat ended, as Ctrl-D on an empty composer ends it";
+        "the chat ended, as ctrl+d on an empty composer ends it";
     New: "new", Shape::NoArgument, false, Group::Conversation, None,
         "start a new session; this one stays saved",
         "a new session in this folder, once no turn is running and no card is waiting";
-    Sessions: "sessions", Shape::NoArgument, false, Group::Conversation, Some("^O"),
+    Sessions: "sessions", Shape::NoArgument, false, Group::Conversation, Some("ctrl+o"),
         "open a saved session",
-        "the saved sessions listed, as Ctrl-O asks it";
-    Tree: "tree", Shape::NoArgument, false, Group::Conversation, Some("^T"),
+        "the saved sessions listed, as ctrl+o asks it";
+    Tree: "tree", Shape::NoArgument, false, Group::Conversation, Some("ctrl+t"),
         "go back to an earlier message",
-        "the tree asked for as Ctrl-T asks it: opened, or the reason there is none";
-    Edit: "edit", Shape::NoArgument, false, Group::Conversation, Some("^G"),
+        "the tree asked for as ctrl+t asks it: opened, or the reason there is none";
+    Edit: "edit", Shape::NoArgument, false, Group::Conversation, Some("ctrl+g"),
         "write the message in your editor",
         "the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent";
     Compact: "compact", Shape::NoArgument, false, Group::Conversation, None,
@@ -139,7 +139,7 @@ table! {
     Model: "model", Shape::OptionalWord("NAME"), false, Group::Model, None,
         "switch the model",
         "nothing for the bare command: it is answered from what the screen holds; a name connects to that engine of the config file and moves the session onto it, between turns";
-    Mode: "mode", Shape::OptionalWord("NAME"), false, Group::Model, Some("Shift-Tab"),
+    Mode: "mode", Shape::OptionalWord("NAME"), false, Group::Model, Some("shift+tab"),
         "what may run without asking",
         "the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed";
     Mcp: "mcp", Shape::NoArgument, true, Group::Tools, None,
@@ -178,7 +178,7 @@ table! {
     Thinking: "thinking", Shape::NoArgument, true, Group::Look, None,
         "show reasoning whole, in one row or not at all",
         "the next value of show.thinking for this chat only, as /set thinking VALUE makes it: the chat answers with the choice in a row, and nothing is written to the config file";
-    Inspect: "inspect", Shape::NoArgument, false, Group::Conversation, Some("^X"),
+    Inspect: "inspect", Shape::NoArgument, false, Group::Conversation, Some("ctrl+x"),
         "look through the reasoning and tool runs",
         "nothing: opens the inspector overlay over this session's recorded thoughts and tool runs";
 }

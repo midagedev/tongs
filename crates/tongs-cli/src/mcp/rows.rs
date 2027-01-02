@@ -16,7 +16,7 @@ pub(crate) fn starting_line(names: &[&str], cols: u16) -> String {
     named_line(
         "tongs: starting MCP servers: ",
         names,
-        " (Ctrl-C cancels them)",
+        " (ctrl+c cancels them)",
         cols,
     )
 }
@@ -25,7 +25,7 @@ pub(crate) fn ending_line(names: &[&str], cols: u16) -> String {
     named_line(
         "tongs: ending MCP servers: ",
         names,
-        " (Ctrl-C ends them at once)",
+        " (ctrl+c ends them at once)",
         cols,
     )
 }

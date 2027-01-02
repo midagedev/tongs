@@ -2277,23 +2277,23 @@ impl State {
         let (what, next) = match self.mode.overlay() {
             Some(Overlay::Tree) => (
                 "the tree is open",
-                "close it with Esc, then press Ctrl-G in the composer",
+                "close it with esc, then press ctrl+g in the composer",
             ),
             Some(Overlay::Sessions(_)) => (
                 "the session list is open",
-                "close it with Esc, then press Ctrl-G in the composer",
+                "close it with esc, then press ctrl+g in the composer",
             ),
             Some(Overlay::Inspect(_)) => (
                 "the inspector is open",
-                "close it with Esc, then press Ctrl-G in the composer",
+                "close it with esc, then press ctrl+g in the composer",
             ),
             Some(Overlay::Jobs(_)) => (
                 "the job list is open",
-                "close it with Esc, then press Ctrl-G in the composer",
+                "close it with esc, then press ctrl+g in the composer",
             ),
             Some(Overlay::Closed) | None => (
                 "a tool call is waiting for your answer",
-                "answer it, then press Ctrl-G in the composer",
+                "answer it, then press ctrl+g in the composer",
             ),
         };
         let rows = refusal_rows(
@@ -4015,7 +4015,7 @@ mod tests {
             .collect();
         assert!(
             head < rows.len()
-                && rows[head].ends_with("^E all")
+                && rows[head].ends_with("ctrl+e all")
                 && text.len() == 1
                 && text[0].trim().ends_with("the thought"),
             "past its room the thought is one row, the line being written, under a head that names the key: {rows:?}"
@@ -4081,16 +4081,16 @@ mod tests {
             "past the room at 24 rows the thought is the line being written"
         );
         assert!(
-            rows.last().is_some_and(|row| row.contains("^E all"))
+            rows.last().is_some_and(|row| row.contains("ctrl+e all"))
                 && rows
                     .iter()
-                    .any(|row| row.contains("· thinking 1s") && row.ends_with("^E all")),
+                    .any(|row| row.contains("· thinking 1s") && row.ends_with("ctrl+e all")),
             "the head row and the hint name the key: {rows:?}"
         );
         assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
         let (rows, _) = screen(&s);
         assert!(
-            text_rows(&rows) > 10 && rows.last().is_some_and(|row| row.contains("^E fold")),
+            text_rows(&rows) > 10 && rows.last().is_some_and(|row| row.contains("ctrl+e fold")),
             "open in place, with every row the screen has: {rows:?}"
         );
         assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
@@ -4101,7 +4101,7 @@ mod tests {
         let (rows, _) = screen(&s);
         assert_eq!(text_rows(&rows), 1, "the composer keeps its key");
         assert!(
-            !rows.last().is_some_and(|row| row.contains("^E")),
+            !rows.last().is_some_and(|row| row.contains("ctrl+e")),
             "no hint for a key the composer has: {rows:?}"
         );
     }
@@ -4123,7 +4123,7 @@ mod tests {
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('e'))),
             [],
-            "Ctrl-E toggles expanded thought locally with no host effect"
+            "ctrl+e toggles expanded thought locally with no host effect"
         );
         event(&mut s, delta("Answer."));
         let shown = committed(&mut s);
@@ -4710,7 +4710,7 @@ mod tests {
         assert!(s.quits(ctrl_d), "an idle, empty composer");
         assert!(
             !s.quits(ctrl_c),
-            "Ctrl-C needs a first press that shows the question"
+            "ctrl+c needs a first press that shows the question"
         );
         reduce(&mut s, Msg::Key(ctrl_c));
         assert!(s.quits(ctrl_c), "and quits on the second");
@@ -4719,8 +4719,8 @@ mod tests {
         assert!(!s.quits(ctrl_d) && !s.quits(ctrl_c), "a composer with text");
         enter(&mut s);
         assert!(s.is_running(), "a turn runs");
-        assert!(s.quits(ctrl_d), "Ctrl-D quits during a turn too");
-        assert!(!s.quits(ctrl_c), "Ctrl-C stops the turn instead");
+        assert!(s.quits(ctrl_d), "ctrl+d quits during a turn too");
+        assert!(!s.quits(ctrl_c), "ctrl+c stops the turn instead");
         assert_eq!(
             reduce(&mut s, Msg::Key(ctrl_d)),
             [Effect::Quit],
@@ -5126,12 +5126,13 @@ mod tests {
         s.cols = 80;
         let row = hint(&s);
         assert!(
-            row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached") && !row.contains("^O"),
+            row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached")
+                && !row.contains("ctrl+o"),
             "the status keeps its room before the last keys do: {row:?}"
         );
         // RE-PIN(2026-12-11): the meter yields to the model name, where the
         // pin above made the model go first ("narrower, the model goes first": `  44k/131k ctx · 68% cached`). The
-        // derivation: at 50 columns the keys' left side takes 20 cells (`  ⏎ send  ⇧⏎ newline`), leaving 30 for the status
+        // derivation: at 50 columns the keys' left side takes 20 cells (`  / commands  ? keys`), leaving 30 for the status
         // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% cached` is 43 cells, `… · 44k ctx (33%) · …` 38 (11 + 3 + 13 + 3 + 8; the review's S9 found 39 here) and
         // `… · 44k ctx · …` 32: none is within 30, and `qwen3.8-27b · 68% cached` (22) does, so the meter goes whole and the model
         // stays. (FAIL-first: with the old order of forms this line reads `44k/131k ctx · 68% cached` and the assertion fails.)
@@ -6407,7 +6408,7 @@ mod tests {
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [Effect::Interrupt],
-            "ctrl-c on the card asks the core to stop"
+            "ctrl+c on the card asks the core to stop"
         );
         let (rows, frame) = screen(&s);
         assert!(
@@ -6795,7 +6796,7 @@ mod tests {
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [],
-            "Ctrl-C on an edit leaves it; it does not quit"
+            "ctrl+c on an edit leaves it; it does not quit"
         );
         let (rows, _) = screen(&s);
         assert!(
@@ -6806,12 +6807,12 @@ mod tests {
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             Vec::<Effect>::new(),
-            "on the empty composer that is left, the first Ctrl-C asks for a second"
+            "on the empty composer that is left, the first ctrl+c asks for a second"
         );
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [Effect::Quit],
-            "and the second Ctrl-C quits"
+            "and the second ctrl+c quits"
         );
     }
 
@@ -7020,7 +7021,7 @@ mod tests {
                 ..Mods::default()
             },
         };
-        assert!(!s.sends(newline), "Alt-Enter makes a new line");
+        assert!(!s.sends(newline), "alt+enter makes a new line");
         event(
             &mut s,
             UiEvent::TreeChanged {

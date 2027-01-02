@@ -24,7 +24,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 editing turn 2 · branch from turn 1 · cached ─── start › fix parser › add test ─
 › fix parser, please with nom
-  ⏎ send as a branch  esc cancel
+  enter send as a branch  esc cancel
 --
 cursor (29, 22)
 
@@ -34,7 +34,7 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
 21: [0..14) accent+bold [14..17) faint [17..35) ash [35..38) faint [38..44) accent [45..48) faint [49..70) ash [70..78) accent [78..80) faint
 22: [0..2) hot+bold
-23: [4..20) ash [26..32) ash
+23: [8..24) ash [30..36) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -42,4 +42,4 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
 21: [0..14) accent+bold [14..17) faint [17..35) ash [35..38) faint [38..44) accent [45..48) faint [49..70) ash [70..78) accent [78..80) faint
 22: [0..2) hot+bold
-23: [4..20) ash [26..32) ash
+23: [8..24) ash [30..36) ash

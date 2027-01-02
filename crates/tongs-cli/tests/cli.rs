@@ -225,8 +225,8 @@ async fn chat_help_lists_its_flags_and_its_keys() -> Res<()> {
         "--theme",
         "--reduced-motion",
         "TONGS_ENDPOINT",
-        "Ctrl-C",
-        "Esc",
+        "ctrl+c",
+        "esc",
         "always",
     ] {
         assert!(

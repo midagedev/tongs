@@ -90,7 +90,7 @@ fn the_row_offers_the_best_match_and_tab_writes_the_path_in_place_of_the_word() 
     );
     assert_eq!(
         hint(&s).trim(),
-        "⏎ send  ⇧⏎ newline",
+        "enter send  shift+enter newline",
         "the row is the key hints again once the word is written"
     );
     let sent = enter(&mut s);
@@ -501,7 +501,7 @@ fn ctrl_r_while_the_earlier_prompts_are_being_read_says_so_instead_of_ringing_th
         },
     );
     key(&mut s, Key::ctrl('r'));
-    assert!(s.composer.is_searching(), "once read, Ctrl-R searches");
+    assert!(s.composer.is_searching(), "once read, ctrl+r searches");
 }
 
 #[test]
@@ -516,7 +516,7 @@ fn a_key_that_finds_nothing_with_no_read_out_or_a_failed_one_shows_no_reading_ro
     assert_eq!(
         key(&mut s, Key::ctrl('r')),
         [Effect::Bell],
-        "and Ctrl-R rings"
+        "and ctrl+r rings"
     );
     let mut s = state(60, 14);
     event(&mut s, UiEvent::HistoryReading);
@@ -602,7 +602,7 @@ fn search_state() -> State {
 fn ctrl_r_opens_a_search_that_shows_the_newest_match_and_steps_older() {
     let mut s = search_state();
     type_text(&mut s, "draft");
-    assert_eq!(key(&mut s, Key::ctrl('r')), [], "Ctrl-R opens the search");
+    assert_eq!(key(&mut s, Key::ctrl('r')), [], "ctrl+r opens the search");
     assert!(s.composer.is_searching());
     assert_eq!(
         text(&s),
@@ -621,7 +621,7 @@ fn ctrl_r_opens_a_search_that_shows_the_newest_match_and_steps_older() {
         "the newest entry that holds the query, case ignored"
     );
     assert!(
-        hint(&s).starts_with("  search FIX  1/2  ^R older  ⏎ take  esc back"),
+        hint(&s).starts_with("  search FIX  1/2  ctrl+r older  enter take  esc back"),
         "{:?}",
         hint(&s)
     );
@@ -629,7 +629,7 @@ fn ctrl_r_opens_a_search_that_shows_the_newest_match_and_steps_older() {
     assert_eq!(
         text(&s),
         "fix the parser",
-        "Ctrl-R again steps to the next older match"
+        "ctrl+r again steps to the next older match"
     );
     assert!(hint(&s).contains("2/2"), "{:?}", hint(&s));
     key(&mut s, Key::ctrl('r'));
@@ -782,7 +782,7 @@ fn an_open_search_takes_every_key_and_a_paste_is_refused() {
     key(&mut s, Key::ctrl('r'));
     assert!(
         !s.quits(Key::ctrl('d')),
-        "Ctrl-D does not quit under an open search, though the text is empty"
+        "ctrl+d does not quit under an open search, though the text is empty"
     );
     assert_eq!(key(&mut s, Key::ctrl('d')), [], "and is not used");
     assert!(s.composer.is_searching());
@@ -810,7 +810,7 @@ fn an_open_search_takes_every_key_and_a_paste_is_refused() {
     assert_eq!(
         key(&mut s, Key::ctrl('c')),
         [],
-        "Ctrl-C closes the search, as Esc does"
+        "ctrl+c closes the search, as Esc does"
     );
     assert!(!s.composer.is_searching());
 }

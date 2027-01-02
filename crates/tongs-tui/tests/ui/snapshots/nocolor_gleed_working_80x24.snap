@@ -24,7 +24,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ╺▗ working (0s) ────────────────────────────────────────────────────────────────
 ›
-  esc stop  ^T tree
+  esc stop  ctrl+t tree
 --
 cursor (2, 22)
 

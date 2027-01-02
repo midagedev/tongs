@@ -773,7 +773,7 @@ pub(crate) const SERVER_FLAGS: [Flag; 6] = [
         name: "--watch",
         short: None,
         value: Some("SECONDS"),
-        about: "reprint the reading every SECONDS seconds (1 or more) until interrupted (Ctrl-C); with --json one object a reading",
+        about: "reprint the reading every SECONDS seconds (1 or more) until interrupted (ctrl+c); with --json one object a reading",
     },
 ];
 

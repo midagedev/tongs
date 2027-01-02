@@ -8,24 +8,27 @@ use crate::exit::Exit;
 
 const SERVER: &str = "http://127.0.0.1:8080";
 
-// RE-PIN(2026-12-16): the way out was ` (Ctrl-C stops waiting)`; Ctrl-D leaves the wait too (the audit: it did nothing
-// there), so the row names both in the app's own key style (`^D quit` is the idle hint row's), in 17 columns where
-// there were 23, which keeps it on the 80-column row that held the old one.
+// RE-PIN(2027-01-02): the keys are written `ctrl+c`, so the row that names both takes 83 columns; at 80 it names one.
 #[cfg(unix)]
 #[test]
 fn the_live_line_names_the_server_the_seconds_waited_and_the_way_out() {
     assert_eq!(
-        live(SERVER, Millis::new(48_000), "", 80),
-        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (^C or ^D quits)"
+        live(SERVER, Millis::new(48_000), "", 90),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (ctrl+c or ctrl+d quits)"
     );
     assert_eq!(
-        live(SERVER, Millis::new(999), "", 80),
-        "tongs: http://127.0.0.1:8080 is loading the model · 0 s (^C or ^D quits)",
+        live(SERVER, Millis::new(999), "", 90),
+        "tongs: http://127.0.0.1:8080 is loading the model · 0 s (ctrl+c or ctrl+d quits)",
         "whole seconds, rounded down: a wait of 999 ms has lasted 0 s"
     );
     assert_eq!(
-        live(SERVER, Millis::new(61_500), "", 80),
-        "tongs: http://127.0.0.1:8080 is loading the model · 61 s (^C or ^D quits)"
+        live(SERVER, Millis::new(61_500), "", 90),
+        "tongs: http://127.0.0.1:8080 is loading the model · 61 s (ctrl+c or ctrl+d quits)"
+    );
+    assert_eq!(
+        live(SERVER, Millis::new(48_000), "", 80),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (ctrl+c quits)",
+        "one key whole where there is no room for two"
     );
 }
 
@@ -34,7 +37,7 @@ fn the_live_line_names_the_server_the_seconds_waited_and_the_way_out() {
 fn where_ctrl_d_cannot_fire_the_live_line_does_not_offer_it() {
     assert_eq!(
         live(SERVER, Millis::new(48_000), "", 80),
-        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (^C quits)"
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (ctrl+c quits)"
     );
 }
 
@@ -42,12 +45,12 @@ fn where_ctrl_d_cannot_fire_the_live_line_does_not_offer_it() {
 fn the_row_offers_ctrl_d_only_where_a_watcher_can_hear_it() {
     assert_eq!(
         lined(SERVER, Millis::new(48_000), "", 80, way_out(false)),
-        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (^C quits)",
-        "no Ctrl-D, no promise of it"
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (ctrl+c quits)",
+        "no ctrl+d, no promise of it"
     );
     assert_eq!(
-        lined(SERVER, Millis::new(48_000), "", 80, way_out(true)),
-        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (^C or ^D quits)"
+        lined(SERVER, Millis::new(48_000), "", 90, way_out(true)),
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s (ctrl+c or ctrl+d quits)"
     );
     assert_eq!(
         way_out(cfg!(unix)),
@@ -87,7 +90,7 @@ fn a_narrow_terminal_loses_the_way_out_first_then_the_servers_address_and_never_
 fn the_line_of_a_run_names_the_wait_it_will_make() {
     assert_eq!(
         once(SERVER, Millis::new(600_000)),
-        "tongs: http://127.0.0.1:8080 is loading the model — waiting for it, at most 600 s (Ctrl-C stops)"
+        "tongs: http://127.0.0.1:8080 is loading the model — waiting for it, at most 600 s (ctrl+c stops)"
     );
 }
 
@@ -341,7 +344,7 @@ mod ctrl_d {
         assert_eq!(
             look(&slave, WAIT).expect("a look"),
             Seen::Typed,
-            "the first Ctrl-D of a line ends the line, not the input"
+            "the first ctrl+d of a line ends the line, not the input"
         );
     }
 
@@ -388,15 +391,15 @@ fn the_live_line_tells_the_step_and_the_bytes_so_a_large_load_is_not_a_hang() {
             &progress(Some("load"), Some(12_500_000_000), Some(31_400_000_000)),
             120
         ),
-        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · load 12.5 of 31.4 GB (^C or ^D quits)"
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · load 12.5 of 31.4 GB (ctrl+c or ctrl+d quits)"
     );
     assert_eq!(
         told(&progress(None, Some(1_048_576), Some(4_194_304)), 120),
-        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · 1 of 4 MB (^C or ^D quits)"
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · 1 of 4 MB (ctrl+c or ctrl+d quits)"
     );
     assert_eq!(
         told(&progress(Some("tokenizer"), None, None), 120),
-        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · tokenizer (^C or ^D quits)"
+        "tongs: http://127.0.0.1:8080 is loading the model · 48 s · tokenizer (ctrl+c or ctrl+d quits)"
     );
 }
 

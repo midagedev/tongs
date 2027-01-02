@@ -555,8 +555,8 @@ fn a_terminal_without_the_keyboard_protocol_is_told_the_newline_key_it_has() {
         let mut played = play_keys(&typing, cols, rows, Keys::Legacy);
         let text = text_plane(&mut played.term);
         assert!(
-            text.contains("^J newline") && !text.contains('⇧'),
-            "{cols}x{rows}: the hint row names Ctrl-J and never Shift-Enter:\n{text}"
+            text.contains("ctrl+j newline") && !text.contains("shift+enter"),
+            "{cols}x{rows}: the hint row names ctrl+j and never shift+enter:\n{text}"
         );
         let snapshot = format!(
             "{text}\n\n== styles, dark ==\n{}",

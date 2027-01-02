@@ -802,7 +802,7 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
     chat.keys(b"write a note\r")?;
     chat.expect("y allow once")?;
     chat.expect("Change this file?  note.txt  +1")?;
-    chat.expect("│      1 │ +hi")?;
+    chat.expect("│   1 + hi")?;
     chat.until("the approval armed", armed)?;
     chat.keys(b"y")?;
     chat.expect("Wrote note.txt.")?;
@@ -1190,8 +1190,8 @@ fn a_chat_attached_to_a_server_that_is_loading_shows_one_live_line_and_opens_by_
     let bytes = String::from_utf8_lossy(&chat.bytes()).into_owned();
     for wanted in [
         "tongs: http://127.0.0.1:",
-        " is loading the model · 0 s (^C or ^D quits)",
-        " is loading the model · 1 s (^C or ^D quits)",
+        " is loading the model · 0 s (ctrl+c quits)",
+        " is loading the model · 1 s (ctrl+c quits)",
     ] {
         assert!(bytes.contains(wanted), "`{wanted}` was drawn:\n{bytes:?}");
     }
@@ -1260,7 +1260,7 @@ fn a_chat_whose_budget_question_is_limited_shows_the_wait_on_one_line_and_opens_
     );
     let bytes = String::from_utf8_lossy(&chat.bytes()).into_owned();
     assert!(
-        bytes.contains("tongs: rate limited · retry 1 of 6 in 1s (^C quits)"),
+        bytes.contains("tongs: rate limited · retry 1 of 6 in 1s (ctrl+c quits)"),
         "{bytes:?}"
     );
     assert_eq!(bodies(&server).len(), 2, "the question, twice");
@@ -2331,10 +2331,11 @@ fn tree_keys_typed_with_the_enter_that_opens_a_session_never_act_on_the_tree_lef
             || crumb(text, "start › one › four")
             || crumb(text, "start › four")
     })?;
-    let text = chat.text();
+    let requests = server.requests();
+    let fourth = &requests.last().ok_or("a request")?.body;
     assert!(
-        !crumb(&text, "start › four"),
-        "the keys typed for the tree left did not take the session to its start:\n{text}"
+        fourth.contains("four") && fourth.contains("First."),
+        "the keys typed for the tree left did not take the session to its start: {fourth}"
     );
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
@@ -2835,10 +2836,14 @@ fn a_terminal_that_speaks_the_keyboard_protocol_gets_its_first_level_and_gives_i
         },
     )?;
     chat.expect("? keys")?;
+    chat.keys(b"x")?;
+    chat.expect("newline")?;
     let hint = chat.text();
+    chat.keys(b"\x7f")?;
+    chat.expect("? keys")?;
     assert!(
-        hint.contains("⏎ send  ⇧⏎ newline"),
-        "a terminal that has Shift-Enter is told so in the hint row:\n{hint}"
+        hint.contains("enter send  shift+enter newline"),
+        "a terminal that has shift+enter is told so in the hint row:\n{hint}"
     );
     let bytes = chat.bytes();
     assert_eq!(count(&bytes, QUERY), 1, "the chat asked once");
@@ -2936,9 +2941,13 @@ fn a_terminal_without_the_protocol_is_asked_once_gets_no_push_and_no_pop_and_kee
         },
     )?;
     chat.expect("? keys")?;
+    chat.keys(b"x")?;
+    chat.expect("newline")?;
     let hint = chat.text();
+    chat.keys(b"\x7f")?;
+    chat.expect("? keys")?;
     assert!(
-        hint.contains("⏎ send  ^J newline") && !hint.contains('⇧'),
+        hint.contains("enter send  ctrl+j newline") && !hint.contains("shift+enter"),
         "a terminal without the protocol is told the key it has:\n{hint}"
     );
     chat.keys(b"one\x1b\rtwo\nthree\r")?;
@@ -3581,7 +3590,7 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
             .any(|line| line.trim_start_matches([' ', '▸']).starts_with("/quit "))
             && text
                 .lines()
-                .any(|line| line.starts_with("  tab complete  ⏎ run  esc close"))
+                .any(|line| line.starts_with("  tab complete  enter run  esc close"))
     })?;
     chat.keys(b"\t")?;
     chat.until("the name written out", |text| {
@@ -3591,7 +3600,7 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
     assert_eq!(
         chat.exit()?,
         Some(0),
-        "/quit ends the chat with the exit Ctrl-D has"
+        "/quit ends the chat with the exit ctrl+d has"
     );
     let ended = chat.text();
     let id = last_id(&ended)?;
@@ -3603,7 +3612,7 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
                 .map(str::to_owned)
                 .as_slice()
         ),
-        "the line that opens the session again is printed, as it is on Ctrl-D: {ended}"
+        "the line that opens the session again is printed, as it is on ctrl+d: {ended}"
     );
     assert!(
         gave_back(&chat).is_ok(),
@@ -4062,7 +4071,7 @@ fn the_terminals_token_reaches_no_command_of_the_person_and_no_screen() -> Res<(
     assert_eq!(count(&chat.bytes(), RESUME_TOKEN.as_bytes()), 0);
 
     let mut without = Chat::start(&server.url(), &dir.0)?;
-    without.expect("send")?;
+    without.expect("? keys")?;
     without.keys(b"\x04")?;
     assert_eq!(without.exit()?, Some(0), "quit");
     assert_eq!(resume_reports(&without)?, [], "no token, no report");
@@ -4536,7 +4545,7 @@ fn files_a_dead_chat_left_in_the_state_folder_are_swept_at_the_start_and_a_live_
             ..PLAIN
         },
     )?;
-    second.expect("send")?;
+    second.expect("? keys")?;
     assert!(
         live_file.exists(),
         "a chat that starts while another's editor is out leaves its file"
@@ -5010,7 +5019,7 @@ fn chat_held_in_the_start(dir: &Tmp, url: &str) -> Res<Chat> {
         &[("fake", &[("FAKE_START", "gate"), ("FAKE_GATE", &gate)])],
     )?;
     let mut chat = chat_with_mcp(url, &dir.0, &config, &[], &[])?;
-    chat.expect("starting MCP servers: fake (Ctrl-C cancels them)")?;
+    chat.expect("starting MCP servers: fake (ctrl+c cancels them)")?;
     until_number(&mut chat, &dir.0.join("fake.log.pid"))?;
     until_number(&mut chat, &dir.0.join("fake.log.child"))?;
     Ok(chat)
@@ -5363,7 +5372,7 @@ fn keys_typed_while_the_servers_start_are_the_composer_s_when_the_chat_opens_and
         let mut chat = chat_held_in_the_start(&dir, &server.url())?;
         chat.keys(keys)?;
         chat.until("the terminal echoed what was typed", |text| {
-            text.contains("(Ctrl-C cancels them)abc")
+            text.contains("(ctrl+c cancels them)abc")
         })?;
         kill_process(Pid::from_child(&chat.child), Signal::INT)?;
         chat.expect("? keys")?;
@@ -5440,7 +5449,7 @@ fn mcp_a_chat_that_cannot_open_its_session_ends_the_servers_it_started_by_closin
     let config = mcp_config(&dir.0, &[("fake", &[])])?;
     let (_runtime, server) = fake(vec![Reply::text("First.")])?;
     let mut first = chat_with_mcp(&server.url(), &dir.0, &config, &["--no-mcp"], &[])?;
-    first.expect("send")?;
+    first.expect("? keys")?;
     first.keys(b"hi\r")?;
     first.expect("First.")?;
     first.keys(b"\x04")?;
@@ -5448,7 +5457,7 @@ fn mcp_a_chat_that_cannot_open_its_session_ends_the_servers_it_started_by_closin
     let id = session_named(&first.text())?;
     drop(first);
     let mut holder = reopen_with(&server, &dir.0, &id, &config, &["--no-mcp"])?;
-    holder.expect("send")?;
+    holder.expect("? keys")?;
     let mut second = reopen_with(&server, &dir.0, &id, &config, &[])?;
     assert_eq!(
         second.exit()?,
@@ -6173,7 +6182,7 @@ fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
 #[test]
 fn ctrl_b_moves_the_models_running_shell_call_to_the_background_and_the_call_returns_at_once()
 -> Res<()> {
-    let dir = Tmp::new("ctrl-b")?;
+    let dir = Tmp::new("ctrl+b")?;
     let (_runtime, server) = fake(vec![
         Reply::tool_call(ToolCallReply::new(
             "c1",
@@ -6187,7 +6196,7 @@ fn ctrl_b_moves_the_models_running_shell_call_to_the_background_and_the_call_ret
     chat.keys(b"go\r")?;
     chat.until("the approval armed", armed)?;
     chat.keys(b"y")?;
-    chat.expect("ctrl-b background")?;
+    chat.expect("ctrl+b background")?;
     chat.keys(b"\x02")?;
     chat.expect("[1] running · pid ")?;
     chat.expect("Moved.")?;
@@ -6954,7 +6963,7 @@ fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_
     )?;
     let mut chat = pair.chat_asking(&["--engine", "second"])?;
     assert!(
-        !chat.text().contains("budget"),
+        !chat.text().contains("4096"),
         "the first screen asks the person for nothing:\n{}",
         chat.text()
     );
@@ -7133,9 +7142,11 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
     drop(chat);
 
     let mut chat = pair.chat(&["--engine", "second"])?;
+    chat.keys(b"/config\r")?;
+    chat.expect("budget 4096 (medium, saved")?;
     assert!(
         one_line(&chat.text()).contains("budget 4096 (medium, saved; --effort max lifts it)"),
-        "the first screen says what the engine is asked for, and why:\n{}",
+        "/config says what the engine is asked for, and why:\n{}",
         chat.text()
     );
     chat.keys(b"again\r")?;
@@ -9327,11 +9338,10 @@ fn a_terminal_that_answers_the_keyboard_question_after_400_ms_still_gets_the_pro
         1,
         "an answer inside the bound is the protocol's: level 1 is pushed, not read as a terminal without it"
     );
-    assert!(
-        chat.text().contains("⏎ send  ⇧⏎ newline"),
-        "and the hint row names Shift-Enter:\n{}",
-        chat.text()
-    );
+    chat.keys(b"x")?;
+    chat.expect("enter send  shift+enter newline")?;
+    chat.keys(b"\x7f")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())

@@ -2,7 +2,7 @@ use crate::buffer::Buffer;
 use crate::event::{JobLine, Mono};
 use crate::layout::{more, window_slice};
 use crate::msg::{Effect, Key, KeyCode};
-use crate::sessions::{hints, overlay_title, put_pair};
+use crate::sessions::{hints, hints_within, overlay_title, put_pair};
 use crate::state::QUIT_WINDOW_MS;
 use crate::status::elapsed;
 use crate::style::{Palette, Role, Style, Tint};
@@ -319,15 +319,13 @@ impl JobsView {
             }
             return;
         }
-        let keys = hints(
-            &[
-                ("↑↓", "move"),
-                ("⏎", "follow"),
-                ("x", "stop"),
-                ("esc", "close"),
-            ],
-            palette,
-        );
+        let pairs = [
+            ("↑↓", "move"),
+            ("enter", "follow"),
+            ("x", "stop"),
+            ("esc", "close"),
+        ];
+        let keys = hints(&pairs, palette);
         let title = overlay_title("jobs", palette);
         // WHY: where the keys do not fit beside the title they take the row under it, so a narrow screen keeps them.
         let beside = title.width() + keys.width() + 2 <= w;
@@ -335,8 +333,11 @@ impl JobsView {
         let under = !beside && h >= 4;
         if under {
             let mut row = Line::styled(INDENT, Style::DEFAULT);
-            row.append(&keys);
-            buf.put_line(0, 1, &row.truncated(w), w);
+            let room = w.saturating_sub(row.width());
+            if let Some(keys) = hints_within(&pairs, room, palette) {
+                row.append(&keys);
+                buf.put_line(0, 1, &row, w);
+            }
         }
         let foot = match (&self.armed, &self.said) {
             (Some((number, _)), _) => Some(hints(

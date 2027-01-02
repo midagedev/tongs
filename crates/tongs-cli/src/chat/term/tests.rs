@@ -61,13 +61,13 @@ fn the_alt_chords_and_the_three_enters_become_the_keys_the_ui_binds() {
         TermKey::Enter,
         alt,
         key(KeyCode::Enter, false, false, true),
-        "Alt-Enter",
+        "alt+enter",
     );
     becomes(
         TermKey::Enter,
         shift,
         key(KeyCode::Enter, true, false, false),
-        "Shift-Enter, which the protocol is for",
+        "shift+enter, which the protocol is for",
     );
 }
 
@@ -108,7 +108,7 @@ fn shift_tab_becomes_tab_with_shift_whether_the_terminal_sends_back_tab_or_tab_w
         TermKey::BackTab,
         KeyModifiers::NONE,
         wanted.clone(),
-        "BackTab with no bit: the key is Shift-Tab by its name",
+        "BackTab with no bit: the key is shift+tab by its name",
     );
     becomes(
         TermKey::Tab,

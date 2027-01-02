@@ -113,7 +113,7 @@ fn only_shift_alone_cycles_the_mode_and_plain_tab_still_completes() {
         );
         assert!(
             !effects.contains(&Effect::CycleMode),
-            "{mods:?} is not Shift-Tab: {effects:?}"
+            "{mods:?} is not shift+tab: {effects:?}"
         );
     }
     type_text(&mut s, "/ses");
@@ -231,7 +231,7 @@ fn shift_tab_moves_the_mode_under_an_open_at_row_and_an_open_search_and_touches_
     );
     assert!(
         !State::edits(shift_tab()),
-        "Shift-Tab is no key of the composer's table, so a draft made of held keys leaves it out"
+        "shift+tab is no key of the composer's table, so a draft made of held keys leaves it out"
     );
 }
 
@@ -241,7 +241,7 @@ fn an_open_overlay_keeps_shift_tab_and_the_mode_does_not_change_under_it() {
     let opened_by = press(&mut s, Key::ctrl('t'));
     assert!(
         !opened_by.contains(&Effect::CycleMode),
-        "Ctrl-T asks for the tree, not for a mode: {opened_by:?}"
+        "ctrl+t asks for the tree, not for a mode: {opened_by:?}"
     );
     let effects = press(&mut s, shift_tab());
     assert!(
@@ -707,7 +707,7 @@ fn ctrl_x_and_inspect_command_open_inspector_with_recorded_thoughts() {
     event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
 
     press(&mut s, Key::ctrl('x'));
-    assert!(s.holds_keys(), "Ctrl-X opens the inspector overlay");
+    assert!(s.holds_keys(), "ctrl+x opens the inspector overlay");
     let rows = screen(&s).0;
     assert!(
         rows.iter().any(|row| row.contains("step two details")),

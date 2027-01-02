@@ -32,12 +32,12 @@ impl Keys {
     pub const fn newline(self) -> Newline {
         match self {
             Keys::Legacy => Newline {
-                help: "Alt-Enter, Ctrl-J",
-                hint: "^J",
+                help: "alt+enter, ctrl+j",
+                hint: "ctrl+j",
             },
             Keys::Disambiguated => Newline {
-                help: "Shift-Enter, Alt-Enter, Ctrl-J",
-                hint: "⇧⏎",
+                help: "shift+enter, alt+enter, ctrl+j",
+                hint: "shift+enter",
             },
         }
     }
@@ -404,16 +404,16 @@ mod tests {
         let legacy = Keys::Legacy.newline();
         let protocol = Keys::Disambiguated.newline();
         assert!(
-            !legacy.help.contains("Shift") && legacy.hint != "⇧⏎",
-            "Shift-Enter arrives as Enter and sends: a legacy terminal is not told to use it ({legacy:?})"
+            !legacy.help.contains("Shift") && legacy.hint != "shift+enter",
+            "shift+enter arrives as Enter and sends: a legacy terminal is not told to use it ({legacy:?})"
         );
         assert!(
-            protocol.help.starts_with("Shift-Enter") && protocol.hint == "⇧⏎",
+            protocol.help.starts_with("shift+enter") && protocol.hint == "shift+enter",
             "a terminal that tells it apart is told to ({protocol:?})"
         );
         assert!(
-            legacy.help.contains("Ctrl-J") && protocol.help.contains("Ctrl-J"),
-            "Ctrl-J works under both"
+            legacy.help.contains("ctrl+j") && protocol.help.contains("ctrl+j"),
+            "ctrl+j works under both"
         );
     }
 

@@ -170,7 +170,7 @@ impl fmt::Display for ChatError {
             ),
             Self::Signals(error) => write!(
                 f,
-                "signals_failed: the command could not listen for Ctrl-C and hang-ups: {error} — report this as a tongs defect"
+                "signals_failed: the command could not listen for ctrl+c and hang-ups: {error} — report this as a tongs defect"
             ),
             Self::Task(error) => write!(
                 f,

@@ -56,6 +56,14 @@ pub(crate) fn hints(pairs: &[(&str, &str)], palette: Palette) -> Line {
     line
 }
 
+// WHY: a hint is dropped whole, the last one (the way out) last, so a key name is never cut.
+pub(crate) fn hints_within(pairs: &[(&str, &str)], room: u16, palette: Palette) -> Option<Line> {
+    (0..pairs.len())
+        .filter_map(|from| pairs.get(from..))
+        .map(|kept| hints(kept, palette))
+        .find(|line| line.width() <= room)
+}
+
 pub(crate) fn overlay_title(what: &str, palette: Palette) -> Line {
     let mut line = Line::styled("tongs", palette.style(Role::Accent).bold());
     line.push_text(" · ", palette.style(Role::Faint));
@@ -318,23 +326,19 @@ impl SessionsModel {
             return;
         }
         let active_filter = self.filter.active();
-        let keys = if active_filter.is_some() {
-            hints(
-                &[("↑↓", "move"), ("⏎", "resume"), ("esc", "clear")],
-                palette,
-            )
+        let keys: &[(&str, &str)] = if active_filter.is_some() {
+            &[("↑↓", "move"), ("enter", "resume"), ("esc", "clear")]
         } else {
-            hints(
-                &[
-                    ("↑↓", "move"),
-                    ("/", "search"),
-                    ("⏎", "resume"),
-                    ("esc", "close"),
-                ],
-                palette,
-            )
+            &[
+                ("↑↓", "move"),
+                ("/", "search"),
+                ("enter", "resume"),
+                ("esc", "close"),
+            ]
         };
-        put_pair(buf, 0, &overlay_title("sessions", palette), Some(&keys));
+        let title = overlay_title("sessions", palette);
+        let keys = hints_within(keys, w.saturating_sub(title.width() + 2), palette);
+        put_pair(buf, 0, &title, keys.as_ref());
         if let Some(active) = active_filter
             && h >= 4
         {
@@ -444,7 +448,7 @@ fn draw_session_footer(card: &SessionCard, buf: &mut Buffer, y: u16, w: u16, pal
     };
     let title = clean(&card.title);
     let form = |title: Option<&str>, price: Option<(&str, Role)>| {
-        let mut line = Line::styled("⏎ ", palette.style(Role::Text));
+        let mut line = Line::styled("enter ", palette.style(Role::Text));
         line.push_text("resumes", palette.style(Role::Dim));
         if let Some(title) = title {
             line.push_text(" ", Style::DEFAULT);
@@ -603,7 +607,7 @@ mod tests {
         );
         assert_eq!(
             rows.last().map(|row| row.trim_end()),
-            Some("⏎ resumes port the lexer to nom"),
+            Some("enter resumes port the lexer to nom"),
             "the footer says what Enter does"
         );
     }
@@ -631,7 +635,7 @@ mod tests {
             rows[6]
         );
         assert_eq!(
-            rows[11], "⏎ resumes fix the parser on empty input · the engine still holds it",
+            rows[11], "enter resumes fix the parser on empty input · the engine still holds it",
             "the last row says what Enter does"
         );
     }
@@ -820,7 +824,7 @@ mod tests {
                 ),
                 None => assert_eq!(
                     footer.trim_end(),
-                    "⏎ resumes a session",
+                    "enter resumes a session",
                     "{price:?}: a price the engine did not state is not said: the footer only says what Enter does"
                 ),
             }
@@ -864,14 +868,14 @@ mod tests {
                 "{others} elsewhere and {none} unrecorded: one quiet line on the last row"
             );
             assert!(
-                rows[10].starts_with("⏎ resumes fix the parser on empty input"),
+                rows[10].starts_with("enter resumes fix the parser on empty input"),
                 "the resume line moves up one row: {:?}",
                 rows[10]
             );
         }
         let rows = screen(&model(), 100, 12);
         assert!(
-            rows[11].starts_with("⏎ resumes")
+            rows[11].starts_with("enter resumes")
                 && rows.iter().all(|row| !row.contains("tongs sessions")),
             "a list that leaves nothing out says nothing of it, and keeps its resume line last: {:?}",
             rows[11]

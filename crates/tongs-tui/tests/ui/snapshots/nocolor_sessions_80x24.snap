@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
-tongs · sessions                          ↑↓ move  / search  ⏎ resume  esc close
+tongs · sessions                      ↑↓ move  / search  enter resume  esc close
 
   fix the empty-input parse                                        3 turns · 36k
   ~/src/parser · qwen3.8-27b q4 · 5 min ago           ● cached · resumes at once
@@ -24,9 +24,9 @@ tongs · sessions                          ↑↓ move  / search  ⏎ resume  es
 
 
 
-⏎ resumes port the lexer to nom · the engine reloads up to 18k tokens first
+enter resumes port the lexer to nom · the engine reloads up to 18k tokens first
 --
-cursor (75, 23) hidden
+cursor (79, 23) hidden
 
 == styles, no colour ==
  0: [0..5) bold [8..16) bold

@@ -1,12 +1,12 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|tongs · tree                      ↑↓ move  / filter  ⏎ switch  e edit  esc close
+ 0|tongs · tree                  ↑↓ move  / filter  enter switch  e edit  esc close
  1|
  2|▸ ● turn 1 of sixty                                                 4.4k  cached
  3|  └─● turn 2 of sixty                                               8.8k  cached
  4|    └─● turn 3 of sixty                                              13k  cached
  5|  … 57 more
  6|
- 7|⏎ switches to turn 1 · turn 1 of sixty · cached
-cursor (29, 7)
+ 7|enter switches to turn 1 · turn 1 of sixty · cached
+cursor (33, 7)

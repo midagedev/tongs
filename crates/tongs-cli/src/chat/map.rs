@@ -1044,7 +1044,7 @@ pub(crate) fn mode_reopened(reopened: Reopened) -> Option<UiEvent> {
         Reopened::Kept(ApprovalMode::Ask) => None,
         Reopened::Kept(mode) => Some(UiEvent::Info {
             text: format!(
-                "this session was left in mode {} and is in it again — Shift-Tab or /mode changes it",
+                "this session was left in mode {} and is in it again — shift+tab or /mode changes it",
                 mode.word()
             ),
         }),

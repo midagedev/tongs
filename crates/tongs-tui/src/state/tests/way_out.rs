@@ -72,7 +72,7 @@ fn the_idle_hint_row_names_the_commands_and_the_keys_and_says_the_mode_and_the_m
     let mut s = opened(100, 24);
     type_text(&mut s, "x");
     assert!(
-        hint(&s).starts_with("  ⏎ send") && !hint(&s).contains("? keys"),
+        hint(&s).starts_with("  enter send") && !hint(&s).contains("? keys"),
         "with text in the composer the row is the composer's: {:?}",
         hint(&s)
     );
@@ -142,7 +142,7 @@ fn a_question_mark_on_an_empty_composer_opens_the_key_help_and_is_a_character_el
     let rows = committed(&mut s);
     assert_eq!(rows.first().map(String::as_str), Some("› ?"), "{rows:?}");
     assert!(
-        rows.iter().any(|row| row.contains("Shift-Tab"))
+        rows.iter().any(|row| row.contains("shift+tab"))
             && rows.iter().all(|row| !row.contains("/sessions")),
         "the card is the key card, not the command card: {rows:?}"
     );
@@ -158,7 +158,7 @@ fn the_first_ctrl_c_on_an_idle_empty_composer_asks_for_a_second_and_the_row_says
     assert!(!s.quits(Key::ctrl('c')), "nothing was pressed yet");
     assert_eq!(press(&mut s, Key::ctrl('c')), []);
     assert!(
-        hint(&s).starts_with("  Ctrl-C again to quit"),
+        hint(&s).starts_with("  ctrl+c again to quit"),
         "one line says what the next press does: {:?}",
         hint(&s)
     );
@@ -181,12 +181,12 @@ fn the_question_lapses_after_a_second_and_a_new_press_asks_again() {
     );
     at(&mut s, 5_900);
     assert!(
-        hint(&s).contains("Ctrl-C again to quit"),
+        hint(&s).contains("ctrl+c again to quit"),
         "inside the second"
     );
     at(&mut s, 6_000);
     assert!(
-        !hint(&s).contains("Ctrl-C again") && hint(&s).contains("/ commands"),
+        !hint(&s).contains("ctrl+c again") && hint(&s).contains("/ commands"),
         "after the second the row is the idle row again: {:?}",
         hint(&s)
     );
@@ -199,9 +199,9 @@ fn the_question_lapses_after_a_second_and_a_new_press_asks_again() {
 fn any_other_key_between_two_ctrl_c_presses_takes_the_question_back() {
     let mut s = opened(100, 24);
     press(&mut s, Key::ctrl('c'));
-    assert!(hint(&s).contains("Ctrl-C again to quit"), "{:?}", hint(&s));
+    assert!(hint(&s).contains("ctrl+c again to quit"), "{:?}", hint(&s));
     type_text(&mut s, "x");
-    assert!(!hint(&s).contains("Ctrl-C again"), "{:?}", hint(&s));
+    assert!(!hint(&s).contains("ctrl+c again"), "{:?}", hint(&s));
     assert_eq!(
         press(&mut s, Key::ctrl('c')),
         [],
@@ -222,7 +222,7 @@ fn ctrl_c_with_text_clears_it_and_in_a_menu_closes_only_that_menu() {
     assert_eq!(press(&mut s, Key::ctrl('c')), []);
     assert!(s.menu.is_none(), "the menu closed");
     assert!(
-        !s.quits(Key::ctrl('c')) && !hint(&s).contains("Ctrl-C again"),
+        !s.quits(Key::ctrl('c')) && !hint(&s).contains("ctrl+c again"),
         "closing a menu is not the first of two presses: {:?}",
         hint(&s)
     );
@@ -242,7 +242,7 @@ fn ctrl_c_in_a_view_closes_only_that_view() {
     assert_eq!(press(&mut s, Key::ctrl('c')), []);
     assert!(!s.tree_open(), "the view is closed");
     assert!(
-        !s.quits(Key::ctrl('c')) && !hint(&s).contains("Ctrl-C again"),
+        !s.quits(Key::ctrl('c')) && !hint(&s).contains("ctrl+c again"),
         "and no question was asked: {:?}",
         hint(&s)
     );
@@ -319,13 +319,13 @@ fn the_popup_names_its_keys_in_the_hint_row_with_esc_as_close() {
     let mut s = opened(100, 24);
     type_text(&mut s, "/");
     assert!(
-        hint(&s).starts_with("  ^N/^P pick  esc close"),
+        hint(&s).starts_with("  ctrl+n/p pick  esc close"),
         "several names, none picked: {:?}",
         hint(&s)
     );
     type_text(&mut s, "sess");
     assert!(
-        hint(&s).starts_with("  tab complete  ⏎ run  esc close"),
+        hint(&s).starts_with("  tab complete  enter run  esc close"),
         "one name the letters start: {:?}",
         hint(&s)
     );
@@ -446,7 +446,7 @@ fn the_approval_card_names_esc_as_the_way_to_reject() {
     );
     at(&mut s, 2_000);
     assert!(
-        hint(&s).contains("←→ choose  ⏎ confirm  esc reject"),
+        hint(&s).contains("←→ choose  enter confirm  esc reject"),
         "{:?}",
         hint(&s)
     );
@@ -483,7 +483,7 @@ fn a_live_thought_grows_a_row_at_a_time_under_its_head_and_has_no_frame_of_its_o
             "{lines} lines of thought are {lines} rows: {head:?}"
         );
         assert!(
-            !head.contains("^E"),
+            !head.contains("ctrl+e"),
             "nothing is cut, so no key is named: {head:?}"
         );
     }
@@ -526,7 +526,7 @@ fn a_thought_that_ends_folds_to_its_one_row_unless_it_was_opened_with_ctrl_e() {
         (1..8).all(|n| rows
             .iter()
             .any(|row| row.starts_with(&format!("  row {n} of")))),
-        "opened with Ctrl-E: its rows stay in the transcript: {rows:?}"
+        "opened with ctrl+e: its rows stay in the transcript: {rows:?}"
     );
 }
 
@@ -573,7 +573,7 @@ fn a_paste_takes_the_quit_question_back_so_the_next_ctrl_c_only_clears_the_text(
     let mut s = opened(100, 24);
     at(&mut s, 1_000);
     press(&mut s, Key::ctrl('c'));
-    assert!(hint(&s).contains("Ctrl-C again to quit"), "asked");
+    assert!(hint(&s).contains("ctrl+c again to quit"), "asked");
     at(&mut s, 1_200);
     reduce(
         &mut s,
@@ -582,7 +582,7 @@ fn a_paste_takes_the_quit_question_back_so_the_next_ctrl_c_only_clears_the_text(
         },
     );
     assert!(
-        !hint(&s).contains("Ctrl-C again"),
+        !hint(&s).contains("ctrl+c again"),
         "the paste took the question back: {:?}",
         hint(&s)
     );
@@ -627,16 +627,16 @@ fn the_key_card_names_the_keys_a_person_needs_and_no_command() {
     let card = committed(&mut s).join("\n");
     for key in [
         "/",
-        "^D",
-        "⏎",
-        "⇧⏎",
-        "^T",
-        "^O",
-        "^C",
-        "Esc",
-        "Shift-Tab",
-        "^E",
-        "^Y",
+        "ctrl+d",
+        "enter",
+        "shift+enter",
+        "ctrl+t",
+        "ctrl+o",
+        "ctrl+c",
+        "esc",
+        "shift+tab",
+        "ctrl+e",
+        "ctrl+y",
     ] {
         assert!(
             card.lines()

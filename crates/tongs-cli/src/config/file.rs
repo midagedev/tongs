@@ -103,11 +103,11 @@ pub(crate) const TOP: Shape = Shape {
         ),
         (
             "keyboard_probe",
-            "off, or a whole number of milliseconds from 1 to 10000 (1000 when it says nothing), for tongs chat: at start tongs asks the terminal whether it speaks the kitty keyboard protocol (Shift-Enter then adds a line) and waits for the answer at most this long, and at once when the terminal's device answer arrives; a terminal that has not answered by then is read as one without the protocol, which loses nothing it had; off asks nothing and writes nothing to the terminal before the first frame; $TONGS_KEYBOARD_PROBE wins",
+            "off, or a whole number of milliseconds from 1 to 10000 (1000 when it says nothing), for tongs chat: at start tongs asks the terminal whether it speaks the kitty keyboard protocol (shift+enter then adds a line) and waits for the answer at most this long, and at once when the terminal's device answer arrives; a terminal that has not answered by then is read as one without the protocol, which loses nothing it had; off asks nothing and writes nothing to the terminal before the first frame; $TONGS_KEYBOARD_PROBE wins",
         ),
         (
             "history",
-            "on (the default) or off, for tongs chat: on keeps each prompt you send, in plain text, in a history file of the project's folder under the state directory, and Up and Ctrl-R reach the earlier ones; off reads and writes no file",
+            "on (the default) or off, for tongs chat: on keeps each prompt you send, in plain text, in a history file of the project's folder under the state directory, and up and ctrl+r reach the earlier ones; off reads and writes no file",
         ),
         (
             "memory",

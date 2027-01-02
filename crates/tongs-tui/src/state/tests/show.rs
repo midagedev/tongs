@@ -99,7 +99,7 @@ fn the_default_live_thinking_row_counts_seconds_and_estimated_tokens_as_the_thou
     at(&mut s, 75_000);
     assert_eq!(
         row_starting(&s, "· thinking"),
-        "· thinking 1m15s · ~272 tokens  ^E all",
+        "· thinking 1m15s · ~272 tokens  ctrl+e all",
         "the clock is the one every live row reads, the estimate grows with the text, and the key that opens it all is named"
     );
     event(&mut s, delta("Answer."));

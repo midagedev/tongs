@@ -11,15 +11,15 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 the commands you can type
 conversation
   /new            start a new session; this one stays saved
-  /sessions       open a saved session                      ^O
-  /tree           go back to an earlier message             ^T
-  /edit           write the message in your editor          ^G
+  /sessions       open a saved session                      ctrl+o
+  /tree           go back to an earlier message             ctrl+t
+  /edit           write the message in your editor          ctrl+g
   /compact        summarize to free context
   /todo [change]  the todo list; add TEXT, done N, drop N or clear
-  /inspect        look through the reasoning and tool runs  ^X
+  /inspect        look through the reasoning and tool runs  ctrl+x
 model and permissions
   /model [NAME]   switch the model
-  /mode [NAME]    what may run without asking               Shift-Tab
+  /mode [NAME]    what may run without asking               shift+tab
 tools
   /mcp            MCP servers and how each started
   /memory         notes that earlier sessions saved
@@ -36,7 +36,7 @@ look
   /thinking       show reasoning whole, in one row or not at all
 other
   /help           list these commands
-  /quit           leave the chat                            ^D
+  /quit           leave the chat                            ctrl+d
   //WORD          send /WORD as a message, not as a command
 
   ↑ 13 lines above
@@ -67,7 +67,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 14: [18..64) ash
 15: [0..5) accent+bold
 16: [18..37) ash
-17: [18..32) ash [60..62) ash
+17: [18..32) ash [60..66) ash
 18: [18..59) ash
 20: [0..18) ash
 21: [0..80) faint
@@ -95,7 +95,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 14: [18..64) ash
 15: [0..5) accent+bold
 16: [18..37) ash
-17: [18..32) ash [60..62) ash
+17: [18..32) ash [60..66) ash
 18: [18..59) ash
 20: [0..18) ash
 21: [0..80) faint

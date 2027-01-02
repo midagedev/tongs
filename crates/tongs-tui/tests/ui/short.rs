@@ -314,7 +314,7 @@ fn fifty_sessions_on_a_short_terminal_keep_the_selected_card_and_count_the_rest(
             Theme::Dark,
             Depth::TrueColor,
         );
-        let what = format!("^O with 50 sessions, cursor {label}, 80x8");
+        let what = format!("ctrl+o with 50 sessions, cursor {label}, 80x8");
         let screen = played.term.screen_rows();
         let selected = format!("▸ session {} of fifty", downs.min(49) + 1);
         assert!(
@@ -346,7 +346,7 @@ fn sixty_turns_in_the_tree_on_a_short_terminal_keep_the_selected_row_and_count_t
             Theme::Dark,
             Depth::TrueColor,
         );
-        let what = format!("^T with 60 turns, cursor {label}, 80x8");
+        let what = format!("ctrl+t with 60 turns, cursor {label}, 80x8");
         let screen = played.term.screen_rows();
         let selected = format!("turn {} of sixty", 60 - ups.min(59));
         assert!(
@@ -357,7 +357,7 @@ fn sixty_turns_in_the_tree_on_a_short_terminal_keep_the_selected_row_and_count_t
         );
         let turns = screen
             .iter()
-            .filter(|row| row.contains("of sixty") && !row.starts_with('⏎'))
+            .filter(|row| row.contains("of sixty") && !row.starts_with("enter "))
             .count();
         assert_eq!(
             turns + counted(&screen),

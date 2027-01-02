@@ -213,7 +213,7 @@ fn live_thought_head(state: &State, reasoning: &Reasoning, width: u16) -> Line {
         }
         if let (true, Some(word)) = (with_key, key) {
             line.push_text("  ", Style::DEFAULT);
-            line.push_text("^E", palette.style(Role::Text));
+            line.push_text("ctrl+e", palette.style(Role::Text));
             line.push_text(" ", Style::DEFAULT);
             line.push_text(word, dim);
         }
@@ -648,7 +648,7 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
     match &state.mode {
         Mode::Running(run) => match &run.activity {
             Activity::Deciding { .. } => {
-                Cow::Borrowed(&[("←→", "choose"), ("⏎", "confirm"), ("esc", "reject")])
+                Cow::Borrowed(&[("←→", "choose"), ("enter", "confirm"), ("esc", "reject")])
             }
             Activity::Free {
                 stage: Stage::Stopping,
@@ -659,30 +659,33 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
                 ..
             } => {
                 if !state.composer.is_empty() {
-                    Cow::Borrowed(&[("⏎", "queue"), ("esc", "stop")])
+                    Cow::Borrowed(&[("enter", "queue"), ("esc", "stop")])
                 } else if !run.queued.is_empty() {
                     Cow::Borrowed(&[("↑", "edit queued"), ("esc", "stop")])
                 } else if state.shell_running() {
-                    Cow::Borrowed(&[("esc", "stop"), ("ctrl-b", "background")])
+                    Cow::Borrowed(&[("esc", "stop"), ("ctrl+b", "background")])
                 } else if let Some(offer) = state.thought_hint() {
-                    Cow::Owned(vec![("esc", "stop"), ("^T", "tree"), ("^E", offer)])
+                    Cow::Owned(vec![("esc", "stop"), ("ctrl+t", "tree"), ("ctrl+e", offer)])
                 } else {
-                    Cow::Borrowed(&[("esc", "stop"), ("^T", "tree")])
+                    Cow::Borrowed(&[("esc", "stop"), ("ctrl+t", "tree")])
                 }
             }
         },
         Mode::Idle {
             compose: Compose::Branch(_),
             ..
-        } => Cow::Borrowed(&[("⏎", "send as a branch"), ("esc", "cancel")]),
+        } => Cow::Borrowed(&[("enter", "send as a branch"), ("esc", "cancel")]),
         Mode::Idle {
             compose: Compose::Message { .. },
             ..
         } => match state.menu.filter(|_| state.menu_has_keys()) {
             Some(open) => Cow::Borrowed(how_to(open.kind)),
-            None if state.quit_armed() => Cow::Borrowed(&[("Ctrl-C", "again to quit")]),
+            None if state.quit_armed() => Cow::Borrowed(&[("ctrl+c", "again to quit")]),
             None if state.composer.is_empty() => Cow::Owned(vec![("/", "commands"), ("?", "keys")]),
-            None => Cow::Owned(vec![("⏎", "send"), (state.keys.newline().hint, "newline")]),
+            None => Cow::Owned(vec![
+                ("enter", "send"),
+                (state.keys.newline().hint, "newline"),
+            ]),
         },
     }
 }
@@ -875,8 +878,8 @@ fn search_forms(search: &SearchView<'_>, palette: Palette) -> Vec<Form> {
         line.append(&hints(pairs, palette));
         line
     };
-    let older = ("^R", "older");
-    let take = ("⏎", "take");
+    let older = ("ctrl+r", "older");
+    let take = ("enter", "take");
     let back = ("esc", "back");
     let pairs: Vec<Vec<(&str, &str)>> = match search.position {
         Position::At { .. } => vec![vec![older, take, back], vec![take, back], vec![back]],
@@ -957,13 +960,13 @@ fn slash_popup_hint_forms(keys: PopupKeys, palette: Palette) -> Vec<Form> {
     let pairs = |pick: bool, complete: bool, run: bool, esc: Option<&'static str>| {
         let mut pairs: Vec<(&str, &str)> = Vec::new();
         if pick {
-            pairs.push(("^N/^P", "pick"));
+            pairs.push(("ctrl+n/p", "pick"));
         }
         if complete {
             pairs.push(("tab", "complete"));
         }
         if run {
-            pairs.push(("⏎", "run"));
+            pairs.push(("enter", "run"));
         }
         if let Some(word) = esc {
             pairs.push(("esc", word));

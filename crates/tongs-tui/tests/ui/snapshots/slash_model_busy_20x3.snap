@@ -8,9 +8,9 @@ tongs
 refused: /model
 needs no turn
 running — the line
-stays here: Esc
+stays here: esc
 stops the turn, then
-Enter runs it
+enter runs it
 
   ↑ 7 lines above
 working (0s) ───────

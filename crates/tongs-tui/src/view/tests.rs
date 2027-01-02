@@ -2228,7 +2228,7 @@ fn slash_jobs_opens_a_list_of_every_job_that_arrows_move_in_and_esc_q_and_ctrl_c
             .is_some_and(|row| row.starts_with("tongs · jobs")
                 && row
                     .trim_end()
-                    .ends_with("↑↓ move  ⏎ follow  x stop  esc close")),
+                    .ends_with("↑↓ move  enter follow  x stop  esc close")),
         "a title and the keys, as the session list has them: {rows:?}"
     );
     let listed: Vec<&str> = rows
@@ -2398,8 +2398,8 @@ fn at_forty_columns_the_job_list_keeps_its_keys_under_the_title_and_a_followed_l
     );
     assert_eq!(
         rows.get(1).map(|row| row.trim_end()),
-        Some("  ↑↓ move  ⏎ follow  x stop  esc close"),
-        "the keys that do not fit beside the title take the row under it: {rows:?}"
+        Some("  enter follow  x stop  esc close"),
+        "the keys that do not fit beside the title take the row under it, and one too many goes whole: {rows:?}"
     );
     assert!(
         rows.get(2)
@@ -2502,7 +2502,7 @@ fn while_the_models_shell_call_runs_ctrl_b_asks_to_move_it_and_the_hint_row_says
     assert!(
         hint_row(&s, COLS, None)
             .trim_start()
-            .starts_with("esc stop  ^T tree"),
+            .starts_with("esc stop  ctrl+t tree"),
         "{:?}",
         hint_row(&s, COLS, None)
     );
@@ -2517,7 +2517,7 @@ fn while_the_models_shell_call_runs_ctrl_b_asks_to_move_it_and_the_hint_row_says
     assert!(
         hint_row(&s, COLS, None)
             .trim_start()
-            .starts_with("esc stop  ctrl-b background"),
+            .starts_with("esc stop  ctrl+b background"),
         "{:?}",
         hint_row(&s, COLS, None)
     );
@@ -2544,7 +2544,7 @@ fn while_the_models_shell_call_runs_ctrl_b_asks_to_move_it_and_the_hint_row_says
     assert!(
         hint_row(&s, COLS, None)
             .trim_start()
-            .starts_with("esc stop  ^T tree"),
+            .starts_with("esc stop  ctrl+t tree"),
         "{:?}",
         hint_row(&s, COLS, None)
     );

@@ -7,33 +7,33 @@ tongs
 the keys (`tongs…
   /
     the commands;
-    Tab writes the
+    tab writes the
     one that
-    matches, Esc
+    matches, esc
     closes the list
   ?
     these keys, from
     an empty
     composer
-  ^D
+  ctrl+d
     quit, from an
     empty composer
-  ⏎
+  enter
     send; beside a
     running turn,
     queue the
     message
-  ⇧⏎
+  shift+enter
     a new line in
     the message
-  ^T
+  ctrl+t
     the tree of this
     session
-  ^O
+  ctrl+o
     the saved
     sessions of this
     folder
-  ^C
+  ctrl+c
     stop a running
     turn; clear the
     text; on an
@@ -41,21 +41,21 @@ the keys (`tongs…
     second press
     within a second
     quits
-  Esc
+  esc
     stop a running
     turn; reject an
     approval; close
     a list, a menu
     or a view
-  Shift-Tab
+  shift+tab
     the next mode:
     ask, edits, plan
-  ^E
+  ctrl+e
     the whole
     thought being
     written; again
     folds it
-  ^Y
+  ctrl+y
     copy the answer
     so far, or the
     last one

@@ -9,20 +9,21 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 › ?
 the keys (`tongs chat --help` lists them all)
-  /          the commands; Tab writes the one that matches, Esc closes the list
-  ?          these keys, from an empty composer
-  ^D         quit, from an empty composer
-  ⏎          send; beside a running turn, queue the message
-  ⇧⏎         a new line in the message
-  ^T         the tree of this session
-  ^O         the saved sessions of this folder
-  ^C         stop a running turn; clear the text; on an empty composer a second
-             press within a second quits
-  Esc        stop a running turn; reject an approval; close a list, a menu or a
-             view
-  Shift-Tab  the next mode: ask, edits, plan
-  ^E         the whole thought being written; again folds it
-  ^Y         copy the answer so far, or the last one
+  /            the commands; tab writes the one that matches, esc closes the
+               list
+  ?            these keys, from an empty composer
+  ctrl+d       quit, from an empty composer
+  enter        send; beside a running turn, queue the message
+  shift+enter  a new line in the message
+  ctrl+t       the tree of this session
+  ctrl+o       the saved sessions of this folder
+  ctrl+c       stop a running turn; clear the text; on an empty composer a
+               second press within a second quits
+  esc          stop a running turn; reject an approval; close a list, a menu or
+               a view
+  shift+tab    the next mode: ask, edits, plan
+  ctrl+e       the whole thought being written; again folds it
+  ctrl+y       copy the answer so far, or the last one
 
 ────────────────────────────────────────────────────────────────────────────────
 ›
@@ -34,25 +35,25 @@ cursor (2, 22)
 TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 0: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
- 1: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
- 2: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 4: [0..2) faint [2..3) ash
- 5: [0..45) ash
- 6: [13..79) ash
- 7: [13..47) ash
- 8: [13..41) ash
- 9: [13..59) ash
-10: [13..38) ash
-11: [13..37) ash
-12: [13..46) ash
-13: [13..79) ash
-14: [13..40) ash
-15: [13..79) ash
-16: [13..17) ash
-17: [13..44) ash
-18: [13..60) ash
-19: [13..52) ash
+ 0: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
+ 1: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
+ 3: [0..2) faint [2..3) ash
+ 4: [0..45) ash
+ 5: [15..76) ash
+ 6: [15..19) ash
+ 7: [15..49) ash
+ 8: [15..43) ash
+ 9: [15..61) ash
+10: [15..40) ash
+11: [15..39) ash
+12: [15..48) ash
+13: [15..74) ash
+14: [15..49) ash
+15: [15..79) ash
+16: [15..21) ash
+17: [15..46) ash
+18: [15..62) ash
+19: [15..54) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..12) ash [16..20) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash
@@ -61,25 +62,25 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
- 0: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
- 1: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
- 2: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 4: [0..2) faint [2..3) ash
- 5: [0..45) ash
- 6: [13..79) ash
- 7: [13..47) ash
- 8: [13..41) ash
- 9: [13..59) ash
-10: [13..38) ash
-11: [13..37) ash
-12: [13..46) ash
-13: [13..79) ash
-14: [13..40) ash
-15: [13..79) ash
-16: [13..17) ash
-17: [13..44) ash
-18: [13..60) ash
-19: [13..52) ash
+ 0: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
+ 1: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
+ 3: [0..2) faint [2..3) ash
+ 4: [0..45) ash
+ 5: [15..76) ash
+ 6: [15..19) ash
+ 7: [15..49) ash
+ 8: [15..43) ash
+ 9: [15..61) ash
+10: [15..40) ash
+11: [15..39) ash
+12: [15..48) ash
+13: [15..74) ash
+14: [15..49) ash
+15: [15..79) ash
+16: [15..21) ash
+17: [15..46) ash
+18: [15..62) ash
+19: [15..54) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..12) ash [16..20) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash

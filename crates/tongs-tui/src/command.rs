@@ -79,10 +79,10 @@ pub(crate) fn split<'a>(
 fn count_line(hidden: usize, room: u16, palette: Palette) -> Line {
     let dim = palette.style(Role::Dim);
     let noun = if hidden == 1 { "line" } else { "lines" };
-    let count = format!("… +{hidden} more {noun}");
+    let count = format!("… {hidden} more {noun}");
     first_fitting(
         [
-            Line::styled(&format!("{count} · ctrl-x shows the call"), dim),
+            Line::styled(&format!("{count} · ctrl+x shows all"), dim),
             Line::styled(&count, dim),
         ],
         room,

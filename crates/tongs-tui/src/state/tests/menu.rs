@@ -303,13 +303,13 @@ fn the_hint_row_names_the_menus_keys_while_it_has_them_and_the_composers_after()
     run_line(&mut s, "/mode");
     let hint = rows(&s).last().cloned().unwrap_or_default();
     assert!(
-        hint.contains("↑↓ move") && hint.contains("⏎ choose") && hint.contains("esc close"),
+        hint.contains("↑↓ move") && hint.contains("enter choose") && hint.contains("esc close"),
         "{hint:?}"
     );
     type_text(&mut s, "x");
     let hint = rows(&s).last().cloned().unwrap_or_default();
     assert!(
-        hint.contains("⏎ send") && !hint.contains("choose"),
+        hint.contains("enter send") && !hint.contains("choose"),
         "the keys are the composer's now, and the row says so: {hint:?}"
     );
     press(&mut s, KeyCode::Backspace);
@@ -434,7 +434,7 @@ fn the_hint_row_under_an_open_menu_names_the_keys_of_that_menu() {
     for command in ["/mode", "/model"] {
         run_line(&mut s, command);
         assert!(
-            has(&s, "↑↓ move  ⏎ choose  esc close"),
+            has(&s, "↑↓ move  enter choose  esc close"),
             "{command}: the keys that choose and close: {:?}",
             rows(&s)
         );
@@ -442,7 +442,7 @@ fn the_hint_row_under_an_open_menu_names_the_keys_of_that_menu() {
     }
     run_line(&mut s, "/theme");
     assert!(
-        has(&s, "↑↓ move  tab dark/light  ⏎ choose  esc close"),
+        has(&s, "↑↓ move  tab dark/light  enter choose  esc close"),
         "/theme: Tab flips dark and light and Esc closes, as in every menu: {:?}",
         rows(&s)
     );
@@ -451,7 +451,7 @@ fn the_hint_row_under_an_open_menu_names_the_keys_of_that_menu() {
         .find(|row| row.starts_with("  theme "))
         .expect("the theme menu has its title");
     assert!(
-        !title.contains("tab") && !title.contains("esc") && !title.contains('⏎'),
+        !title.contains("tab") && !title.contains("esc") && !title.contains("enter"),
         "the title holds no key: {title:?}"
     );
 }

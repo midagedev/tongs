@@ -3,12 +3,12 @@ use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
 use crate::width::{clean, display_width};
 
-const HOW_TO_CHOOSE: [(&str, &str); 3] = [("↑↓", "move"), ("⏎", "choose"), ("esc", "close")];
+const HOW_TO_CHOOSE: [(&str, &str); 3] = [("↑↓", "move"), ("enter", "choose"), ("esc", "close")];
 
 const HOW_TO_THEME: [(&str, &str); 4] = [
     ("↑↓", "move"),
     ("tab", "dark/light"),
-    ("⏎", "choose"),
+    ("enter", "choose"),
     ("esc", "close"),
 ];
 
@@ -370,7 +370,7 @@ mod tests {
             ),
             "the title is the word, the scheme and the theme"
         );
-        for key in ["tab", "⏎", "esc", "·", "apply", "cancel"] {
+        for key in ["tab", "enter", "esc", "·", "apply", "cancel"] {
             assert!(
                 !title.contains(key),
                 "the keys are the hint row's, not the title's: {title:?}"
@@ -388,11 +388,11 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("  ")
         };
-        assert_eq!(joined(Kind::Mode), "↑↓ move  ⏎ choose  esc close");
-        assert_eq!(joined(Kind::Engine), "↑↓ move  ⏎ choose  esc close");
+        assert_eq!(joined(Kind::Mode), "↑↓ move  enter choose  esc close");
+        assert_eq!(joined(Kind::Engine), "↑↓ move  enter choose  esc close");
         assert_eq!(
             joined(theme),
-            "↑↓ move  tab dark/light  ⏎ choose  esc close",
+            "↑↓ move  tab dark/light  enter choose  esc close",
             "every menu says close for Esc, and Tab flips dark and light"
         );
     }

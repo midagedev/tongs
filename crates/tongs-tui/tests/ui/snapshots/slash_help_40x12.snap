@@ -13,11 +13,11 @@ conversation
   /new            start a new session;
                   this one stays saved
   /sessions       open a saved session
-                  ^O
+                  ctrl+o
   /tree           go back to an earlier
-                  message  ^T
+                  message  ctrl+t
   /edit           write the message in
-                  your editor  ^G
+                  your editor  ctrl+g
   /compact        summarize to free
                   context
   /todo [change]  the todo list; add
@@ -25,11 +25,11 @@ conversation
                   or clear
   /inspect        look through the
                   reasoning and tool
-                  runs  ^X
+                  runs  ctrl+x
 model and permissions
   /model [NAME]   switch the model
   /mode [NAME]    what may run without
-                  asking  Shift-Tab
+                  asking  shift+tab
 tools
   /mcp            MCP servers and how
                   each started
@@ -59,7 +59,7 @@ look
                   all
 other
   /help           list these commands
-  /quit           leave the chat  ^D
+  /quit           leave the chat  ctrl+d
   //WORD          send /WORD as a
                   message, not as a
                   command
@@ -78,7 +78,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [18..21) ash
  1: [0..5) accent+bold
  2: [18..37) ash
- 3: [18..32) ash [34..36) ash
+ 3: [18..32) ash [34..40) ash
  4: [18..33) ash
  5: [18..35) ash
  6: [18..25) ash
@@ -94,7 +94,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [18..21) ash
  1: [0..5) accent+bold
  2: [18..37) ash
- 3: [18..32) ash [34..36) ash
+ 3: [18..32) ash [34..40) ash
  4: [18..33) ash
  5: [18..35) ash
  6: [18..25) ash

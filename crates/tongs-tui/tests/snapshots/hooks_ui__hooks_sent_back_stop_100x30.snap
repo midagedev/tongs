@@ -31,6 +31,6 @@ Done implementing the parser.
 
 ▗╺ working (0s) ────────────────────────────────────────────────────────────────────────────────────
 ›
-  esc stop  ^T tree                                                                      qwen3.8-27b
+  esc stop  ctrl+t tree                                                                  qwen3.8-27b
 --
 cursor (2, 28)

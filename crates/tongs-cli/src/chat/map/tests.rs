@@ -1203,7 +1203,7 @@ fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big(
         "the title asks, and names the file and the size:\n{text}"
     );
     assert!(
-        text.contains("│      2 │ +    b();") && text.contains("│   1    │ -fn a() {}"),
+        text.contains("│   2 +     b();") && text.contains("│   1 - fn a() {}"),
         "and the diff's lines:\n{text}"
     );
     let started = map(
@@ -1233,7 +1233,7 @@ fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big(
         "the finished row names the same tool and says how big the change was:\n{text}"
     );
     assert!(
-        text.contains("    2 │ +    b();") && text.contains("  1    │ -fn a() {}"),
+        text.contains("  2 +     b();") && text.contains("  1 - fn a() {}"),
         "and the applied diff follows under the finished row:\n{text}"
     );
 
@@ -2197,7 +2197,7 @@ fn a_shell_result_with_the_sandbox_hint_closes_its_row_with_the_hints_forms_for_
 }
 
 #[test]
-fn a_shell_result_with_no_hint_closes_its_row_with_the_last_line_it_wrote() {
+fn a_shell_result_with_no_hint_closes_its_row_with_the_last_lines_it_wrote() {
     let (_, outcome) = shell_result(
         "copying a\ncp: cannot stat 'a': No such file or directory\n",
         None,
@@ -2206,9 +2206,9 @@ fn a_shell_result_with_no_hint_closes_its_row_with_the_last_line_it_wrote() {
     assert_eq!(
         reason_of(&events),
         &Reason::Said {
-            line: "cp: cannot stat 'a': No such file or directory".into()
+            line: "copying a\ncp: cannot stat 'a': No such file or directory".into()
         },
-        "the last line of what it wrote"
+        "the last lines of what it wrote"
     );
     let (_, silent) = shell_result("", None);
     assert_eq!(
@@ -2625,7 +2625,7 @@ fn a_mode_row_says_what_happened_in_words_and_names_itself_last() {
     };
     assert_eq!(
         text,
-        "this session was left in mode plan and is in it again — Shift-Tab or /mode changes it"
+        "this session was left in mode plan and is in it again — shift+tab or /mode changes it"
     );
     let UiEvent::ModeRefused { reason, .. } =
         super::mode_not_recorded(ApprovalMode::Edits, &"disk full", super::Chat::GoesOn)
