@@ -277,7 +277,7 @@ const SHOWN_TAB: char = '\u{2409}';
 
 // WHY: a letter that draws nothing, or a blank that is no plain space, makes one name look like another.
 pub(crate) fn is_unseen(c: char) -> bool {
-    if c.is_ascii() {
+    if c.is_ascii() || matches!(c, '\u{ac00}'..='\u{d7a3}' | '\u{4e00}'..='\u{9fff}') {
         return false;
     }
     let joins = |c| {
