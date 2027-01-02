@@ -18,6 +18,9 @@ const GAP: &str = "   ";
 const LABEL_COLS: usize = 8;
 const BETWEEN: &str = " ∙ ";
 
+// PIN(2027-01-02): design value. Less of an address or a file name than this says nothing.
+const PIECE_MIN_COLS: u16 = 8;
+
 const WORDMARK: [&str; 3] = [
     "▄██▄▄ ▄█▀▀█▄ ██▀▀█▄ ▄█▀▀▀▀ ▄█▀▀▀▀",
     " ██   ██  ██ ██  ██ ██ ▀██  ▀▀▀█▄",
@@ -96,11 +99,12 @@ fn fact(label: &str, pieces: &[Line], room: u16, palette: Palette) -> Line {
     }
     for piece in pieces {
         let gap = Line::styled(BETWEEN, palette.style(Role::Faint));
-        if line.width() + gap.width() + piece.width() > room {
+        let left = room.saturating_sub(line.width() + gap.width());
+        if left < PIECE_MIN_COLS.min(piece.width()) {
             break;
         }
         line.append(&gap);
-        line.append(piece);
+        line.append(&piece.truncated(left));
     }
     line
 }
@@ -108,26 +112,26 @@ fn fact(label: &str, pieces: &[Line], room: u16, palette: Palette) -> Line {
 fn writes_line(writes: CommandWrites, room: u16, palette: Palette) -> Line {
     let (long, short, role) = match writes {
         CommandWrites::Confined { added: 0 } => (
-            "commands write only here and in $TMPDIR".to_owned(),
-            "writes only here and $TMPDIR".to_owned(),
+            "shell writes only here and in $TMPDIR".to_owned(),
+            "shell writes only here, $TMPDIR".to_owned(),
             Role::Dim,
         ),
         CommandWrites::Confined { added } => {
             let folders = added.saturating_add(1);
             (
-                format!("commands write only in {folders} folders and $TMPDIR"),
-                format!("writes only {folders} folders, $TMPDIR"),
+                format!("shell writes only in {folders} folders and $TMPDIR"),
+                format!("shell: {folders} folders, $TMPDIR"),
                 Role::Dim,
             )
         }
         CommandWrites::Anywhere => (
-            "commands write anywhere: no sandbox".to_owned(),
+            "shell writes anywhere: no sandbox".to_owned(),
             "no sandbox".to_owned(),
             Role::Warn,
         ),
         CommandWrites::Refused => (
-            "no command runs: no sandbox here".to_owned(),
-            "no command runs".to_owned(),
+            "shell does not run: no sandbox here".to_owned(),
+            "shell does not run".to_owned(),
             Role::Warn,
         ),
         CommandWrites::NoTools => ("no tools".to_owned(), "no tools".to_owned(), Role::Dim),

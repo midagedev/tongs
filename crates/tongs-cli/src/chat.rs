@@ -870,6 +870,16 @@ impl Afloat<'_> {
             .collect()
     }
 
+    fn start_facts(&self, window: Window) -> StartFacts {
+        StartFacts {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            address: self.engaged.basis.config.endpoint().authority().to_owned(),
+            window: window.tokens().map(tongs_tui::Tokens),
+            mode: None,
+            writes: self.writes,
+        }
+    }
+
     fn header(&self, engine_id: &EngineId) -> controller::Header {
         controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
@@ -915,6 +925,7 @@ impl Afloat<'_> {
         let mut info = self.opening_info(&engine, window);
         let base_notes = self.base_notes(servers);
         let header = self.header(&engine_id);
+        let facts = self.start_facts(window);
         let asker = crate::effort::handle(&engine);
         let served = Served {
             engine,
@@ -969,13 +980,6 @@ impl Afloat<'_> {
             rules,
         );
         let folders = folders_text(&self.work);
-        let start = StartFacts {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            address: self.engaged.basis.config.endpoint().authority().to_owned(),
-            window: window.tokens().map(tongs_tui::Tokens),
-            mode: None,
-            writes: self.writes,
-        };
         let live = runtime::Live {
             signals,
             opening: controller::Opening {
@@ -1024,7 +1028,7 @@ impl Afloat<'_> {
                 servers: Arc::clone(servers),
                 mode,
                 sandbox: self.sandbox_shown,
-                start,
+                start: facts,
             },
         };
         let ended = runtime::run(live).await;

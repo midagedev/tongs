@@ -512,6 +512,18 @@ mod tests {
     }
 
     #[test]
+    fn a_change_one_line_over_its_bound_is_kept_whole() {
+        for (lines, kept, more) in [(7, 8, 0), (8, 9, 0), (9, 8, 2), (20, 8, 13)] {
+            let change = AppliedChange::of("", &"x\n".repeat(lines)).expect("a change");
+            assert_eq!(
+                (change.diff.lines().count(), change.more_lines),
+                (kept, more),
+                "{lines} new lines under one `@@` line"
+            );
+        }
+    }
+
+    #[test]
     fn applied_change_trimmed_matches_full_diff_across_edge_cases() {
         use std::fmt::Write as _;
         let mut big_before = String::new();

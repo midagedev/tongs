@@ -5866,7 +5866,7 @@ mod model_switch {
             "1.2.3",
             "model   m ∙ 262k context",
             "server  fake ∙ 127.0.0.1:18081",
-            "mode    ask ∙ commands write only here",
+            "mode    ask ∙ shell writes only here",
         ] {
             assert!(text.contains(said), "{said}:\n{text}");
         }

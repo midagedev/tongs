@@ -141,14 +141,14 @@ see first:
   ▗▟████▀█▀██▌   model   stub-model ∙ 33k context
   ██████ █ ███   server  127.0.0.1:8080
   ▜██████████▛   folder  ~/demo/work (main) ∙ AGENTS.md
-   ▀▜██████▛▀    mode    ask ∙ commands write only here and in $TMPDIR
+   ▀▜██████▛▀    mode    ask ∙ shell writes only here and in $TMPDIR
 ```
 
 - `model`: the model the server serves, and its context window when the server or the config file names one.
 - `server`: what kind of server it is, when it says so, and its address.
 - `folder`: the work folder, which the tools may read and change; its git branch; and the project file the model reads.
-- `mode`: who is asked before a change or a command (section 6), and where a command may write. Without a sandbox it says
-  `commands write anywhere: no sandbox`. A narrow terminal has shorter words.
+- `mode`: who is asked before a change or a command (section 6), and where a command of the model (its tool `shell`) may write; your own `!`
+  lines are not held. Without a sandbox it says `shell writes anywhere: no sandbox`. A narrow terminal has shorter words.
 
 The rows say what was so when the chat opened; the mode of now is at the bottom right. Gleed, the flame, shows what the server
 still holds of a session you reopen (section 10). On a terminal under 64 columns or 24 rows the drawing is smaller, with the

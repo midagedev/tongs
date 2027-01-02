@@ -55,7 +55,7 @@ fn the_large_opening_says_the_version_the_model_the_server_the_folder_and_the_mo
             "  ▗▟████▀█▀██▌   model   qwen3.8-27b ∙ 262k context",
             "  ██████ █ ███   server  bloomery ∙ 127.0.0.1:8080",
             "  ▜██████████▛   folder  ~/src/parser (main) ∙ AGENTS.md",
-            "   ▀▜██████▛▀    mode    ask ∙ commands write only here and in $TMPDIR",
+            "   ▀▜██████▛▀    mode    ask ∙ shell writes only here and in $TMPDIR",
             "",
         ]
         .map(str::to_owned)
@@ -67,15 +67,15 @@ fn where_commands_write_is_said_as_it_is() {
     for (writes, text) in [
         (
             CommandWrites::Confined { added: 2 },
-            "ask ∙ commands write only in 3 folders and $TMPDIR",
+            "ask ∙ shell writes only in 3 folders and $TMPDIR",
         ),
         (
             CommandWrites::Anywhere,
-            "ask ∙ commands write anywhere: no sandbox",
+            "ask ∙ shell writes anywhere: no sandbox",
         ),
         (
             CommandWrites::Refused,
-            "ask ∙ no command runs: no sandbox here",
+            "ask ∙ shell does not run: no sandbox here",
         ),
     ] {
         let facts = StartFacts { writes, ..facts() };
@@ -137,16 +137,28 @@ fn every_row_fits_and_long_names_are_cut_in_their_own_row() {
                 let rows = rows(&facts, &serves, Held::Warm, width, palette());
                 assert_eq!(rows.len(), DRAWN + 2);
                 assert!(rows.iter().all(|row| row.width() <= width), "{width}");
+                let last = rows[DRAWN].plain();
+                let (_, said) = last.rsplit_once(" ∙ ").expect("a mode and where");
                 assert!(
-                    [0, width].iter().any(|room| {
-                        let said = writes_line(writes, *room, palette()).plain();
-                        rows.iter().any(|row| row.plain().ends_with(&said))
-                    }),
-                    "{width} columns, {mode:?}: where commands write is never dropped"
+                    said.starts_with("shell") && !said.ends_with('…'),
+                    "{width} columns, {mode:?}: where a command may write is said whole: {last}"
                 );
             }
         }
     }
+}
+
+#[test]
+fn an_address_too_long_for_its_row_is_cut_with_a_mark() {
+    let facts = StartFacts {
+        address: "my-llama-server.internal.example.com:8080".to_owned(),
+        ..facts()
+    };
+    let rows = shown(&facts, &serves(), COLS);
+    assert!(
+        has(&rows, "server  bloomery ∙ my-llama-server.internal.ex…"),
+        "{rows:?}"
+    );
 }
 
 #[test]
