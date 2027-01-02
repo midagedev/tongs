@@ -3320,9 +3320,13 @@ mod tests {
             "nothing on it says the tool"
         );
         assert_eq!(
-            always(asked(40, 5)).len(),
+            always(asked(40, 12)).len(),
             1,
-            "the smallest usual card names the tool, so always is there"
+            "the card names the tool and what an always covers"
+        );
+        assert!(
+            always(asked(40, 5)).is_empty(),
+            "one row has no room for what an always covers"
         );
         let mut walked = asked(9, 12);
         reduce(&mut walked, Msg::Key(Key::plain(KeyCode::Right)));

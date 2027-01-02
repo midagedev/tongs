@@ -6,8 +6,8 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ╭─ Change src/lexer.rs?  +37 −2
 │  @@ -40,8 +40,46 @@ impl Lexer {
 │   fn next_token(&mut self) -> Option<…
-│  +    let t0 = self.take_while(|c| c.…
 │  … 40 more lines · v shows all
+│  a always allows edits under src/
 ╰─ y allow once   a always   n reject
 
 waiting for your answer 0s ─────────────
@@ -24,8 +24,8 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [0..3) accent [3..10) bold [10..22) code [22..23) bold [25..28) ok [29..31) error+bold
  3: [0..3) accent [3..34) cold+bg:code [34..40) bg:code
  4: [0..3) accent [3..40) ash
- 5: [0..3) accent [3..40) ok+bg:add
- 6: [0..3) accent [3..18) ash [18..21) faint [21..22) hot+bold [22..32) ash
+ 5: [0..3) accent [3..18) ash [18..21) faint [21..22) hot+bold [22..32) ash
+ 6: [0..3) accent [3..4) hot+bold [4..35) ash
  7: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash [29..30) hot+bold [31..37) ash
  9: [24..26) ash [27..29) Rgb(255, 196, 107) [29..31) accent [31..33) Rgb(232, 98, 44) [33..35) Rgb(194, 65, 42) [35..37) Rgb(160, 64, 42) [37..40) faint
 10: [0..2) faint
@@ -39,8 +39,8 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [0..3) accent [3..10) bold [10..22) code [22..23) bold [25..28) ok [29..31) error+bold
  3: [0..3) accent [3..34) cold+bg:code [34..40) bg:code
  4: [0..3) accent [3..40) ash
- 5: [0..3) accent [3..40) ok+bg:add
- 6: [0..3) accent [3..18) ash [18..21) faint [21..22) hot+bold [22..32) ash
+ 5: [0..3) accent [3..18) ash [18..21) faint [21..22) hot+bold [22..32) ash
+ 6: [0..3) accent [3..4) hot+bold [4..35) ash
  7: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash [29..30) hot+bold [31..37) ash
  9: [24..26) ash [27..29) Rgb(156, 58, 0) [29..31) accent [31..33) Rgb(186, 82, 26) [33..35) Rgb(194, 94, 53) [35..37) Rgb(196, 122, 94) [37..40) faint
 10: [0..2) faint
