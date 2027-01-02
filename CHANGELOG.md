@@ -13,7 +13,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   entry in `crates/tongs-core/src/wire.rs`. One that moves only messages a server may refuse as they were keeps the version and
   is named in its entry.
 
-## Unreleased
+## 0.1.17 — 2027-01-02
 
 - **The screen says things in plainer words.** What the engine holds is `cached` or `not cached`, and what it must read again is `reload` (they were
   `warm`, `cold` and `re-read`): `99% cached`, `not cached · ~7 s to reload up to 18k`. The approval card asks a question (`Run this command?`) and says in the choice what "always" covers. The
