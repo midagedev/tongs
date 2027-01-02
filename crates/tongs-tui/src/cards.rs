@@ -276,7 +276,7 @@ pub(crate) fn fork_rows(from_turn: u32, note: ForkNote, width: u16, palette: Pal
         rule.push_text("┬", palette.style(Role::Accent).bold());
     }
     let note = match note {
-        ForkNote::Kept(Some(kept)) => Some(format!("{} kept warm", format_tokens(kept))),
+        ForkNote::Kept(Some(kept)) => Some(format!("{} cached", format_tokens(kept))),
         ForkNote::Kept(None) | ForkNote::Shares(None) => None,
         ForkNote::Shares(Some(shared)) => Some(format!("shares {} tokens", format_tokens(shared))),
     };
@@ -449,15 +449,15 @@ pub(crate) fn switched_line(
     let label = clean(label);
     let priced = match price.cost() {
         Cost::Warm(Tail::Nothing) => Some((
-            "warm: nothing to re-read".to_owned(),
-            "warm".to_owned(),
+            "cached: nothing to reload".to_owned(),
+            "cached".to_owned(),
             Role::Accent,
         )),
         Cost::Warm(Tail::Reads(reread)) => {
             let tokens = at_most(reread.tokens);
             Some((
-                format!("warm: next turn re-reads {tokens}"),
-                format!("warm, re-reads {tokens}"),
+                format!("cached: next turn reloads {tokens}"),
+                format!("cached, reloads {tokens}"),
                 Role::Accent,
             ))
         }
@@ -467,8 +467,8 @@ pub(crate) fn switched_line(
                 .seconds
                 .map_or(String::new(), |s| format!(" ~ {s} s"));
             Some((
-                format!("next turn re-reads {tokens}{secs}"),
-                format!("re-reads {tokens}"),
+                format!("next turn reloads {tokens}{secs}"),
+                format!("reloads {tokens}"),
                 Role::Cold,
             ))
         }
@@ -521,7 +521,7 @@ pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Lin
     let count = format_tokens(read.reread);
     let quote = read.quoted.map(|quoted| {
         if quoted.0 == 0 {
-            "quoted warm".to_owned()
+            "quoted cached".to_owned()
         } else {
             format!("quoted {}", at_most(quoted))
         }
@@ -532,7 +532,7 @@ pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Lin
             line.push_text(word, palette.style(Role::Text));
             line.push_text(" ", palette.style(Role::Text));
         }
-        line.push_text("re-read ", palette.style(Role::Dim));
+        line.push_text("reloaded ", palette.style(Role::Dim));
         line.push_text(&count, palette.style(Role::Cold));
         if let Some(quote) = quote {
             line.push_text(" · ", palette.style(Role::Faint));
@@ -696,27 +696,25 @@ pub(crate) fn resume_card(
         kept: Some(kept),
         seconds,
     };
-    let (state, role, short) = match price.cost() {
-        Cost::Warm(_) => ("engine warm", Role::Accent, "warm"),
-        Cost::Cold(_) => ("engine cold", Role::Cold, "cold"),
+    let reread = at_most(will_reread);
+    let (label, role, reload) = match price.cost() {
+        Cost::Warm(Tail::Nothing) => ("cached", Role::Accent, "nothing to reload".to_owned()),
+        Cost::Warm(Tail::Reads(_)) => ("cached", Role::Accent, format!("reload {reread}")),
+        Cost::Cold(_) => ("not cached", Role::Cold, format!("reload {reread}")),
         Cost::Unknown => return vec![head.truncated(width)],
     };
     let kept = format_tokens(kept);
-    let reread = at_most(will_reread);
     let secs = seconds.map_or(String::new(), |s| format!(" (~ {s} s)"));
     let forms = [
-        format!(" · {kept} tokens kept · re-read {reread}{secs}"),
-        format!(" · {kept} tokens kept · re-read {reread}"),
-        format!(" · {kept} kept · re-read {reread}"),
+        format!(" · {kept} tokens ready, {reload}{secs}"),
+        format!(" · {kept} tokens ready, {reload}"),
+        format!(" · {kept} ready, {reload}"),
     ];
-    let fits = |label: &str, form: &str| display_width(label) + display_width(form) + 2 <= width;
-    let (label, form) = forms
+    let form = forms
         .iter()
-        .map(|form| (state, form.as_str()))
-        .chain(forms.iter().map(|form| (short, form.as_str())))
-        .find(|(label, form)| fits(label, form))
+        .find(|form| display_width(label) + display_width(form) + 2 <= width)
         // WHY: where both numbers do not fit, the word alone: one number without the other says less than the word.
-        .unwrap_or((short, ""));
+        .map_or("", String::as_str);
     let mut line = Line::styled("  ", palette.style(Role::Text));
     line.push_text(label, palette.style(role));
     line.push_text(form, palette.style(Role::Dim));
@@ -1908,7 +1906,7 @@ mod tests {
             wide[0]
         );
         assert_eq!(
-            wide[1], "  ╰─ branch from turn 2 · 12k kept warm",
+            wide[1], "  ╰─ branch from turn 2 · 12k cached",
             "the branch curls off and says where it starts and what the engine kept"
         );
         assert_eq!(at(30)[1], "  ╰─ branch from turn 2", "the note goes first");
@@ -2409,13 +2407,13 @@ mod tests {
         let at = |width| switched_line(4, "fix parser", cold, width, palette()).plain();
         assert_eq!(
             at(80),
-            "↪ switched to turn 4 · fix parser · next turn re-reads up to 14k ~ 7 s"
+            "↪ switched to turn 4 · fix parser · next turn reloads up to 14k ~ 7 s"
         );
         assert_eq!(
             at(54),
-            "↪ switched to turn 4 · fix parser · re-reads up to 14k"
+            "↪ switched to turn 4 · fix parser · reloads up to 14k"
         );
-        assert_eq!(at(44), "↪ switched to turn 4 · re-reads up to 14k");
+        assert_eq!(at(44), "↪ switched to turn 4 · reloads up to 14k");
         assert_eq!(at(22), "↪ switched to turn 4");
         assert_eq!(at(10).chars().last(), Some('…'), "cut, and says so");
         let warm = Price {
@@ -2425,7 +2423,7 @@ mod tests {
         };
         assert_eq!(
             switched_line(2, "plan", warm, 80, palette()).plain(),
-            "↪ switched to turn 2 · plan · warm: nothing to re-read",
+            "↪ switched to turn 2 · plan · cached: nothing to reload",
             "a move inside what the engine holds is free, and says so"
         );
         assert_eq!(
@@ -2466,7 +2464,7 @@ mod tests {
                 };
                 let said = switched_line(2, "plan", price, 120, palette()).plain();
                 assert_eq!(
-                    said.contains("warm"),
+                    said.contains("cached"),
                     price.held() == Held::Warm,
                     "{price:?}: the line says `{said}`, the price is {:?}",
                     price.held()
@@ -2484,11 +2482,11 @@ mod tests {
         };
         let switch = read(MoveKind::Switch, 21, Some(874));
         let at = |width| move_read_row(switch, width, palette()).plain();
-        assert_eq!(at(80), "↪ the switch re-read 21 · quoted up to 874");
-        assert_eq!(at(42), "↪ the switch re-read 21 · quoted up to 874");
-        assert_eq!(at(41), "↪ the switch re-read 21", "the quote goes first");
-        assert_eq!(at(22), "↪ re-read 21", "then the move's word");
-        assert_eq!(at(12), "↪ re-read 21");
+        assert_eq!(at(80), "↪ the switch reloaded 21 · quoted up to 874");
+        assert_eq!(at(43), "↪ the switch reloaded 21 · quoted up to 874");
+        assert_eq!(at(42), "↪ the switch reloaded 21", "the quote goes first");
+        assert_eq!(at(22), "↪ reloaded 21", "then the move's word");
+        assert_eq!(at(13), "↪ reloaded 21");
         assert_eq!(at(8).chars().last(), Some('…'), "cut, and says so");
         let words: Vec<String> = [
             read(MoveKind::Branch, 3_163, None),
@@ -2501,11 +2499,11 @@ mod tests {
         assert_eq!(
             words,
             [
-                "↪ the branch re-read 3.2k",
-                "↪ the retry re-read 0",
-                "↪ the resume re-read 12k · quoted warm",
+                "↪ the branch reloaded 3.2k",
+                "↪ the retry reloaded 0",
+                "↪ the resume reloaded 12k · quoted cached",
             ],
-            "each move by its word; no quote says nothing of one; a zero quote is the card's \"warm\""
+            "each move by its word; no quote says nothing of one; a zero quote is the card's \"cached\""
         );
     }
 
@@ -2535,7 +2533,7 @@ mod tests {
             warm,
             [
                 "↺ resumed · 12 turns",
-                "  engine warm · 8.8k tokens kept · re-read up to 0"
+                "  cached · 8.8k tokens ready, nothing to reload"
             ],
             "a warm engine says what it keeps and that nothing is read again"
         );
@@ -2544,7 +2542,7 @@ mod tests {
             cold,
             [
                 "↺ resumed · 1 turn",
-                "  engine cold · 0 tokens kept · re-read up to 14k (~ 6 s)"
+                "  not cached · 0 tokens ready, reload up to 14k (~ 6 s)"
             ],
             "a cold engine says what it keeps, what it reads again and how long"
         );
@@ -2553,35 +2551,35 @@ mod tests {
             slack,
             [
                 "↺ resumed · 4 turns",
-                "  engine warm · 2.2k tokens kept · re-read up to 22"
+                "  cached · 2.2k tokens ready, reload up to 22"
             ],
             "a tail read again against a long kept prefix is warm"
         );
         assert_eq!(
             card(4, 22, 22, None, 60).get(1).map(String::as_str),
-            Some("  engine warm · 22 tokens kept · re-read up to 22"),
+            Some("  cached · 22 tokens ready, reload up to 22"),
             "kept equals the re-read bound: warm"
         );
         assert_eq!(
             card(4, 21, 22, None, 60).get(1).map(String::as_str),
-            Some("  engine cold · 21 tokens kept · re-read up to 22"),
+            Some("  not cached · 21 tokens ready, reload up to 22"),
             "kept one under the re-read bound: cold"
         );
         assert_eq!(
             card(4, 300, 14_000, None, 60).get(1).map(String::as_str),
-            Some("  engine cold · 300 tokens kept · re-read up to 14k"),
+            Some("  not cached · 300 tokens ready, reload up to 14k"),
             "a little kept under a lot read again is cold"
         );
         let narrow = card(4, 2_200, 22, Some(1), 40);
         assert_eq!(
             narrow.get(1).map(String::as_str),
-            Some("  warm · 2.2k kept · re-read up to 22"),
-            "at 40 cells both numbers stay and the word is the short one: {narrow:?}"
+            Some("  cached · 2.2k ready, reload up to 22"),
+            "at 40 cells both numbers stay: {narrow:?}"
         );
         let tighter = card(4, 2_200, 22, Some(1), 34);
         assert_eq!(
             tighter.get(1).map(String::as_str),
-            Some("  warm"),
+            Some("  cached"),
             "where both numbers do not fit the word is said alone, never one number without the other: {tighter:?}"
         );
         let unknown: Vec<String> = resume_card(3, None, None, None, 60, palette())

@@ -395,12 +395,12 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
     // WHY: a price the engine did not state is not said (the session list and the tree do the same), so no price is a
     // rule that ends at its branch.
     let priced = match editing.price.cost() {
-        Cost::Warm(Tail::Nothing) => Some(("warm".to_owned(), Role::Accent)),
+        Cost::Warm(Tail::Nothing) => Some(("cached".to_owned(), Role::Accent)),
         Cost::Warm(Tail::Reads(reread)) => Some((
-            format!("warm, re-reads {}", at_most(reread.tokens)),
+            format!("cached, reloads {}", at_most(reread.tokens)),
             Role::Accent,
         )),
-        Cost::Cold(reread) => Some((format!("re-reads {}", at_most(reread.tokens)), Role::Cold)),
+        Cost::Cold(reread) => Some((format!("reloads {}", at_most(reread.tokens)), Role::Cold)),
         Cost::Unknown => None,
     };
     let mut forms = Vec::with_capacity(3);
@@ -701,7 +701,7 @@ fn gauge_forms(state: &State) -> Vec<Line> {
             None => Role::Text,
         };
         let mut line = Line::styled(&format!("{pct}%"), palette.style(role));
-        line.push_text(" warm", palette.style(Role::Dim));
+        line.push_text(" cached", palette.style(Role::Dim));
         line
     });
     let context = state.context.or_else(|| {

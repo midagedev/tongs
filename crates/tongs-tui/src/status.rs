@@ -156,7 +156,7 @@ pub(crate) fn wait_what(awaited: Awaited<'_>) -> String {
     match awaited {
         Awaited::Core(WaitKind::FirstToken) => "first token".to_owned(),
         Awaited::Core(WaitKind::Engine { reread }) => {
-            format!("engine re-reading {} tokens", format_tokens(*reread))
+            format!("engine reloading {} tokens", format_tokens(*reread))
         }
         Awaited::Core(WaitKind::Tool { name }) => format!("tool {name}"),
         Awaited::Core(WaitKind::Retry {
@@ -582,7 +582,7 @@ mod tests {
         };
         // RE-PIN(2026-12-12): The rule's lead was the ember's glyph and a space, two cells; it is Gleed's eyes and a
         // space, three, so every word after it stands one cell further right. FAIL-first: red against a lead of the
-        // eyes alone (`▗▗waiting: engine re-reading 14k tokens (6s)`) and against the old one (`● waiting: …`).
+        // eyes alone (`▗▗waiting: engine reloading 14k tokens (6s)`) and against the old one (`● waiting: …`).
         let wait = wait_line(
             &lead(Eyes::Working),
             Awaited::Core(&engine),
@@ -594,7 +594,7 @@ mod tests {
         );
         assert_eq!(
             wait.plain(),
-            "▗▗ waiting: engine re-reading 14k tokens (6s)",
+            "▗▗ waiting: engine reloading 14k tokens (6s)",
             "waiting: <what> (<elapsed>)"
         );
         let wait = wait_line(
@@ -922,7 +922,7 @@ mod tests {
     fn a_narrow_wait_keeps_its_elapsed_counter() {
         // RE-PIN(2026-12-12): The lead is Gleed's eyes and a space, three cells, where it was the ember's glyph and a
         // space, two: every form fits one column later (`∙ …` became `▗▗ …`). A terminal too narrow for the eyes has no
-        // lead, and every form fits three columns sooner than with it. Derived before the run: the whole wait is 38
+        // lead, and every form fits three columns sooner than with it. Derived before the run: the whole wait is 37
         // cells of words and 4 of time, the kind in one word 16 and 4, the word alone 7 and 4.
         let engine = WaitKind::Engine {
             reread: Tokens(14_000),
@@ -951,11 +951,11 @@ mod tests {
             )
             .plain()
         };
-        let whole = "▗▗ waiting: engine re-reading 14k tokens (6s)";
+        let whole = "▗▗ waiting: engine reloading 14k tokens (6s)";
         let short = "▗▗ waiting: engine (6s)";
         let least = "▗▗ engine (6s)";
         let bare = |with_eyes: &str| with_eyes.chars().skip(3).collect::<String>();
-        assert_eq!(with(45), whole, "with the eyes: whole when it fits");
+        assert_eq!(with(44), whole, "with the eyes: whole when it fits");
         assert_eq!(with(26), short, "with the eyes: then the kind in one word");
         assert_eq!(
             with(14),
@@ -963,7 +963,7 @@ mod tests {
             "with the eyes: then without the word waiting"
         );
         assert_eq!(
-            without(42),
+            without(41),
             bare(whole),
             "without the eyes: whole three columns sooner"
         );
@@ -977,7 +977,7 @@ mod tests {
             bare(least),
             "without the eyes: without the word waiting"
         );
-        for (text, from) in [(whole, 45), (short, 23), (least, 14)] {
+        for (text, from) in [(whole, 44), (short, 23), (least, 14)] {
             assert_eq!(
                 with(from),
                 text,

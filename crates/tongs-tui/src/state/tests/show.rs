@@ -366,7 +366,7 @@ fn a_ui_told_nothing_and_a_ui_told_the_defaults_draw_the_same_rows_and_all_of_th
     ] {
         assert!(all.contains(needle), "the default draws {what}: {all}");
     }
-    assert!(!all.contains("warm"), "and no meter row: {all}");
+    assert!(!all.contains("cached"), "and no meter row: {all}");
     let rule = untold.rule.unwrap_or_default();
     assert!(
         rule.starts_with("done in 17s · ~142 tok/s · pp 2.1k tok/s · first token 0.4s"),
@@ -457,13 +457,13 @@ fn the_meter_asked_for_adds_its_row_and_nothing_else() {
     let hidden = scenario(None, Some(UiVerdict::Met), 17_000);
     assert_eq!(
         words(&hidden.transcript),
-        minus(&shown, |row| row.contains("warm")),
+        minus(&shown, |row| row.contains("cached")),
         "the same rows, less the meter's"
     );
     assert!(
         words(&shown.transcript)
             .iter()
-            .any(|row| row.contains("warm")),
+            .any(|row| row.contains("cached")),
         "the control: a meter row is drawn where it is asked for"
     );
     assert!(
@@ -494,7 +494,7 @@ fn a_verdict_of_missed_is_drawn_when_the_meter_is_hidden_and_a_named_cause_is_no
     .transcript
     .join("\n");
     assert!(
-        !displaced.contains("branch switch") && !displaced.contains("warm"),
+        !displaced.contains("branch switch") && !displaced.contains("cached"),
         "a cost the engine explained is the meter's own row, hidden with it: {displaced}"
     );
 }
@@ -788,7 +788,7 @@ fn the_meter_hidden_leaves_the_row_that_reads_a_move_of_the_conversation() {
     };
     let shown = run(with(Show::default(), ShowKey::Meter, "true"));
     let hidden = run(Show::default());
-    let move_row = "↪ the switch re-read 21 · quoted up to 874";
+    let move_row = "↪ the switch reloaded 21 · quoted up to 874";
     assert!(
         words(&shown).contains(&move_row),
         "the control: the move's row is drawn: {shown:?}"
@@ -796,14 +796,14 @@ fn the_meter_hidden_leaves_the_row_that_reads_a_move_of_the_conversation() {
     assert!(
         words(&shown)
             .iter()
-            .any(|row| row.contains("last of 2 requests")),
+            .any(|row| row.contains("request 2 of 2")),
         "and the meter: {shown:?}"
     );
     assert_eq!(
         words(&hidden),
         words(&shown)
             .into_iter()
-            .filter(|row| !row.contains("last of 2 requests"))
+            .filter(|row| !row.contains("request 2 of 2"))
             .collect::<Vec<_>>(),
         "the same rows, less the meter's: the move's row stays"
     );

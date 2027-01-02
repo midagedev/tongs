@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 tongs · tree
 ▸ └─○ try nom
-⏎ turn 2 · re-reads…
+⏎ turn 2 · reloads …
 --
 cursor (20, 2) hidden
 

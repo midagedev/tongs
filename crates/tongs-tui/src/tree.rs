@@ -605,21 +605,21 @@ impl TreeModel {
                     .seconds
                     .map_or(String::new(), |s| format!(" ~ {s} s"));
                 Some((
-                    format!("re-reads {tokens} tokens{secs}"),
-                    format!("re-reads {tokens}"),
+                    format!("reloads {tokens} tokens{secs}"),
+                    format!("reloads {tokens}"),
                     Role::Cold,
                 ))
             }
             Cost::Warm(Tail::Nothing) => Some((
-                "re-reads nothing: the engine still holds it".to_owned(),
-                "warm".to_owned(),
+                "reloads nothing: the engine still holds it".to_owned(),
+                "cached".to_owned(),
                 Role::Accent,
             )),
             Cost::Warm(Tail::Reads(reread)) => {
                 let tokens = at_most(reread.tokens);
                 Some((
-                    format!("the engine keeps it and re-reads {tokens} tokens"),
-                    format!("warm, re-reads {tokens}"),
+                    format!("the engine keeps it and reloads {tokens} tokens"),
+                    format!("cached, reloads {tokens}"),
                     Role::Accent,
                 ))
             }
@@ -672,9 +672,9 @@ fn price_text(price: Price, active: bool) -> (String, Role) {
         return ("here".to_owned(), Role::Hot);
     }
     match price.cost() {
-        Cost::Warm(Tail::Nothing) => ("warm".to_owned(), Role::Accent),
+        Cost::Warm(Tail::Nothing) => ("cached".to_owned(), Role::Accent),
         Cost::Warm(Tail::Reads(reread)) => (
-            format!("warm, re-read {}", at_most(reread.tokens)),
+            format!("cached, reload {}", at_most(reread.tokens)),
             Role::Accent,
         ),
         Cost::Cold(reread) => {
@@ -682,7 +682,7 @@ fn price_text(price: Price, active: bool) -> (String, Role) {
                 .seconds
                 .map_or(String::new(), |s| format!(" ~ {s} s"));
             (
-                format!("re-read {}{secs}", at_most(reread.tokens)),
+                format!("reload {}{secs}", at_most(reread.tokens)),
                 Role::Cold,
             )
         }
@@ -856,7 +856,7 @@ mod tests {
         let text: Vec<String> = (0..9).map(|y| buf.row_text(y)).collect();
         assert!(
             text.iter()
-                .any(|l| l.contains("try a") && l.contains("re-read up to 6.2k")),
+                .any(|l| l.contains("try a") && l.contains("reload up to 6.2k")),
             "the row of a cold node shows its price: {text:?}"
         );
         assert!(
@@ -866,7 +866,7 @@ mod tests {
         );
         assert_eq!(
             text.last().map(String::as_str),
-            Some("⏎ switches to turn 3 · try a · re-reads up to 6.2k tokens"),
+            Some("⏎ switches to turn 3 · try a · reloads up to 6.2k tokens"),
             "the selected move is said in words"
         );
         let footer = |width: u16| {
@@ -876,10 +876,10 @@ mod tests {
         };
         assert_eq!(
             footer(44),
-            "⏎ switches to turn 3 · re-reads up to 6.2k",
+            "⏎ switches to turn 3 · reloads up to 6.2k",
             "a narrow footer drops the label and the price's words, never cuts a number"
         );
-        assert_eq!(footer(30), "⏎ turn 3 · re-reads up to 6.2k");
+        assert_eq!(footer(30), "⏎ turn 3 · reloads up to 6.2k");
     }
     #[test]
     fn a_node_with_no_stated_price_or_count_draws_no_word_and_no_question_mark() {
@@ -899,7 +899,7 @@ mod tests {
         let rows: Vec<String> = (0..9).map(|y| buf.row_text(y)).collect();
         for row in &rows {
             assert!(
-                !row.contains('?') && !row.contains("re-read") && !row.contains("price"),
+                !row.contains('?') && !row.contains("reload") && !row.contains("price"),
                 "a word nobody can act on in {row:?}"
             );
         }
@@ -942,7 +942,7 @@ mod tests {
             let (column, role) = price_text(price, false);
             let warm = price.held() == Held::Warm;
             assert_eq!(
-                column.starts_with("warm"),
+                column.starts_with("cached"),
                 warm,
                 "{price:?}: the column says `{column}`, the price is {:?}",
                 price.held()
@@ -955,7 +955,7 @@ mod tests {
             let mut moved = node(9, Some(1), "elsewhere", 9, 0);
             moved.price = price;
             let footer = model.detail(&moved, 120, palette()).plain();
-            let said_warm = ["warm", "holds it", "keeps it"]
+            let said_warm = ["cached", "holds it", "keeps it"]
                 .iter()
                 .any(|word| footer.contains(word));
             assert_eq!(

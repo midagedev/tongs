@@ -313,7 +313,7 @@ async fn a_replayed_share_of_reuse_is_drawn_the_same_with_motion_and_without() {
     let tree = Journal::view(&*store, id).await.unwrap();
     let meter = |text: &str| {
         text.lines()
-            .find(|line| line.contains("% warm"))
+            .find(|line| line.contains("% cached"))
             .map(str::to_owned)
     };
     let still = drawn_in(&tree, Motion::Reduced);

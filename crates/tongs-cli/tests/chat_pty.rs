@@ -1487,7 +1487,7 @@ fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card
     chat.expect("resumed · 2 turns")?;
     chat.until("the card priced in seconds", |text| {
         text.lines().any(|line| {
-            line.contains("tokens kept") && line.contains("re-read") && line.contains("(~ ")
+            line.contains("tokens ready") && line.contains("reload") && line.contains("(~ ")
         })
     })?;
     chat.keys(b"\x04")?;
@@ -1896,7 +1896,7 @@ fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_scr
     })?;
     chat.keys(b"three\r")?;
     chat.expect("Read it twice.")?;
-    chat.expect("last of 3 requests")?;
+    chat.expect("request 3 of 3")?;
 
     let chats: Vec<_> = server
         .requests()
@@ -1920,10 +1920,10 @@ fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_scr
         .ok_or_else(|| format!("the switch line quotes a bound:\n{text}"))?
         .to_owned();
     let switch_row = format!(
-        "↪ the switch re-read {} · quoted up to {quoted}",
+        "↪ the switch reloaded {} · quoted up to {quoted}",
         shown_tokens(switched)
     );
-    let branch_row = format!("↪ the branch re-read {}", shown_tokens(edited));
+    let branch_row = format!("↪ the branch reloaded {}", shown_tokens(edited));
     assert!(
         text.lines().any(|line| line.trim_end() == switch_row),
         "the switch's first request, beside the bound its line quoted ({switch_row:?}):\n{text}"
@@ -1950,7 +1950,7 @@ fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_scr
         },
     )?;
     chat.expect("Read it twice.")?;
-    let replayed = format!("↪ the switch re-read {}", shown_tokens(switched));
+    let replayed = format!("↪ the switch reloaded {}", shown_tokens(switched));
     chat.until("the replayed row", |text| {
         text.lines().any(|line| line.trim_end() == replayed)
     })?;
@@ -1994,7 +1994,7 @@ fn a_reuse_fact_recorded_in_the_state_directory_prices_the_tree_without_the_flag
     chat.keys(b"\x14")?;
     chat.until("the tree listing the first turn with a price", |text| {
         text.lines().any(|line| {
-            line.contains(" one ") && line.contains("re-read") && !line.contains("re-read ?")
+            line.contains(" one ") && line.contains("reload") && !line.contains("reload ?")
         })
     })?;
     chat.keys(b"\x1b")?;
@@ -2054,7 +2054,7 @@ fn the_tree_key_the_hint_names_opens_the_tree_before_any_turn_and_without_a_fact
                 |text| {
                     text.lines()
                         .any(|line| line.trim_end().ends_with("● start"))
-                        && !text.contains("re-read ?")
+                        && !text.contains("reload ?")
                 },
             )?;
         }
@@ -2131,7 +2131,7 @@ fn a_chat_that_never_asked_anything_is_not_listed() -> Res<()> {
 
 fn card_price(text: &str) -> Option<String> {
     text.lines()
-        .find(|line| line.contains("re-reads") || line.contains("warm") || line.contains("unknown"))
+        .find(|line| line.contains("reload") || line.contains("cached") || line.contains("unknown"))
         .and_then(|line| {
             line.rsplit_once(" · ")
                 .map(|(_, price)| price.trim().to_owned())
@@ -2223,7 +2223,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_resumes_one_in_the_chat_s_place() -
         "the card after Enter says what the list said: {card:?} against {gone:?}"
     );
     assert!(
-        card.contains("engine cold · 0 tokens kept · re-read up to "),
+        card.contains("not cached · 0 tokens ready, reload up to "),
         "the card says both numbers, and the word the list gave: {card:?}"
     );
     chat.keys(b"three\r")?;
@@ -9065,10 +9065,10 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     let computed: u32 = screen
         .lines()
         .find_map(|line| {
-            let (before, _) = line.split_once(" re-read")?;
+            let (before, _) = line.split_once(" reloaded")?;
             before.rsplit(' ').next()?.parse().ok()
         })
-        .ok_or_else(|| format!("no `re-read` count on the meter row:\n{screen}"))?;
+        .ok_or_else(|| format!("no `reloaded` count on the meter row:\n{screen}"))?;
     assert!(
         computed >= 100,
         "over the prompt floor, so no sample: {computed}"

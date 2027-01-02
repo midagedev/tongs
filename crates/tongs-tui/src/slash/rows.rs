@@ -1278,7 +1278,7 @@ fn theme_preview_row(width: u16, palette: Palette) -> Line {
     line.push_text(" ", Style::DEFAULT);
     line.push_text(" -del ", palette.on(Role::Error, Tint::DiffDel));
     line.push_text("  ", Style::DEFAULT);
-    line.push_text("94% warm", palette.style(Role::Accent).bold());
+    line.push_text("94% cached", palette.style(Role::Accent).bold());
     line.truncated(width)
 }
 

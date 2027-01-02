@@ -184,24 +184,22 @@ impl SessionsModel {
             Cost::Unknown => None,
             Cost::Warm(tail) => {
                 let mut line = Line::styled("● ", on(Role::Accent));
-                line.push_text("warm", on(Role::Accent).bold());
+                line.push_text("cached", on(Role::Accent).bold());
                 let rest = match tail {
                     Tail::Nothing => " · resumes at once".to_owned(),
-                    Tail::Reads(reread) => format!(" · re-reads {}", at_most(reread.tokens)),
+                    Tail::Reads(reread) => format!(" · reloads {}", at_most(reread.tokens)),
                 };
                 line.push_text(&rest, on(Role::Dim));
                 Some(line)
             }
             Cost::Cold(reread) => {
-                let secs = reread
-                    .seconds
-                    .map_or(String::new(), |s| format!(" ~ {s} s"));
+                let price = match reread.seconds {
+                    Some(s) => format!(" · ~{s} s to reload {}", at_most(reread.tokens)),
+                    None => format!(" · reloads {}", at_most(reread.tokens)),
+                };
                 let mut line = Line::styled("○ ", on(Role::Cold));
-                line.push_text("cold", on(Role::Cold).bold());
-                line.push_text(
-                    &format!(" · re-reads {}{secs}", at_most(reread.tokens)),
-                    on(Role::Cold),
-                );
+                line.push_text("not cached", on(Role::Cold).bold());
+                line.push_text(&price, on(Role::Cold));
                 Some(line)
             }
         }
@@ -401,22 +399,22 @@ fn draw_session_footer(card: &SessionCard, buf: &mut Buffer, y: u16, w: u16, pal
     let priced = match card.price.cost() {
         Cost::Warm(Tail::Nothing) => Some((
             "the engine still holds it".to_owned(),
-            "warm".to_owned(),
+            "cached".to_owned(),
             Role::Accent,
         )),
         Cost::Warm(Tail::Reads(reread)) => {
             let tokens = at_most(reread.tokens);
             Some((
-                format!("the engine keeps it and re-reads {tokens} tokens"),
-                format!("warm, re-reads {tokens}"),
+                format!("the engine keeps it and reloads {tokens} tokens"),
+                format!("cached, reloads {tokens}"),
                 Role::Accent,
             ))
         }
         Cost::Cold(reread) => {
             let tokens = at_most(reread.tokens);
             Some((
-                format!("the engine re-reads {tokens} tokens first"),
-                format!("re-reads {tokens}"),
+                format!("the engine reloads {tokens} tokens first"),
+                format!("reloads {tokens}"),
                 Role::Cold,
             ))
         }
@@ -599,14 +597,14 @@ mod tests {
         );
         assert!(
             rows[3].contains("~/src/parser · qwen3.8-27b · 2 min ago")
-                && rows[3].ends_with("● warm · resumes at once"),
-            "where, on what, when, and warm: {:?}",
+                && rows[3].ends_with("● cached · resumes at once"),
+            "where, on what, when, and cached: {:?}",
             rows[3]
         );
         // RE-PIN(2026-12-12): The price's "about" mark is `~`, one cell in every terminal, where it was `≈`, which is
         // East Asian Ambiguous (one or two cells by the terminal).
         assert!(
-            rows[6].ends_with("○ cold · re-reads up to 18k ~ 8 s"),
+            rows[6].ends_with("○ not cached · ~8 s to reload up to 18k"),
             "a cold session names its price: {:?}",
             rows[6]
         );
@@ -646,7 +644,7 @@ mod tests {
     fn a_narrow_list_keeps_the_price() {
         let rows = screen(&model(), 34, 12);
         assert!(
-            rows[3].contains("● warm · resumes at once"),
+            rows[3].contains("● cached · resumes at once"),
             "the price outranks the folder on a narrow screen: {:?}",
             rows[3]
         );
@@ -678,18 +676,18 @@ mod tests {
         };
         let rows = screen(&SessionsModel::new(vec![kept, lost]), 90, 12);
         assert!(
-            rows[3].ends_with("● warm · re-reads up to 22"),
+            rows[3].ends_with("● cached · reloads up to 22"),
             "kept: warm, and the tail it reads: {:?}",
             rows[3]
         );
         assert!(
-            rows[6].ends_with("○ cold · re-reads up to 2.2k ~ 3 s"),
+            rows[6].ends_with("○ not cached · ~3 s to reload up to 2.2k"),
             "not kept: cold, as before: {:?}",
             rows[6]
         );
         let footer = rows.last().cloned().unwrap_or_default();
         assert!(
-            footer.contains("the engine keeps it and re-reads up to 22 tokens"),
+            footer.contains("the engine keeps it and reloads up to 22 tokens"),
             "the footer of the selected one says it too: {footer:?}"
         );
     }
@@ -770,7 +768,7 @@ mod tests {
                     seconds: Some(8),
                 },
                 Held::Cold,
-                Some("the engine re-reads"),
+                Some("the engine reloads"),
             ),
             (
                 Price {

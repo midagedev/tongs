@@ -1109,7 +1109,7 @@ fn a_meter_with_no_floor_shows_the_measured_counts_and_no_word() {
     screen.feed(&ui.render());
     let text = screen.text();
     assert!(
-        text.contains("20 reused · 100 re-read"),
+        text.contains("20 reused · 100 reloaded"),
         "the counts:\n{text}"
     );
     assert!(!text.contains("floor"), "no verdict word:\n{text}");

@@ -3080,7 +3080,7 @@ mod tests {
         let (rows, _) = screen(&s);
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("▗▗ waiting: engine re-reading 14k tokens (6s) ───")),
+                .any(|r| r.starts_with("▗▗ waiting: engine reloading 14k tokens (6s) ───")),
             "wait line, inset in the status rule behind Gleed's eyes and a space (6 400 ms is the clock's 80th tick, the wink's first frame): {rows:?}"
         );
         event(
@@ -4163,8 +4163,8 @@ mod tests {
             [
                 "Done.",
                 "",
-                "███████████░  88% warm",
-                "8.8k reused · 1.2k re-read — branch switch",
+                "███████████░  88% cached",
+                "8.8k reused · 1.2k reloaded — branch switch",
                 ""
             ],
             "the answer, a blank, the meter at its final value, a blank"
@@ -4194,7 +4194,7 @@ mod tests {
             let (rows, live) = after(verdict);
             assert_eq!(rows, ["Done.", ""], "the answer and a blank");
             assert!(
-                live.contains("88% warm"),
+                live.contains("88% cached"),
                 "the status row has the share: {live}"
             );
         }
@@ -4253,7 +4253,7 @@ mod tests {
         );
         assert_eq!(
             committed(&mut s).get(1).map(String::as_str),
-            Some("  ╰─ branch from turn 1 · 4.0k kept warm"),
+            Some("  ╰─ branch from turn 1 · 4.0k cached"),
             "the fork rule goes to the scrollback"
         );
         assert!(
@@ -4715,7 +4715,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .all(|r| !r.contains("re-read") && !r.contains("price")),
+                .all(|r| !r.contains("reload") && !r.contains("price")),
             "a price the engine did not state is not said in the list or in the footer: {rows:?}"
         );
         assert!(
@@ -4763,11 +4763,11 @@ mod tests {
         let end = committed(&mut s);
         let meter = end
             .iter()
-            .position(|l| l.ends_with("last of 2 requests"))
+            .position(|l| l.ends_with("request 2 of 2"))
             .unwrap_or(end.len());
         assert_eq!(
             end.get(meter + 1).map(String::as_str),
-            Some("↪ the switch re-read 21 · quoted up to 874"),
+            Some("↪ the switch reloaded 21 · quoted up to 874"),
             "the row under the meter: the first request's count, the meter's are the last's: {end:?}"
         );
         assert_eq!(
@@ -4800,12 +4800,12 @@ mod tests {
         ended(&mut s, Stop::Done);
         let alone = committed(&mut s);
         assert!(
-            !alone.iter().any(|l| l.contains("warm ·")),
+            !alone.iter().any(|l| l.contains("cached ·")),
             "the last request came without counts: no meter: {alone:?}"
         );
         let row = alone
             .iter()
-            .position(|l| l == "↪ the branch re-read 21")
+            .position(|l| l == "↪ the branch reloaded 21")
             .ok_or_else(|| format!("{alone:?}"));
         assert!(
             row.is_ok_and(|row| {
@@ -4828,7 +4828,7 @@ mod tests {
             },
         );
         let refused = committed(&mut s);
-        let row = refused.iter().position(|l| l == "↪ the retry re-read 21");
+        let row = refused.iter().position(|l| l == "↪ the retry reloaded 21");
         let refusal = refused.iter().position(|l| l.contains("unreadable_call"));
         assert!(
             row.zip(refusal).is_some_and(|(row, refusal)| row < refusal),
@@ -4839,7 +4839,7 @@ mod tests {
         let idle = committed(&mut s);
         assert_eq!(
             idle,
-            ["↪ the resume re-read 9 · quoted warm", ""],
+            ["↪ the resume reloaded 9 · quoted cached", ""],
             "outside a turn, at once"
         );
     }
@@ -4877,16 +4877,16 @@ mod tests {
         event(&mut s, delta("Done.\n\n"));
         let mid = committed(&mut s);
         assert!(
-            !mid.iter().any(|l| l.contains("warm ·")),
+            !mid.iter().any(|l| l.contains("cached ·")),
             "no meter between the requests: {mid:?}"
         );
         assert!(mid.iter().any(|l| l == "✓ read  12 ms"), "{mid:?}");
         ended(&mut s, Stop::Done);
         let end = committed(&mut s);
-        let meters: Vec<&String> = end.iter().filter(|l| l.contains("warm ·")).collect();
+        let meters: Vec<&String> = end.iter().filter(|l| l.contains("cached ·")).collect();
         assert_eq!(
             meters,
-            ["██████████████░░░░░░  68% warm · 30k reused · 14k re-read · last of 3 requests"],
+            ["██████████████░░░░░░  68% cached · 30k reused · 14k reloaded · request 3 of 3"],
             "one meter, after the answer: the last request's counts, no verdict word: {end:?}"
         );
         type_text(&mut s, "again");
@@ -4896,7 +4896,7 @@ mod tests {
         ended(&mut s, Stop::Done);
         let next = committed(&mut s);
         assert!(
-            next.iter().any(|l| l.ends_with("100 re-read")),
+            next.iter().any(|l| l.ends_with("100 reloaded")),
             "the next run counts from zero: one request, no count: {next:?}"
         );
     }
@@ -5009,7 +5009,7 @@ mod tests {
         request(&mut s, Some(30_000), Some(14_000), Some(UiVerdict::Met));
         ended(&mut s, Stop::Done);
         assert!(
-            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm"),
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached"),
             "{:?}",
             hint(&s)
         );
@@ -5019,12 +5019,12 @@ mod tests {
                 title: "fix parser".to_owned(),
             },
         );
-        // RE-PIN(2026-12-16): the title ended the row (`… · 68% warm · fix parser`) at 130 columns and up, and the status rule
+        // RE-PIN(2026-12-16): the title ended the row (`… · 68% cached · fix parser`) at 130 columns and up, and the status rule
         // above says it too. FAIL-first: red against the old row at 130 and 200 columns.
         for cols in [100, 130, 200] {
             s.cols = cols;
             assert!(
-                hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm"),
+                hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached"),
                 "the row says the model and the meters; the title is the status rule's, at {cols} columns: {:?}",
                 hint(&s)
             );
@@ -5038,18 +5038,18 @@ mod tests {
         s.cols = 80;
         let row = hint(&s);
         assert!(
-            row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm") && !row.contains("^O"),
+            row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached") && !row.contains("^O"),
             "the status keeps its room before the last keys do: {row:?}"
         );
         // RE-PIN(2026-12-11): the meter yields to the model name, where the
-        // pin above made the model go first ("narrower, the model goes first": `  44k/131k ctx · 68% warm`). The
+        // pin above made the model go first ("narrower, the model goes first": `  44k/131k ctx · 68% cached`). The
         // derivation: at 50 columns the keys' left side takes 20 cells (`  ⏎ send  ⇧⏎ newline`), leaving 30 for the status
-        // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% warm` is 43 cells, `… · 44k ctx (33%) · …` 38 (11 + 3 + 13 + 3 + 8; the review's S9 found 39 here) and
-        // `… · 44k ctx · …` 32: none is within 30, and `qwen3.8-27b · 68% warm` (22) does, so the meter goes whole and the model
-        // stays. (FAIL-first: with the old order of forms this line reads `44k/131k ctx · 68% warm` and the assertion fails.)
+        // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% cached` is 43 cells, `… · 44k ctx (33%) · …` 38 (11 + 3 + 13 + 3 + 8; the review's S9 found 39 here) and
+        // `… · 44k ctx · …` 32: none is within 30, and `qwen3.8-27b · 68% cached` (22) does, so the meter goes whole and the model
+        // stays. (FAIL-first: with the old order of forms this line reads `44k/131k ctx · 68% cached` and the assertion fails.)
         s.cols = 50;
         assert!(
-            hint(&s).ends_with("  qwen3.8-27b · 68% warm"),
+            hint(&s).ends_with("  qwen3.8-27b · 68% cached"),
             "narrower, the meter goes before the model: {:?}",
             hint(&s)
         );
@@ -5115,7 +5115,7 @@ mod tests {
         let (rows, _) = screen(&s);
         assert!(
             rows.iter()
-                .any(|r| r.contains("fix parser") && r.contains("re-read")),
+                .any(|r| r.contains("fix parser") && r.contains("reload")),
             "the node is listed with its price: {rows:?}"
         );
         assert!(
@@ -5208,7 +5208,7 @@ mod tests {
                 "",
                 "Fixed it.",
                 "",
-                "██████████████░░░░░░  68% warm · 30k reused · 14k re-read · last of 2 requests",
+                "██████████████░░░░░░  68% cached · 30k reused · 14k reloaded · request 2 of 2",
                 "",
             ],
             "prompt, work, answer, meter: one blank between, none inside"
@@ -5553,7 +5553,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("editing turn 2 · branch from turn 1 · warm ─")),
+                .any(|r| r.starts_with("editing turn 2 · branch from turn 1 · cached ─")),
             "the status rule says what sending will do: {rows:?}"
         );
         type_text(&mut s, " with nom");
@@ -6095,10 +6095,10 @@ mod tests {
         assert_eq!(
             committed(&mut s),
             [
-                "↪ switched to turn 2 · fix parser · next turn re-reads up to 2.0k",
+                "↪ switched to turn 2 · fix parser · next turn reloads up to 2.0k",
                 ""
             ],
-            "and the transcript says where it went and what the next turn re-reads"
+            "and the transcript says where it went and what the next turn reloads"
         );
         tree.nodes.push(TreeNode {
             id: NodeId(9),
@@ -6568,7 +6568,7 @@ mod tests {
                     .cloned()
                     .unwrap_or_default();
                 assert_eq!(
-                    rule.contains("warm"),
+                    rule.contains("cached"),
                     price.held() == crate::event::Held::Warm,
                     "{price:?}: the rule says `{rule}`, the price is {:?}",
                     price.held()

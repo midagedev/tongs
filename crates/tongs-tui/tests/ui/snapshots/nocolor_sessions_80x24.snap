@@ -4,16 +4,16 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 tongs · sessions                          ↑↓ move  / search  ⏎ resume  esc close
 
   fix the empty-input parse                                        3 turns · 36k
-  ~/src/parser · qwen3.8-27b q4 · 5 min ago             ● warm · resumes at once
+  ~/src/parser · qwen3.8-27b q4 · 5 min ago           ● cached · resumes at once
 
 ▸ port the lexer to nom                                            7 turns · 18k
-  ~/src/parser · qwen3.8-27b q4 · 3 h ago      ○ cold · re-reads up to 18k ~ 7 s
+  ○ not cached · ~7 s to reload up to 18k
 
   벤치마크 정리                                                   5 turns · 9.6k
-  ~/src/parser · qwen3.8-27b q4 · yesterday   ○ cold · re-reads up to 9.6k ~ 4 s
+  ○ not cached · ~4 s to reload up to 9.6k
 
   README pass                                                     2 turns · 4.1k
-  ~/src/parser · qwen3.8-27b q4 · 4 days ago  ○ cold · re-reads up to 4.1k ~ 1 s
+  ○ not cached · ~1 s to reload up to 4.1k
 
 
 
@@ -24,14 +24,14 @@ tongs · sessions                          ↑↓ move  / search  ⏎ resume  es
 
 
 
-⏎ resumes port the lexer to nom · the engine re-reads up to 18k tokens first
+⏎ resumes port the lexer to nom · the engine reloads up to 18k tokens first
 --
-cursor (76, 23) hidden
+cursor (75, 23) hidden
 
 == styles, no colour ==
  0: [0..5) bold [8..16) bold
- 3: [56..62) bold
+ 3: [54..62) bold
  5: [0..23) bold
- 6: [49..53) bold
- 9: [48..52) bold
-12: [48..52) bold
+ 6: [4..14) bold
+ 9: [4..14) bold
+12: [4..14) bold
