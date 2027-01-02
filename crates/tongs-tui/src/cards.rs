@@ -967,6 +967,18 @@ fn tool_denied_by_hook(
     line.truncated(width)
 }
 
+fn tail_line(role: Role, outcome: &str, time: &str, palette: Palette) -> Line {
+    let dim = palette.style(Role::Dim);
+    let outcome_style = if role == Role::Ok {
+        dim
+    } else {
+        palette.style(role)
+    };
+    let mut tail = Line::styled(outcome, outcome_style);
+    tail.push_text(time, dim);
+    tail
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal row layout helper shared across tool_done variants"
@@ -1002,27 +1014,23 @@ fn tool_done_extra(
         format!("  {time}")
     };
     let glyph_w = display_width(glyph);
-    let tail = if glyph_w + display_width(name) + display_width(&outcome) + display_width(&time)
-        <= width
-    {
-        format!("{outcome}{time}")
-    } else {
-        outcome
-    };
+    let fits =
+        glyph_w + display_width(name) + display_width(&outcome) + display_width(&time) <= width;
+    let time = if fits { time } else { String::new() };
+    let tail = tail_line(role, &outcome, &time, palette);
     let name_line = Line::styled(name, palette.style(Role::Text).bold())
-        .truncated(width.saturating_sub(glyph_w + display_width(&tail)));
+        .truncated(width.saturating_sub(glyph_w + tail.width()));
     let mut line = Line::styled(glyph, palette.style(role));
     line.append(&name_line);
     if let Some(command) = command {
-        let room = width.saturating_sub(line.width() + display_width(&tail) + 1);
+        let room = width.saturating_sub(line.width() + tail.width() + 1);
         let shown = target_line(name, command, palette).truncated(room);
         if room >= 4 && !shown.is_empty() {
             line.push_text(" ", palette.style(Role::Text));
             line.append(&shown);
         }
     }
-    let tail_role = if role == Role::Ok { Role::Dim } else { role };
-    line.push_text(&tail, palette.style(tail_role));
+    line.append(&tail);
     line
 }
 
@@ -1063,21 +1071,21 @@ pub(crate) fn tool_done_sized(
     let size_w = display_width(&size_part);
     let outcome_w = display_width(&outcome);
     let time_w = display_width(&time);
-    let (kept_size, tail) = if glyph_w + name_w + size_w + outcome_w + time_w <= width {
-        (size_part.as_str(), format!("{outcome}{time}"))
+    let (kept_size, time) = if glyph_w + name_w + size_w + outcome_w + time_w <= width {
+        (size_part.as_str(), time)
     } else if glyph_w + name_w + size_w + outcome_w <= width {
-        (size_part.as_str(), outcome)
+        (size_part.as_str(), String::new())
     } else {
-        ("", outcome)
+        ("", String::new())
     };
-    let reserved = glyph_w + display_width(kept_size) + display_width(&tail);
+    let tail = tail_line(role, &outcome, &time, palette);
+    let reserved = glyph_w + display_width(kept_size) + tail.width();
     let name_line = Line::styled(name, palette.style(Role::Text).bold())
         .truncated(width.saturating_sub(reserved));
     let mut line = Line::styled(glyph, palette.style(role));
     line.append(&name_line);
     if let Some(command) = command {
-        let room = width
-            .saturating_sub(line.width() + display_width(kept_size) + display_width(&tail) + 1);
+        let room = width.saturating_sub(line.width() + display_width(kept_size) + tail.width() + 1);
         let shown = target_line(name, command, palette).truncated(room);
         if room >= 4 && !shown.is_empty() {
             line.push_text(" ", palette.style(Role::Text));
@@ -1087,8 +1095,7 @@ pub(crate) fn tool_done_sized(
     if !kept_size.is_empty() {
         line.push_text(kept_size, palette.style(Role::Dim));
     }
-    let tail_role = if role == Role::Ok { Role::Dim } else { role };
-    line.push_text(&tail, palette.style(tail_role));
+    line.append(&tail);
     line
 }
 
@@ -2596,6 +2603,38 @@ mod tests {
             "◐ shell sleep 9  interrupted  2s",
             "a call the turn outlived says so"
         );
+    }
+
+    #[test]
+    fn a_failed_call_colours_its_outcome_and_leaves_its_time_dim() {
+        let end = ToolEnd::Outcome(ToolOutcome::Done { exit: Some(1) });
+        let took = Took::Measured(840);
+        let plain = tool_done("shell", Some("make"), &end, took, &[], 60, palette());
+        let tags = HookTags::default();
+        let sized = tool_done_sized(
+            "edit",
+            Some("a.rs"),
+            Some("+1 -1"),
+            &end,
+            took,
+            tags,
+            60,
+            palette(),
+        );
+        for row in [plain, sized] {
+            let style = |text: &str| {
+                row.spans()
+                    .iter()
+                    .find(|span| span.text().contains(text))
+                    .map(Span::style)
+            };
+            assert_eq!(style("exit 1"), Some(palette().style(Role::Error)));
+            assert_eq!(
+                style("840 ms"),
+                Some(palette().style(Role::Dim)),
+                "the time of a failed call is no part of what went wrong: {row:?}"
+            );
+        }
     }
 
     #[test]

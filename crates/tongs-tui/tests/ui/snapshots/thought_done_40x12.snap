@@ -22,7 +22,7 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
  2: [0..2) faint [2..16) ash+italic [16..19) faint [19..40) ash+italic
- 3: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 3: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
  9: [0..1) Rgb(255, 196, 107) [1..2) Rgb(255, 235, 200) [2..3) Rgb(255, 196, 107) [3..7) accent [8..12) ash [13..14) Rgb(255, 235, 200) [14..15) accent [15..17) Rgb(194, 65, 42) [17..19) Rgb(160, 64, 42) [19..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash
@@ -33,7 +33,7 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
  2: [0..2) faint [2..16) ash+italic [16..19) faint [19..40) ash+italic
- 3: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 3: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
  9: [0..1) Rgb(156, 58, 0) [1..2) hot [2..3) Rgb(156, 58, 0) [3..7) accent [8..12) ash [13..14) hot [14..15) accent [15..17) Rgb(194, 94, 53) [17..19) Rgb(196, 122, 94) [19..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash

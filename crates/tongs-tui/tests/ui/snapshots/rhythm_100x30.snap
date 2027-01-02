@@ -45,7 +45,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [0..2) accent+bg:badge+bold [2..32) bg:badge
  8: [0..2) faint [2..9) ash+italic [9..12) faint [12..54) ash+italic
  9: [0..2) ok [2..6) bold [7..21) code [21..28) ash
-10: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+10: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
 12: [24..35) bold [42..51) code [60..63) code
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
@@ -62,7 +62,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [0..2) accent+bg:badge+bold [2..32) bg:badge
  8: [0..2) faint [2..9) ash+italic [9..12) faint [12..54) ash+italic
  9: [0..2) ok [2..6) bold [7..21) code [21..28) ash
-10: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+10: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
 12: [24..35) bold [42..51) code [60..63) code
 27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold

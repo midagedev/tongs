@@ -34,7 +34,7 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  1: [0..2) faint [2..9) ash+italic [9..12) faint [12..55) ash+italic [55..65) ash
- 2: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 2: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
  4: [24..35) bold
  6: [0..2) accent [2..11) code [20..23) code
  7: [0..2) accent [19..29) code
@@ -54,7 +54,7 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  1: [0..2) faint [2..9) ash+italic [9..12) faint [12..55) ash+italic [55..65) ash
- 2: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 2: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
  4: [24..35) bold
  6: [0..2) accent [2..11) code [20..23) code
  7: [0..2) accent [19..29) code
