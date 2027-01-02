@@ -249,17 +249,17 @@ The mode says how much the chat may do without asking. The status line always sh
 | `ask` (the default) | a read inside the work folder |
 | `edits` | the above, and a file write or move inside the work folder |
 | `plan` | a read; a call that changes anything is not run, and the model is told |
-| `all` | everything |
+| `all` | everything but a change of a frozen path and a call that a hook says to ask about |
 
 Shift-Tab goes `ask`, `edits`, `plan`, `ask`. `/mode` lists them and `/mode NAME` sets one. `all` is never entered by
 a key: start the chat with `tongs chat --allow-all` first. A write or a move into `.git`, the config file or the state
-directory asks in every mode but `all`. A mode is not a sandbox (section 13). `docs/permissions.md` has the rules.
+directory asks in `ask` and `edits`. A mode is not a sandbox (section 13). `docs/permissions.md` has the rules.
 
 ```
 › /mode
-  mode
-  ▸ ask    asks before every change, command and MCP call  in use
-    edits  edits files here; protected paths, commands and MCP calls ask
+  mode  what a rule or an earlier "always" allows is not asked
+  ▸ ask    reads files here; asks for everything else  in use
+    edits  edits files here too; asks for commands, MCP calls, the rest
     plan   reads only, changes nothing
 ```
 

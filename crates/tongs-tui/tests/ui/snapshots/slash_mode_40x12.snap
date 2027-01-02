@@ -8,8 +8,8 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery
 
   mode
-    ask    asks before every change, co…
-  ▸ edits  edits files here; pr…  in use
+    ask    reads files here; asks for e…
+  ▸ edits  edits files here too…  in use
     plan   reads only, changes nothing
     all    asks only about a frozen pat…
 

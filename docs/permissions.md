@@ -18,7 +18,7 @@ tool's commands run in a sandbox that limits where they can write ("The sandbox"
 | `ask` (the default) | a read inside the work folder | everything else asks, showing the exact command or path |
 | `edits` | the above, and a file write or move inside the work folder | a command, an MCP call and anything else still ask |
 | `plan` | a read inside the work folder | a call that does more than read is answered to the model, not run, and you are not asked |
-| `all` | everything | nothing asks |
+| `all` | everything else | a change of a frozen path asks, and a call that a hook says to ask about |
 
 "More than a read" is the tool's own declared effect (`Effect`), never a list of tool names: a write, a move, a
 network call, a process, a page opened in a browser, a host effect and an MCP call are each more than a read. A path outside the work folder is

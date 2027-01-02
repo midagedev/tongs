@@ -323,7 +323,7 @@ mod tests {
         };
         assert_eq!(
             row(Mark::InForce, 80),
-            "    edits  edits files here; protected paths, commands and MCP calls ask  in use"
+            "    edits  edits files here too; asks for commands, MCP calls, the rest  in use"
         );
         assert_eq!(row(Mark::InForce, 30), "    edits  edits file…  in use");
         assert_eq!(row(Mark::CursorInForce, 17), "  ▸ edits  in use");

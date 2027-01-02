@@ -1,9 +1,9 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|  mode
- 1|    ask    asks before every change, command and MCP call
- 2|  ▸ edits  edits files here; protected paths, commands and MCP calls ask  in use
+ 0|  mode  what a rule or an earlier "always" allows is not asked
+ 1|    ask    reads files here; asks for everything else
+ 2|  ▸ edits  edits files here too; asks for commands, MCP calls, the rest  in use
  3|    plan   reads only, changes nothing
  4|    all    asks only about a frozen path or when a hook says so
  5|─────────────────────────────────────────────────────────────────── mode edits ─

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::menu::{Mark, Rows, option_row};
 use crate::msg::{Key, KeyCode, Mods};
 use crate::style::{Palette, Role, Style};
-use crate::text::Line;
+use crate::text::{Line, first_fitting};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,8 +35,8 @@ impl ApprovalMode {
     #[must_use]
     pub const fn means(self) -> &'static str {
         match self {
-            Self::Ask => "asks before every change, command and MCP call",
-            Self::Edits => "edits files here; protected paths, commands and MCP calls ask",
+            Self::Ask => "reads files here; asks for everything else",
+            Self::Edits => "edits files here too; asks for commands, MCP calls, the rest",
             Self::Plan => "reads only, changes nothing",
             Self::All => "asks only about a frozen path or when a hook says so",
         }
@@ -193,7 +193,12 @@ fn mode_options(
 fn mode_title(width: u16, palette: Palette) -> Line {
     let mut title = Line::styled("  ", Style::DEFAULT);
     title.push_text("mode", palette.style(Role::Text).bold());
-    title.truncated(width)
+    let mut full = title.clone();
+    full.push_text(
+        "  what a rule or an earlier \"always\" allows is not asked",
+        palette.style(Role::Dim),
+    );
+    first_fitting([full, title], width)
 }
 
 pub(crate) fn mode_menu(
