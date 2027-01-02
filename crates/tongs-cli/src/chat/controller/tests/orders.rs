@@ -733,7 +733,16 @@ impl World {
         }
     }
 
+    fn see_that_no_change_waits_undrawn(&mut self) {
+        let chat = &mut self.rig.chat;
+        if chat.pacer.wait(chat.local(chat.last), None).is_none() && !chat.ui.render().is_empty() {
+            self.faults
+                .push("the screen changed and no frame is due".to_owned());
+        }
+    }
+
     fn check(&mut self) {
+        self.see_that_no_change_waits_undrawn();
         if self.rig.chat.ending().is_some() {
             if self.rig.chat.ending() == Some(Exit::Ok) && !self.job.is_after_a_quit {
                 self.names_the_job("a quit");

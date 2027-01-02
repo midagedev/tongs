@@ -3224,6 +3224,25 @@ fn a_refused_switch_gives_what_was_typed_behind_it_back_as_a_draft() {
 }
 
 #[test]
+fn an_answer_that_comes_after_its_command_was_drawn_is_drawn_with_no_key_pressed() {
+    for (wake, drawn) in [
+        (
+            Wake::Server("endpoint  http://127.0.0.1:1\n".to_owned()),
+            "endpoint",
+        ),
+        (Wake::Said("the log is gone".to_owned()), "the log is gone"),
+    ] {
+        let mut rig = Rig::with_tree(Shown::default());
+        let before = rig.run_until_quiet();
+        assert!(!before.contains(drawn), "{before}");
+        let now = rig.at();
+        rig.chat.wake(wake, now);
+        let text = rig.run_until_quiet();
+        assert!(text.contains(drawn), "{drawn:?} is not drawn:\n{text}");
+    }
+}
+
+#[test]
 fn a_refused_opening_gives_what_was_typed_while_it_opened_back_as_a_draft() {
     let mut rig = Rig::with_tree(Shown::default());
     rig.opening_two();
