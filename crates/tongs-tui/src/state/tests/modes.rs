@@ -498,7 +498,8 @@ fn mode_picker_moves_with_arrows_and_applies_on_enter() {
         "Down twice moves selection to plan: {rows:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("✓ ask")),
+        rows.iter()
+            .any(|row| row.starts_with("    ask") && row.trim_end().ends_with("in use")),
         "the mode in force stays marked while the cursor is elsewhere: {rows:?}"
     );
     assert_eq!(

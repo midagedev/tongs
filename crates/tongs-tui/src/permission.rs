@@ -35,10 +35,10 @@ impl ApprovalMode {
     #[must_use]
     pub const fn means(self) -> &'static str {
         match self {
-            Self::Ask => "asks before anything that changes something",
-            Self::Edits => "writes and moves in the folder run; commands and MCP calls ask",
-            Self::Plan => "nothing that changes anything runs, and nothing asks",
-            Self::All => "nothing asks",
+            Self::Ask => "asks before every change, command and MCP call",
+            Self::Edits => "edits files here; protected paths, commands and MCP calls ask",
+            Self::Plan => "reads only, changes nothing",
+            Self::All => "asks only about a frozen path or when a hook says so",
         }
     }
 
@@ -190,13 +190,9 @@ fn mode_options(
         .collect()
 }
 
-fn mode_title(shown: ApprovalMode, width: u16, palette: Palette) -> Line {
+fn mode_title(width: u16, palette: Palette) -> Line {
     let mut title = Line::styled("  ", Style::DEFAULT);
-    title.push_text("mode", palette.style(Role::Dim));
-    title.push_text(
-        &format!(" {}", shown.word()),
-        palette.style(Role::Text).bold(),
-    );
+    title.push_text("mode", palette.style(Role::Text).bold());
     title.truncated(width)
 }
 
@@ -209,7 +205,7 @@ pub(crate) fn mode_menu(
 ) -> Rows {
     let in_force = Some(mode_index(shown));
     Rows {
-        title: mode_title(shown, width, palette),
+        title: mode_title(width, palette),
         options: mode_options(
             modes,
             |index| Mark::of(index, cursor, in_force),
@@ -228,12 +224,12 @@ pub(crate) fn mode_rows(
     palette: Palette,
 ) -> Vec<Line> {
     let in_force = mode_index(shown);
-    let mut rows = vec![mode_title(shown, width, palette)];
+    let mut rows = vec![mode_title(width, palette)];
     rows.extend(mode_options(
         modes,
         |index| {
             if index == in_force {
-                Mark::Answered
+                Mark::InForce
             } else {
                 Mark::Plain
             }

@@ -143,7 +143,7 @@ fn a_shorter_terminal_redraws_the_open_menu_at_once_and_a_taller_one_shows_it_wh
         "the selected row is on the 8-row screen: {shrunk:?}"
     );
     assert!(
-        shrunk.first().is_some_and(|row| row.contains("mode edits")),
+        shrunk.first().is_some_and(|row| row == "  mode"),
         "and the menu's title, with the room there is: {shrunk:?}"
     );
     check_the_screen(&mut term, "80x8 after 80x24", true);

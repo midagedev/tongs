@@ -73,7 +73,9 @@ fn up_and_down_move_the_cursor_and_enter_asks_for_the_mode_it_is_on() {
     assert_eq!(press(&mut s, KeyCode::Down), []);
     assert!(has(&s, "▸ plan"), "{:?}", rows(&s));
     assert!(
-        has(&s, "✓ edits"),
+        rows(&s)
+            .iter()
+            .any(|row| row.starts_with("    edits") && row.trim_end().ends_with("in use")),
         "the mode in force is still marked: {:?}",
         rows(&s)
     );
@@ -113,7 +115,11 @@ fn enter_on_the_model_menu_asks_for_the_switch_the_typed_line_asks_for() {
     );
     assert!(has(&s, "▸ local"), "the cursor starts on the engine in use");
     press(&mut s, KeyCode::Down);
-    assert!(has(&s, "▸ zai") && has(&s, "✓ local"), "{:?}", rows(&s));
+    assert!(
+        has(&s, "▸ zai") && has(&s, "    local  in use"),
+        "{:?}",
+        rows(&s)
+    );
     assert_eq!(
         press(&mut s, KeyCode::Enter),
         [Effect::SwitchEngine {
@@ -274,7 +280,9 @@ fn what_the_person_types_takes_the_keys_back_from_the_menu() {
     );
     assert!(s.menu.is_none());
     assert!(
-        committed(&mut s).iter().any(|row| row.contains("▸ edits")),
+        committed(&mut s)
+            .iter()
+            .any(|row| row.starts_with("    edits") && row.ends_with("  in use")),
         "the menu is in the transcript"
     );
 }
@@ -323,7 +331,9 @@ fn shift_tab_still_cycles_the_mode_and_the_cursor_follows_the_mode_in_force() {
         },
     );
     assert!(
-        has(&s, "▸ all") && !has(&s, "✓"),
+        rows(&s)
+            .iter()
+            .any(|row| row.starts_with("  ▸ all") && row.trim_end().ends_with("in use")),
         "the cursor went to the mode the host said: {:?}",
         rows(&s)
     );

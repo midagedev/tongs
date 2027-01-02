@@ -1,11 +1,11 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|  mode edits
- 1|    ask   asks before anything that cha…
- 2|  ▸ edits writes and moves in the folde…
- 3|    plan  nothing that changes anything…
- 4|    all   nothing asks
+ 0|  mode
+ 1|    ask    asks before every change, co…
+ 2|  ▸ edits  edits files here; pr…  in use
+ 3|    plan   reads only, changes nothing
+ 4|    all    asks only about a frozen pat…
  5|─────────────────────────── mode edits ─
  6|›
  7|  ↑↓ move  ⏎ choose       qwen3.8-27b q4

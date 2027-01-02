@@ -1,11 +1,11 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|  mode edits
- 1|    ask   asks before anything that changes something
- 2|  ▸ edits writes and moves in the folder run; commands and MCP calls ask
- 3|    plan  nothing that changes anything runs, and nothing asks
- 4|    all   nothing asks
+ 0|  mode
+ 1|    ask    asks before every change, command and MCP call
+ 2|  ▸ edits  edits files here; protected paths, commands and MCP calls ask  in use
+ 3|    plan   reads only, changes nothing
+ 4|    all    asks only about a frozen path or when a hook says so
  5|─────────────────────────────────────────────────────────────────── mode edits ─
  6|›
  7|  ↑↓ move  ⏎ choose  esc close               qwen3.8-27b q4 · 44k/131k ctx (33%)

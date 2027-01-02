@@ -1237,7 +1237,7 @@ pub(crate) fn theme_menu(width: u16, palette: Palette, cursor: usize) -> Rows {
                 Role::Error,
                 Role::Keyword,
             ] {
-                let style = if mark == Mark::Cursor {
+                let style = if mark.picked() {
                     preview.on(role, Tint::Selected)
                 } else {
                     preview.style(role)
