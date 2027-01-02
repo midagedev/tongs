@@ -15,10 +15,8 @@ pub fn said_of(text: &str, exit: Option<i32>) -> Said {
     })
 }
 
-// WHY: the row of a call is read from the result's text in the chat that ran it and in a reopened one alike, so the two
-// do not differ. A job is read only from a result that is no more than the job's own line: under a status a command may
-// have printed the same words.
-#[must_use]
+// WHY: live and reopened rows are both read here, so they do not differ. A job is read only from a result that is no
+// more than the job's line: under a status a command may have printed the same words.
 pub(crate) fn said_in(text: &str) -> Option<Said> {
     let (has_stop, rest) = after_stop_line(text);
     if has_stop && rest.is_empty() {
