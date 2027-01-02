@@ -2389,7 +2389,7 @@ async fn a_failed_command_shows_what_a_hook_left_of_its_output_and_invents_no_jo
         .enumerate()
         .map(|(at, (command, _))| {
             let arguments = serde_json::json!({ "command": command }).to_string();
-            Reply::tool_call(ToolCallReply::new(&format!("c{at}"), "shell", &arguments))
+            Reply::tool_call(ToolCallReply::new(format!("c{at}"), "shell", &arguments))
         })
         .collect();
     replies.push(Reply::text("done"));
