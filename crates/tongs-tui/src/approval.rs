@@ -367,6 +367,9 @@ enum DiffItem<'d> {
         number: Option<u32>,
         body: Cow<'d, str>,
     },
+    Mark {
+        text: Cow<'d, str>,
+    },
 }
 
 fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
@@ -378,6 +381,13 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
             lines = parse_hunk_header(raw);
             items.push(DiffItem::Hunk {
                 at: lines.map(|(_, new)| new),
+            });
+            continue;
+        }
+        // WHY: `\ No newline at end of file` speaks of the row above it and is no line of either file.
+        if raw.starts_with('\\') {
+            items.push(DiffItem::Mark {
+                text: clean_cow(raw),
             });
             continue;
         }
@@ -528,6 +538,13 @@ impl DiffLook {
             (None, None) => Line::styled("⋮", dim),
         };
         Hung::flush(line)
+    }
+
+    fn mark(&self, text: &str) -> Hung {
+        let hang = Line::styled(&" ".repeat(usize::from(self.code_from())), Style::DEFAULT);
+        let mut line = hang.clone();
+        line.push_text(text, self.palette.style(Role::Dim));
+        Hung { line, hang }
     }
 
     fn runs<'b>(&self, side: Side, body: &'b str, state: &mut Sides) -> Vec<(&'b str, Role)> {
@@ -683,9 +700,11 @@ impl<'d> DiffRows<'d> {
             }
             at
         };
-        let added = run_from(at, Side::Removed);
+        let removed = run_from(at, Side::Removed);
+        let is_marked = matches!(self.items.get(removed), Some(DiffItem::Mark { .. }));
+        let added = removed + usize::from(is_marked);
         Block {
-            removed: at..added,
+            removed: at..removed,
             added: added..run_from(added, Side::Added),
         }
     }
@@ -693,7 +712,7 @@ impl<'d> DiffRows<'d> {
     fn changed(&self, block: &Block, at: usize) -> Option<(usize, usize)> {
         let body = |at: usize| match self.items.get(at) {
             Some(DiffItem::Row { body, .. }) => Some(body.as_ref()),
-            Some(DiffItem::Hunk { .. }) | None => None,
+            Some(DiffItem::Hunk { .. } | DiffItem::Mark { .. }) | None => None,
         };
         let other = block.other(at)?;
         let is_old = at < other;
@@ -721,6 +740,11 @@ impl<'d> DiffRows<'d> {
                         out.push(self.look.gap(*line));
                     }
                 }
+                DiffItem::Mark { text } => {
+                    if at >= from {
+                        out.push(self.look.mark(text));
+                    }
+                }
                 DiffItem::Row { side, number, body } => {
                     if *side == Side::Removed && at >= block.added.end {
                         block = self.block_at(at);
@@ -744,6 +768,10 @@ impl<'d> DiffRows<'d> {
         };
         self.items.iter().map(move |item| match item {
             DiffItem::Hunk { at } => wrap_cells(&plain.gap(*at).line, &Line::new(), width).len(),
+            DiffItem::Mark { text } => {
+                let row = plain.mark(text);
+                wrap_cells(&row.line, &row.hang, width).len()
+            }
             DiffItem::Row { side, number, body } => {
                 if display_width(body).saturating_add(plain.code_from()) <= width {
                     return 1;
@@ -2675,7 +2703,6 @@ mod tests {
             "{rows:?}"
         );
     }
-}
 
     #[test]
     fn the_mark_of_a_file_with_no_last_newline_has_no_number_and_takes_none() {
@@ -2723,3 +2750,4 @@ mod tests {
             Some("  … 13 more lines not shown")
         );
     }
+}
