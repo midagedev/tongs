@@ -5,7 +5,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   parser test fail?
 
 · thought: Look at …
-✗ shell  exit 101
+✗ shell c…  exit 101
 
 The parser fails on
 the empty input

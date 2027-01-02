@@ -78,28 +78,41 @@ pub(crate) struct Rows {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mark {
     Cursor,
+    CursorInForce,
     InForce,
-    Answered,
     Plain,
 }
 
+const IN_USE: &str = "in use";
+
+const LEAST_SAID: u16 = 6;
+
 impl Mark {
     pub(crate) fn of(index: usize, cursor: usize, in_force: Option<usize>) -> Mark {
-        if index == cursor {
-            Mark::Cursor
-        } else if in_force == Some(index) {
-            Mark::InForce
-        } else {
-            Mark::Plain
+        match (index == cursor, in_force == Some(index)) {
+            (true, true) => Mark::CursorInForce,
+            (true, false) => Mark::Cursor,
+            (false, true) => Mark::InForce,
+            (false, false) => Mark::Plain,
+        }
+    }
+
+    pub(crate) const fn picked(self) -> bool {
+        match self {
+            Mark::Cursor | Mark::CursorInForce => true,
+            Mark::InForce | Mark::Plain => false,
+        }
+    }
+
+    const fn in_force(self) -> bool {
+        match self {
+            Mark::CursorInForce | Mark::InForce => true,
+            Mark::Cursor | Mark::Plain => false,
         }
     }
 
     const fn glyph(self) -> &'static str {
-        match self {
-            Mark::Cursor | Mark::Answered => "▸ ",
-            Mark::InForce => "✓ ",
-            Mark::Plain => "  ",
-        }
+        if self.picked() { "▸ " } else { "  " }
     }
 }
 
@@ -112,8 +125,8 @@ pub(crate) fn option_row(
     width: u16,
     palette: Palette,
 ) -> Line {
-    let picked = mark == Mark::Cursor;
-    let (space, mark_style, name_style, says_style) = if picked {
+    let picked = mark.picked();
+    let (space, accent, name_style, says_style) = if picked {
         (
             palette.surface_style(Tint::Selected),
             palette.on(Role::Accent, Tint::Selected).bold(),
@@ -123,7 +136,7 @@ pub(crate) fn option_row(
     } else {
         (
             Style::DEFAULT,
-            palette.style(Role::Text),
+            palette.style(Role::Accent).bold(),
             palette.style(Role::Text),
             palette.style(Role::Dim),
         )
@@ -131,18 +144,30 @@ pub(crate) fn option_row(
     let name = clean(name);
     let pad = usize::from(name_cells.saturating_sub(display_width(&name)));
     let mut line = Line::styled("  ", space);
-    line.push_text(mark.glyph(), mark_style);
+    line.push_text(mark.glyph(), accent);
     line.push_text(&name, name_style);
     line.push_text(&" ".repeat(pad), space);
     if let Some(middle) = middle {
         line.push_text("  ", space);
         line.append(middle);
     }
-    if !says.is_empty() {
-        let gap = if middle.is_some() { "  " } else { " " };
-        line.push_text(&format!("{gap}{says}"), says_style);
+    let word = if mark.in_force() {
+        display_width(IN_USE) + 2
+    } else {
+        0
+    };
+    let room = width.saturating_sub(word);
+    if !says.is_empty() && line.width() + LEAST_SAID < room {
+        line.push_text(&format!("  {says}"), says_style);
     }
-    let mut line = line.truncated(width);
+    let mut line = if mark.in_force() {
+        let mut kept = line.truncated(room);
+        kept.push_text("  ", space);
+        kept.push_text(IN_USE, accent);
+        kept.truncated(width)
+    } else {
+        line.truncated(width)
+    };
     if picked {
         line.pad_surface(width, Tint::Selected, palette);
     }
@@ -196,11 +221,7 @@ mod tests {
     fn the_three_menus_draw_the_cursor_row_with_one_look() {
         let palette = dark();
         let width = 60;
-        let engines: Vec<Engine> = ["fast", "local", "zai"]
-            .map(|name| Engine {
-                name: name.to_owned(),
-            })
-            .to_vec();
+        let engines: Vec<Engine> = ["fast", "local", "zai"].map(Engine::named).to_vec();
         let menus = [
             (
                 "/mode",
@@ -273,7 +294,7 @@ mod tests {
         let (_, mode, _) = &menus[0];
         let forced = mode.options.get(1).expect("the mode in force");
         assert!(
-            forced.plain().starts_with("  ✓ edits"),
+            forced.plain().starts_with("    edits") && forced.plain().ends_with("  in use"),
             "{:?}",
             forced.plain()
         );
@@ -282,8 +303,38 @@ mod tests {
                 .spans()
                 .iter()
                 .all(|span| span.style().bg == Color::Default),
-            "the `✓` row has no band"
+            "the row in use has no band"
         );
+    }
+
+    #[test]
+    fn the_row_in_use_says_so_at_every_width_that_holds_the_words_and_cuts_its_sentence_first() {
+        let row = |mark, width| {
+            option_row(
+                mark,
+                "edits",
+                5,
+                None,
+                ApprovalMode::Edits.means(),
+                width,
+                dark(),
+            )
+            .plain()
+        };
+        assert_eq!(
+            row(Mark::InForce, 80),
+            "    edits  edits here; asks for commands, MCP, outside, protected paths  in use"
+        );
+        assert_eq!(row(Mark::InForce, 30), "    edits  edits here…  in use");
+        assert_eq!(row(Mark::CursorInForce, 17), "  ▸ edits  in use");
+        assert!(!row(Mark::Cursor, 80).contains("in use"));
+        for width in 0..=90 {
+            for mark in [Mark::CursorInForce, Mark::InForce] {
+                let row = row(mark, width).trim_end().to_owned();
+                assert!(display_width(&row) <= width, "{width}: {row:?}");
+                assert!(width < 8 || row.ends_with("in use"), "{width}: {row:?}");
+            }
+        }
     }
 
     #[test]
@@ -347,8 +398,9 @@ mod tests {
     }
 
     #[test]
-    fn a_row_marks_the_cursor_over_the_choice_in_force() {
-        assert_eq!(Mark::of(2, 2, Some(2)), Mark::Cursor);
+    fn a_row_marks_the_cursor_and_the_choice_in_force_apart() {
+        assert_eq!(Mark::of(2, 2, Some(2)), Mark::CursorInForce);
+        assert_eq!(Mark::of(2, 2, Some(1)), Mark::Cursor);
         assert_eq!(Mark::of(2, 1, Some(2)), Mark::InForce);
         assert_eq!(Mark::of(0, 1, Some(2)), Mark::Plain);
         assert_eq!(Mark::of(0, 1, None), Mark::Plain);

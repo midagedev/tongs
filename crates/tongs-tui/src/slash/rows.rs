@@ -1,6 +1,6 @@
 use std::iter;
 
-use super::{Name, Offer, ShellWhy, Why, completed};
+use super::{Group, Name, Offer, ShellWhy, Why, completed};
 use crate::cards::{card_head, wrap_pieces};
 use crate::esc::Keys;
 use crate::event::{
@@ -14,7 +14,7 @@ use crate::show::ShowKey;
 use crate::speed::{Figures, StatsCard, wait_words};
 use crate::style::{Palette, Role, Scheme, Style, Tint};
 use crate::text::Line;
-use crate::width::{clean, display_width, truncate_boundary, wrap_words};
+use crate::width::{clean, display_width, exact, truncate_boundary, wrap_words};
 
 const ESCAPE: (&str, &str) = ("//WORD", "send /WORD as a message, not as a command");
 
@@ -66,13 +66,37 @@ impl Card {
 }
 
 pub(crate) fn help_rows(echoed: bool, width: u16, palette: Palette) -> Vec<Line> {
-    let entries: Vec<(String, &str)> = Name::ALL
+    let entry = |name: &Name| Entry {
+        term: name.usage(),
+        says: name.help(),
+        key: name.key(),
+    };
+    let escape = Entry {
+        term: ESCAPE.0.to_owned(),
+        says: ESCAPE.1,
+        key: None,
+    };
+    let all: Vec<Entry> = Name::ALL
         .iter()
-        .map(|name| (name.usage(), name.help()))
-        .chain(iter::once((ESCAPE.0.to_owned(), ESCAPE.1)))
+        .map(entry)
+        .chain(iter::once(escape.clone()))
         .collect();
-    let head = Card::Help.head(echoed, width, palette);
-    entry_rows(head, &entries, width, palette)
+    let columns = Columns::of(&all, width);
+    let mut rows = vec![Card::Help.head(echoed, width, palette)];
+    for group in Group::ALL {
+        rows.push(Line::styled(
+            &truncate_boundary(group.title(), width),
+            palette.style(Role::Accent).bold(),
+        ));
+        let named = Name::ALL
+            .iter()
+            .filter(|name| name.group() == group)
+            .map(entry);
+        for one in named.chain((group == Group::Other).then(|| escape.clone())) {
+            rows.extend(columns.rows(&one, palette));
+        }
+    }
+    rows
 }
 
 // WHY: the idle hint row names its keys first and in this order, and a test holds every key of that row to a row here, so
@@ -105,56 +129,94 @@ pub(crate) const fn key_card(keys: Keys) -> [(&'static str, &'static str); 11] {
 const KEYS_ABOUT: &str = "the keys (`tongs chat --help` lists them all)";
 
 pub(crate) fn key_rows(keys: Keys, width: u16, palette: Palette) -> Vec<Line> {
-    let entries: Vec<(String, &str)> = key_card(keys)
+    let entries: Vec<Entry> = key_card(keys)
         .iter()
-        .map(|(key, what)| ((*key).to_owned(), *what))
+        .map(|(key, what)| Entry {
+            term: (*key).to_owned(),
+            says: what,
+            key: None,
+        })
         .collect();
     let head = Line::styled(
         &truncate_boundary(KEYS_ABOUT, width),
         palette.style(Role::Dim),
     );
-    entry_rows(head, &entries, width, palette)
-}
-
-fn entry_rows(head: Line, entries: &[(String, &str)], width: u16, palette: Palette) -> Vec<Line> {
-    let first = entries
-        .iter()
-        .map(|(usage, _)| display_width(usage))
-        .max()
-        .unwrap_or(0);
-    let beside = width.saturating_sub(INDENT + first + GAP);
+    let columns = Columns::of(&entries, width);
     let mut rows = vec![head];
-    for (usage, help) in entries {
-        if beside >= MIN_HELP {
-            let mut says = wrap_words(help, beside).into_iter();
-            let mut row = Line::new();
-            row.push_text(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
-            row.push_text(usage, palette.style(Role::Text));
-            let pad = first.saturating_sub(display_width(usage)) + GAP;
-            row.push_text(&" ".repeat(usize::from(pad)), Style::DEFAULT);
-            row.push_text(&says.next().unwrap_or_default(), palette.style(Role::Dim));
-            rows.push(row);
-            for more in says {
-                let mut row = Line::new();
-                let lead = INDENT + first + GAP;
-                row.push_text(&" ".repeat(usize::from(lead)), Style::DEFAULT);
-                row.push_text(&more, palette.style(Role::Dim));
-                rows.push(row);
-            }
-        } else {
-            let mut row = Line::new();
-            row.push_text(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
-            row.push_text(usage, palette.style(Role::Text));
-            rows.push(row);
-            for more in wrap_words(help, width.saturating_sub(2 * INDENT)) {
-                let mut row = Line::new();
-                row.push_text(&" ".repeat(usize::from(2 * INDENT)), Style::DEFAULT);
-                row.push_text(&more, palette.style(Role::Dim));
-                rows.push(row);
-            }
-        }
+    for entry in &entries {
+        rows.extend(columns.rows(entry, palette));
     }
     rows
+}
+
+#[derive(Clone)]
+struct Entry {
+    term: String,
+    says: &'static str,
+    key: Option<&'static str>,
+}
+
+struct Columns {
+    width: u16,
+    term: u16,
+    keyed: u16,
+}
+
+impl Columns {
+    fn of(entries: &[Entry], width: u16) -> Self {
+        let term = entries
+            .iter()
+            .map(|entry| display_width(&entry.term))
+            .max()
+            .unwrap_or(0);
+        let keyed = entries
+            .iter()
+            .filter(|entry| entry.key.is_some())
+            .map(|entry| display_width(entry.says))
+            .max()
+            .unwrap_or(0);
+        Self { width, term, keyed }
+    }
+
+    fn rows(&self, entry: &Entry, palette: Palette) -> Vec<Line> {
+        let spaces = |cells: u16| Line::styled(&" ".repeat(usize::from(cells)), Style::DEFAULT);
+        let lead = INDENT + self.term + GAP;
+        let beside = self.width.saturating_sub(lead);
+        let dim = palette.style(Role::Dim);
+        let mut row = spaces(INDENT);
+        row.push_text(&entry.term, palette.style(Role::Text));
+        let (mut rows, under, room) = if beside >= MIN_HELP {
+            (Vec::new(), lead, beside)
+        } else {
+            (
+                vec![std::mem::take(&mut row)],
+                2 * INDENT,
+                self.width.saturating_sub(2 * INDENT),
+            )
+        };
+        let says = wrap_words(entry.says, room);
+        let last = says.len().saturating_sub(1);
+        for (index, text) in says.iter().enumerate() {
+            let mut line = std::mem::take(&mut row);
+            line.append(&spaces(under.saturating_sub(line.width())));
+            line.push_text(text, dim);
+            if index == last
+                && let Some(key) = entry.key
+            {
+                let column = under + self.keyed + GAP;
+                if column + display_width(key) <= self.width {
+                    line.append(&spaces(column.saturating_sub(line.width())));
+                } else if line.width() + GAP + display_width(key) > self.width {
+                    rows.push(std::mem::replace(&mut line, spaces(under)));
+                } else {
+                    line.append(&spaces(GAP));
+                }
+                line.push_text(key, dim);
+            }
+            rows.push(line);
+        }
+        rows
+    }
 }
 
 pub(crate) fn model_rows(
@@ -200,29 +262,40 @@ pub(crate) fn engine_menu(
     width: u16,
     palette: Palette,
 ) -> Rows {
-    let ash = palette.style(Role::Dim);
-    let text = palette.style(Role::Text);
-    let faint = palette.style(Role::Faint);
-    let mut title = Line::styled("  ", Style::DEFAULT);
-    title.push_text("model", ash);
-    title.push_text(&format!(" {}", clean(model)), text.bold());
-    title.push_text(" · ", faint);
-    title.push_text("engine ", ash);
-    title.push_text(&clean(engine), text);
-    if let Some(chosen) = chosen {
-        title.push_text(&format!(" (config: {})", clean(chosen)), ash);
-    }
     let in_force = chosen.and_then(|chosen| engines.iter().position(|e| e.name == chosen));
+    let mut title = Line::styled("  ", Style::DEFAULT);
+    title.push_text("model", palette.style(Role::Text).bold());
+    if in_force.is_none() {
+        title.push_text(
+            &format!(" {} · engine {}", clean(model), clean(engine)),
+            palette.style(Role::Dim),
+        );
+    }
+    let name_cells = engines
+        .iter()
+        .map(|engine| display_width(&clean(&engine.name)))
+        .max()
+        .unwrap_or(0);
     let options = engines
         .iter()
         .enumerate()
         .map(|(index, engine)| {
+            let served = if in_force == Some(index) {
+                Some(model)
+            } else {
+                engine.model.as_deref()
+            };
+            let says: Vec<String> = [served, engine.host.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(clean)
+                .collect();
             option_row(
                 Mark::of(index, cursor, in_force),
                 &engine.name,
-                0,
+                name_cells,
                 None,
-                "",
+                &says.join(" · "),
                 width,
                 palette,
             )
@@ -502,7 +575,7 @@ fn push_hooks_wide(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette:
     let matcher_col = hooks
         .iter()
         .filter_map(|h| h.matcher.as_deref())
-        .map(|m| display_width(&clean(m)))
+        .map(|m| display_width(&clean(&exact(m))))
         .max()
         .unwrap_or(0);
     let badge = "  failed last run";
@@ -510,7 +583,7 @@ fn push_hooks_wide(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette:
     for hook in hooks {
         let name = flat(&hook.name);
         let event = flat(&hook.event);
-        let cmd = flat(&hook.command);
+        let cmd = exact(&hook.command);
         let mut row = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
         row.push_text(&name, text);
         let pad_name = name_col.saturating_sub(display_width(&clean(&name))) + GAP;
@@ -527,7 +600,7 @@ fn push_hooks_wide(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette:
         let pad_event = event_col.saturating_sub(display_width(&clean(&event))) + GAP;
         row.push_text(&" ".repeat(usize::from(pad_event)), Style::DEFAULT);
         if matcher_col > 0 {
-            let m = hook.matcher.as_deref().map(flat).unwrap_or_default();
+            let m = hook.matcher.as_deref().map(exact).unwrap_or_default();
             if !m.is_empty() {
                 row.push_text(&m, code);
             }
@@ -558,7 +631,7 @@ fn push_hooks_narrow(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palett
     for hook in hooks {
         let name = flat(&hook.name);
         let event = flat(&hook.event);
-        let cmd = flat(&hook.command);
+        let cmd = exact(&hook.command);
         let mut head = Line::styled(&pad1, Style::DEFAULT);
         head.push_text(&name, text);
         if hook.project {
@@ -567,7 +640,7 @@ fn push_hooks_narrow(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palett
         }
         head.push_text(" · ", faint);
         head.push_text(&event, ash);
-        let matcher_on_head = hook.matcher.as_deref().map(flat).filter(|m| !m.is_empty());
+        let matcher_on_head = hook.matcher.as_deref().map(exact).filter(|m| !m.is_empty());
         let mut separate_matcher = None;
         if let Some(m) = matcher_on_head {
             if head.width() + 3 + display_width(&clean(&m)) <= width {
@@ -1237,7 +1310,7 @@ pub(crate) fn theme_menu(width: u16, palette: Palette, cursor: usize) -> Rows {
                 Role::Error,
                 Role::Keyword,
             ] {
-                let style = if mark == Mark::Cursor {
+                let style = if mark.picked() {
                     preview.on(role, Tint::Selected)
                 } else {
                     preview.style(role)
@@ -1278,7 +1351,7 @@ fn theme_preview_row(width: u16, palette: Palette) -> Line {
     line.push_text(" ", Style::DEFAULT);
     line.push_text(" -del ", palette.on(Role::Error, Tint::DiffDel));
     line.push_text("  ", Style::DEFAULT);
-    line.push_text("94% warm", palette.style(Role::Accent).bold());
+    line.push_text("94% cached", palette.style(Role::Accent).bold());
     line.truncated(width)
 }
 
@@ -1334,6 +1407,9 @@ pub(crate) fn command_popup_rows(
         let pad = col.saturating_sub(display_width(usage)) + 2;
         line.push_text(&" ".repeat(usize::from(pad)), space_style);
         line.push_text(name.help(), dim_style);
+        if let Some(key) = name.key() {
+            line.push_text(&format!("  {key}"), dim_style);
+        }
         let mut line = line.truncated(width);
         if selected {
             line.pad_surface(width, Tint::Selected, palette);

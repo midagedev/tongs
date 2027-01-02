@@ -147,7 +147,7 @@ impl World {
     fn new() -> Self {
         let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
         rig.chat.engines(
-            vec!["fast".to_owned(), "zai".to_owned()],
+            ["fast", "zai"].map(Engine::named).to_vec(),
             Some("fast".to_owned()),
         );
         let mut world = Self {

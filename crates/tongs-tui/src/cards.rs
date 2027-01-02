@@ -4,11 +4,13 @@ use crate::art::Art;
 use crate::event::{Cost, Held, KeptTurn, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage};
 use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::link;
+use crate::mcp_call::{shown_name, shown_target};
 use crate::meter::{at_most, format_tokens, push_estimate};
 use crate::status::elapsed;
+use crate::stop_check::stop_check_rows;
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::{Line, Span, first_fitting};
-use crate::width::{clean, display_width, truncate_boundary, wrap_words};
+use crate::width::{clean, display_width, exact, truncate_boundary, wrap_words};
 
 const WORDMARK: &str = "tongs";
 const SERVED_GAP: &str = " ∙ ";
@@ -264,7 +266,7 @@ pub(crate) enum ForkNote {
 }
 
 pub(crate) fn fork_rows(from_turn: u32, note: ForkNote, width: u16, palette: Palette) -> Vec<Line> {
-    let span = usize::from(width.min(72));
+    let span = usize::from(width);
     let mut rule = Line::new();
     if span >= 3 {
         rule.push_text("──", palette.style(Role::Faint));
@@ -274,7 +276,7 @@ pub(crate) fn fork_rows(from_turn: u32, note: ForkNote, width: u16, palette: Pal
         rule.push_text("┬", palette.style(Role::Accent).bold());
     }
     let note = match note {
-        ForkNote::Kept(Some(kept)) => Some(format!("{} kept warm", format_tokens(kept))),
+        ForkNote::Kept(Some(kept)) => Some(format!("{} cached", format_tokens(kept))),
         ForkNote::Kept(None) | ForkNote::Shares(None) => None,
         ForkNote::Shares(Some(shared)) => Some(format!("shares {} tokens", format_tokens(shared))),
     };
@@ -311,7 +313,7 @@ pub(crate) fn compaction_rows(
     width: u16,
     palette: Palette,
 ) -> Vec<Line> {
-    let span = usize::from(width.min(72));
+    let span = usize::from(width);
     let mut rule = Line::new();
     if span >= 3 {
         rule.push_text("──", palette.style(Role::Faint));
@@ -337,8 +339,9 @@ pub(crate) fn compaction_rows(
             + [summary, read]
                 .into_iter()
                 .flatten()
-                .map(|note| 3 + display_width(note))
-                .sum::<u16>()
+                .fold(0u16, |sum, note| {
+                    sum.saturating_add(3 + display_width(note))
+                })
     };
     let mut branch = Line::styled(lead, palette.style(Role::Accent).bold());
     if let Some((words, summary, read)) = forms.iter().find(|form| size(form) <= width) {
@@ -418,7 +421,8 @@ pub(crate) fn stopped_line(
     forms.push(vec![fact]);
     let width_of = |form: &[String]| {
         let seps = u16::try_from(form.len().saturating_sub(1)).unwrap_or(u16::MAX);
-        form.iter().map(|piece| display_width(piece)).sum::<u16>() + 3 * seps
+        let widths = form.iter().map(|piece| display_width(piece));
+        widths.fold(3 * seps, u16::saturating_add)
     };
     let shortest = vec![verb.to_owned()];
     let pieces = forms
@@ -447,15 +451,15 @@ pub(crate) fn switched_line(
     let label = clean(label);
     let priced = match price.cost() {
         Cost::Warm(Tail::Nothing) => Some((
-            "warm: nothing to re-read".to_owned(),
-            "warm".to_owned(),
+            "cached: nothing to reload".to_owned(),
+            "cached".to_owned(),
             Role::Accent,
         )),
         Cost::Warm(Tail::Reads(reread)) => {
             let tokens = at_most(reread.tokens);
             Some((
-                format!("warm: next turn re-reads {tokens}"),
-                format!("warm, re-reads {tokens}"),
+                format!("cached: next turn reloads {tokens}"),
+                format!("cached, reloads {tokens}"),
                 Role::Accent,
             ))
         }
@@ -465,8 +469,8 @@ pub(crate) fn switched_line(
                 .seconds
                 .map_or(String::new(), |s| format!(" ~ {s} s"));
             Some((
-                format!("next turn re-reads {tokens}{secs}"),
-                format!("re-reads {tokens}"),
+                format!("next turn reloads {tokens}{secs}"),
+                format!("reloads {tokens}"),
                 Role::Cold,
             ))
         }
@@ -519,7 +523,7 @@ pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Lin
     let count = format_tokens(read.reread);
     let quote = read.quoted.map(|quoted| {
         if quoted.0 == 0 {
-            "quoted warm".to_owned()
+            "quoted cached".to_owned()
         } else {
             format!("quoted {}", at_most(quoted))
         }
@@ -530,7 +534,7 @@ pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Lin
             line.push_text(word, palette.style(Role::Text));
             line.push_text(" ", palette.style(Role::Text));
         }
-        line.push_text("re-read ", palette.style(Role::Dim));
+        line.push_text("reloaded ", palette.style(Role::Dim));
         line.push_text(&count, palette.style(Role::Cold));
         if let Some(quote) = quote {
             line.push_text(" · ", palette.style(Role::Faint));
@@ -636,6 +640,9 @@ const CHECK_ROWS: usize = 3;
 const NOTE_LEAD: u16 = 8;
 
 pub(crate) fn check_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    if let Some(rows) = stop_check_rows(text, CHECK_ROWS, width, palette) {
+        return rows;
+    }
     let dim = palette.style(Role::Dim);
     let room = width.saturating_sub(NOTE_LEAD).max(1);
     let mut pieces = wrap_pieces(&[(text.to_owned(), dim)], room);
@@ -691,27 +698,25 @@ pub(crate) fn resume_card(
         kept: Some(kept),
         seconds,
     };
-    let (state, role, short) = match price.cost() {
-        Cost::Warm(_) => ("engine warm", Role::Accent, "warm"),
-        Cost::Cold(_) => ("engine cold", Role::Cold, "cold"),
+    let reread = at_most(will_reread);
+    let (label, role, reload) = match price.cost() {
+        Cost::Warm(Tail::Nothing) => ("cached", Role::Accent, "nothing to reload".to_owned()),
+        Cost::Warm(Tail::Reads(_)) => ("cached", Role::Accent, format!("reload {reread}")),
+        Cost::Cold(_) => ("not cached", Role::Cold, format!("reload {reread}")),
         Cost::Unknown => return vec![head.truncated(width)],
     };
     let kept = format_tokens(kept);
-    let reread = at_most(will_reread);
     let secs = seconds.map_or(String::new(), |s| format!(" (~ {s} s)"));
     let forms = [
-        format!(" · {kept} tokens kept · re-read {reread}{secs}"),
-        format!(" · {kept} tokens kept · re-read {reread}"),
-        format!(" · {kept} kept · re-read {reread}"),
+        format!(" · {kept} tokens ready, {reload}{secs}"),
+        format!(" · {kept} tokens ready, {reload}"),
+        format!(" · {kept} ready, {reload}"),
     ];
-    let fits = |label: &str, form: &str| display_width(label) + display_width(form) + 2 <= width;
-    let (label, form) = forms
+    let form = forms
         .iter()
-        .map(|form| (state, form.as_str()))
-        .chain(forms.iter().map(|form| (short, form.as_str())))
-        .find(|(label, form)| fits(label, form))
+        .find(|form| display_width(label) + display_width(form) + 2 <= width)
         // WHY: where both numbers do not fit, the word alone: one number without the other says less than the word.
-        .unwrap_or((short, ""));
+        .map_or("", String::as_str);
     let mut line = Line::styled("  ", palette.style(Role::Text));
     line.push_text(label, palette.style(role));
     line.push_text(form, palette.style(Role::Dim));
@@ -721,7 +726,37 @@ pub(crate) fn resume_card(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ToolEnd {
     Outcome(ToolOutcome),
+    FailedAsSaidBelow,
     Unknown,
+}
+
+impl ToolEnd {
+    pub(crate) fn above(outcome: ToolOutcome, reason: Option<&Line>) -> ToolEnd {
+        match &outcome {
+            ToolOutcome::Failed { name }
+                if failed_by_name(name) && reason.is_some_and(|row| row.plain().contains(name)) =>
+            {
+                ToolEnd::FailedAsSaidBelow
+            }
+            ToolOutcome::Failed { .. }
+            | ToolOutcome::Done { .. }
+            | ToolOutcome::Rejected
+            | ToolOutcome::DeniedByRule
+            | ToolOutcome::DeniedByHook { .. }
+            | ToolOutcome::PlanMode
+            | ToolOutcome::NeedsApproval
+            | ToolOutcome::Frozen
+            | ToolOutcome::Cancelled
+            | ToolOutcome::Interrupted
+            | ToolOutcome::NotRun => ToolEnd::Outcome(outcome),
+        }
+    }
+}
+
+const FAILED_BY_NAME: &str = "failed: ";
+
+fn failed_by_name(name: &str) -> bool {
+    !name.is_empty() && failed_words(name).starts_with(FAILED_BY_NAME)
 }
 
 pub(crate) fn failed_words(name: &str) -> String {
@@ -732,13 +767,32 @@ pub(crate) fn failed_words(name: &str) -> String {
         "todo_text_not_one_line" => "item not one line".to_owned(),
         "todo_two_doing" => "two items doing".to_owned(),
         "todo_no_such_item" => "no such item".to_owned(),
-        other => format!("failed: {}", clean(other)),
+        other => format!("{FAILED_BY_NAME}{}", clean(other)),
     }
 }
 
+// WHY: wider than the cell that can be left, so the cut puts its `…` there.
+const NO_ROOM: &str = "  ";
+
+pub(crate) fn called(name: &Line, target: Option<&Line>, room: u16, palette: Palette) -> Line {
+    let mut line = name.clone();
+    let Some(target) = target.filter(|target| !target.is_empty()) else {
+        return line.truncated(room);
+    };
+    let left = room.saturating_sub(line.width());
+    if left >= 2 {
+        line.push_text(" ", palette.style(Role::Text));
+        line.append(&target.truncated(left - 1));
+    } else {
+        line.push_text(NO_ROOM, palette.style(Role::Code));
+    }
+    line.truncated(room)
+}
+
 fn target_line(tool: &str, target: &str, palette: Palette) -> Line {
+    let href = link::of_tool(tool, target);
     Line::from(
-        Span::new(target, palette.style(Role::Code)).with_arc_href(link::of_tool(tool, target)),
+        Span::new(&shown_target(tool, target), palette.style(Role::Code)).with_arc_href(href),
     )
 }
 
@@ -751,6 +805,7 @@ fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
             ("✗ ", Role::Error, format!("exit {code}"))
         }
         ToolEnd::Outcome(ToolOutcome::Failed { name }) => ("! ", Role::Error, failed_words(name)),
+        ToolEnd::FailedAsSaidBelow => ("! ", Role::Error, "failed".to_owned()),
         ToolEnd::Outcome(ToolOutcome::Rejected) => ("⊘ ", Role::Warn, "rejected".to_owned()),
         ToolEnd::Outcome(ToolOutcome::DeniedByRule) => {
             ("⊘ ", Role::Warn, "denied by rule".to_owned())
@@ -924,29 +979,24 @@ fn tool_denied_by_hook(
     let min_tail_w = sep_w + display_width(&min_denial);
 
     let mut line = Line::styled("⊘ ", palette.style(Role::Warn));
-    let name_line = Line::styled(&clean(name), palette.style(Role::Text).bold())
-        .truncated(width.saturating_sub(line.width()));
-    line.append(&name_line);
-
-    if let Some(cmd) = command.map(clean).filter(|s| !s.is_empty()) {
-        let cmd_w = display_width(&cmd);
-        let room_with_full = width.saturating_sub(line.width() + 1 + full_tail_w);
-        let room_with_min = width.saturating_sub(line.width() + 1 + min_tail_w);
-        let cmd_room = if cmd_w <= room_with_full {
-            cmd_w
-        } else if room_with_full >= 4 {
-            room_with_full
-        } else {
-            room_with_min
-        };
-        if cmd_room >= 4 {
-            let shown = Line::styled(&cmd, palette.style(Role::Code)).truncated(cmd_room);
-            if !shown.is_empty() {
-                line.push_text(" ", palette.style(Role::Text));
-                line.append(&shown);
-            }
-        }
-    }
+    let name_line = Line::styled(&clean(&shown_name(name)), palette.style(Role::Text).bold());
+    let target = command.map(|command| {
+        Line::styled(
+            &clean(&shown_target(name, command)),
+            palette.style(Role::Code),
+        )
+    });
+    let taken = line.width() + name_line.width() + 1;
+    let room_with_full = width.saturating_sub(taken + full_tail_w);
+    let room_with_min = width.saturating_sub(taken + min_tail_w);
+    let wanted = target.as_ref().map_or(0, Line::width);
+    let target_room = if wanted <= room_with_full || room_with_full >= 4 {
+        room_with_full
+    } else {
+        room_with_min
+    };
+    let room = (name_line.width() + 1 + target_room).min(width.saturating_sub(line.width()));
+    line.append(&called(&name_line, target.as_ref(), room, palette));
 
     let rem = width.saturating_sub(line.width());
     if rem > sep_w {
@@ -965,6 +1015,18 @@ fn tool_denied_by_hook(
         line.append(&denial_line);
     }
     line.truncated(width)
+}
+
+fn tail_line(role: Role, outcome: &str, time: &str, palette: Palette) -> Line {
+    let dim = palette.style(Role::Dim);
+    let outcome_style = if role == Role::Ok {
+        dim
+    } else {
+        palette.style(role)
+    };
+    let mut tail = Line::styled(outcome, outcome_style);
+    tail.push_text(time, dim);
+    tail
 }
 
 #[expect(
@@ -1002,27 +1064,21 @@ fn tool_done_extra(
         format!("  {time}")
     };
     let glyph_w = display_width(glyph);
-    let tail = if glyph_w + display_width(name) + display_width(&outcome) + display_width(&time)
-        <= width
-    {
-        format!("{outcome}{time}")
-    } else {
-        outcome
-    };
-    let name_line = Line::styled(name, palette.style(Role::Text).bold())
-        .truncated(width.saturating_sub(glyph_w + display_width(&tail)));
+    let shown_as = shown_name(name);
+    let fits = glyph_w + display_width(&shown_as) + display_width(&outcome) + display_width(&time)
+        <= width;
+    let time = if fits { time } else { String::new() };
+    let tail = tail_line(role, &outcome, &time, palette);
     let mut line = Line::styled(glyph, palette.style(role));
-    line.append(&name_line);
-    if let Some(command) = command {
-        let room = width.saturating_sub(line.width() + display_width(&tail) + 1);
-        let shown = target_line(name, command, palette).truncated(room);
-        if room >= 4 && !shown.is_empty() {
-            line.push_text(" ", palette.style(Role::Text));
-            line.append(&shown);
-        }
-    }
-    let tail_role = if role == Role::Ok { Role::Dim } else { role };
-    line.push_text(&tail, palette.style(tail_role));
+    line.append(&called(
+        &Line::styled(&shown_as, palette.style(Role::Text).bold()),
+        command
+            .map(|command| target_line(name, command, palette))
+            .as_ref(),
+        width.saturating_sub(glyph_w + tail.width()),
+        palette,
+    ));
+    line.append(&tail);
     line
 }
 
@@ -1040,7 +1096,8 @@ pub(crate) fn tool_done_sized(
     width: u16,
     palette: Palette,
 ) -> Line {
-    let Some(size) = size.filter(|s| !s.is_empty()) else {
+    let denied = matches!(end, ToolEnd::Outcome(ToolOutcome::DeniedByHook { .. }));
+    let Some(size) = size.filter(|s| !s.is_empty() && !denied) else {
         return tool_done_annotated(name, command, end, took, &[], tags, width, palette);
     };
     let (glyph, role, words) = tool_end_marks(end);
@@ -1059,36 +1116,33 @@ pub(crate) fn tool_done_sized(
     };
     let size_part = format!(" {size}");
     let glyph_w = display_width(glyph);
-    let name_w = display_width(name);
+    let shown_as = shown_name(name);
+    let name_w = display_width(&shown_as);
     let size_w = display_width(&size_part);
     let outcome_w = display_width(&outcome);
     let time_w = display_width(&time);
-    let (kept_size, tail) = if glyph_w + name_w + size_w + outcome_w + time_w <= width {
-        (size_part.as_str(), format!("{outcome}{time}"))
+    let (kept_size, time) = if glyph_w + name_w + size_w + outcome_w + time_w <= width {
+        (size_part.as_str(), time)
     } else if glyph_w + name_w + size_w + outcome_w <= width {
-        (size_part.as_str(), outcome)
+        (size_part.as_str(), String::new())
     } else {
-        ("", outcome)
+        ("", String::new())
     };
-    let reserved = glyph_w + display_width(kept_size) + display_width(&tail);
-    let name_line = Line::styled(name, palette.style(Role::Text).bold())
-        .truncated(width.saturating_sub(reserved));
+    let tail = tail_line(role, &outcome, &time, palette);
+    let reserved = glyph_w + display_width(kept_size) + tail.width();
     let mut line = Line::styled(glyph, palette.style(role));
-    line.append(&name_line);
-    if let Some(command) = command {
-        let room = width
-            .saturating_sub(line.width() + display_width(kept_size) + display_width(&tail) + 1);
-        let shown = target_line(name, command, palette).truncated(room);
-        if room >= 4 && !shown.is_empty() {
-            line.push_text(" ", palette.style(Role::Text));
-            line.append(&shown);
-        }
-    }
+    line.append(&called(
+        &Line::styled(&shown_as, palette.style(Role::Text).bold()),
+        command
+            .map(|command| target_line(name, command, palette))
+            .as_ref(),
+        width.saturating_sub(reserved),
+        palette,
+    ));
     if !kept_size.is_empty() {
         line.push_text(kept_size, palette.style(Role::Dim));
     }
-    let tail_role = if role == Role::Ok { Role::Dim } else { role };
-    line.push_text(&tail, palette.style(tail_role));
+    line.append(&tail);
     line
 }
 
@@ -1142,7 +1196,7 @@ fn unique_path_suffixes(tool: &str, raw: &[String]) -> Vec<Target> {
     let mut unique: Vec<(String, Option<String>)> = Vec::new();
     let mut hrefs = Vec::new();
     for entry in raw {
-        let cleaned = clean(entry);
+        let cleaned = clean(&exact(entry));
         let (path_part, range_part) = split_read_range(&cleaned);
         let normalized = if path_part == "/" {
             "/".to_owned()
@@ -1230,7 +1284,7 @@ fn parse_quoted_grep(target: &str) -> Option<(&str, Option<&str>)> {
 fn grep_fold_targets(raw: &[String]) -> (Vec<Target>, Option<String>) {
     let cleaned: Vec<String> = raw
         .iter()
-        .map(|entry| clean(entry))
+        .map(|entry| clean(&exact(entry)))
         .filter(|entry| !entry.is_empty())
         .collect();
     if cleaned.is_empty() {
@@ -1701,10 +1755,10 @@ mod tests {
         assert_eq!(
             compaction_text(9, Some(1_200), Some(84_000), 100),
             [
-                rule(72),
+                rule(100),
                 "  ╰─ compacted 9 turns · 1.2k summary · read 84k".to_owned()
             ],
-            "the rule is at most 72 cells, whatever the width; the counts are the engine's"
+            "the rule runs the width, as every other rule does; the counts are the engine's"
         );
         assert_eq!(
             compaction_text(1, Some(900), Some(84_000), 100)[1],
@@ -1852,14 +1906,14 @@ mod tests {
                 .map(Line::plain)
                 .collect()
         };
-        let wide = at(72);
+        let wide = at(100);
         assert!(
-            wide[0].starts_with("──┬───") && wide[0].chars().count() == 72,
-            "a rule with its branch point, as wide as the cap: {:?}",
+            wide[0].starts_with("──┬───") && wide[0].chars().count() == 100,
+            "a rule with its branch point, as wide as the screen: {:?}",
             wide[0]
         );
         assert_eq!(
-            wide[1], "  ╰─ branch from turn 2 · 12k kept warm",
+            wide[1], "  ╰─ branch from turn 2 · 12k cached",
             "the branch curls off and says where it starts and what the engine kept"
         );
         assert_eq!(at(30)[1], "  ╰─ branch from turn 2", "the note goes first");
@@ -2183,13 +2237,14 @@ mod tests {
         glyph.width() == Some(1) && glyph.width_cjk() == Some(1)
     }
 
-    const STILL_AMBIGUOUS: [(&str, &str); 22] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 24] = [
         ("title.rs", "·●"),
         ("approval.rs", "·…↑↓─│╭╰"),
         ("cards.rs", "·×–─┬┴╰○◐"),
         ("command.rs", "·…"),
         ("esc.rs", "⇧"),
         ("inspect.rs", "→"),
+        ("mcp_call.rs", "·"),
         ("jobs.rs", "·…↑↓"),
         ("layout.rs", "…↑"),
         ("markdown.rs", "•─▎▏"),
@@ -2201,6 +2256,7 @@ mod tests {
         ("shell.rs", "·…"),
         ("slash/rows.rs", "·—…"),
         ("status.rs", "·—•…─●"),
+        ("stop_check.rs", "…"),
         ("todo.rs", "·●—…"),
         ("text.rs", "…"),
         ("tree.rs", "·…↑↓─│└├○●"),
@@ -2358,13 +2414,13 @@ mod tests {
         let at = |width| switched_line(4, "fix parser", cold, width, palette()).plain();
         assert_eq!(
             at(80),
-            "↪ switched to turn 4 · fix parser · next turn re-reads up to 14k ~ 7 s"
+            "↪ switched to turn 4 · fix parser · next turn reloads up to 14k ~ 7 s"
         );
         assert_eq!(
             at(54),
-            "↪ switched to turn 4 · fix parser · re-reads up to 14k"
+            "↪ switched to turn 4 · fix parser · reloads up to 14k"
         );
-        assert_eq!(at(44), "↪ switched to turn 4 · re-reads up to 14k");
+        assert_eq!(at(44), "↪ switched to turn 4 · reloads up to 14k");
         assert_eq!(at(22), "↪ switched to turn 4");
         assert_eq!(at(10).chars().last(), Some('…'), "cut, and says so");
         let warm = Price {
@@ -2374,7 +2430,7 @@ mod tests {
         };
         assert_eq!(
             switched_line(2, "plan", warm, 80, palette()).plain(),
-            "↪ switched to turn 2 · plan · warm: nothing to re-read",
+            "↪ switched to turn 2 · plan · cached: nothing to reload",
             "a move inside what the engine holds is free, and says so"
         );
         assert_eq!(
@@ -2415,7 +2471,7 @@ mod tests {
                 };
                 let said = switched_line(2, "plan", price, 120, palette()).plain();
                 assert_eq!(
-                    said.contains("warm"),
+                    said.contains("cached"),
                     price.held() == Held::Warm,
                     "{price:?}: the line says `{said}`, the price is {:?}",
                     price.held()
@@ -2433,11 +2489,11 @@ mod tests {
         };
         let switch = read(MoveKind::Switch, 21, Some(874));
         let at = |width| move_read_row(switch, width, palette()).plain();
-        assert_eq!(at(80), "↪ the switch re-read 21 · quoted up to 874");
-        assert_eq!(at(42), "↪ the switch re-read 21 · quoted up to 874");
-        assert_eq!(at(41), "↪ the switch re-read 21", "the quote goes first");
-        assert_eq!(at(22), "↪ re-read 21", "then the move's word");
-        assert_eq!(at(12), "↪ re-read 21");
+        assert_eq!(at(80), "↪ the switch reloaded 21 · quoted up to 874");
+        assert_eq!(at(43), "↪ the switch reloaded 21 · quoted up to 874");
+        assert_eq!(at(42), "↪ the switch reloaded 21", "the quote goes first");
+        assert_eq!(at(22), "↪ reloaded 21", "then the move's word");
+        assert_eq!(at(13), "↪ reloaded 21");
         assert_eq!(at(8).chars().last(), Some('…'), "cut, and says so");
         let words: Vec<String> = [
             read(MoveKind::Branch, 3_163, None),
@@ -2450,11 +2506,11 @@ mod tests {
         assert_eq!(
             words,
             [
-                "↪ the branch re-read 3.2k",
-                "↪ the retry re-read 0",
-                "↪ the resume re-read 12k · quoted warm",
+                "↪ the branch reloaded 3.2k",
+                "↪ the retry reloaded 0",
+                "↪ the resume reloaded 12k · quoted cached",
             ],
-            "each move by its word; no quote says nothing of one; a zero quote is the card's \"warm\""
+            "each move by its word; no quote says nothing of one; a zero quote is the card's \"cached\""
         );
     }
 
@@ -2484,7 +2540,7 @@ mod tests {
             warm,
             [
                 "↺ resumed · 12 turns",
-                "  engine warm · 8.8k tokens kept · re-read up to 0"
+                "  cached · 8.8k tokens ready, nothing to reload"
             ],
             "a warm engine says what it keeps and that nothing is read again"
         );
@@ -2493,7 +2549,7 @@ mod tests {
             cold,
             [
                 "↺ resumed · 1 turn",
-                "  engine cold · 0 tokens kept · re-read up to 14k (~ 6 s)"
+                "  not cached · 0 tokens ready, reload up to 14k (~ 6 s)"
             ],
             "a cold engine says what it keeps, what it reads again and how long"
         );
@@ -2502,35 +2558,35 @@ mod tests {
             slack,
             [
                 "↺ resumed · 4 turns",
-                "  engine warm · 2.2k tokens kept · re-read up to 22"
+                "  cached · 2.2k tokens ready, reload up to 22"
             ],
             "a tail read again against a long kept prefix is warm"
         );
         assert_eq!(
             card(4, 22, 22, None, 60).get(1).map(String::as_str),
-            Some("  engine warm · 22 tokens kept · re-read up to 22"),
+            Some("  cached · 22 tokens ready, reload up to 22"),
             "kept equals the re-read bound: warm"
         );
         assert_eq!(
             card(4, 21, 22, None, 60).get(1).map(String::as_str),
-            Some("  engine cold · 21 tokens kept · re-read up to 22"),
+            Some("  not cached · 21 tokens ready, reload up to 22"),
             "kept one under the re-read bound: cold"
         );
         assert_eq!(
             card(4, 300, 14_000, None, 60).get(1).map(String::as_str),
-            Some("  engine cold · 300 tokens kept · re-read up to 14k"),
+            Some("  not cached · 300 tokens ready, reload up to 14k"),
             "a little kept under a lot read again is cold"
         );
         let narrow = card(4, 2_200, 22, Some(1), 40);
         assert_eq!(
             narrow.get(1).map(String::as_str),
-            Some("  warm · 2.2k kept · re-read up to 22"),
-            "at 40 cells both numbers stay and the word is the short one: {narrow:?}"
+            Some("  cached · 2.2k ready, reload up to 22"),
+            "at 40 cells both numbers stay: {narrow:?}"
         );
         let tighter = card(4, 2_200, 22, Some(1), 34);
         assert_eq!(
             tighter.get(1).map(String::as_str),
-            Some("  warm"),
+            Some("  cached"),
             "where both numbers do not fit the word is said alone, never one number without the other: {tighter:?}"
         );
         let unknown: Vec<String> = resume_card(3, None, None, None, 60, palette())
@@ -2596,6 +2652,70 @@ mod tests {
             "◐ shell sleep 9  interrupted  2s",
             "a call the turn outlived says so"
         );
+    }
+
+    #[test]
+    fn an_mcp_call_reads_as_its_server_its_tool_and_its_arguments() {
+        let done = ToolEnd::Outcome(ToolOutcome::Done { exit: None });
+        let row = |arguments: &str, width: u16| {
+            let took = Took::Measured(420);
+            tool_done(
+                "mcp__files__search",
+                Some(arguments),
+                &done,
+                took,
+                &[],
+                width,
+                palette(),
+            )
+            .plain()
+        };
+        assert_eq!(
+            row(r#"{"query":"an unclosed bracket"}"#, 80),
+            "✓ files · search an unclosed bracket  420 ms"
+        );
+        assert_eq!(
+            row(r#"{"query":"an unclosed bracket","limit":5}"#, 80),
+            "✓ files · search query: an unclosed bracket · limit: 5  420 ms"
+        );
+        assert_eq!(
+            row(r#"{"query":"an unclosed bracket","limit":5}"#, 45),
+            "✓ files · search query: an unclosed …  420 ms",
+            "what does not fit is cut with a mark, never left out in silence"
+        );
+        assert_eq!(row("{}", 80), "✓ files · search  420 ms");
+    }
+
+    #[test]
+    fn a_failed_call_colours_its_outcome_and_leaves_its_time_dim() {
+        let end = ToolEnd::Outcome(ToolOutcome::Done { exit: Some(1) });
+        let took = Took::Measured(840);
+        let plain = tool_done("shell", Some("make"), &end, took, &[], 60, palette());
+        let tags = HookTags::default();
+        let sized = tool_done_sized(
+            "edit",
+            Some("a.rs"),
+            Some("+1 -1"),
+            &end,
+            took,
+            tags,
+            60,
+            palette(),
+        );
+        for row in [plain, sized] {
+            let style = |text: &str| {
+                row.spans()
+                    .iter()
+                    .find(|span| span.text().contains(text))
+                    .map(Span::style)
+            };
+            assert_eq!(style("exit 1"), Some(palette().style(Role::Error)));
+            assert_eq!(
+                style("840 ms"),
+                Some(palette().style(Role::Dim)),
+                "the time of a failed call is no part of what went wrong: {row:?}"
+            );
+        }
     }
 
     #[test]
@@ -2908,5 +3028,44 @@ mod tests {
             "· note: the work folder is /work; the system is linux x86_64…",
             "cuts at word boundary and trims trailing semicolon"
         );
+    }
+
+    #[test]
+    fn a_row_with_no_room_for_what_was_called_says_that_it_left_it_out() {
+        let target = r#"{"title":"error recovery"}"#;
+        let name = "mcp__github__create_issue";
+        let ends = [
+            ToolEnd::Outcome(ToolOutcome::Done { exit: None }),
+            ToolEnd::Outcome(ToolOutcome::Failed {
+                name: "mcp_timeout".to_owned(),
+            }),
+            ToolEnd::Outcome(ToolOutcome::DeniedByHook {
+                hook: "guard".to_owned(),
+                reason: Some("not in a public repository".to_owned()),
+            }),
+        ];
+        for width in 30..=100 {
+            for end in &ends {
+                for size in [None, Some("+3 −1")] {
+                    let row = tool_done_sized(
+                        name,
+                        Some(target),
+                        size,
+                        end,
+                        Took::Measured(1_200),
+                        HookTags::default(),
+                        width,
+                        palette(),
+                    );
+                    let text = row.plain();
+                    assert!(row.width() <= width, "{width} columns: {text:?}");
+                    let called = text.split("denied by").next().unwrap_or("");
+                    assert!(
+                        called.contains("error recovery") || called.contains('…'),
+                        "{width} columns: nothing says the arguments were left out: {text:?}"
+                    );
+                }
+            }
+        }
     }
 }

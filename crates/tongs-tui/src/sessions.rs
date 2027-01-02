@@ -5,7 +5,7 @@ use crate::layout::{Cell, more, span};
 use crate::meter::{at_most, format_tokens};
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
-use crate::width::clean;
+use crate::width::{clean, display_width};
 
 const CARD_ROWS: u16 = 3;
 
@@ -172,7 +172,7 @@ impl SessionsModel {
         };
     }
 
-    fn price(card: &SessionCard, palette: Palette, selected: bool) -> Option<Line> {
+    fn prices(card: &SessionCard, palette: Palette, selected: bool) -> Vec<Line> {
         let on = |role: Role| {
             if selected {
                 palette.on(role, Tint::Selected)
@@ -180,29 +180,42 @@ impl SessionsModel {
                 palette.style(role)
             }
         };
+        let form = |(mark, word, role): (&str, &str, Role), rest: &str, rest_role: Role| {
+            let mut line = Line::styled(mark, on(role));
+            line.push_text(word, on(role).bold());
+            line.push_text(rest, on(rest_role));
+            line
+        };
         match card.price.cost() {
-            Cost::Unknown => None,
+            Cost::Unknown => Vec::new(),
             Cost::Warm(tail) => {
-                let mut line = Line::styled("● ", on(Role::Accent));
-                line.push_text("warm", on(Role::Accent).bold());
                 let rest = match tail {
                     Tail::Nothing => " · resumes at once".to_owned(),
-                    Tail::Reads(reread) => format!(" · re-reads {}", at_most(reread.tokens)),
+                    Tail::Reads(reread) => format!(" · reloads {}", at_most(reread.tokens)),
                 };
-                line.push_text(&rest, on(Role::Dim));
-                Some(line)
+                let cached = ("● ", "cached", Role::Accent);
+                vec![
+                    form(cached, &rest, Role::Dim),
+                    form(cached, "", Role::Dim),
+                    form(("●", "", Role::Accent), "", Role::Dim),
+                ]
             }
             Cost::Cold(reread) => {
-                let secs = reread
-                    .seconds
-                    .map_or(String::new(), |s| format!(" ~ {s} s"));
-                let mut line = Line::styled("○ ", on(Role::Cold));
-                line.push_text("cold", on(Role::Cold).bold());
-                line.push_text(
-                    &format!(" · re-reads {}{secs}", at_most(reread.tokens)),
-                    on(Role::Cold),
-                );
-                Some(line)
+                let tokens = at_most(reread.tokens);
+                let not_cached = ("○ ", "not cached", Role::Cold);
+                let rests = match reread.seconds {
+                    Some(s) => vec![
+                        format!(" · ~{s} s to reload {tokens}"),
+                        format!(" · reload ~{s} s"),
+                        String::new(),
+                    ],
+                    None => vec![format!(" · reloads {tokens}"), String::new()],
+                };
+                rests
+                    .iter()
+                    .map(|rest| form(not_cached, rest, Role::Cold))
+                    .chain([form(("○", "", Role::Cold), "", Role::Cold)])
+                    .collect()
             }
         }
     }
@@ -261,35 +274,47 @@ impl SessionsModel {
         }
         put_card_row(buf, y, &title, Some(&size), selected, space_style, palette);
 
-        let mut facts = Line::styled("  ", space_style);
-        let dim = on(Role::Dim);
-        for (i, part) in [clean(&card.folder), clean(&card.model), age(card.age_secs)]
-            .iter()
-            .filter(|part| !part.is_empty())
-            .enumerate()
-        {
-            if i > 0 {
-                facts.push_text(" · ", on(Role::Faint));
+        let facts_of = |parts: &[String]| {
+            let mut facts = Line::styled("  ", space_style);
+            for (i, part) in parts.iter().filter(|part| !part.is_empty()).enumerate() {
+                if i > 0 {
+                    facts.push_text(" · ", on(Role::Faint));
+                }
+                facts.push_text(part, on(Role::Dim));
             }
-            facts.push_text(part, dim);
-        }
-        match Self::price(card, palette, selected) {
-            Some(price) if facts.width() + price.width() + 2 <= buf.width() => put_card_row(
-                buf,
-                y + 1,
-                &facts,
-                Some(&price),
-                selected,
-                space_style,
-                palette,
-            ),
-            Some(price) => {
-                let mut alone = Line::styled("  ", space_style);
-                alone.append(&price);
-                put_card_row(buf, y + 1, &alone, None, selected, space_style, palette);
-            }
-            None => put_card_row(buf, y + 1, &facts, None, selected, space_style, palette),
-        }
+            facts
+        };
+        let parts = [clean(&card.folder), clean(&card.model), age(card.age_secs)];
+        let (all, no_folder) = (facts_of(&parts), facts_of(&parts[1..]));
+        let prices = Self::prices(card, palette, selected);
+        let width = buf.width();
+        let more_than_a_word = prices.get(..prices.len().saturating_sub(2)).unwrap_or(&[]);
+        let pairs = [(&all, more_than_a_word), (&no_folder, prices.as_slice())];
+        let beside = pairs.into_iter().find_map(|(facts, prices)| {
+            prices
+                .iter()
+                .find(|price| facts.width() + price.width() + 2 <= width)
+                .map(|price| (facts.clone(), Some(price)))
+        });
+        // WHY: the mark alone is the price's shortest form, so the model is cut no more than it must be.
+        let shortest = prices.last();
+        let alone = || {
+            [&all, &no_folder]
+                .into_iter()
+                .find(|facts| prices.is_empty() && facts.width() <= width)
+                .map(|facts| (facts.clone(), None))
+        };
+        let (facts, price) = beside.or_else(alone).unwrap_or_else(|| {
+            let [_, model, time] = &parts;
+            let beside_model =
+                2 + display_width(time) + 3 + shortest.map_or(0, |price| price.width() + 2);
+            let room = width.saturating_sub(beside_model);
+            let model = Line::styled(model, Style::DEFAULT).truncated(room).plain();
+            let facts = facts_of(&[model, time.clone()]);
+            let price = shortest.filter(|price| facts.width() + price.width() + 2 <= width);
+            (facts, price)
+        });
+        put_card_row(buf, y + 1, &facts, price, selected, space_style, palette);
     }
 
     pub(crate) fn draw(&self, buf: &mut Buffer, palette: Palette) {
@@ -401,22 +426,22 @@ fn draw_session_footer(card: &SessionCard, buf: &mut Buffer, y: u16, w: u16, pal
     let priced = match card.price.cost() {
         Cost::Warm(Tail::Nothing) => Some((
             "the engine still holds it".to_owned(),
-            "warm".to_owned(),
+            "cached".to_owned(),
             Role::Accent,
         )),
         Cost::Warm(Tail::Reads(reread)) => {
             let tokens = at_most(reread.tokens);
             Some((
-                format!("the engine keeps it and re-reads {tokens} tokens"),
-                format!("warm, re-reads {tokens}"),
+                format!("the engine keeps it and reloads {tokens} tokens"),
+                format!("cached, reloads {tokens}"),
                 Role::Accent,
             ))
         }
         Cost::Cold(reread) => {
             let tokens = at_most(reread.tokens);
             Some((
-                format!("the engine re-reads {tokens} tokens first"),
-                format!("re-reads {tokens}"),
+                format!("the engine reloads {tokens} tokens first"),
+                format!("reloads {tokens}"),
                 Role::Cold,
             ))
         }
@@ -599,14 +624,14 @@ mod tests {
         );
         assert!(
             rows[3].contains("~/src/parser · qwen3.8-27b · 2 min ago")
-                && rows[3].ends_with("● warm · resumes at once"),
-            "where, on what, when, and warm: {:?}",
+                && rows[3].ends_with("● cached · resumes at once"),
+            "where, on what, when, and cached: {:?}",
             rows[3]
         );
         // RE-PIN(2026-12-12): The price's "about" mark is `~`, one cell in every terminal, where it was `≈`, which is
         // East Asian Ambiguous (one or two cells by the terminal).
         assert!(
-            rows[6].ends_with("○ cold · re-reads up to 18k ~ 8 s"),
+            rows[6].ends_with("○ not cached · ~8 s to reload up to 18k"),
             "a cold session names its price: {:?}",
             rows[6]
         );
@@ -646,8 +671,8 @@ mod tests {
     fn a_narrow_list_keeps_the_price() {
         let rows = screen(&model(), 34, 12);
         assert!(
-            rows[3].contains("● warm · resumes at once"),
-            "the price outranks the folder on a narrow screen: {:?}",
+            rows[3].starts_with("  qwen3.8-27b · 2 min ago") && rows[3].ends_with('●'),
+            "the price keeps its mark on a narrow screen, beside the model and the time: {:?}",
             rows[3]
         );
         for w in 1..100 {
@@ -678,18 +703,18 @@ mod tests {
         };
         let rows = screen(&SessionsModel::new(vec![kept, lost]), 90, 12);
         assert!(
-            rows[3].ends_with("● warm · re-reads up to 22"),
+            rows[3].ends_with("● cached · reloads up to 22"),
             "kept: warm, and the tail it reads: {:?}",
             rows[3]
         );
         assert!(
-            rows[6].ends_with("○ cold · re-reads up to 2.2k ~ 3 s"),
+            rows[6].ends_with("○ not cached · ~3 s to reload up to 2.2k"),
             "not kept: cold, as before: {:?}",
             rows[6]
         );
         let footer = rows.last().cloned().unwrap_or_default();
         assert!(
-            footer.contains("the engine keeps it and re-reads up to 22 tokens"),
+            footer.contains("the engine keeps it and reloads up to 22 tokens"),
             "the footer of the selected one says it too: {footer:?}"
         );
     }
@@ -770,7 +795,7 @@ mod tests {
                     seconds: Some(8),
                 },
                 Held::Cold,
-                Some("the engine re-reads"),
+                Some("the engine reloads"),
             ),
             (
                 Price {
@@ -899,6 +924,59 @@ mod tests {
                     })
                     .draw(&mut buf, palette());
             }
+        }
+    }
+
+    #[test]
+    fn a_price_never_pushes_out_the_model_or_the_time() {
+        for reread in [0, 7_700, 63_000] {
+            let list = SessionsModel::new(vec![card(1, "fix the parser", 10_900, reread)]);
+            for width in 40..=120 {
+                let rows = screen(&list, width, 10);
+                let row = &rows[3];
+                assert!(
+                    row.contains("qwen3.8-27b · 3 h ago") && row.contains("cached"),
+                    "{width} columns: {row:?}"
+                );
+                assert!(
+                    width < 72 || row.contains("~/src/parser"),
+                    "{width} columns: the folder fits beside the short price: {row:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_model_is_cut_with_a_mark_and_the_time_stays_whole() {
+        let long = SessionCard {
+            model: "qwen3.8-27b-instruct-q4km".to_owned(),
+            ..card(1, "fix the parser", 10_900, 7_700)
+        };
+        let unpriced = SessionCard {
+            price: Price::default(),
+            ..long.clone()
+        };
+        for (card, width) in [&long, &unpriced]
+            .into_iter()
+            .flat_map(|card| (16..=60).map(move |width| (card, width)))
+        {
+            let list = SessionsModel::new(vec![card.clone()]);
+            let row = screen(&list, width, 10).swap_remove(3);
+            let said = row
+                .trim_start()
+                .split(" · ")
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            assert!(row.contains("3 h ago"), "{width} columns: {row:?}");
+            assert!(
+                row.contains("qwen3.8-27b-instruct-q4km") || said.ends_with('…'),
+                "{width} columns: {row:?}"
+            );
+            assert!(
+                width < 24 || row.contains("qwen"),
+                "{width} columns: {row:?}"
+            );
         }
     }
 }

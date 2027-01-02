@@ -164,12 +164,12 @@ fn a_decision_counts_its_time_while_the_eyes_stand_still() {
     let mut s = state(COLS, Motion::Full);
     send(&mut s);
     event(&mut s, approval());
-    for (ms, counter) in [(0, "(0s)"), (3_040, "(3s)"), (65_000, "(1m05s)")] {
+    for (ms, counter) in [(0, "0s"), (3_040, "3s"), (65_000, "1m05s")] {
         at(&mut s, ms);
         let rule = rule(&s);
         assert!(
             rule.text
-                .starts_with(&format!("▐▐ waiting: approval {counter} ─")),
+                .starts_with(&format!("▐▐ waiting for your answer {counter} ─")),
             "the elapsed counter is text and still counts at {ms} ms: {:?}",
             rule.text
         );
@@ -1284,7 +1284,7 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
     assert!(
         rule(&deciding)
             .text
-            .starts_with("▐▐ waiting: approval (0s) ─"),
+            .starts_with("▐▐ waiting for your answer 0s ─"),
         "the decision's words after the eyes and a space: {:?}",
         rule(&deciding).text
     );
@@ -1374,7 +1374,10 @@ fn from_forty_one_columns_the_rule_has_the_eyes_and_below_it_the_words_take_thei
         send(s);
         event(s, approval());
     });
-    assert!(wide.starts_with("▐▐ waiting: approval (0s) ─"), "{wide:?}");
+    assert!(
+        wide.starts_with("▐▐ waiting for your answer 0s ─"),
+        "{wide:?}"
+    );
     assert_eq!(narrow, strip(&wide), "a decision");
     let (wide, narrow) = pair(|s| {
         send(s);
@@ -2664,5 +2667,24 @@ fn a_wrapped_composer_draws_every_character_of_each_row_up_to_the_last_column_bu
                 "{cols}x{rows}: a row keeps its last character: `{row}` of {wrapped:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_call_that_runs_never_drops_its_arguments_without_a_mark() {
+    for width in 4..=60 {
+        let s = state(width, Motion::Reduced);
+        let row = live_row(
+            &s,
+            "mcp__github__create_issue",
+            Some(r#"{"title":"error recovery"}"#),
+            None,
+        );
+        let text = row.plain();
+        assert!(row.width() <= width, "{width} columns: {text:?}");
+        assert!(
+            text.contains("error recovery") || text.contains('…'),
+            "{width} columns: nothing says the arguments were left out: {text:?}"
+        );
     }
 }

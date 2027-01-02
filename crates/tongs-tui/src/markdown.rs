@@ -973,8 +973,7 @@ impl Renderer {
         let table_width = col_widths
             .iter()
             .copied()
-            .sum::<u16>()
-            .saturating_add(total_gaps)
+            .fold(total_gaps, u16::saturating_add)
             .min(avail);
 
         if !table.header.is_empty() {
@@ -1056,7 +1055,9 @@ impl Renderer {
                         .iter()
                         .fold(0u16, |sum, a| sum.saturating_add(display_width(&a.text)));
                     let gap = u16::from(wrap.space.is_some());
-                    if wrap.has_text && wrap.used + gap + unit_width > width {
+                    if wrap.has_text
+                        && wrap.used.saturating_add(gap).saturating_add(unit_width) > width
+                    {
                         wrap.finish();
                     }
                     if unit.iter().any(|atom| link::may_hold_address(&atom.text)) {
@@ -1205,17 +1206,17 @@ fn fit_table_columns(table: &TableState, ncols: usize, budget: u16) -> Vec<u16> 
     let mut col_widths = vec![1u16; ncols];
     for (c, cell) in table.header.iter().enumerate() {
         if let Some(w) = col_widths.get_mut(c) {
-            *w = (*w).max(cell.width());
+            *w = (*w).max(cell.width().min(budget));
         }
     }
     for record in &table.body {
         for (c, cell) in record.iter().enumerate() {
             if let Some(w) = col_widths.get_mut(c) {
-                *w = (*w).max(cell.width());
+                *w = (*w).max(cell.width().min(budget));
             }
         }
     }
-    while col_widths.iter().copied().sum::<u16>() > budget {
+    while col_widths.iter().copied().fold(0, u16::saturating_add) > budget {
         let Some((idx, &max_w)) = col_widths.iter().enumerate().max_by_key(|&(_, w)| *w) else {
             break;
         };

@@ -540,17 +540,32 @@ fn check_rows(file: &str, text: &str, cells: impl Fn(Name) -> Vec<String>) {
     }
 }
 
+fn doc_help(name: Name) -> String {
+    name.key().map_or_else(
+        || name.help().to_owned(),
+        |key| format!("{} ({key})", name.help()),
+    )
+}
+
+#[test]
+fn every_command_is_in_one_group_and_no_group_is_empty() {
+    for group in Group::ALL {
+        assert!(
+            Name::ALL.iter().any(|name| name.group() == group),
+            "{group:?} has a heading and no command"
+        );
+    }
+}
+
 #[test]
 fn the_chat_doc_lists_every_command_with_the_table_s_help() {
-    check_rows("docs/chat.md", CHAT_DOC, |name| {
-        vec![name.help().to_owned()]
-    });
+    check_rows("docs/chat.md", CHAT_DOC, |name| vec![doc_help(name)]);
 }
 
 #[test]
 fn the_commands_doc_lists_every_command_with_its_help_and_what_it_asks_of_the_chat() {
     check_rows("docs/commands.md", COMMANDS_DOC, |name| {
-        vec![name.help().to_owned(), name.asks().to_owned()]
+        vec![doc_help(name), name.asks().to_owned()]
     });
 }
 

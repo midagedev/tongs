@@ -15,7 +15,7 @@ use tongs_core::tools::{Decision, Recorded};
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_core::wire::ReasoningRule;
 use tongs_tui::{
-    Config, Depth, Held, Key, KeyCode, Keys, LeftOut, Mods, Mono, Motion, Msg, NodeId,
+    Config, Depth, Engine, Held, Key, KeyCode, Keys, LeftOut, Mods, Mono, Motion, Msg, NodeId,
     Price as TreePrice, SessionCard, SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode,
     TreeSnapshot, UiEvent,
 };
@@ -621,12 +621,12 @@ fn a_run_of_two_requests_draws_one_meter_and_sends_the_queued_message_once() {
     );
     let text = rig.draw();
     assert_eq!(
-        text.matches("last of 2 requests").count(),
+        text.matches("request 2 of 2").count(),
         1,
         "one meter for the run, after its answer:\n{text}"
     );
     assert!(
-        text.find("done") < text.find("last of 2 requests"),
+        text.find("done") < text.find("request 2 of 2"),
         "the meter follows the answer:\n{text}"
     );
 }
@@ -1140,9 +1140,7 @@ fn a_reopened_session_shows_its_card_title_and_context_known_or_not() {
             // RE-PIN(2026-12-16): an unknown state was said as `engine state unknown` under the card on every resume
             // of an engine with no reuse rule. FAIL-first: red against that row.
             assert!(
-                !text.contains("engine state unknown")
-                    && !text.contains("engine warm")
-                    && !text.contains("engine cold"),
+                !text.contains("engine state unknown") && !text.contains("cached"),
                 "an unknown state is not said and no number or verdict is made up:\n{text}"
             );
         }
@@ -1214,19 +1212,19 @@ fn the_first_request_after_a_switch_is_drawn_beside_the_bound_its_line_quoted_ne
     }));
     let text = rig.draw();
     assert!(
-        text.contains("switched to turn 1 · one · next turn re-reads up to 40"),
+        text.contains("switched to turn 1 · one · next turn reloads up to 40"),
         "the switch line's bound:\n{text}"
     );
     rig.send("next");
     rig.requests(&[reported(100, 73), reported(120, 110), reported(130, 111)]);
     let text = rig.draw();
     assert!(
-        text.contains("last of 3 requests"),
+        text.contains("request 3 of 3"),
         "the meter, the last request's:\n{text}"
     );
     assert_eq!(
         move_rows(&text),
-        ["↪ the switch re-read 27 · quoted up to 40"],
+        ["↪ the switch reloaded 27 · quoted up to 40"],
         "the first request's count, beside the line's bound:\n{text}"
     );
     rig.send("again");
@@ -1256,7 +1254,7 @@ fn enter_on_a_turn_mid_path_branches_there_and_its_row_names_the_branch_beside_t
     }));
     let text = rig.draw();
     assert!(
-        text.contains("switched to turn 1 · one · next turn re-reads up to 40"),
+        text.contains("switched to turn 1 · one · next turn reloads up to 40"),
         "{text}"
     );
     rig.send("next");
@@ -1264,7 +1262,7 @@ fn enter_on_a_turn_mid_path_branches_there_and_its_row_names_the_branch_beside_t
     let text = rig.draw();
     assert_eq!(
         move_rows(&text),
-        ["↪ the branch re-read 27 · quoted up to 40"],
+        ["↪ the branch reloaded 27 · quoted up to 40"],
         "a new head the message opens a run on, as a replay names it, beside the switch line's bound:\n{text}"
     );
 }
@@ -1315,7 +1313,7 @@ fn a_switch_one_step_on_draws_no_line_so_its_row_quotes_no_bound() {
     let text = rig.draw();
     assert_eq!(
         move_rows(&text),
-        ["↪ the switch re-read 27"],
+        ["↪ the switch reloaded 27"],
         "no line quoted a bound, so the row has none:\n{text}"
     );
 }
@@ -1399,7 +1397,7 @@ fn an_edit_and_a_retry_draw_their_first_request_alone_and_a_reopen_beside_its_ca
     let text = rig.draw();
     assert_eq!(
         move_rows(&text),
-        ["↪ the branch re-read 30"],
+        ["↪ the branch reloaded 30"],
         "a fork rule quotes no bound, so the row has none:\n{text}"
     );
 
@@ -1411,14 +1409,14 @@ fn an_edit_and_a_retry_draw_their_first_request_alone_and_a_reopen_beside_its_ca
         engine: engine(),
     });
     rig.requests(&[reported(80, 72)]);
-    assert_eq!(move_rows(&rig.draw()), ["↪ the retry re-read 8"]);
+    assert_eq!(move_rows(&rig.draw()), ["↪ the retry reloaded 8"]);
 
     for (warm, quoted) in [
         (
             Some(Tokens(0)),
-            "↪ the resume re-read 12 · quoted up to 1.4k",
+            "↪ the resume reloaded 12 · quoted up to 1.4k",
         ),
-        (None, "↪ the resume re-read 12"),
+        (None, "↪ the resume reloaded 12"),
     ] {
         let mut rig = Rig::new();
         rig.chat.open(opening(Began::Reopened(Held::Empty)));
@@ -3724,8 +3722,8 @@ fn the_header_and_the_resume_card_of_one_opening_say_what_that_opening_read() {
         seconds: None,
     };
     for (listed, opened, card, pose, says) in [
-        (Some(0), Held::Cold, cold, GLEED_WAITING, "engine cold"),
-        (Some(18_000), Held::Warm, warm, GLEED_DONE, "engine warm"),
+        (Some(0), Held::Cold, cold, GLEED_WAITING, "  not cached · "),
+        (Some(18_000), Held::Warm, warm, GLEED_DONE, "  cached · "),
     ] {
         let mut rig = Rig::with_tree(Shown::default());
         assert_eq!(
@@ -4376,7 +4374,7 @@ fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as
 fn model_lists_the_config_s_engines_the_chat_was_told_of() {
     let mut rig = Rig::with_tree(Shown::default());
     rig.chat
-        .engines(vec!["fast".to_owned(), "local".to_owned()], None);
+        .engines(["fast", "local"].map(Engine::named).to_vec(), None);
     command(&mut rig, "/model");
     let text = rig.draw();
     assert!(
@@ -4398,7 +4396,7 @@ fn model_lists_the_config_s_engines_the_chat_was_told_of() {
 
 fn listed(text: &str, name: &str) -> bool {
     text.lines()
-        .any(|line| line.trim_start_matches([' ', '▸', '✓']).trim() == name)
+        .any(|line| line.trim_start_matches([' ', '▸']).split("  ").next() == Some(name))
 }
 
 fn rig_with_an_unreadable_tree() -> Rig {
@@ -4543,25 +4541,26 @@ fn a_typed_escaped_line_held_while_a_session_opens_stays_as_typed_in_the_draft()
 fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_chat_without_one() {
     let mut named = Rig::with_tree(Shown::default());
     named.chat.engines(
-        vec!["fast".to_owned(), "local".to_owned()],
+        ["fast", "local"].map(Engine::named).to_vec(),
         Some("local".to_owned()),
     );
     command(&mut named, "/model");
     let text = named.draw();
     assert!(
-        text.contains("model m · engine fake (config: local)")
+        text.contains("  ▸ local  m  in use")
+            && !text.contains("engine fake")
             && ["fast", "local"].iter().all(|name| listed(&text, name)),
-        "the engine of the file the chat started on, beside the engine in use:\n{text}"
+        "the engine of the file the chat started on, with the model it serves:\n{text}"
     );
     let mut bare = Rig::with_tree(Shown::default());
     bare.chat
-        .engines(vec!["fast".to_owned(), "local".to_owned()], None);
+        .engines(["fast", "local"].map(Engine::named).to_vec(), None);
     command(&mut bare, "/model");
     let text = bare.draw();
     assert!(
         text.contains("model m · engine fake")
             && ["fast", "local"].iter().all(|name| listed(&text, name))
-            && !text.contains("(config:"),
+            && !text.contains("in use"),
         "a chat started with an address alone names no engine of the file:\n{text}"
     );
 }
@@ -5742,7 +5741,7 @@ mod model_switch {
     fn connecting() -> (Rig, CancellationToken) {
         let mut rig = Rig::with_tree(Shown::default());
         rig.chat.engines(
-            vec!["fast".to_owned(), "local".to_owned(), "zai".to_owned()],
+            ["fast", "local", "zai"].map(Engine::named).to_vec(),
             Some("fast".to_owned()),
         );
         rig.typed("/model zai");
@@ -5866,7 +5865,7 @@ mod model_switch {
         for (set, shown) in [(None, true), (Some("/set endpoint false"), false)] {
             let mut rig = Rig::with_tree(Shown::default());
             rig.chat.engines(
-                vec!["fast".to_owned(), "zai".to_owned()],
+                ["fast", "zai"].map(Engine::named).to_vec(),
                 Some("fast".to_owned()),
             );
             if let Some(set) = set {
@@ -5900,7 +5899,7 @@ mod model_switch {
      {
         let mut rig = Rig::with_tree(Shown::default());
         rig.chat.engines(
-            vec!["fast".to_owned(), "zai".to_owned()],
+            ["fast", "zai"].map(Engine::named).to_vec(),
             Some("fast".to_owned()),
         );
         drop(rig.send("x"));
@@ -5941,7 +5940,7 @@ mod model_switch {
         command(&mut rig, "/model");
         let text = rig.draw();
         assert!(
-            text.contains("(config: fast)"),
+            text.contains("  ▸ fast   m  in use"),
             "and /model still names the engine the chat started on:\n{text}"
         );
     }
@@ -5960,7 +5959,7 @@ mod model_switch {
     fn a_quit_before_the_runtime_took_the_connection_withdraws_it() {
         let mut rig = Rig::with_tree(Shown::default());
         rig.chat
-            .engines(vec!["fast".to_owned(), "zai".to_owned()], None);
+            .engines(["fast", "zai"].map(Engine::named).to_vec(), None);
         rig.typed("/model zai");
         rig.key(Key::plain(KeyCode::Enter));
         rig.chat.wake(Wake::Signal(Exit::Terminated), rig.at());
@@ -6042,7 +6041,7 @@ mod model_switch {
     fn a_move_asked_while_an_opening_is_out_is_refused_by_name_and_starts_nothing() {
         let mut rig = Rig::with_tree(Shown::default());
         rig.chat.engines(
-            vec!["fast".to_owned(), "zai".to_owned()],
+            ["fast", "zai"].map(Engine::named).to_vec(),
             Some("fast".to_owned()),
         );
         rig.list();

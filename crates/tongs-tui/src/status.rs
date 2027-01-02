@@ -150,11 +150,13 @@ pub(crate) enum Shown<'a> {
     Here(&'a str),
 }
 
+const YOUR_ANSWER: &str = "your answer";
+
 pub(crate) fn wait_what(awaited: Awaited<'_>) -> String {
     match awaited {
         Awaited::Core(WaitKind::FirstToken) => "first token".to_owned(),
         Awaited::Core(WaitKind::Engine { reread }) => {
-            format!("engine re-reading {} tokens", format_tokens(*reread))
+            format!("engine reloading {} tokens", format_tokens(*reread))
         }
         Awaited::Core(WaitKind::Tool { name }) => format!("tool {name}"),
         Awaited::Core(WaitKind::Retry {
@@ -164,8 +166,8 @@ pub(crate) fn wait_what(awaited: Awaited<'_>) -> String {
             why,
         }) => retry_words(*why, *attempt, *of, *after_ms),
         Awaited::Core(WaitKind::Summary) => "summary".to_owned(),
-        Awaited::Decision(Shown::OnCard) => "approval".to_owned(),
-        Awaited::Decision(Shown::Here(what)) => format!("approval ({what})"),
+        Awaited::Decision(Shown::OnCard) => YOUR_ANSWER.to_owned(),
+        Awaited::Decision(Shown::Here(what)) => format!("{YOUR_ANSWER}: {what}"),
     }
 }
 
@@ -176,7 +178,7 @@ const fn wait_short(awaited: Awaited<'_>) -> &'static str {
         Awaited::Core(WaitKind::Tool { .. }) => "tool",
         Awaited::Core(WaitKind::Retry { .. }) => "retry",
         Awaited::Core(WaitKind::Summary) => "summary",
-        Awaited::Decision(Shown::OnCard | Shown::Here(_)) => "approval",
+        Awaited::Decision(Shown::OnCard | Shown::Here(_)) => YOUR_ANSWER,
     }
 }
 
@@ -189,10 +191,13 @@ pub(crate) fn wait_line(
     width: u16,
     palette: Palette,
 ) -> Line {
-    let time = format!("({})", elapsed(waited_ms));
+    let (lead_words, time) = match awaited {
+        Awaited::Core(_) => ("waiting: ", format!("({})", elapsed(waited_ms))),
+        Awaited::Decision(_) => ("waiting for ", elapsed(waited_ms)),
+    };
     let forms = [
-        format!("waiting: {} ", wait_what(awaited)),
-        format!("waiting: {} ", wait_short(awaited)),
+        format!("{lead_words}{} ", wait_what(awaited)),
+        format!("{lead_words}{} ", wait_short(awaited)),
         format!("{} ", wait_short(awaited)),
     ];
     let words = forms
@@ -577,7 +582,7 @@ mod tests {
         };
         // RE-PIN(2026-12-12): The rule's lead was the ember's glyph and a space, two cells; it is Gleed's eyes and a
         // space, three, so every word after it stands one cell further right. FAIL-first: red against a lead of the
-        // eyes alone (`▗▗waiting: engine re-reading 14k tokens (6s)`) and against the old one (`● waiting: …`).
+        // eyes alone (`▗▗waiting: engine reloading 14k tokens (6s)`) and against the old one (`● waiting: …`).
         let wait = wait_line(
             &lead(Eyes::Working),
             Awaited::Core(&engine),
@@ -589,7 +594,7 @@ mod tests {
         );
         assert_eq!(
             wait.plain(),
-            "▗▗ waiting: engine re-reading 14k tokens (6s)",
+            "▗▗ waiting: engine reloading 14k tokens (6s)",
             "waiting: <what> (<elapsed>)"
         );
         let wait = wait_line(
@@ -603,7 +608,7 @@ mod tests {
         );
         assert_eq!(
             wait.plain(),
-            "▐▐ waiting: approval (shell cargo test) (0s)",
+            "▐▐ waiting for your answer: shell cargo test 0s",
             "an approval names what is approved"
         );
         let text: String = refusal_pieces("context_full", "compact, or branch earlier", palette())
@@ -917,7 +922,7 @@ mod tests {
     fn a_narrow_wait_keeps_its_elapsed_counter() {
         // RE-PIN(2026-12-12): The lead is Gleed's eyes and a space, three cells, where it was the ember's glyph and a
         // space, two: every form fits one column later (`∙ …` became `▗▗ …`). A terminal too narrow for the eyes has no
-        // lead, and every form fits three columns sooner than with it. Derived before the run: the whole wait is 38
+        // lead, and every form fits three columns sooner than with it. Derived before the run: the whole wait is 37
         // cells of words and 4 of time, the kind in one word 16 and 4, the word alone 7 and 4.
         let engine = WaitKind::Engine {
             reread: Tokens(14_000),
@@ -946,11 +951,11 @@ mod tests {
             )
             .plain()
         };
-        let whole = "▗▗ waiting: engine re-reading 14k tokens (6s)";
+        let whole = "▗▗ waiting: engine reloading 14k tokens (6s)";
         let short = "▗▗ waiting: engine (6s)";
         let least = "▗▗ engine (6s)";
         let bare = |with_eyes: &str| with_eyes.chars().skip(3).collect::<String>();
-        assert_eq!(with(45), whole, "with the eyes: whole when it fits");
+        assert_eq!(with(44), whole, "with the eyes: whole when it fits");
         assert_eq!(with(26), short, "with the eyes: then the kind in one word");
         assert_eq!(
             with(14),
@@ -958,7 +963,7 @@ mod tests {
             "with the eyes: then without the word waiting"
         );
         assert_eq!(
-            without(42),
+            without(41),
             bare(whole),
             "without the eyes: whole three columns sooner"
         );
@@ -972,7 +977,7 @@ mod tests {
             bare(least),
             "without the eyes: without the word waiting"
         );
-        for (text, from) in [(whole, 45), (short, 23), (least, 14)] {
+        for (text, from) in [(whole, 44), (short, 23), (least, 14)] {
             assert_eq!(
                 with(from),
                 text,
@@ -1173,7 +1178,7 @@ mod tests {
                     72,
                     palette(),
                 ),
-                "(6s)",
+                "6s",
             ),
             (
                 "working, the word shown",
@@ -1217,7 +1222,7 @@ mod tests {
         }
         let decision = &cases[1].1;
         assert_eq!(
-            span_of(decision, "waiting: approval ").style(),
+            span_of(decision, "waiting for your answer ").style(),
             palette().style(Role::Text),
             "the words of a decision keep the text tone"
         );

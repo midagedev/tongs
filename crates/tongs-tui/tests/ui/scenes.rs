@@ -494,7 +494,7 @@ pub(crate) fn approval() -> Vec<Msg> {
             command: "rm -rf target && cargo build --release".to_owned(),
             folder: Some("~/src/parser".to_owned()),
         },
-        always: Some("this command in ~/src/parser".to_owned()),
+        always: Some("this exact command".to_owned()),
         guard: None,
     })
     .wait(2_000);
@@ -512,8 +512,25 @@ pub(crate) fn approval_mcp() -> Vec<Msg> {
             server: "files".to_owned(),
             arguments: r#"{"query":"error recovery after an unclosed bracket in the lexer","paths":["src/lexer.rs","src/parser.rs","tests/recovery.rs"],"max_results":50,"include_hidden":false}"#.to_owned(),
         },
-        always: Some("any call of search on the MCP server files".to_owned()),
+        always: Some("any call of this tool".to_owned()),
         guard: None,
+    })
+    .wait(2_000);
+    s.msgs
+}
+
+pub(crate) fn approval_hooked() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("file it").enter().wait(160);
+    s.ev(UiEvent::ApprovalRequested {
+        id: 4,
+        tool: "mcp__github__create_issue".to_owned(),
+        ask: Ask::Mcp {
+            server: "github".to_owned(),
+            arguments: r#"{"owner":"acme","repo":"parser","title":"error recovery after an unclosed bracket","body":"The lexer stops at the first one."}"#.to_owned(),
+        },
+        always: None,
+        guard: Some("hook `release-guard` asks: this repository is public, so an issue made here is read by everyone; say yes only when the text names no customer and no host".to_owned()),
     })
     .wait(2_000);
     s.msgs
@@ -809,6 +826,7 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("approval", approval()),
         ("approval_diff", approval_diff()),
         ("approval_protected", approval_protected()),
+        ("approval_hooked", approval_hooked()),
         ("approval_mcp", approval_mcp()),
         ("approval_long", approval_long()),
         ("approval_whole", approval_whole()),
@@ -1116,7 +1134,7 @@ pub(crate) fn slash_model() -> Vec<Msg> {
     slash_session(&mut s);
     s.ev(UiEvent::Engines {
         engines: config_engines(),
-        chosen: None,
+        chosen: Some("fast".to_owned()),
     });
     s.typed("/model").enter().wait(160);
     s.msgs
@@ -1131,12 +1149,7 @@ pub(crate) fn model_menu(downs: usize) -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
     s.ev(UiEvent::Engines {
-        engines: MANY_ENGINES
-            .into_iter()
-            .map(|name| Engine {
-                name: name.to_owned(),
-            })
-            .collect(),
+        engines: MANY_ENGINES.into_iter().map(Engine::named).collect(),
         chosen: None,
     });
     s.typed("/model").enter().wait(160);
@@ -1199,12 +1212,18 @@ pub(crate) fn sessions_many(downs: usize) -> Vec<Msg> {
 }
 
 fn config_engines() -> Vec<Engine> {
-    ["fast", "local", "zai"]
-        .into_iter()
-        .map(|name| Engine {
-            name: name.to_owned(),
-        })
-        .collect()
+    [
+        ("fast", "qwen3.8-27b q4", "127.0.0.1:8080"),
+        ("local", "qwen3.8-4b", "127.0.0.1:8081"),
+        ("zai", "glm-4.6", "api.example.com"),
+    ]
+    .into_iter()
+    .map(|(name, model, host)| Engine {
+        model: Some(model.to_owned()),
+        host: Some(host.to_owned()),
+        ..Engine::named(name)
+    })
+    .collect()
 }
 
 fn model_session(s: &mut Script) {
@@ -1547,7 +1566,7 @@ pub(crate) fn tool_failed_edit() -> Vec<Msg> {
         },
         Some(4),
         Reason::Said {
-            line: "no_match: the text to replace is not in src/parse.rs".to_owned(),
+            line: "the text to replace is not in src/parse.rs (no_match)".to_owned(),
         },
     )
     .wait(160);
@@ -1560,7 +1579,7 @@ pub(crate) fn tool_failed_edit() -> Vec<Msg> {
         },
         Some(2),
         Reason::Said {
-            line: "outside_work_folder: /etc/hosts is outside the work folder".to_owned(),
+            line: "/etc/hosts is outside the work folder (outside_work_folder)".to_owned(),
         },
     )
     .wait(160);
@@ -1570,11 +1589,10 @@ pub(crate) fn tool_failed_edit() -> Vec<Msg> {
 
 pub(crate) fn check_passed() -> Vec<Msg> {
     let mut s = Script::new();
-    s.typed("make the page").enter().wait(160);
-    s.text("The page is written.").wait(80);
+    s.typed("fix the parser").enter().wait(160);
+    s.text("The parser is fixed.").wait(80);
     s.ev(UiEvent::Checked {
-        line: "checked: index.html opened in Chrome 160 headless: no errors, 240 frames in 4 s"
-            .to_owned(),
+        line: "checked: test (cargo test) exited 0 in 12.3 s".to_owned(),
     })
     .wait(160);
     s.ended(Stop::Done).wait(80);
@@ -1583,11 +1601,10 @@ pub(crate) fn check_passed() -> Vec<Msg> {
 
 pub(crate) fn check_failed() -> Vec<Msg> {
     let mut s = Script::new();
-    s.typed("make the page").enter().wait(160);
-    s.text("The page is written.").wait(80);
+    s.typed("fix the parser").enter().wait(160);
+    s.text("The parser is fixed.").wait(80);
     s.ev(UiEvent::Checked {
-        line: "failing: index.html opened in Chrome 160 headless: 1 console error: TypeError: Cannot read properties of undefined (reading 'x')"
-            .to_owned(),
+        line: "failing: test (cargo test) exited 101 in 3.2 s".to_owned(),
     })
     .wait(160);
     s.ended(Stop::Done).wait(80);
@@ -2687,7 +2704,7 @@ fn approval_lines(s: &mut Script) -> &mut Script {
             command: APPROVED_LINES.to_owned(),
             folder: Some("~/src/parser".to_owned()),
         },
-        always: Some("this command in ~/src/parser".to_owned()),
+        always: Some("this exact command".to_owned()),
         guard: None,
     })
     .wait(2_000)

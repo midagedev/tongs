@@ -656,12 +656,10 @@ fn crumb(text: &str, crumb: &str) -> bool {
 
 fn armed(text: &str) -> bool {
     text.lines().any(|line| {
-        line.contains("waiting: approval")
-            && line
-                .rsplit_once(" (")
-                .and_then(|(_, rest)| rest.split_once("s)"))
-                .and_then(|(seconds, _)| seconds.parse::<u32>().ok())
-                .is_some_and(|seconds| seconds >= 1)
+        line.split_once("waiting for your answer ")
+            .and_then(|(_, rest)| rest.split_once('s'))
+            .and_then(|(seconds, _)| seconds.parse::<u32>().ok())
+            .is_some_and(|seconds| seconds >= 1)
     })
 }
 
@@ -789,7 +787,7 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
 
     chat.keys(b"write a note\r")?;
     chat.expect("y allow once")?;
-    chat.expect("write wants to change note.txt  +1")?;
+    chat.expect("Change this file?  note.txt  +1")?;
     chat.expect("│      1 │ +hi")?;
     chat.until("the approval armed", armed)?;
     chat.keys(b"y")?;
@@ -882,7 +880,7 @@ fn a_tall_card_leaves_the_conversation_on_screen_when_it_is_answered() -> Res<()
     chat.keys(b"hello\r")?;
     chat.expect("Hello from the fake.")?;
     chat.keys(b"write a long file\r")?;
-    chat.expect("write wants to change long.txt  +40")?;
+    chat.expect("Change this file?  long.txt  +40")?;
     chat.until("the approval armed", armed)?;
     let open = chat.screen();
     chat.keys(b"y")?;
@@ -1489,7 +1487,7 @@ fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card
     chat.expect("resumed · 2 turns")?;
     chat.until("the card priced in seconds", |text| {
         text.lines().any(|line| {
-            line.contains("tokens kept") && line.contains("re-read") && line.contains("(~ ")
+            line.contains("tokens ready") && line.contains("reload") && line.contains("(~ ")
         })
     })?;
     chat.keys(b"\x04")?;
@@ -1631,10 +1629,9 @@ fn an_engine_of_the_config_file_gives_the_chat_its_model_without_a_flag() -> Res
         request.body
     );
     chat.keys(b"/model\r")?;
-    chat.until(
-        "the engine of the config named beside the engine in use",
-        |text| one_line(text).contains("(config: mine)"),
-    )?;
+    chat.until("the model and the engine of the config in use", |text| {
+        one_line(text).contains("(config: mine)")
+    })?;
     chat.keys(b"/model mine\r")?;
     chat.until("the engine already in use said so", |text| {
         one_line(text).contains("already on mine · cfg-model")
@@ -1898,7 +1895,7 @@ fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_scr
     })?;
     chat.keys(b"three\r")?;
     chat.expect("Read it twice.")?;
-    chat.expect("last of 3 requests")?;
+    chat.expect("request 3 of 3")?;
 
     let chats: Vec<_> = server
         .requests()
@@ -1922,10 +1919,10 @@ fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_scr
         .ok_or_else(|| format!("the switch line quotes a bound:\n{text}"))?
         .to_owned();
     let switch_row = format!(
-        "↪ the switch re-read {} · quoted up to {quoted}",
+        "↪ the switch reloaded {} · quoted up to {quoted}",
         shown_tokens(switched)
     );
-    let branch_row = format!("↪ the branch re-read {}", shown_tokens(edited));
+    let branch_row = format!("↪ the branch reloaded {}", shown_tokens(edited));
     assert!(
         text.lines().any(|line| line.trim_end() == switch_row),
         "the switch's first request, beside the bound its line quoted ({switch_row:?}):\n{text}"
@@ -1952,7 +1949,7 @@ fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_scr
         },
     )?;
     chat.expect("Read it twice.")?;
-    let replayed = format!("↪ the switch re-read {}", shown_tokens(switched));
+    let replayed = format!("↪ the switch reloaded {}", shown_tokens(switched));
     chat.until("the replayed row", |text| {
         text.lines().any(|line| line.trim_end() == replayed)
     })?;
@@ -1996,7 +1993,7 @@ fn a_reuse_fact_recorded_in_the_state_directory_prices_the_tree_without_the_flag
     chat.keys(b"\x14")?;
     chat.until("the tree listing the first turn with a price", |text| {
         text.lines().any(|line| {
-            line.contains(" one ") && line.contains("re-read") && !line.contains("re-read ?")
+            line.contains(" one ") && line.contains("reload") && !line.contains("reload ?")
         })
     })?;
     chat.keys(b"\x1b")?;
@@ -2056,7 +2053,7 @@ fn the_tree_key_the_hint_names_opens_the_tree_before_any_turn_and_without_a_fact
                 |text| {
                     text.lines()
                         .any(|line| line.trim_end().ends_with("● start"))
-                        && !text.contains("re-read ?")
+                        && !text.contains("reload ?")
                 },
             )?;
         }
@@ -2133,7 +2130,7 @@ fn a_chat_that_never_asked_anything_is_not_listed() -> Res<()> {
 
 fn card_price(text: &str) -> Option<String> {
     text.lines()
-        .find(|line| line.contains("re-reads") || line.contains("warm") || line.contains("unknown"))
+        .find(|line| line.contains("reload") || line.contains("cached") || line.contains("unknown"))
         .and_then(|line| {
             line.rsplit_once(" · ")
                 .map(|(_, price)| price.trim().to_owned())
@@ -2225,7 +2222,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_resumes_one_in_the_chat_s_place() -
         "the card after Enter says what the list said: {card:?} against {gone:?}"
     );
     assert!(
-        card.contains("engine cold · 0 tokens kept · re-read up to "),
+        card.contains("not cached · 0 tokens ready, reload up to "),
         "the card says both numbers, and the word the list gave: {card:?}"
     );
     chat.keys(b"three\r")?;
@@ -3465,7 +3462,7 @@ fn a_command_line_is_answered_on_screen_and_reaches_neither_the_server_nor_the_j
     chat.expect("send")?;
     chat.keys(b"/help\r")?;
     chat.until("the commands listed", |text| {
-        text.contains("/sessions") && text.contains("leave the chat (Ctrl-D)")
+        text.contains("/sessions") && text.contains("leave the chat")
     })?;
     chat.keys(b"/sesions\r")?;
     chat.until("the unknown word refused with the nearest name", |text| {
@@ -4680,10 +4677,9 @@ fn an_mcp_tool_is_offered_asked_for_called_with_its_arguments_and_its_server_is_
     chat.expect("y allow once")?;
     let card = one_line(&chat.text());
     for wanted in [
-        "mcp__fake__echo wants to run",
+        "Call this MCP tool? fake · echo",
         r#"$ {"x":1}"#,
-        "in MCP server fake",
-        "a always allows any call of echo on the MCP server fake",
+        "a always allow any call of this tool",
     ] {
         assert!(card.contains(wanted), "{wanted:?} is on the card:\n{card}");
     }
@@ -4693,7 +4689,7 @@ fn an_mcp_tool_is_offered_asked_for_called_with_its_arguments_and_its_server_is_
         "nothing reached the server before the person answered"
     );
     answer(&mut chat, b"y")?;
-    chat.expect("✓ mcp__fake__echo")?;
+    chat.expect("✓ fake · echo")?;
     assert_eq!(
         logged_calls(&dir.0, "fake", "echo"),
         1,
@@ -4704,7 +4700,7 @@ fn an_mcp_tool_is_offered_asked_for_called_with_its_arguments_and_its_server_is_
         log.contains(r#""arguments":{"x":1}"#),
         "with the arguments the model sent:\n{log}"
     );
-    chat.expect("mcp__fake__env wants to run")?;
+    chat.expect("Call this MCP tool?  fake · env")?;
     answer(&mut chat, b"y")?;
     chat.expect("Echoed.")?;
     chat.keys(b"\x04")?;
@@ -4762,13 +4758,13 @@ fn mcp_call_the_person_rejects_never_reaches_the_server_and_an_always_covers_tha
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
     chat.expect("send")?;
     chat.keys(b"go\r")?;
-    chat.expect("mcp__fake__echo wants to run")?;
+    chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"n")?;
     chat.until("c1 rejected and c2 asking", |text| {
-        text.contains("⊘ mcp__fake__echo {}  rejected") && text.contains("wants to run")
+        text.contains("⊘ fake · echo  rejected") && text.contains("Call this MCP tool?")
     })?;
     answer(&mut chat, b"a")?;
-    chat.expect("mcp__fake__fail wants to run")?;
+    chat.expect("Call this MCP tool?  fake · fail")?;
     assert_eq!(
         logged_calls(&dir.0, "fake", "echo"),
         2,
@@ -4809,7 +4805,7 @@ fn mcp_server_that_dies_mid_call_is_named_everywhere_and_a_new_session_keeps_the
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
     chat.expect("send")?;
     chat.keys(b"crash it\r")?;
-    chat.expect("mcp__fake__crash wants to run")?;
+    chat.expect("Call this MCP tool?  fake · crash")?;
     answer(&mut chat, b"y")?;
     chat.expect("It died.")?;
     let died = bodies(&server).last().cloned().ok_or("no request")?;
@@ -4835,7 +4831,7 @@ fn mcp_server_that_dies_mid_call_is_named_everywhere_and_a_new_session_keeps_the
                 .any(|line| line.contains("crash it"))
     })?;
     chat.keys(b"again\r")?;
-    chat.expect("mcp__fake__echo wants to run")?;
+    chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"y")?;
     chat.expect("Still named.")?;
     let again = bodies(&server).last().cloned().ok_or("no request")?;
@@ -5331,12 +5327,12 @@ fn an_mcp_call_s_row_shows_the_arguments_the_model_sent_cut_to_the_width() -> Re
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
     chat.expect("send")?;
     chat.keys(b"echo\r")?;
-    chat.expect("mcp__fake__echo wants to run")?;
+    chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"y")?;
     chat.expect("Done.")?;
     let screen = chat.text();
     assert!(
-        screen.contains(r#"✓ mcp__fake__echo {"x":7}"#),
+        screen.contains("✓ fake · echo x: 7"),
         "the row of a call that ran names the tool and what it was sent:\n{screen}"
     );
     chat.keys(b"\x04")?;
@@ -5543,7 +5539,7 @@ fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_se
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
     chat.expect("send")?;
     chat.keys(b"echo\r")?;
-    chat.expect("mcp__fake__echo wants to run")?;
+    chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"y")?;
     chat.expect("First.")?;
     chat.keys(b"\x04")?;
@@ -7707,8 +7703,7 @@ fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -
     chat.expect("Planned.")?;
     let text = chat.text();
     assert!(
-        a_line_with(&text, &["⊘", "mcp__fake__echo", "plan mode"])
-            && !text.contains("y allow once"),
+        a_line_with(&text, &["⊘", "fake · echo", "plan mode"]) && !text.contains("y allow once"),
         "the call's row says plan mode and no card asked:\n{text}"
     );
     assert_eq!(
@@ -7760,7 +7755,7 @@ fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -
     chat.until("the downgrade row, the refused call and mode ask", |text| {
         text.contains("mode_downgraded")
             && mode_on_rule(text, "ask")
-            && a_line_with(text, &["⊘", "mcp__fake__echo", "plan mode"])
+            && a_line_with(text, &["⊘", "fake · echo", "plan mode"])
     })?;
     for row in [
         "mcp_tools_unavailable",
@@ -7804,11 +7799,11 @@ fn an_mcp_tool_rule_by_name_allows_it_unasked_a_deny_rule_refuses_it_and_plan_mo
         "no card for either call:\n{text}"
     );
     assert!(
-        a_line_with(&text, &["✓", "mcp__fake__echo"]),
+        a_line_with(&text, &["✓", "fake · echo"]),
         "the allowed call ran, with no question:\n{text}"
     );
     assert!(
-        a_line_with(&text, &["⊘", "mcp__fake__fail", "denied by rule"]),
+        a_line_with(&text, &["⊘", "fake · fail", "denied by rule"]),
         "the denied call says so:\n{text}"
     );
     assert_eq!(
@@ -7837,7 +7832,7 @@ fn an_mcp_tool_rule_by_name_allows_it_unasked_a_deny_rule_refuses_it_and_plan_mo
     chat.keys(b"again\r")?;
     chat.expect("Planned again.")?;
     assert!(
-        a_line_with(&chat.text(), &["⊘", "mcp__fake__echo", "plan mode"]),
+        a_line_with(&chat.text(), &["⊘", "fake · echo", "plan mode"]),
         "the allowed tool is refused in plan mode:\n{}",
         chat.text()
     );
@@ -8977,7 +8972,7 @@ fn remember_under_ask_shows_the_line_and_the_file_waits_and_writes_only_when_all
     chat.expect("y allow once")?;
     let card = chat.text();
     assert!(
-        card.contains("remember wants to") && card.contains("tests run with just test"),
+        card.contains("Allow remember?") && card.contains("tests run with just test"),
         "the card names the tool and shows the line:\n{card}"
     );
     assert!(
@@ -9069,10 +9064,10 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     let computed: u32 = screen
         .lines()
         .find_map(|line| {
-            let (before, _) = line.split_once(" re-read")?;
+            let (before, _) = line.split_once(" reloaded")?;
             before.rsplit(' ').next()?.parse().ok()
         })
-        .ok_or_else(|| format!("no `re-read` count on the meter row:\n{screen}"))?;
+        .ok_or_else(|| format!("no `reloaded` count on the meter row:\n{screen}"))?;
     assert!(
         computed >= 100,
         "over the prompt floor, so no sample: {computed}"

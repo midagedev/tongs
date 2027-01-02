@@ -3,10 +3,10 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 tongs · tree                      ↑↓ move  / filter  ⏎ switch  e edit  esc close
 
-  ● start                                          4.4k  warm
-  ├─● fix parser                                   8.8k  warm
-  │ └─◉ add test                                    13k  here
-▸ └─○ try nom                                      8.8k  re-read up to 14k ~ 3 s
+  ● start                                           4.4k  cached
+  ├─● fix parser                                    8.8k  cached
+  │ └─◉ add test                                     13k  here
+▸ └─○ try nom                                       8.8k  reload up to 14k ~ 3 s
 
 
 
@@ -24,14 +24,14 @@ tongs · tree                      ↑↓ move  / filter  ⏎ switch  e edit  es
 
 
 › try nom, please
-⏎ switches to turn 2 · try nom · re-reads up to 14k tokens ~ 3 s
+⏎ switches to turn 2 · try nom · reloads up to 14k tokens ~ 3 s
 --
-cursor (64, 23) hidden
+cursor (63, 23) hidden
 
 == styles, no colour ==
  0: [0..5) bold [8..12) bold
- 2: [2..3) bold [57..61) bold
- 3: [2..5) bold [57..61) bold
- 4: [4..7) bold [57..61) bold
+ 2: [2..3) bold [58..64) bold
+ 3: [2..5) bold [58..64) bold
+ 4: [4..7) bold [58..62) bold
  5: [0..2) bold [6..13) bold
 22: [0..2) bold

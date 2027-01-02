@@ -111,7 +111,7 @@ is built.
   time of a wait, of the turn, of a thought, of a running tool) is quiet: the dim tone, not bold, never on a band; a band
   across the width marks only a selected row or a block of content. The opening shows what
   the server still holds of a reopened session in the pose of Gleed: eyes shut when the engine keeps at least as much of it as it may read again (the session list and the
-  resume card say `warm`; the card shows both numbers), eyes narrowed when it may read again more than it keeps, no
+  resume card say `cached`; the card shows both numbers), eyes narrowed when it may read again more than it keeps, no
   ember colour when it cannot be known (a new session has Gleed idle, eyes open). `TONGS_REDUCED_MOTION=1` keeps every
   sign and drops the movement (the winking eyes hold one frame, the right one shut, and a turn that ended well has its
   words at once); a counter on screen turns on the second.
@@ -166,8 +166,9 @@ is built.
   with nothing typed opens a thought cut by the screen's height in place, with every row the screen has, and the next
   press folds it (the hint row says `^E all` and then `^E fold`); with no live thought it opens `/inspect` on the newest
   one.
-- **Approval before effect.** A write or edit shows the diff it would make with line numbers, and a command shows
-  itself; `y` allows once, `a`
+- **Approval before effect.** The card asks a question (`Run this command?  in ~/src/parser`, `Change this file?  src/lib.rs  +3`,
+  `Call this MCP tool?  files · search`). A write or edit shows the diff it would make with line numbers, and a command shows
+  itself; `y` allows once, `a` (the choice says what it covers, or a line above the choices where the row is too narrow)
   allows the same again without asking, for the branch you are on (that exact command; that tool writing in the work
   folder; that one tool of that MCP server), `n` rejects. A path that does not fit the card keeps its end, cut at a
   folder (`in …/parser/work`; `in …` where not even the last folder fits), and `v` shows it whole. Nothing is written or run before the answer, unless the mode
@@ -198,8 +199,11 @@ is built.
   A call that is running counts its seconds in the place the finished row puts its time (`● shell cargo test  42s`, then `1m15s`), from the first second on, so a call that ends sooner flashes no number and the row
   does not move when the call ends. It holds for every tool (MCP included), for a `!` line and for the `connecting to`
   row of a model switch; a command of several lines shows its first line and `…` there, and the same in the title of
-  its `Ctrl-X` entry. The turn's own clock is on the status line (`working (42s)`, or the bare time while another row
-  carries the ember; `waiting: first token (3s)`, `waiting: tool shell (42s)`, `waiting: approval (9s)`), the stop on
+  its `Ctrl-X` entry. The time is always dim; of a call that failed only the outcome is red (`! edit src/parse.rs  failed  4 ms`), and
+  the name of the error is in the row under it. An MCP call reads as its server, its tool and its arguments
+  (`✓ files · search error recovery after a bracket  420 ms`; several arguments are `key: value` pairs, cut with `…`); `Ctrl-X`
+  has the tool's full name and the arguments as they were sent. The turn's own clock is on the status line (`working (42s)`, or the bare time while another row
+  carries the ember; `waiting: first token (3s)`, `waiting: tool shell (42s)`, `waiting for your answer 9s` while a card is up), the stop on
   its way keeps counting it (`stopping… (42s)`), and a message queued behind the turn says how long it has waited
   (`queued 12s, sends when this turn ends`). `TONGS_REDUCED_MOTION=1` keeps every one of these counters: a number is
   not movement, and it turns on the second.
@@ -211,7 +215,7 @@ is built.
   and does not store the before-bytes or applied diff, so a resumed session shows the edit row as before, with no size
   and no diff.
 - **The reuse meter.** How many prompt tokens of the last request the server reused and how many it read again, as the
-  server reported them. After every run the status line has the share kept (`99% warm`). The row with a bar and both
+  server reported them. After every run the status line has the share kept (`99% cached`). The row with a bar and both
   counts is drawn under the answer only when reuse fell below its floor; `show.meter` `true` in the config file, or
   `/set meter true` for one chat, draws it after every run. `/stats` has the counts of each request. Each request also gets a verdict, which `tongs run` prints by name: `met`, `missed`,
   `displaced` or `unknown` when a stated reuse rule (`--reuse`) backs a floor; `no_floor` when none does, and
@@ -219,7 +223,7 @@ is built.
   cause.
 - **The conversation is a tree.** `Ctrl-T` opens it. Edit an earlier message and the conversation branches there;
   `r` asks for an answer again; `Enter` switches to another branch. Each place shows the most the next request would
-  read again ("re-read up to 889"), and a row under the next run says what its first request really read again.
+  read again ("reload up to 889"), and a row under the next run says what its first request really read again.
 - **Sessions.** Every session is an append-only journal on disk, and it belongs to the folder it was started in.
   `Ctrl-O` lists this folder's sessions and `tongs sessions` lists all of them with their folder,
   `tongs chat --session ID` opens one again where it stopped, and `tongs chat -c` (`--continue`) opens the one of this
@@ -241,13 +245,16 @@ is built.
   command card. Any other line is a message, as before. The rules are in `docs/commands.md`.
 
   `/mode`, and `/model` when the config file names more than one engine, answer with a menu over the status rule while the
-  chat is idle. `↑` and `↓` move the cursor (`▸`; the mode or engine in force keeps a `✓` when the cursor is elsewhere) and
+  chat is idle. `↑` and `↓` move the cursor (`▸`; the mode or engine in force says `in use` at the end of its row) and
   stop at the first and the last option, `⏎` chooses (what `/mode NAME` or `/model NAME` does, and the menu is gone),
   `Esc` or `Ctrl-C` closes it and leaves nothing in the transcript, and Shift-Tab still cycles the mode, which moves
   the cursor with it. `/mode` lists `all` only when the chat was started with `--allow-all` (or is already in `all`). These keys are the menu's while
   the input line is empty, and the hint row names them (`↑↓ move  ⏎ choose  esc close`); once you type, the keys are the
-  input's again and the menu stays until something is written, which puts it into the transcript whole, or `Esc` is
+  input's again and the menu stays until something is written, which puts it into the transcript, or `Esc` is
   pressed, which leaves nothing of it.
+  Each row of `/mode` says what the mode lets run and what it asks about. Each row of `/model` has the engine's model and
+  host as the config file names them (the model the server reports at the one in use); an engine the file does not set up
+  fully has its name alone, and choosing it says why. Where the row is narrow the sentence is cut, not `in use`.
   On a short terminal (a phone with its keyboard open) one priority shares the rows: the input line, the selected option
   and the status rule stay, the other options become a window with a `… N more` line above and below, the hint row and
   the menu's title go first, and under three rows only the input line is drawn. The cursor's row is the selected one, a
@@ -269,27 +276,27 @@ is built.
   | command | what it does |
   |---|---|
   | `/help` | list these commands |
-  | `/sessions` | the saved sessions of this folder; Enter opens one (Ctrl-O) |
-  | `/tree` | the conversation's tree; Enter goes to a node (Ctrl-T) |
-  | `/new` | a new session in this folder, here; this one stays saved |
-  | `/edit` | write the message in your editor (Ctrl-G) |
-  | `/compact` | summarize the conversation so far to free context |
-  | `/model [NAME]` | the model and engine in use; a name switches to another engine of the config |
-  | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) |
-  | `/mcp` | the MCP servers of the config file and how each started |
-  | `/memory` | the notes earlier sessions saved, and the files they are in |
-  | `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs |
-  | `/jobs [action]` | the background jobs in a list: Enter follows a log, x twice stops; N shows a log's end, kill N or all stops |
-  | `/skills` | the Agent Skills loaded for this session |
-  | `/hooks [trust]` | the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks |
-  | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
-  | `/server` | what the server reports now: health, slots, cache and metrics |
-  | `/config` | the settings in force, each with where it came from |
-  | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
-  | `/theme [NAME]` | the colour palette in use; a name switches it for this chat |
-  | `/thinking` | how the model's reasoning is shown: whole, one row a thought, or not at all (show.thinking); each press is the next |
-  | `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) |
-  | `/quit` | leave the chat (Ctrl-D) |
+  | `/sessions` | open a saved session (^O) |
+  | `/tree` | go back to an earlier message (^T) |
+  | `/new` | start a new session; this one stays saved |
+  | `/edit` | write the message in your editor (^G) |
+  | `/compact` | summarize to free context |
+  | `/model [NAME]` | switch the model |
+  | `/mode [NAME]` | what may run without asking (Shift-Tab) |
+  | `/mcp` | MCP servers and how each started |
+  | `/memory` | notes that earlier sessions saved |
+  | `/todo [change]` | the todo list; add TEXT, done N, drop N or clear |
+  | `/jobs [action]` | background jobs; N shows a log, kill N or all stops |
+  | `/skills` | skills loaded for this session |
+  | `/hooks [trust]` | hooks that run; trust or untrust the repository's |
+  | `/stats` | speed of the last run and the session |
+  | `/server` | what the server reports now |
+  | `/config` | settings in force and where each came from |
+  | `/set KEY VALUE` | change what is shown, in this chat only |
+  | `/theme [NAME]` | change the colours |
+  | `/thinking` | show reasoning whole, in one row or not at all |
+  | `/inspect` | look through the reasoning and tool runs (^X) |
+  | `/quit` | leave the chat (^D) |
 
   Loaded Agent Skills can also be invoked directly as `/<name>` or `/<name> <text>`, which sends a user message asking
   the model to use that skill (a built-in command always wins on a name clash, and `//<name>` sends `/<name>` as plain

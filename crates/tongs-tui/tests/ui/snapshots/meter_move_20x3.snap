@@ -8,9 +8,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 The tests cover the
 empty input now.
 
-█████░  96% warm
-128 re-read
-↪ re-read 21
+█████░  96% cached
+128 reloaded
+↪ reloaded 21
 
 ────────────────────
 ›

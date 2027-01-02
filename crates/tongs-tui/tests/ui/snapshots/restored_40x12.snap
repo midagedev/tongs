@@ -2,7 +2,7 @@
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 ↺ resumed · 2 turns
-  warm · 9.2k kept · re-read up to 0
+  cached · 9.2k ready, nothing to reload
 
 › why does the parser test fail?
 

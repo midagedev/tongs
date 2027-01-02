@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::menu::{Mark, Rows, option_row};
 use crate::msg::{Key, KeyCode, Mods};
 use crate::style::{Palette, Role, Style};
-use crate::text::Line;
+use crate::text::{Line, first_fitting};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,10 +35,10 @@ impl ApprovalMode {
     #[must_use]
     pub const fn means(self) -> &'static str {
         match self {
-            Self::Ask => "asks before anything that changes something",
-            Self::Edits => "writes and moves in the folder run; commands and MCP calls ask",
-            Self::Plan => "nothing that changes anything runs, and nothing asks",
-            Self::All => "nothing asks",
+            Self::Ask => "reads here; asks for edits, commands, MCP, outside",
+            Self::Edits => "edits here; asks for commands, MCP, outside, protected paths",
+            Self::Plan => "reads only, changes nothing",
+            Self::All => "asks only about a frozen path or when a hook says so",
         }
     }
 
@@ -190,14 +190,15 @@ fn mode_options(
         .collect()
 }
 
-fn mode_title(shown: ApprovalMode, width: u16, palette: Palette) -> Line {
+fn mode_title(width: u16, palette: Palette) -> Line {
     let mut title = Line::styled("  ", Style::DEFAULT);
-    title.push_text("mode", palette.style(Role::Dim));
-    title.push_text(
-        &format!(" {}", shown.word()),
-        palette.style(Role::Text).bold(),
+    title.push_text("mode", palette.style(Role::Text).bold());
+    let mut full = title.clone();
+    full.push_text(
+        "  a rule, a hook or an earlier \"always\" can change this",
+        palette.style(Role::Dim),
     );
-    title.truncated(width)
+    first_fitting([full, title], width)
 }
 
 pub(crate) fn mode_menu(
@@ -209,7 +210,7 @@ pub(crate) fn mode_menu(
 ) -> Rows {
     let in_force = Some(mode_index(shown));
     Rows {
-        title: mode_title(shown, width, palette),
+        title: mode_title(width, palette),
         options: mode_options(
             modes,
             |index| Mark::of(index, cursor, in_force),
@@ -228,12 +229,12 @@ pub(crate) fn mode_rows(
     palette: Palette,
 ) -> Vec<Line> {
     let in_force = mode_index(shown);
-    let mut rows = vec![mode_title(shown, width, palette)];
+    let mut rows = vec![mode_title(width, palette)];
     rows.extend(mode_options(
         modes,
         |index| {
             if index == in_force {
-                Mark::Answered
+                Mark::InForce
             } else {
                 Mark::Plain
             }

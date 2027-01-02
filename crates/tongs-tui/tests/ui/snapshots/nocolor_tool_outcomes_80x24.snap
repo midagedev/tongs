@@ -31,8 +31,8 @@ cursor (2, 22)
 == styles, no colour ==
  0: [0..2) bold
  2: [2..6) bold
- 3: [0..7) bold [25..41) bold
- 4: [0..7) bold [19..41) bold
+ 3: [0..7) bold [25..33) bold
+ 4: [0..7) bold [19..36) bold
  5: [0..7) bold [21..31) bold
  6: [2..7) bold
  7: [2..6) bold

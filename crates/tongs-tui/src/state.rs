@@ -1160,7 +1160,8 @@ impl State {
                 return;
             }
             self.close_fold();
-            let end = ToolEnd::Outcome(outcome);
+            let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
+            let end = ToolEnd::above(outcome, why.as_ref());
             let shown =
                 command::split(&tool.name, tool.command.as_deref(), self.cols, self.palette);
             let command = shown.first;
@@ -1198,7 +1199,6 @@ impl State {
                     self.cols,
                     self.palette,
                 );
-                let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
                 std::iter::once(row).chain(shown.later).chain(why).collect()
             }
         } else {
@@ -2065,12 +2065,14 @@ impl State {
             }
         }
         let screen = (self.cols, self.rows);
+        let card_rows = crate::view::plan(self).approval;
         let edit_before = self.editing();
         let (mode, keyed) = mem::take(&mut self.mode).key(
             (key, at),
             &mut self.tree,
             &self.inspect,
             screen,
+            card_rows,
             self.palette,
         );
         self.mode = mode;
@@ -3080,7 +3082,7 @@ mod tests {
         let (rows, _) = screen(&s);
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("▗▗ waiting: engine re-reading 14k tokens (6s) ───")),
+                .any(|r| r.starts_with("▗▗ waiting: engine reloading 14k tokens (6s) ───")),
             "wait line, inset in the status rule behind Gleed's eyes and a space (6 400 ms is the clock's 80th tick, the wink's first frame): {rows:?}"
         );
         event(
@@ -3291,6 +3293,136 @@ mod tests {
     }
 
     #[test]
+    fn a_card_too_small_to_name_what_it_asks_about_takes_no_always() {
+        let asked = |cols, rows| {
+            let mut s = state(cols, rows);
+            type_text(&mut s, "run");
+            enter(&mut s);
+            event(
+                &mut s,
+                UiEvent::ApprovalRequested {
+                    id: 7,
+                    tool: "mcp__github__create_issue".to_owned(),
+                    ask: Ask::Mcp {
+                        server: "github".to_owned(),
+                        arguments: "{}".to_owned(),
+                    },
+                    always: Some("any call of this tool".to_owned()),
+                    guard: None,
+                },
+            );
+            at(&mut s, crate::approval::ARM_MS);
+            s
+        };
+        let always = |mut s: State| reduce(&mut s, Msg::Key(Key::char('a')));
+        assert!(
+            always(asked(9, 12)).is_empty(),
+            "nothing on it says the tool"
+        );
+        assert_eq!(
+            always(asked(40, 12)).len(),
+            1,
+            "the card names the tool and what an always covers"
+        );
+        assert!(
+            always(asked(40, 5)).is_empty(),
+            "one row has no room for what an always covers"
+        );
+        let mut walked = asked(9, 12);
+        reduce(&mut walked, Msg::Key(Key::plain(KeyCode::Right)));
+        assert!(
+            !matches!(
+                reduce(&mut walked, Msg::Key(Key::plain(KeyCode::Enter))).as_slice(),
+                [Effect::Decide {
+                    decision: Decision::AllowAlways,
+                    ..
+                }]
+            ),
+            "nor can it be walked to"
+        );
+    }
+
+    fn asked_to_run(size: (u16, u16), command: &str, guard: Option<&str>) -> State {
+        let mut s = state(size.0, size.1);
+        type_text(&mut s, "run");
+        enter(&mut s);
+        event(
+            &mut s,
+            UiEvent::ApprovalRequested {
+                id: 7,
+                tool: "shell".to_owned(),
+                ask: Ask::Command {
+                    command: command.to_owned(),
+                    folder: Some("~/src/parser".to_owned()),
+                },
+                always: Some("this exact command".to_owned()),
+                guard: guard.map(str::to_owned),
+            },
+        );
+        at(&mut s, crate::approval::ARM_MS);
+        s
+    }
+
+    fn on_screen(s: &State) -> String {
+        let mut buf = Buffer::new(1, 1);
+        view(s, &mut buf);
+        let rows: Vec<String> = (0..buf.height()).map(|y| buf.row_text(y)).collect();
+        rows.join("\n")
+    }
+
+    #[test]
+    fn a_small_screen_shows_what_else_a_call_does_before_the_command() {
+        let stops = "stops the model's jobs first, except kept ones";
+        for (rows, guard) in [
+            (7, stops.to_owned()),
+            (
+                6,
+                format!("{stops} · hook `guard` asks: read it twice before you say yes"),
+            ),
+            (6, format!("{stops} · protected: .git")),
+        ] {
+            let mut s = asked_to_run((40, rows), "cargo test --workspace", Some(&guard));
+            let shown = on_screen(&s);
+            assert!(shown.contains("stops the model's"), "40x{rows}:\n{shown}");
+            assert!(
+                shown.contains("v all") || shown.contains("v shows all"),
+                "40x{rows}:\n{shown}"
+            );
+            let sent = reduce(&mut s, Msg::Key(Key::char('a')));
+            assert!(sent.is_empty(), "40x{rows}: no always here: {sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_small_whole_view_takes_an_always_only_once_its_words_are_in_view() {
+        let long = "cargo build --release && cargo test --workspace --all-targets";
+        for (command, rows, reaches) in [("ls", 7, true), ("ls", 5, false), (long, 5, false)] {
+            let mut s = asked_to_run((40, rows), command, None);
+            reduce(&mut s, Msg::Key(Key::char('v')));
+            let mut taken = false;
+            for _ in 0..8 {
+                let has_words = on_screen(&s).contains("a always allows this exact command");
+                let sent = reduce(&mut s, Msg::Key(Key::char('a')));
+                assert!(sent.is_empty() || has_words, "{}", on_screen(&s));
+                taken |= !sent.is_empty();
+                if taken {
+                    break;
+                }
+                reduce(&mut s, Msg::Key(Key::plain(KeyCode::Down)));
+            }
+            assert_eq!(taken, reaches, "{command} in {rows} rows");
+        }
+        for key in ['y', 'n'] {
+            let mut s = asked_to_run((40, 5), long, None);
+            reduce(&mut s, Msg::Key(Key::char('v')));
+            assert!(
+                !reduce(&mut s, Msg::Key(Key::char(key))).is_empty(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
     fn a_chord_on_an_armed_card_decides_nothing() {
         let mut s = state(60, 12);
         type_text(&mut s, "run");
@@ -3359,7 +3491,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("▐▐ waiting: approval (0s) ───")),
+                .any(|r| r.starts_with("▐▐ waiting for your answer 0s ───")),
             "and the status line says a decision is awaited (the card above says what), behind the eyes narrowed to slits and a space: {rows:?}"
         );
         assert_eq!(
@@ -3585,13 +3717,13 @@ mod tests {
                 ToolOutcome::Failed {
                     name: "no_match".to_owned()
                 },
-                said("no_match: the text to replace is not in src/a.rs")
+                said("the text to replace is not in src/a.rs (no_match)")
             ),
             [
-                "! edit src/a.rs  failed: no_match  1s",
-                "  no_match: the text to replace is not in src/a.rs"
+                "! edit src/a.rs  failed  1s",
+                "  the text to replace is not in src/a.rs (no_match)"
             ],
-            "a tool that failed by name says its first sentence"
+            "a tool that failed by name says its first sentence, and the name once"
         );
         assert_eq!(
             finished_rows(
@@ -3653,6 +3785,34 @@ mod tests {
                 "{outcome:?} has its one row and no reason row: {rows:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_reason_cut_before_its_name_leaves_the_name_in_the_row_above() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        let said = |line: &str| Reason::Said {
+            line: line.to_owned(),
+        };
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                30,
+                "edit",
+                "src/a.rs",
+                ToolOutcome::Failed {
+                    name: "no_match".to_owned()
+                },
+                said("the text to replace is nowhere in the whole of the file src/a.rs (no_match)")
+            ),
+            [
+                "! edit src/a.rs  failed: no_match  1s",
+                "  the text to replace is nowhere in the whole of the file s…"
+            ],
+            "where the reason is cut before the name, the row above keeps it"
+        );
     }
 
     #[test]
@@ -3731,7 +3891,7 @@ mod tests {
         );
         assert_eq!(
             rows,
-            ["✗ shell  exit 2  1s", "  make: *** No rule…"],
+            ["✗ shell…  exit 2  1s", "  make: *** No rule…"],
             "the reason row is the width, ellipsis last, and the finished row is as it was"
         );
     }
@@ -4135,8 +4295,8 @@ mod tests {
             [
                 "Done.",
                 "",
-                "███████████░  88% warm",
-                "8.8k reused · 1.2k re-read — branch switch",
+                "███████████░  88% cached",
+                "8.8k reused · 1.2k reloaded — branch switch",
                 ""
             ],
             "the answer, a blank, the meter at its final value, a blank"
@@ -4166,7 +4326,7 @@ mod tests {
             let (rows, live) = after(verdict);
             assert_eq!(rows, ["Done.", ""], "the answer and a blank");
             assert!(
-                live.contains("88% warm"),
+                live.contains("88% cached"),
                 "the status row has the share: {live}"
             );
         }
@@ -4225,7 +4385,7 @@ mod tests {
         );
         assert_eq!(
             committed(&mut s).get(1).map(String::as_str),
-            Some("  ╰─ branch from turn 1 · 4.0k kept warm"),
+            Some("  ╰─ branch from turn 1 · 4.0k cached"),
             "the fork rule goes to the scrollback"
         );
         assert!(
@@ -4390,11 +4550,11 @@ mod tests {
             "the last row is the composer: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("? shell")),
-            "the approval card shrinks to one row but stays: {rows:?}"
+            rows.iter().any(|r| r.starts_with("? rm -rf")),
+            "the approval card shrinks to one row, which names the command: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.contains("approval (0s)")),
+            rows.iter().any(|r| r.contains("your answer 0s")),
             "and the status line still says what is awaited, with its counter: {rows:?}"
         );
     }
@@ -4687,7 +4847,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .all(|r| !r.contains("re-read") && !r.contains("price")),
+                .all(|r| !r.contains("reload") && !r.contains("price")),
             "a price the engine did not state is not said in the list or in the footer: {rows:?}"
         );
         assert!(
@@ -4735,11 +4895,11 @@ mod tests {
         let end = committed(&mut s);
         let meter = end
             .iter()
-            .position(|l| l.ends_with("last of 2 requests"))
+            .position(|l| l.ends_with("request 2 of 2"))
             .unwrap_or(end.len());
         assert_eq!(
             end.get(meter + 1).map(String::as_str),
-            Some("↪ the switch re-read 21 · quoted up to 874"),
+            Some("↪ the switch reloaded 21 · quoted up to 874"),
             "the row under the meter: the first request's count, the meter's are the last's: {end:?}"
         );
         assert_eq!(
@@ -4772,12 +4932,12 @@ mod tests {
         ended(&mut s, Stop::Done);
         let alone = committed(&mut s);
         assert!(
-            !alone.iter().any(|l| l.contains("warm ·")),
+            !alone.iter().any(|l| l.contains("cached ·")),
             "the last request came without counts: no meter: {alone:?}"
         );
         let row = alone
             .iter()
-            .position(|l| l == "↪ the branch re-read 21")
+            .position(|l| l == "↪ the branch reloaded 21")
             .ok_or_else(|| format!("{alone:?}"));
         assert!(
             row.is_ok_and(|row| {
@@ -4800,7 +4960,7 @@ mod tests {
             },
         );
         let refused = committed(&mut s);
-        let row = refused.iter().position(|l| l == "↪ the retry re-read 21");
+        let row = refused.iter().position(|l| l == "↪ the retry reloaded 21");
         let refusal = refused.iter().position(|l| l.contains("unreadable_call"));
         assert!(
             row.zip(refusal).is_some_and(|(row, refusal)| row < refusal),
@@ -4811,7 +4971,7 @@ mod tests {
         let idle = committed(&mut s);
         assert_eq!(
             idle,
-            ["↪ the resume re-read 9 · quoted warm", ""],
+            ["↪ the resume reloaded 9 · quoted cached", ""],
             "outside a turn, at once"
         );
     }
@@ -4849,16 +5009,16 @@ mod tests {
         event(&mut s, delta("Done.\n\n"));
         let mid = committed(&mut s);
         assert!(
-            !mid.iter().any(|l| l.contains("warm ·")),
+            !mid.iter().any(|l| l.contains("cached ·")),
             "no meter between the requests: {mid:?}"
         );
         assert!(mid.iter().any(|l| l == "✓ read  12 ms"), "{mid:?}");
         ended(&mut s, Stop::Done);
         let end = committed(&mut s);
-        let meters: Vec<&String> = end.iter().filter(|l| l.contains("warm ·")).collect();
+        let meters: Vec<&String> = end.iter().filter(|l| l.contains("cached ·")).collect();
         assert_eq!(
             meters,
-            ["██████████████░░░░░░  68% warm · 30k reused · 14k re-read · last of 3 requests"],
+            ["██████████████░░░░░░  68% cached · 30k reused · 14k reloaded · request 3 of 3"],
             "one meter, after the answer: the last request's counts, no verdict word: {end:?}"
         );
         type_text(&mut s, "again");
@@ -4868,7 +5028,7 @@ mod tests {
         ended(&mut s, Stop::Done);
         let next = committed(&mut s);
         assert!(
-            next.iter().any(|l| l.ends_with("100 re-read")),
+            next.iter().any(|l| l.ends_with("100 reloaded")),
             "the next run counts from zero: one request, no count: {next:?}"
         );
     }
@@ -4981,7 +5141,7 @@ mod tests {
         request(&mut s, Some(30_000), Some(14_000), Some(UiVerdict::Met));
         ended(&mut s, Stop::Done);
         assert!(
-            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm"),
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached"),
             "{:?}",
             hint(&s)
         );
@@ -4991,12 +5151,12 @@ mod tests {
                 title: "fix parser".to_owned(),
             },
         );
-        // RE-PIN(2026-12-16): the title ended the row (`… · 68% warm · fix parser`) at 130 columns and up, and the status rule
+        // RE-PIN(2026-12-16): the title ended the row (`… · 68% cached · fix parser`) at 130 columns and up, and the status rule
         // above says it too. FAIL-first: red against the old row at 130 and 200 columns.
         for cols in [100, 130, 200] {
             s.cols = cols;
             assert!(
-                hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm"),
+                hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached"),
                 "the row says the model and the meters; the title is the status rule's, at {cols} columns: {:?}",
                 hint(&s)
             );
@@ -5010,18 +5170,18 @@ mod tests {
         s.cols = 80;
         let row = hint(&s);
         assert!(
-            row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm") && !row.contains("^O"),
+            row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached") && !row.contains("^O"),
             "the status keeps its room before the last keys do: {row:?}"
         );
         // RE-PIN(2026-12-11): the meter yields to the model name, where the
-        // pin above made the model go first ("narrower, the model goes first": `  44k/131k ctx · 68% warm`). The
+        // pin above made the model go first ("narrower, the model goes first": `  44k/131k ctx · 68% cached`). The
         // derivation: at 50 columns the keys' left side takes 20 cells (`  ⏎ send  ⇧⏎ newline`), leaving 30 for the status
-        // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% warm` is 43 cells, `… · 44k ctx (33%) · …` 38 (11 + 3 + 13 + 3 + 8; the review's S9 found 39 here) and
-        // `… · 44k ctx · …` 32: none is within 30, and `qwen3.8-27b · 68% warm` (22) does, so the meter goes whole and the model
-        // stays. (FAIL-first: with the old order of forms this line reads `44k/131k ctx · 68% warm` and the assertion fails.)
+        // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% cached` is 43 cells, `… · 44k ctx (33%) · …` 38 (11 + 3 + 13 + 3 + 8; the review's S9 found 39 here) and
+        // `… · 44k ctx · …` 32: none is within 30, and `qwen3.8-27b · 68% cached` (22) does, so the meter goes whole and the model
+        // stays. (FAIL-first: with the old order of forms this line reads `44k/131k ctx · 68% cached` and the assertion fails.)
         s.cols = 50;
         assert!(
-            hint(&s).ends_with("  qwen3.8-27b · 68% warm"),
+            hint(&s).ends_with("  qwen3.8-27b · 68% cached"),
             "narrower, the meter goes before the model: {:?}",
             hint(&s)
         );
@@ -5087,7 +5247,7 @@ mod tests {
         let (rows, _) = screen(&s);
         assert!(
             rows.iter()
-                .any(|r| r.contains("fix parser") && r.contains("re-read")),
+                .any(|r| r.contains("fix parser") && r.contains("reload")),
             "the node is listed with its price: {rows:?}"
         );
         assert!(
@@ -5180,7 +5340,7 @@ mod tests {
                 "",
                 "Fixed it.",
                 "",
-                "██████████████░░░░░░  68% warm · 30k reused · 14k re-read · last of 2 requests",
+                "██████████████░░░░░░  68% cached · 30k reused · 14k reloaded · request 2 of 2",
                 "",
             ],
             "prompt, work, answer, meter: one blank between, none inside"
@@ -5525,7 +5685,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("editing turn 2 · branch from turn 1 · warm ─")),
+                .any(|r| r.starts_with("editing turn 2 · branch from turn 1 · cached ─")),
             "the status rule says what sending will do: {rows:?}"
         );
         type_text(&mut s, " with nom");
@@ -5643,7 +5803,7 @@ mod tests {
         assert!(frame.overlay, "the whole call is on the alternate screen");
         assert!(
             rows.first()
-                .is_some_and(|r| r.starts_with("edit wants to change src/lexer.rs  +40")
+                .is_some_and(|r| r.starts_with("Change this file?  src/lexer.rs  +40")
                     && r.ends_with("↑↓ scroll  esc back")),
             "what the call wants, and the way back before the wordmark: {rows:?}"
         );
@@ -6067,10 +6227,10 @@ mod tests {
         assert_eq!(
             committed(&mut s),
             [
-                "↪ switched to turn 2 · fix parser · next turn re-reads up to 2.0k",
+                "↪ switched to turn 2 · fix parser · next turn reloads up to 2.0k",
                 ""
             ],
-            "and the transcript says where it went and what the next turn re-reads"
+            "and the transcript says where it went and what the next turn reloads"
         );
         tree.nodes.push(TreeNode {
             id: NodeId(9),
@@ -6540,7 +6700,7 @@ mod tests {
                     .cloned()
                     .unwrap_or_default();
                 assert_eq!(
-                    rule.contains("warm"),
+                    rule.contains("cached"),
                     price.held() == crate::event::Held::Warm,
                     "{price:?}: the rule says `{rule}`, the price is {:?}",
                     price.held()
@@ -6679,7 +6839,7 @@ mod tests {
         armed_card(&mut s);
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter().any(|r| r.contains("waiting: approval"))
+            rows.iter().any(|r| r.contains("waiting for your answer"))
                 && !rows.iter().any(|r| r.contains("tool shell")),
             "the person is what the turn waits for now: {rows:?}"
         );

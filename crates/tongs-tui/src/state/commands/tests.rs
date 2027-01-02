@@ -99,6 +99,32 @@ fn help_rows_are_two_aligned_columns_and_survive_a_narrow_terminal() {
         columns.windows(2).all(|pair| pair.first() == pair.get(1)),
         "every help starts in the same column: {columns:?} in {rows:?}"
     );
+    assert!(
+        table.len() + crate::slash::Group::ALL.len() + 3 >= rows.len(),
+        "every command is one row at 80 columns: {rows:?}"
+    );
+    for group in crate::slash::Group::ALL {
+        assert!(
+            rows.iter().any(|row| row == group.title()),
+            "{group:?} is a heading: {rows:?}"
+        );
+    }
+    let keys: Vec<usize> = crate::slash::Name::ALL
+        .iter()
+        .filter_map(|name| {
+            let key = name.key()?;
+            let row = table
+                .iter()
+                .find(|row| row.contains(&format!("/{} ", name.word())))?;
+            row.ends_with(&format!("  {key}"))
+                .then(|| row.chars().count() - key.chars().count())
+        })
+        .collect();
+    assert_eq!(keys.len(), 6, "every shortcut ends its row: {rows:?}");
+    assert!(
+        keys.windows(2).all(|pair| pair.first() == pair.get(1)),
+        "in one column: {keys:?} in {rows:?}"
+    );
     let mut narrow = opened_state(40, 24);
     run_line(&mut narrow, "/help");
     let rows = committed(&mut narrow);
@@ -108,7 +134,7 @@ fn help_rows_are_two_aligned_columns_and_survive_a_narrow_terminal() {
     );
     let text = rows.join(" ");
     for name in crate::slash::Name::ALL {
-        for word in name.help().split(' ') {
+        for word in name.help().split(' ').chain(name.key()) {
             assert!(
                 text.contains(word),
                 "/{} help `{}` is read whole at 40 columns, word {word:?} is missing: {rows:?}",
@@ -297,12 +323,7 @@ fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several(
 }
 
 fn engines(names: &[&str]) -> Vec<Engine> {
-    names
-        .iter()
-        .map(|name| Engine {
-            name: (*name).to_owned(),
-        })
-        .collect()
+    names.iter().map(|name| Engine::named(name)).collect()
 }
 
 fn switching_state() -> State {
@@ -356,12 +377,11 @@ fn model_with_the_name_of_an_engine_of_the_config_asks_the_host_to_switch_and_th
     );
     let rows = model_answer(&mut s);
     assert!(
-        names_the_engines(
-            &rows,
-            "  model qwen-7b · engine llama-server (config: fast)",
-            &["fast", "local"]
-        ),
-        "`/model` names the new model and engine, and the engine of the config it is on: {rows:?}"
+        names_the_engines(&rows, "  model", &["fast", "local"])
+            && rows
+                .iter()
+                .any(|row| row.trim_end() == "  ▸ fast   qwen-7b  in use"),
+        "`/model` names the new model at the engine of the config it is on: {rows:?}"
     );
 }
 
@@ -728,7 +748,7 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     type_text(&mut s, "/");
     assert!(
         hint_row(&s).starts_with(
-            "  /help  /quit  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /todo  /jobs  /skills  /hooks  /stats  /server  /config  /set  /theme  /thinking  /inspect"
+            "  /help  /quit  /new  /sessions  /tree  /edit  /compact  /model  /mode  /mcp  /memory  /todo  /jobs  /skills  /hooks  /stats  /server  /config  /set  /theme  /thinking  /inspect"
         ),
         "every command, in the table's order: {:?}",
         hint_row(&s)
@@ -757,7 +777,7 @@ fn the_names_are_cut_whole_with_an_ellipsis_inside_a_narrow_row() {
     // two-cell gap must fit beside it, so 34 + 2 + 8 = 44 > 40 refuses the four names and 28 + 2 + 8 = 38 <= 40 takes
     // three and the `…`. The names are still cut whole from the end, never mid-word.
     assert!(
-        row.starts_with("  /help  /quit  /sessions  …") && row.trim_end().ends_with("qwen-27b"),
+        row.starts_with("  /help  /quit  /new  …") && row.trim_end().ends_with("qwen-27b"),
         "names are cut whole from the end, never mid-word, and the model name stays: {row:?}"
     );
     let mut s = opened_state(40, 12);
@@ -1218,7 +1238,7 @@ fn names_the_engines(rows: &[String], title: &str, engines: &[&str]) -> bool {
     rows.iter().any(|row| row == title)
         && engines.iter().all(|name| {
             rows.iter()
-                .any(|row| row.trim_start_matches([' ', '▸', '✓']).trim() == *name)
+                .any(|row| row.trim_start_matches([' ', '▸']).split("  ").next() == Some(*name))
         })
 }
 
@@ -1233,12 +1253,8 @@ fn model_names_the_engine_of_the_config_the_chat_was_started_on_and_nothing_more
         },
     );
     assert!(
-        names_the_engines(
-            &model_answer(&mut s),
-            "  model qwen-27b · engine bloomery (config: local)",
-            &["fast", "local"]
-        ),
-        "the engine of the file the chat is on is named beside the engine in use, above the list the menu is"
+        names_the_engines(&model_answer(&mut s), "  model", &["fast", "local"]),
+        "the engines of the file, without the address line of a chat that is on none of them"
     );
     event(
         &mut s,

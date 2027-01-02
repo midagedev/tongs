@@ -586,7 +586,7 @@ fn controller_for(
     controller.work_folder(&saved.fixed.root);
     controller.workspace(workspace.clone());
     controller.engines(
-        saved.fixed.engines.clone(),
+        saved.engines.listed(&saved.fixed.engines),
         saved.placed.chosen().map(str::to_owned),
     );
     controller.editor(editing.editor.clone());

@@ -127,7 +127,7 @@ fn a_compaction_puts_one_row_in_the_transcript_and_the_hosts_context_unknown_cle
  {
     let mut s = counted();
     assert!(
-        status(&s).ends_with("qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% warm"),
+        status(&s).ends_with("qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% cached"),
         "before: {:?}",
         status(&s)
     );
@@ -149,7 +149,7 @@ fn a_compaction_puts_one_row_in_the_transcript_and_the_hosts_context_unknown_cle
     // controller test `a_compaction_clears_the_meter_through_the_one_path` pins that it does. (FAIL-first: with the row
     // clearing them again, the first assertion below reads the model name alone.)
     assert!(
-        status(&s).ends_with("qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% warm"),
+        status(&s).ends_with("qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% cached"),
         "the row does not touch the meter: {:?}",
         status(&s)
     );
@@ -249,7 +249,7 @@ fn a_path_with_no_count_shows_no_context_where_the_last_one_showed_one() {
     );
     event(&mut s, UiEvent::ContextUnknown);
     assert!(
-        !status(&s).contains("ctx") && !status(&s).contains("warm"),
+        !status(&s).contains("ctx") && !status(&s).contains("cached"),
         "the count and the warmth were another path's or an older request's: {:?}",
         status(&s)
     );

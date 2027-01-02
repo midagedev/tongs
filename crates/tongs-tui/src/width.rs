@@ -21,18 +21,27 @@ pub(crate) fn grapheme_width(grapheme: &str) -> u16 {
     u16::try_from(width.min(2)).unwrap_or(2)
 }
 
+// PIN(2027-01-02): design value. A width stops here: wider than any screen, and eight of them add up within a `u16`,
+// so a row may sum the widths of its pieces whatever text a model, a tool or a person sent.
+pub(crate) const WIDEST: u16 = u16::MAX / 8;
+
 #[must_use]
 pub fn display_width(text: &str) -> u16 {
     if is_printable_ascii(text) {
-        return u16::try_from(text.len()).unwrap_or(u16::MAX);
+        return u16::try_from(text.len()).unwrap_or(WIDEST).min(WIDEST);
     }
     if text.is_ascii() {
         let count = text.bytes().filter(|b| (0x20..=0x7e).contains(b)).count();
-        return u16::try_from(count).unwrap_or(u16::MAX);
+        return u16::try_from(count).unwrap_or(WIDEST).min(WIDEST);
     }
-    text.graphemes(true).fold(0u16, |sum, grapheme| {
-        sum.saturating_add(grapheme_width(grapheme))
-    })
+    let mut sum = 0u16;
+    for grapheme in text.graphemes(true) {
+        sum = sum.saturating_add(grapheme_width(grapheme));
+        if sum >= WIDEST {
+            return WIDEST;
+        }
+    }
+    sum
 }
 
 #[must_use]
@@ -93,20 +102,29 @@ pub(crate) fn clean(text: &str) -> String {
 }
 
 pub(crate) fn prefix_within(text: &str, max: u16) -> &str {
-    if is_printable_ascii(text) {
-        return text.get(..usize::from(max).min(text.len())).unwrap_or("");
+    prefix_and_width(text, max).0
+}
+
+pub(crate) fn prefix_and_width(text: &str, max: u16) -> (&str, u16) {
+    // WHY: a text may be a line of a megabyte that is asked for one row at a time, so only what may fit is looked at.
+    let most = usize::from(max);
+    if let Some(row) = text.get(..most.saturating_add(1).min(text.len()))
+        && is_printable_ascii(row)
+    {
+        let row = row.get(..most.min(row.len())).unwrap_or("");
+        return (row, u16::try_from(row.len()).unwrap_or(max));
     }
     let mut used = 0u16;
     let mut end = 0usize;
     for (start, grapheme) in text.grapheme_indices(true) {
         let next = used.saturating_add(grapheme_width(grapheme));
         if next > max {
-            return text.get(..start).unwrap_or("");
+            return (text.get(..start).unwrap_or(""), used);
         }
         used = next;
         end = start + grapheme.len();
     }
-    text.get(..end).unwrap_or("")
+    (text.get(..end).unwrap_or(""), used)
 }
 
 fn trim_trailing_cut(text: &str) -> &str {
@@ -158,40 +176,6 @@ pub(crate) fn truncate_boundary(text: &str, max: u16) -> String {
     out
 }
 
-// WHY: a path that does not fit keeps its tail, cut at a separator (`…/tools/work`): the folder a person is judging is
-// the last of it, and a cut inside a name reads as another name, so a last folder that does not fit is `…` alone.
-pub(crate) fn path_tail(path: &str, max: u16) -> String {
-    if display_width(path) <= max {
-        return path.to_owned();
-    }
-    if max == 0 {
-        return String::new();
-    }
-    let whole = path.char_indices().find_map(|(at, c)| {
-        let at_separator = matches!(c, '/' | '\\') && at + c.len_utf8() < path.len();
-        let tail = path.get(at..)?;
-        (at_separator && display_width(tail) < max).then(|| format!("…{tail}"))
-    });
-    whole.unwrap_or_else(|| "…".to_owned())
-}
-
-// WHY: a row that ends in a path (`edit writing in /a/b/work`) gives up the head of that path before anything else; a row
-// that does not is returned whole, for its own cut.
-pub(crate) fn fit_ending_path(text: &str, max: u16) -> String {
-    if display_width(text) <= max {
-        return text.to_owned();
-    }
-    let (lead, last) = match text.rsplit_once(' ') {
-        Some((lead, last)) => (format!("{lead} "), last),
-        None => (String::new(), text),
-    };
-    let room = max.saturating_sub(display_width(&lead));
-    if last.contains(['/', '\\']) && room >= 2 {
-        return format!("{lead}{}", path_tail(last, room));
-    }
-    text.to_owned()
-}
-
 #[must_use]
 pub(crate) fn suffix_within(text: &str, max: u16) -> &str {
     if is_printable_ascii(text) {
@@ -212,129 +196,239 @@ pub(crate) fn suffix_within(text: &str, max: u16) -> &str {
 }
 
 pub(crate) fn wrap_words(text: &str, width: u16) -> Vec<String> {
-    let width = width.max(1);
-    let mut rows: Vec<String> = Vec::new();
-    let mut row = String::new();
-    let mut used = 0u16;
+    let mut rows = Rows::new(width);
     for word in text.split(' ').filter(|word| !word.is_empty()) {
-        let mut rest = word;
-        loop {
-            let gap = u16::from(used > 0);
-            let need = display_width(rest);
-            if used + gap + need <= width {
-                if gap == 1 {
-                    row.push(' ');
-                }
-                row.push_str(rest);
-                used += gap + need;
-                break;
+        let gap = u16::from(rows.used > 0);
+        if rows.holds(word, gap) {
+            if gap == 1 {
+                rows.push(" ", 1);
             }
-            if used > 0 {
-                rows.push(std::mem::take(&mut row));
-                used = 0;
-                continue;
-            }
-            let part = prefix_within(rest, width);
-            let part = if part.is_empty() {
-                rest.graphemes(true).next().unwrap_or("")
-            } else {
-                part
-            };
-            rows.push(part.to_owned());
-            rest = rest.get(part.len()..).unwrap_or("");
-            if rest.is_empty() {
-                break;
-            }
+        } else {
+            rows.start();
+        }
+        rows.word(word);
+    }
+    rows.done()
+}
+
+struct Rows {
+    done: Vec<String>,
+    row: String,
+    used: u16,
+    width: u16,
+}
+
+impl Rows {
+    fn new(width: u16) -> Rows {
+        Rows {
+            done: Vec::new(),
+            row: String::new(),
+            used: 0,
+            width: width.max(1),
         }
     }
-    if !row.is_empty() || rows.is_empty() {
-        rows.push(row);
+
+    fn holds(&self, word: &str, beside: u16) -> bool {
+        let (piece, cells) = prefix_and_width(word, self.width);
+        let taken = self.used.saturating_add(beside);
+        piece.len() == word.len() && taken.saturating_add(cells) <= self.width
+    }
+
+    fn push(&mut self, text: &str, cells: u16) {
+        self.row.push_str(text);
+        self.used = self.used.saturating_add(cells);
+    }
+
+    fn start(&mut self) {
+        if self.used > 0 {
+            self.done.push(std::mem::take(&mut self.row));
+            self.used = 0;
+        }
+    }
+
+    fn word(&mut self, word: &str) {
+        let mut rest = word;
+        while !rest.is_empty() {
+            let room = self.width.saturating_sub(self.used);
+            let (mut piece, mut cells) = prefix_and_width(rest, room);
+            if piece.is_empty() && self.used > 0 {
+                self.start();
+                continue;
+            }
+            if piece.is_empty() {
+                piece = rest.graphemes(true).next().unwrap_or(rest);
+                cells = grapheme_width(piece).max(1);
+            }
+            self.push(piece, cells);
+            rest = rest.get(piece.len()..).unwrap_or("");
+        }
+    }
+
+    fn done(mut self) -> Vec<String> {
+        if !self.row.is_empty() || self.done.is_empty() {
+            self.done.push(self.row);
+        }
+        self.done
+    }
+}
+
+const SHOWN_SPACE: char = '\u{2420}';
+const SHOWN_TAB: char = '\u{2409}';
+
+// WHY: a letter that draws nothing, or a blank that is no plain space, makes one name look like another.
+pub(crate) fn is_unseen(c: char) -> bool {
+    if c.is_ascii() || matches!(c, '\u{ac00}'..='\u{d7a3}' | '\u{4e00}'..='\u{9fff}') {
+        return false;
+    }
+    let joins = |c| {
+        matches!(c, '\u{1160}'..='\u{11ff}' | '\u{d7b0}'..='\u{d7ff}')
+            || unicode_normalization::char::is_combining_mark(c)
+    };
+    c.is_whitespace()
+        || is_terminal_hazard(c)
+        || is_invisible_format(c)
+        || matches!(
+            c,
+            '\u{2800}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
+        || (c.width().unwrap_or(0) == 0 && !joins(c))
+}
+
+// WHY: a command or a path is read to decide on it, so what no one sees there is drawn: a tab and a space at a line's
+// end as signs, any other blank or invisible letter by its number.
+pub(crate) fn exact_lines(text: &str) -> Cow<'_, str> {
+    let is_plain = !text.contains('\t') && !text.ends_with(' ') && !text.contains(" \n");
+    if is_plain && (text.is_ascii() || !text.contains(is_unseen)) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for (at, line) in text.split('\n').enumerate() {
+        if at > 0 {
+            out.push('\n');
+        }
+        let seen = line.trim_end_matches(' ');
+        for c in seen.chars() {
+            match c {
+                '\t' => out.push(SHOWN_TAB),
+                c if is_unseen(c) => out.extend(c.escape_unicode()),
+                c => out.push(c),
+            }
+        }
+        out.extend(std::iter::repeat_n(SHOWN_SPACE, line.len() - seen.len()));
+    }
+    Cow::Owned(out)
+}
+
+pub(crate) fn exact(text: &str) -> Cow<'_, str> {
+    let lines = exact_lines(text);
+    let rest = lines.trim_start_matches(' ');
+    let spaces = lines.len() - rest.len();
+    if spaces == 0 {
+        return lines;
+    }
+    let mut out: String = std::iter::repeat_n(SHOWN_SPACE, spaces).collect();
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Long {
+    OnItsOwnRow,
+    BesideTheLast,
+}
+
+// WHY: every space can be counted on the rows. A row that ends before its last cell ended at one space; a run of them
+// that a row's end would hide is drawn as signs.
+pub(crate) fn wrap_exact(text: &str, width: u16, long: Long) -> Vec<String> {
+    let mut rows = Rows::new(width);
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (word, after) = rest.split_at(rest.find(' ').unwrap_or(rest.len()));
+        let next = after.trim_start_matches(' ');
+        let spaces = after.len() - next.len();
+        if !rows.takes(word, u16::from(spaces == 1 && !next.is_empty()), long) {
+            rows.start();
+        }
+        rows.word(word);
+        if !next.is_empty() {
+            rows.spaces(spaces, next, long);
+        }
+        rest = next;
+    }
+    rows.done()
+}
+
+// PIN(2026-12-14): design value. A wrapped line keeps its indent while this many cells of text still fit beside it.
+pub(crate) const HANG_MIN_ROOM: u16 = 4;
+
+// WHY: one way to draw a command, on the card that asks about it and in the inspector that says what ran.
+pub(crate) fn command_lines(command: &str, width: u16) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in exact_lines(command).split('\n') {
+        let line = clean(line);
+        let words = line.trim_start_matches(' ');
+        let indent = u16::try_from(line.len() - words.len()).unwrap_or(u16::MAX);
+        let (pad, words) = if indent.saturating_add(HANG_MIN_ROOM) <= width {
+            (indent, words)
+        } else {
+            (0, line.as_str())
+        };
+        let lead = " ".repeat(usize::from(pad));
+        let parts = wrap_exact(words, width - pad, Long::OnItsOwnRow);
+        rows.extend(parts.iter().map(|part| format!("{lead}{part}")));
     }
     rows
+}
+
+impl Rows {
+    fn takes(&self, word: &str, beside: u16, long: Long) -> bool {
+        let is_long = prefix_within(word, self.width).len() < word.len();
+        if is_long && long == Long::BesideTheLast {
+            let room = self.width.saturating_sub(self.used);
+            return !prefix_within(word, room).is_empty();
+        }
+        self.holds(word, beside)
+    }
+
+    fn spaces(&mut self, count: usize, next: &str, long: Long) {
+        let (word, after) = next.split_at(next.find(' ').unwrap_or(next.len()));
+        let beside = after.starts_with(' ') && !after.starts_with("  ") && after.len() > 1;
+        let cells = u16::try_from(count).unwrap_or(WIDEST).min(WIDEST);
+        let mut there = Rows::new(self.width);
+        there.used = self.used.saturating_add(cells);
+        if there.takes(word, u16::from(beside), long) {
+            self.push(&" ".repeat(count), cells);
+            return;
+        }
+        let left = self.width.saturating_sub(self.used);
+        // WHY: a wide letter leaves the last cell empty too, so a space there would look like none.
+        let is_told = left > 1 || left == 1 && !next.graphemes(true).next().is_some_and(is_wide);
+        if count == 1 && self.used > 0 && is_told {
+            self.start();
+            return;
+        }
+        for _ in 0..count {
+            if self.used >= self.width {
+                self.start();
+            }
+            self.row.push(SHOWN_SPACE);
+            self.used = self.used.saturating_add(1);
+        }
+    }
+}
+
+fn is_wide(grapheme: &str) -> bool {
+    grapheme_width(grapheme) > 1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // RE-PIN(2026-12-16, review fix): the last name too long for the row kept its own end (`…work`, `…rser`), which the
-    // row that says what a permanent grant covers showed as half a name; it is `…` alone now, and every other line here
-    // is as it was. FAIL-first: red against the code before at `path_tail(path, 5)`.
-    #[test]
-    fn a_path_that_does_not_fit_keeps_its_tail_cut_at_a_separator() {
-        let path = "/srv/builds/nightly/2026-12-16/4081/checkout/parser/tools/work";
-        assert_eq!(path_tail(path, 80), path, "whole where it fits");
-        assert_eq!(path_tail(path, 19), "…/parser/tools/work");
-        assert_eq!(
-            path_tail(path, 18),
-            "…/tools/work",
-            "one cell short of the next folder: the tail before it, not half of it"
-        );
-        assert_eq!(
-            path_tail(path, 5),
-            "…",
-            "a last folder that does not fit is not shown as the end of its name"
-        );
-        assert_eq!(path_tail(path, 1), "…");
-        assert_eq!(path_tail(path, 0), "");
-        assert_eq!(
-            path_tail("C:\\Users\\me\\proj", 9),
-            "…\\me\\proj",
-            "a Windows path is cut at its own separator"
-        );
-        assert_eq!(
-            path_tail("/a/한글/폴더", 8),
-            "…/폴더",
-            "wide names count two cells each"
-        );
-        for max in 1..=40u16 {
-            assert!(
-                display_width(&path_tail(path, max)) <= max,
-                "never wider than asked at {max}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_last_folder_that_does_not_fit_is_said_as_an_ellipsis_never_as_the_end_of_a_name() {
-        let row = "this command in ~/src/parser";
-        assert_eq!(fit_ending_path(row, 24), "this command in …/parser");
-        assert_eq!(
-            fit_ending_path(row, 22),
-            "this command in …",
-            "`/parser` needs 7 cells and 6 are left: not `…rser`"
-        );
-        for max in 17..=28u16 {
-            let shown = fit_ending_path(row, max);
-            let path = shown.strip_prefix("this command in ").unwrap_or(&shown);
-            assert!(
-                path == "…" || path.starts_with("…/") || path == "~/src/parser",
-                "{max} cells: the path is whole, cut at a `/`, or `…`: {shown:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_row_ending_in_a_path_gives_up_the_head_of_the_path_first() {
-        let row = "edit writing in /srv/builds/nightly/2026-12-16/4081/checkout/parser/tools/work";
-        assert_eq!(fit_ending_path(row, 200), row);
-        assert_eq!(
-            fit_ending_path(row, 40),
-            "edit writing in …/parser/tools/work",
-            "the sentence stays whole and the path loses its head"
-        );
-        assert_eq!(
-            fit_ending_path("this exact command", 10),
-            "this exact command",
-            "no path: the row is returned whole, for its own cut"
-        );
-        for max in 20..=60u16 {
-            assert!(
-                display_width(&fit_ending_path(row, max)) <= max,
-                "never wider than asked at {max}, where the sentence before the path fits"
-            );
-        }
-    }
 
     #[test]
     fn the_invisible_format_list_names_each_group_edge_and_leaves_the_joiners_and_letters_out() {
@@ -494,6 +588,78 @@ mod tests {
             "한",
             "NFD Hangul comes out as the one precomposed syllable"
         );
+    }
+
+    // WHY: what a reader can know from the rows alone: a row that stops short of its last cell ended at one space,
+    // and the one cell a wide letter leaves empty is no space.
+    fn read_back(rows: &[String], width: u16) -> String {
+        let mut out = String::new();
+        for (at, row) in rows.iter().enumerate() {
+            let seen = row.trim_end_matches(' ');
+            out.push_str(seen);
+            let Some(next) = rows.get(at + 1) else {
+                continue;
+            };
+            let left = width.saturating_sub(display_width(seen));
+            let is_sign = seen.ends_with(SHOWN_SPACE) || next.starts_with(SHOWN_SPACE);
+            let is_wide = next.graphemes(true).next().is_some_and(is_wide);
+            if !is_sign && (left > 1 || left == 1 && !is_wide) {
+                out.push(' ');
+            }
+        }
+        out.replace(SHOWN_SPACE, " ").replace(SHOWN_TAB, "\t")
+    }
+
+    #[test]
+    fn every_space_and_tab_can_be_read_back_from_the_rows_at_any_width() {
+        let letters = ['a', ' ', 'b', ' ', '한', '\t', ' ', '/'];
+        let mut texts: Vec<String> = [
+            "rm -rf \"Client  A\"",
+            "rm -rf notes ",
+            "a\tb",
+            "  two before",
+            "",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let mut seed = 7_u64;
+        for _ in 0..4_000 {
+            let mut text = String::new();
+            for _ in 0..=seed % 23 {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let at = usize::try_from(seed >> 61).unwrap();
+                text.push(letters[at]);
+            }
+            texts.push(text);
+        }
+        for text in texts {
+            for width in 2..=14 {
+                let rows = wrap_exact(&clean(&exact(&text)), width, Long::OnItsOwnRow);
+                assert!(
+                    rows.iter().all(|row| display_width(row) <= width),
+                    "{width}: {rows:?}"
+                );
+                assert_eq!(read_back(&rows, width), text, "{width}: {rows:?}");
+                let beside = wrap_exact(&clean(&exact(&text)), width, Long::BesideTheLast);
+                assert_eq!(read_back(&beside, width), text, "{width}: {beside:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_longer_than_any_count_of_cells_wraps_and_adds_up() {
+        for word in ["x".repeat(70_000), "한".repeat(35_000)] {
+            let text = format!("echo {word} | base64 -d");
+            assert!(display_width(&word) > 200);
+            let all = display_width(&word) + display_width(&text) + display_width(&word);
+            assert!(all > 200, "widths add up");
+            for width in [1, 2, 80, u16::MAX] {
+                let joined: String = wrap_words(&text, width).concat();
+                assert_eq!(joined.replace(' ', ""), text.replace(' ', ""), "{width}");
+            }
+        }
     }
 
     #[test]

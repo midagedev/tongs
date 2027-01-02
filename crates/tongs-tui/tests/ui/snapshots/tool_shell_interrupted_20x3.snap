@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › apply the edits
 
-◐ shell  interrupted
+◐ shel…  interrupted
             print("…
         EOF
 ◌ stopped after 1s

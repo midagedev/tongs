@@ -231,7 +231,7 @@ fn a_shell_line_and_a_model_switch_go_to_the_history_as_typed_beside_the_action_
     let mut switch = Rig::new();
     switch.chat.history(History::On);
     switch.chat.engines(
-        vec!["fast".to_owned(), "zai".to_owned()],
+        ["fast", "zai"].map(Engine::named).to_vec(),
         Some("fast".to_owned()),
     );
     asked(&mut switch);

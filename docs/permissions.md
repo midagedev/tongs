@@ -18,7 +18,7 @@ tool's commands run in a sandbox that limits where they can write ("The sandbox"
 | `ask` (the default) | a read inside the work folder | everything else asks, showing the exact command or path |
 | `edits` | the above, and a file write or move inside the work folder | a command, an MCP call and anything else still ask |
 | `plan` | a read inside the work folder | a call that does more than read is answered to the model, not run, and you are not asked |
-| `all` | everything | nothing asks |
+| `all` | everything else | a change of a frozen path asks, and a call that a hook says to ask about |
 
 "More than a read" is the tool's own declared effect (`Effect`), never a list of tool names: a write, a move, a
 network call, a process, a page opened in a browser, a host effect and an MCP call are each more than a read. A path outside the work folder is
@@ -277,6 +277,19 @@ A refused call is the model's next input, not the end of the turn. The call's ev
 In `tongs chat` a card offers `y` (allow once), `a` (allow always, when the call has one) and `n` (reject this call);
 the `n` is for this call only. A "reject always" is an answer a program that embeds `tongs-core` can give; the chat's
 card has no key for it, so step 4 matters to library hosts.
+
+**Where a card offers `a`.** Only where all of this is on the screen uncut: every row of the command and its folder, or the whole
+path, or the server and the tool; every warning (a hook's reason, a protected path, a job the call stops or leaves running);
+and the whole `a always allows …` line. Only the lines of a change, and the arguments of an MCP call, may be cut. Otherwise
+the card offers `y`, `n` and `v`, and `a` does nothing. In the whole view the same holds for the rows in view, so `a` comes and goes
+as you scroll, and the one-row card never offers it. A warning stands above what it warns of, and where a small card has to cut one,
+the row that counts what is missing says `with a warning`.
+
+A command and a path are shown with every space they have. A tab is drawn as `␉`. A space is drawn as `␠` where it could
+not be seen: at the end of a line, before the first word of a path, or where a row ends inside a run of two or more. Any
+other blank (a no-break space, a wide space) and any letter that draws nothing (a zero-width space) is written by its
+number, as in `Client\u{a0}A`, for it would pass for another name. The reason a hook gives, a thought and what a command
+printed are text to read, not to decide on letter by letter: they wrap at their words and carry no such sign.
 
 ## Headless: `tongs run PROMPT`
 

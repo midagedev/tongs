@@ -3,10 +3,10 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 tongs · tree
 
-  ● start                     4.4k  warm
-  ├─● fix parser              8.8k  warm
-  │ └─◉ add test               13k  here
-▸ └─○ try nom                 8.8k
+  ● start                   4.4k  cached
+  ├─● fix parser            8.8k  cached
+  │ └─◉ add test             13k  here
+▸ └─○ try nom               8.8k
 
 
 
@@ -21,10 +21,10 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..5) accent+bold [5..8) faint [8..12) bold
- 2: [2..3) accent [30..34) ash [36..40) accent
- 3: [2..5) accent [30..34) ash [36..40) accent
- 4: [2..4) faint [4..6) accent [6..7) hot+bold [31..34) ash [36..40) hot+bold
- 5: [0..2) hot+bg:selected+bold [2..5) faint+bg:selected [5..6) bg:selected [6..13) bg:selected+bold [13..30) bg:selected [30..34) ash+bg:selected [34..40) bg:selected
+ 2: [2..3) accent [28..32) ash [34..40) accent
+ 3: [2..5) accent [28..32) ash [34..40) accent
+ 4: [2..4) faint [4..6) accent [6..7) hot+bold [29..32) ash [34..38) hot+bold
+ 5: [0..2) hot+bg:selected+bold [2..5) faint+bg:selected [5..6) bg:selected [6..13) bg:selected+bold [13..28) bg:selected [28..32) ash+bg:selected [32..40) bg:selected
 10: [0..2) accent [2..17) ash
 11: [2..20) ash [20..23) faint
 
@@ -33,9 +33,9 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..5) accent+bold [5..8) faint [8..12) bold
- 2: [2..3) accent [30..34) ash [36..40) accent
- 3: [2..5) accent [30..34) ash [36..40) accent
- 4: [2..4) faint [4..6) accent [6..7) hot+bold [31..34) ash [36..40) hot+bold
- 5: [0..2) hot+bg:selected+bold [2..5) faint+bg:selected [5..6) bg:selected [6..13) bg:selected+bold [13..30) bg:selected [30..34) ash+bg:selected [34..40) bg:selected
+ 2: [2..3) accent [28..32) ash [34..40) accent
+ 3: [2..5) accent [28..32) ash [34..40) accent
+ 4: [2..4) faint [4..6) accent [6..7) hot+bold [29..32) ash [34..38) hot+bold
+ 5: [0..2) hot+bg:selected+bold [2..5) faint+bg:selected [5..6) bg:selected [6..13) bg:selected+bold [13..28) bg:selected [28..32) ash+bg:selected [32..40) bg:selected
 10: [0..2) accent [2..17) ash
 11: [2..20) ash [20..23) faint

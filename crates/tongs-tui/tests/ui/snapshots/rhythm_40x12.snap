@@ -19,7 +19,7 @@ loop starts.
 
 done in 2s ─────────────────────────────
 ›
-  / commands  ^D quit  ⏎ send   68% warm
+  / commands  ^D quit         68% cached
 --
 cursor (2, 10)
 
@@ -29,12 +29,12 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  1: [0..2) faint [2..9) ash+italic [9..12) faint [12..40) ash+italic
  2: [0..2) ok [2..6) bold [7..21) code [21..28) ash
- 3: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 3: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
  5: [24..35) bold
  6: [6..15) code [24..27) code
  9: [0..10) ash [11..40) faint
 10: [0..2) accent+bold
-11: [4..12) ash [17..21) ash [25..29) ash [35..40) ash
+11: [4..12) ash [17..21) ash [33..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -42,9 +42,9 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  1: [0..2) faint [2..9) ash+italic [9..12) faint [12..40) ash+italic
  2: [0..2) ok [2..6) bold [7..21) code [21..28) ash
- 3: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 3: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
  5: [24..35) bold
  6: [6..15) code [24..27) code
  9: [0..10) ash [11..40) faint
 10: [0..2) accent+bold
-11: [4..12) ash [17..21) ash [25..29) ash [35..40) ash
+11: [4..12) ash [17..21) ash [33..40) ash

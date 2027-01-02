@@ -10,8 +10,41 @@ pub(crate) enum Shape {
     Words(&'static str),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Group {
+    Conversation,
+    Model,
+    Tools,
+    State,
+    Look,
+    Other,
+}
+
+impl Group {
+    pub(crate) const ALL: [Group; 6] = [
+        Group::Conversation,
+        Group::Model,
+        Group::Tools,
+        Group::State,
+        Group::Look,
+        Group::Other,
+    ];
+
+    #[must_use]
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Group::Conversation => "conversation",
+            Group::Model => "model and permissions",
+            Group::Tools => "tools",
+            Group::State => "state",
+            Group::Look => "look",
+            Group::Other => "other",
+        }
+    }
+}
+
 macro_rules! table {
-    ($($variant:ident: $word:literal, $shape:expr, $echoed:literal, $help:literal, $asks:literal;)+) => {
+    ($($variant:ident: $word:literal, $shape:expr, $echoed:literal, $group:expr, $key:expr, $help:literal, $asks:literal;)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Name {
             $(
@@ -44,6 +77,20 @@ macro_rules! table {
             }
 
             #[must_use]
+            pub(crate) const fn group(self) -> Group {
+                match self {
+                    $(Name::$variant => $group,)+
+                }
+            }
+
+            #[must_use]
+            pub(crate) const fn key(self) -> Option<&'static str> {
+                match self {
+                    $(Name::$variant => $key,)+
+                }
+            }
+
+            #[must_use]
             pub(crate) const fn echoed(self) -> bool {
                 match self {
                     $(Name::$variant => $echoed,)+
@@ -68,71 +115,71 @@ macro_rules! table {
 }
 
 table! {
-    Help: "help", Shape::NoArgument, true,
+    Help: "help", Shape::NoArgument, true, Group::Other, None,
         "list these commands",
         "nothing: its rows are drawn in the transcript, never journaled and never sent";
-    Quit: "quit", Shape::NoArgument, false,
-        "leave the chat (Ctrl-D)",
+    Quit: "quit", Shape::NoArgument, false, Group::Other, Some("^D"),
+        "leave the chat",
         "the chat ended, as Ctrl-D on an empty composer ends it";
-    Sessions: "sessions", Shape::NoArgument, false,
-        "the saved sessions of this folder; Enter opens one (Ctrl-O)",
-        "the saved sessions listed, as Ctrl-O asks it";
-    Tree: "tree", Shape::NoArgument, false,
-        "the conversation's tree; Enter goes to a node (Ctrl-T)",
-        "the tree asked for as Ctrl-T asks it: opened, or the reason there is none";
-    New: "new", Shape::NoArgument, false,
-        "a new session in this folder, here; this one stays saved",
+    New: "new", Shape::NoArgument, false, Group::Conversation, None,
+        "start a new session; this one stays saved",
         "a new session in this folder, once no turn is running and no card is waiting";
-    Edit: "edit", Shape::NoArgument, false,
-        "write the message in your editor (Ctrl-G)",
+    Sessions: "sessions", Shape::NoArgument, false, Group::Conversation, Some("^O"),
+        "open a saved session",
+        "the saved sessions listed, as Ctrl-O asks it";
+    Tree: "tree", Shape::NoArgument, false, Group::Conversation, Some("^T"),
+        "go back to an earlier message",
+        "the tree asked for as Ctrl-T asks it: opened, or the reason there is none";
+    Edit: "edit", Shape::NoArgument, false, Group::Conversation, Some("^G"),
+        "write the message in your editor",
         "the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent";
-    Compact: "compact", Shape::NoArgument, false,
-        "summarize the conversation so far to free context",
+    Compact: "compact", Shape::NoArgument, false, Group::Conversation, None,
+        "summarize to free context",
         "the engine asked for a summary of the earlier turns, once no turn is running: one compaction entry replaces them in what is sent, and the transcript keeps every row";
-    Model: "model", Shape::OptionalWord("NAME"), false,
-        "the model and engine in use; a name switches to another engine of the config",
+    Model: "model", Shape::OptionalWord("NAME"), false, Group::Model, None,
+        "switch the model",
         "nothing for the bare command: it is answered from what the screen holds; a name connects to that engine of the config file and moves the session onto it, between turns";
-    Mode: "mode", Shape::OptionalWord("NAME"), false,
-        "how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles)",
+    Mode: "mode", Shape::OptionalWord("NAME"), false, Group::Model, Some("Shift-Tab"),
+        "what may run without asking",
         "the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed";
-    Mcp: "mcp", Shape::NoArgument, true,
-        "the MCP servers of the config file and how each started",
+    Mcp: "mcp", Shape::NoArgument, true, Group::Tools, None,
+        "MCP servers and how each started",
         "the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript";
-    Memory: "memory", Shape::NoArgument, true,
-        "the notes earlier sessions saved, and the files they are in",
+    Memory: "memory", Shape::NoArgument, true, Group::Tools, None,
+        "notes that earlier sessions saved",
         "the notes files read now: the chat answers with each file's path and lines, in the transcript";
-    Todo: "todo", Shape::Words("change"), true,
-        "the todo list with numbers; add TEXT, done N, drop N or clear change it between runs",
+    Todo: "todo", Shape::Words("change"), true, Group::Conversation, None,
+        "the todo list; add TEXT, done N, drop N or clear",
         "nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message";
-    Jobs: "jobs", Shape::Words("action"), true,
-        "the background jobs in a list: Enter follows a log, x twice stops; N shows a log's end, kill N or all stops",
+    Jobs: "jobs", Shape::Words("action"), true, Group::Tools, None,
+        "background jobs; N shows a log, kill N or all stops",
         "the list is drawn from what the screen holds and its follow view reads the log's last 16 KiB once a second; N reads the end of that job's log, and kill stops the job's process group (SIGTERM, then SIGKILL after the grace), during a turn too";
-    Skills: "skills", Shape::NoArgument, true,
-        "the Agent Skills loaded for this session",
+    Skills: "skills", Shape::NoArgument, true, Group::Tools, None,
+        "skills loaded for this session",
         "the loaded, unlisted, skipped and shadowed skills: the chat answers with their list, which the UI draws in the transcript";
-    Hooks: "hooks", Shape::Words("trust"), true,
-        "the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks",
+    Hooks: "hooks", Shape::Words("trust"), true, Group::Tools, None,
+        "hooks that run; trust or untrust the repository's",
         "the configured hooks and whether any failed in the last run, or repository hooks trusted/untrusted and persisted to your config file";
-    Stats: "stats", Shape::NoArgument, true,
-        "last run and session speed: tokens a second, prompt processing, first token",
+    Stats: "stats", Shape::NoArgument, true, Group::State, None,
+        "speed of the last run and the session",
         "the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript";
-    Server: "server", Shape::NoArgument, true,
-        "what the server reports now: health, slots, cache and metrics",
+    Server: "server", Shape::NoArgument, true, Group::State, None,
+        "what the server reports now",
         "the server's status read now: the chat answers with its rows, apart from what was typed and never sent";
-    Config: "config", Shape::NoArgument, true,
-        "the settings in force, each with where it came from",
+    Config: "config", Shape::NoArgument, true, Group::State, None,
+        "settings in force and where each came from",
         "the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript";
-    Set: "set", Shape::TwoWords("KEY", "VALUE"), true,
-        "change what is shown, for this chat only (a bare /set names the keys); the config file is not written",
+    Set: "set", Shape::TwoWords("KEY", "VALUE"), true, Group::Look, None,
+        "change what is shown, in this chat only",
         "the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file";
-    Theme: "theme", Shape::OptionalWord("NAME"), false,
-        "the colour palette in use; a name switches it for this chat",
+    Theme: "theme", Shape::OptionalWord("NAME"), false, Group::Look, None,
+        "change the colours",
         "nothing: the palette changes in this chat's screen at once, or a bare /theme lists the palettes";
-    Thinking: "thinking", Shape::NoArgument, true,
-        "how the model's reasoning is shown: whole, one row a thought, or not at all (show.thinking); each press is the next",
+    Thinking: "thinking", Shape::NoArgument, true, Group::Look, None,
+        "show reasoning whole, in one row or not at all",
         "the next value of show.thinking for this chat only, as /set thinking VALUE makes it: the chat answers with the choice in a row, and nothing is written to the config file";
-    Inspect: "inspect", Shape::NoArgument, false,
-        "inspect reasoning and tool activity from this session (Ctrl-X)",
+    Inspect: "inspect", Shape::NoArgument, false, Group::Conversation, Some("^X"),
+        "look through the reasoning and tool runs",
         "nothing: opens the inspector overlay over this session's recorded thoughts and tool runs";
 }
 

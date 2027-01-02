@@ -2,7 +2,7 @@
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 ↺ resumed · 12 turns
-  cold
+  not cached
 
 ──┬─────────────────
   ╰─ branch @2

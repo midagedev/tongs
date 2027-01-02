@@ -18,7 +18,7 @@ use tongs_core::sight::Sight;
 use tongs_core::store::Store;
 use tongs_core::units::Millis;
 use tongs_core::wire::ReasoningRule;
-use tongs_tui::is_terminal_hazard;
+use tongs_tui::{Engine as EngineRow, is_terminal_hazard};
 
 use super::context::{Context, Window, info_rows};
 use super::served_by;
@@ -504,6 +504,21 @@ impl Engines {
             }
             Some(Err(_)) | None => None,
         }
+    }
+
+    // WHY: an entry that cannot be used is listed by its name alone; choosing it says why.
+    pub(crate) fn listed(&self, names: &[String]) -> Vec<EngineRow> {
+        names
+            .iter()
+            .map(|name| match self.by_name.get(name) {
+                Some(Ok(prepared)) => EngineRow {
+                    model: prepared.config.named_model().map(ToString::to_string),
+                    host: Some(prepared.config.endpoint().authority().to_owned()),
+                    ..EngineRow::named(name)
+                },
+                Some(Err(_)) | None => EngineRow::named(name),
+            })
+            .collect()
     }
 
     pub(crate) fn of(start: &Basis, os: Os, file: Option<&Path>, env: Env<'_>) -> Self {

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
-use crate::cards::{thought_room, thought_rows};
+use crate::cards::{called, thought_room, thought_rows};
 use crate::command;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView, VisualRow};
 use crate::event::{Cost, Mono, Tail};
@@ -12,6 +12,7 @@ use crate::jobs::{self, JobsView};
 use crate::layout::{
     HINT_MIN_ROWS, MenuShare, MenuWant, POPUP_MIN_ROWS, Wants, above_line, popup_max, share, window,
 };
+use crate::mcp_call::{shown_name, shown_target};
 use crate::mention::forms as mention_forms;
 use crate::menu::how_to;
 use crate::meter::{at_most, estimate_words, format_tokens, percent_warm};
@@ -394,12 +395,12 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
     // WHY: a price the engine did not state is not said (the session list and the tree do the same), so no price is a
     // rule that ends at its branch.
     let priced = match editing.price.cost() {
-        Cost::Warm(Tail::Nothing) => Some(("warm".to_owned(), Role::Accent)),
+        Cost::Warm(Tail::Nothing) => Some(("cached".to_owned(), Role::Accent)),
         Cost::Warm(Tail::Reads(reread)) => Some((
-            format!("warm, re-reads {}", at_most(reread.tokens)),
+            format!("cached, reloads {}", at_most(reread.tokens)),
             Role::Accent,
         )),
-        Cost::Cold(reread) => Some((format!("re-reads {}", at_most(reread.tokens)), Role::Cold)),
+        Cost::Cold(reread) => Some((format!("reloads {}", at_most(reread.tokens)), Role::Cold)),
         Cost::Unknown => None,
     };
     let mut forms = Vec::with_capacity(3);
@@ -700,7 +701,7 @@ fn gauge_forms(state: &State) -> Vec<Line> {
             None => Role::Text,
         };
         let mut line = Line::styled(&format!("{pct}%"), palette.style(role));
-        line.push_text(" warm", palette.style(Role::Dim));
+        line.push_text(" cached", palette.style(Role::Dim));
         line
     });
     let context = state.context.or_else(|| {
@@ -1097,27 +1098,26 @@ fn live_row(state: &State, name: &str, command: Option<&str>, since: Option<Mono
     let (glyph, style) = ember(state.now, state.motion, palette);
     let mut line = Line::styled(glyph, style);
     line.push_text(" ", Style::DEFAULT);
-    line.append(&glowing_word(
-        name,
+    let called_as = glowing_word(
+        &shown_name(name),
         state.now,
         state.motion,
         palette,
         Emphasis::Bold,
-    ));
+    );
     let tail = since
         .map(|since| state.now.since(since))
         .filter(|ms| *ms >= LIVE_COUNTER_FROM_MS)
         .map(|ms| format!("  {}", elapsed(ms)));
     let tail_w = tail.as_deref().map_or(0, display_width);
-    let room = width.saturating_sub(line.width() + tail_w + 1);
-    if let Some(command) = command {
-        let shown =
-            Line::styled(&command::headline(command), palette.style(Role::Code)).truncated(room);
-        if !shown.is_empty() {
-            line.push_text(" ", Style::DEFAULT);
-            line.append(&shown);
-        }
-    }
+    let room = width.saturating_sub(line.width() + tail_w);
+    let target = command.map(|command| {
+        Line::styled(
+            &command::headline(&shown_target(name, command)),
+            palette.style(Role::Code),
+        )
+    });
+    line.append(&called(&called_as, target.as_ref(), room, palette));
     if let Some(tail) = tail {
         line.push_text(&tail, palette.style(Role::Dim));
     }

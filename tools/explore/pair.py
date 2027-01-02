@@ -417,6 +417,7 @@ def chats(room, case, seen):
                     chat.until(lambda: chat.child.poll() is not None, 1)
             if chat.child.poll() is None:
                 broken.append("intact: a chat does not end")
+            chat.drain()
             if b"panicked" in chat.raw:
                 broken.append("beside: a panic")
     finally:

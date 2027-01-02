@@ -13,7 +13,7 @@ Updated the docs to say so.
 
 waiting: summary (3s) ──────────────────
 ›
-  esc stop  ^T tree   44k ctx · 99% warm
+  esc stop  ^T tree           99% cached
 --
 cursor (2, 10)
 
@@ -28,7 +28,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  5: [0..2) accent+bg:badge+bold [2..15) bg:badge
  9: [0..1) Rgb(255, 196, 107) [1..7) accent [7..9) faint [17..21) ash [22..24) Rgb(232, 98, 44) [24..26) Rgb(194, 65, 42) [26..29) Rgb(160, 64, 42) [29..31) Rgb(194, 65, 42) [31..33) Rgb(232, 98, 44) [33..35) accent [35..36) Rgb(255, 196, 107) [36..37) Rgb(255, 235, 200) [37..38) accent [38..39) Rgb(194, 65, 42) [39..40) faint
 10: [0..2) faint
-11: [6..10) ash [15..19) ash [25..29) ash [29..32) faint [32..35) accent [35..40) ash
+11: [6..10) ash [15..19) ash [30..33) accent [33..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -41,4 +41,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  5: [0..2) accent+bg:badge+bold [2..15) bg:badge
  9: [0..1) Rgb(156, 58, 0) [1..7) accent [7..9) faint [17..21) ash [22..24) Rgb(186, 82, 26) [24..26) Rgb(194, 94, 53) [26..29) Rgb(196, 122, 94) [29..31) Rgb(194, 94, 53) [31..33) Rgb(186, 82, 26) [33..35) accent [35..36) Rgb(156, 58, 0) [36..37) hot [37..38) accent [38..39) Rgb(194, 94, 53) [39..40) faint
 10: [0..2) faint
-11: [6..10) ash [15..19) ash [25..29) ash [29..32) faint [32..35) accent [35..40) ash
+11: [6..10) ash [15..19) ash [30..33) accent [33..40) ash

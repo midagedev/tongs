@@ -7,11 +7,11 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery
 
-  mode edits
-    ask   asks before anything that cha…
-  ▸ edits writes and moves in the folde…
-    plan  nothing that changes anything…
-    all   nothing asks
+  mode
+    ask    reads here; asks for edits, …
+  ▸ edits  edits here; asks for…  in use
+    plan   reads only, changes nothing
+    all    asks only about a frozen pat…
 
 ─────────────────────────── mode edits ─
 ›
@@ -25,11 +25,11 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  1: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
- 3: [2..6) ash [6..12) bold
- 4: [9..40) ash
- 5: [0..2) bg:selected [2..4) accent+bg:selected+bold [4..9) bg:selected+bold [9..40) ash+bg:selected
- 6: [9..40) ash
- 7: [9..22) ash
+ 3: [2..6) bold
+ 4: [2..4) accent+bold [9..40) ash
+ 5: [0..2) bg:selected [2..4) accent+bg:selected+bold [4..9) bg:selected+bold [9..32) ash+bg:selected [32..34) bg:selected [34..40) accent+bg:selected+bold
+ 6: [2..4) accent+bold [9..38) ash
+ 7: [2..4) accent+bold [9..40) ash
  9: [0..27) faint [28..33) ash [33..38) accent+bold [38..40) faint
 10: [0..2) accent+bold
 11: [5..9) ash [13..19) ash [26..40) ash
@@ -40,11 +40,11 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  1: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
- 3: [2..6) ash [6..12) bold
- 4: [9..40) ash
- 5: [0..2) bg:selected [2..4) accent+bg:selected+bold [4..9) bg:selected+bold [9..40) ash+bg:selected
- 6: [9..40) ash
- 7: [9..22) ash
+ 3: [2..6) bold
+ 4: [2..4) accent+bold [9..40) ash
+ 5: [0..2) bg:selected [2..4) accent+bg:selected+bold [4..9) bg:selected+bold [9..32) ash+bg:selected [32..34) bg:selected [34..40) accent+bg:selected+bold
+ 6: [2..4) accent+bold [9..38) ash
+ 7: [2..4) accent+bold [9..40) ash
  9: [0..27) faint [28..33) ash [33..38) accent+bold [38..40) faint
 10: [0..2) accent+bold
 11: [5..9) ash [13..19) ash [26..40) ash

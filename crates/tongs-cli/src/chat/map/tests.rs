@@ -1109,7 +1109,7 @@ fn a_meter_with_no_floor_shows_the_measured_counts_and_no_word() {
     screen.feed(&ui.render());
     let text = screen.text();
     assert!(
-        text.contains("20 reused · 100 re-read"),
+        text.contains("20 reused · 100 reloaded"),
         "the counts:\n{text}"
     );
     assert!(!text.contains("floor"), "no verdict word:\n{text}");
@@ -1199,8 +1199,8 @@ fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big(
     );
     let text = drawn(card, 80, 24);
     assert!(
-        text.contains("╭─ edit wants to change src/lib.rs  +3 −1"),
-        "the title names the tool, the file and the size:\n{text}"
+        text.contains("╭─ Change this file?  src/lib.rs  +3 −1"),
+        "the title asks, and names the file and the size:\n{text}"
     );
     assert!(
         text.contains("│      2 │ +    b();") && text.contains("│   1    │ -fn a() {}"),
@@ -1289,8 +1289,8 @@ fn a_new_file_is_all_added_and_a_call_the_core_would_refuse_says_why_there_is_no
     assert!(
         matches!(
             card.as_slice(),
-            [UiEvent::ApprovalRequested { ask: Ask::Other { summary }, .. }]
-                if summary == "change src/lib.rs · no diff: old_text is not in the file"
+            [UiEvent::ApprovalRequested { ask: Ask::Diff { path, diff }, guard: Some(guard), .. }]
+                if path == "src/lib.rs" && diff.is_empty() && guard == "no diff: old_text is not in the file"
         ),
         "no diff of a guess, and why: {card:?}"
     );
@@ -1385,7 +1385,7 @@ fn an_mcp_calls_card_shows_the_arguments_the_server_will_receive_and_the_server(
             }] if tool == "mcp__docs__search"
                 && arguments == "{\"query\":\"a  b\",\"note\":\"\\u{202e}x\"}"
                 && server == "docs"
-                && always == "any call of search on the MCP server docs"
+                && always == "any call of this tool"
         ),
         "the card shows the arguments as one compact line with the hidden character as a code point, the server they go \
          to, and what always covers: {card:?}"

@@ -17,6 +17,7 @@ mod layout;
 mod link;
 mod log;
 mod markdown;
+mod mcp_call;
 mod mention;
 mod menu;
 mod meter;
@@ -34,6 +35,7 @@ mod sort;
 mod speed;
 mod state;
 mod status;
+mod stop_check;
 mod stream;
 mod style;
 #[cfg(test)]
@@ -46,6 +48,7 @@ mod ui;
 mod view;
 mod width;
 
+pub use approval::ANY_CALL;
 pub use buffer::{Buffer, Cell};
 pub use composer::{HISTORY_LIMIT, KeyUse, is_interrupt_key, key_use, opens_editor};
 pub use esc::{

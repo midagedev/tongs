@@ -5,7 +5,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ✓ shell cargo test --workspace --no…  3s
             RUST_LOG=debug RUST_BACKTRA…
-            echo done␛[31m␍
+        ␉echo done␛[31m␍
 
 Applied.
 
@@ -23,7 +23,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [0..2) accent+bg:badge+bold [2..17) bg:badge
  2: [0..2) ok [2..7) bold [8..36) code [36..40) ash
  3: [8..40) code
- 4: [8..27) code
+ 4: [8..24) code
  9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..12) ash [17..21) ash [25..29) ash
@@ -35,7 +35,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [0..2) accent+bg:badge+bold [2..17) bg:badge
  2: [0..2) ok [2..7) bold [8..36) code [36..40) ash
  3: [8..40) code
- 4: [8..27) code
+ 4: [8..24) code
  9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..12) ash [17..21) ash [25..29) ash

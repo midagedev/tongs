@@ -6,8 +6,8 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 Updated the docs to
 say so.
 
-█████░  99% warm
-312 re-read
+█████░  99% cached
+312 reloaded
 
 ────────────────────
 ›

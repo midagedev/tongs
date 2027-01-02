@@ -9,9 +9,10 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 › clean the build
 
-╭─ shell wants to run
+╭─ Run this command?  in ~/src/parser
+│
 │  $ rm -rf target
-│    in ~/src/parser
+│
 ╰─ y allow once   n reject
 
 
@@ -27,8 +28,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-
-▐▐ waiting: approval (2s) ─────────────────────────────────────────────────────────────── mode ask ─
+▐▐ waiting for your answer 2s ─────────────────────────────────────────────────────────── mode ask ─
 ›
   ←→ choose  ⏎ confirm  esc reject                                                    qwen3.8-27b q4
 --
@@ -43,11 +43,12 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..17) bg:badge
- 8: [0..3) accent [3..8) bold
- 9: [0..3) accent [3..5) faint [5..18) code
-10: [0..3) accent [3..20) ash
-11: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash
-27: [0..2) ash [21..25) ash [26..28) Rgb(255, 196, 107) [28..30) accent [30..32) Rgb(232, 98, 44) [32..34) Rgb(194, 65, 42) [34..36) Rgb(160, 64, 42) [36..89) faint [90..98) ash [98..100) faint
+ 8: [0..3) accent [3..20) bold [22..37) ash
+ 9: [0..1) accent
+10: [0..3) accent [3..5) faint [5..18) code
+11: [0..1) accent
+12: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash
+27: [0..2) ash [27..29) ash [30..32) Rgb(255, 196, 107) [32..34) accent [34..36) Rgb(232, 98, 44) [36..38) Rgb(194, 65, 42) [38..40) Rgb(160, 64, 42) [40..89) faint [90..98) ash [98..100) faint
 28: [0..2) faint
 29: [5..11) ash [15..22) ash [28..34) ash [86..100) ash
 
@@ -60,10 +61,11 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..17) bg:badge
- 8: [0..3) accent [3..8) bold
- 9: [0..3) accent [3..5) faint [5..18) code
-10: [0..3) accent [3..20) ash
-11: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash
-27: [0..2) ash [21..25) ash [26..28) Rgb(156, 58, 0) [28..30) accent [30..32) Rgb(186, 82, 26) [32..34) Rgb(194, 94, 53) [34..36) Rgb(196, 122, 94) [36..89) faint [90..98) ash [98..100) faint
+ 8: [0..3) accent [3..20) bold [22..37) ash
+ 9: [0..1) accent
+10: [0..3) accent [3..5) faint [5..18) code
+11: [0..1) accent
+12: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash
+27: [0..2) ash [27..29) ash [30..32) Rgb(156, 58, 0) [32..34) accent [34..36) Rgb(186, 82, 26) [36..38) Rgb(194, 94, 53) [38..40) Rgb(196, 122, 94) [40..89) faint [90..98) ash [98..100) faint
 28: [0..2) faint
 29: [5..11) ash [15..22) ash [28..34) ash [86..100) ash

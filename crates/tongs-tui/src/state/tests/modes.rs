@@ -498,7 +498,8 @@ fn mode_picker_moves_with_arrows_and_applies_on_enter() {
         "Down twice moves selection to plan: {rows:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("✓ ask")),
+        rows.iter()
+            .any(|row| row.starts_with("    ask") && row.trim_end().ends_with("in use")),
         "the mode in force stays marked while the cursor is elsewhere: {rows:?}"
     );
     assert_eq!(
@@ -568,11 +569,11 @@ fn slash_popup_steps_with_down_and_completes_with_tab() {
     press(&mut s, Key::plain(KeyCode::Down));
     let rows = screen(&s).0;
     assert!(
-        rows.iter().any(|row| row.contains("▸ /sessions")),
+        rows.iter().any(|row| row.contains("▸ /new")),
         "the stepped command is highlighted in the popup: {rows:?}"
     );
     press(&mut s, Key::plain(KeyCode::Tab));
-    assert_eq!(s.composer.text(), "/sessions");
+    assert_eq!(s.composer.text(), "/new");
 }
 
 #[test]

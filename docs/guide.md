@@ -146,7 +146,7 @@ and change. Gleed, the flame, stands beside it; it shows what the server still h
 
 Below is the composer, between two rows. The rule above it says where you are in the conversation and the mode
 (`start · mode ask`). The row under it lists the keys and, at the right, the model, how full the context is and, once
-there is a request, how warm it is.
+there is a request, how much of it was cached.
 
 ## 4. Ask, and read the meter
 
@@ -165,9 +165,9 @@ an empty string is one of those parts.
 - The `· note:` row is a note tongs wrote for the model, once, about the place it works in (section 14).
 - `✓ read src/lib.rs` is a tool call: a mark, the tool, its argument and the time. `read`, `list` and `grep` inside the
   work folder run without asking.
-- The reuse meter is the share at the right end of the key row, `93% warm`: how much of the last prompt the server
+- The reuse meter is the share at the right end of the key row, `93% cached`: how much of the last prompt the server
   reused, as it reported. When a turn reused less than it should have, a row under the answer has the counts
-  (`61% warm · 3.2k reused · 2.0k re-read`, where `re-read` is what the server had to process again).
+  (`61% cached · 3.2k reused · 2.0k reloaded`, where `reloaded` is what the server had to process again).
   `/set meter true` draws that row after every turn, and `/stats` lists the counts of each request.
 - The status line at the right of the key row shows the prompt the server counted for the last request, and with its
   window known the share of the window that is used: `1.4k/33k ctx (4%)`. When the share gets high, `/compact` summarizes
@@ -216,7 +216,7 @@ Ask for a change.
 ```
 › make parse return an empty list for an empty string
 
-╭─ edit wants to change src/lib.rs  +3
+╭─ Change this file?  src/lib.rs  +3
 │  @@ -1,3 +1,6 @@
 │   pub fn parse(src: &str) -> Vec<u32> {
 │  +    if src.trim().is_empty() {
@@ -224,8 +224,7 @@ Ask for a change.
 │  +    }
 │       src.split(',').map(|s| s.trim().parse().unwrap()).collect()
 │   }
-│  a always allows edit writing in ~/demo/work
-╰─ y allow once   a always   n reject
+╰─ y allow once   a always allow edit writing in ~/demo/work   n reject
 ```
 
 Nothing is written before you answer. `y` allows this call once. `n` rejects it, and the model is told. `a` allows the
@@ -250,19 +249,18 @@ The mode says how much the chat may do without asking. The status line always sh
 | `ask` (the default) | a read inside the work folder |
 | `edits` | the above, and a file write or move inside the work folder |
 | `plan` | a read; a call that changes anything is not run, and the model is told |
-| `all` | everything |
+| `all` | everything but a change of a frozen path and a call that a hook says to ask about |
 
-Shift-Tab goes `ask`, `edits`, `plan`, `ask`. `/mode` lists the four and `/mode NAME` sets one. `all` is never entered by
+Shift-Tab goes `ask`, `edits`, `plan`, `ask`. `/mode` lists them and `/mode NAME` sets one. `all` is never entered by
 a key: start the chat with `tongs chat --allow-all` first. A write or a move into `.git`, the config file or the state
-directory asks in every mode but `all`. A mode is not a sandbox (section 13). `docs/permissions.md` has the rules.
+directory asks in `ask` and `edits`. A mode is not a sandbox (section 13). `docs/permissions.md` has the rules.
 
 ```
 › /mode
-  mode ask
-  ▸ ask   asks before anything that changes something
-    edits writes and moves in the folder run; commands and MCP calls ask
-    plan  nothing that changes anything runs, and nothing asks
-    all   nothing asks
+  mode  a rule, a hook or an earlier "always" can change this
+  ▸ ask    reads here; asks for edits, commands, MCP, outside  in use
+    edits  edits here; asks for commands, MCP, outside, protected paths
+    plan   reads only, changes nothing
 ```
 
 ## 7. Your own commands: `!cmd`
@@ -294,12 +292,14 @@ you typed. tongs attaches no file content: the model reads the file with its own
 
 ## 9. Another engine: `/model`
 
-`/model` says where the chat is, and `/model NAME` moves the session to another engine of the config file, between turns.
+`/model` lists the engines of the config file with the one in use, and `/model NAME`, or Enter on a row, moves the session to another engine of the config file, between turns.
 The conversation goes with it.
 
 ```
 › /model
-  model stub-model · engine 127.0.0.1 (config: local) · engines in the config: local, second
+  model
+  ▸ local   stub-model · 127.0.0.1:8080  in use
+    second  other-model · 127.0.0.1:8081
 › /model second
   now on second · other-model on 127.0.0.1
 ```
@@ -323,15 +323,15 @@ title (a session that began with a skill command is titled as it was typed, `/re
 $ tongs chat -c
 ...
 ↺ resumed · 1 turn
-  engine warm · 1.4k tokens kept · re-read up to 24
+  cached · 1.4k tokens ready, reload up to 24
 ```
 
 That second row is the price card. It says what the next request will cost before you send it:
 
-- **kept** is how much of the session's prompt the engine still holds, as far as the journal and the reuse rule know;
-- **re-read up to** is the most it may read again;
-- **warm** means it keeps at least as much as it may read again, and **cold** means it may read more than it keeps. A
-  cold card follows a request this chat sent the engine for another session, or a switch to an engine that holds
+- **tokens ready** is how much of the session's prompt the engine still holds, as far as the journal and the reuse rule know;
+- **reload up to** is the most it may read again;
+- **cached** means it keeps at least as much as it may read again, and **not cached** means it may read more than it keeps. A
+  `not cached` card follows a request this chat sent the engine for another session, or a switch to an engine that holds
   nothing of it;
 - With no reuse rule (no `--reuse`, no `reuse` in the config) tongs cannot price the next request, so the card is its
   head row alone (`↺ resumed · 1 turn`): no number is shown and no state is guessed.

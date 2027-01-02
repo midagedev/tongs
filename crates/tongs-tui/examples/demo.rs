@@ -602,9 +602,7 @@ fn measure_menu(
     if engines > 0 {
         menu.apply(Msg::Event(UiEvent::Engines {
             engines: (1..=engines)
-                .map(|id| Engine {
-                    name: format!("engine-{id}"),
-                })
+                .map(|id| Engine::named(&format!("engine-{id}")))
                 .collect(),
             chosen: None,
         }));

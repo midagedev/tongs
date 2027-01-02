@@ -305,6 +305,9 @@ mod tests {
 
         fn counter(&self) -> String {
             let rule = self.rule();
+            if let Some((_, rest)) = rule.split_once("your answer ") {
+                return format!("({})", rest.split(' ').next().unwrap_or_default());
+            }
             match (rule.find('('), rule.find(')')) {
                 (Some(open), Some(close)) if open < close => {
                     rule.get(open..=close).unwrap_or_default().to_owned()

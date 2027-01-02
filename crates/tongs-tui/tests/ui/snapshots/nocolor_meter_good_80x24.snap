@@ -5,7 +5,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 Updated the docs to say so.
 
-███████████████████░  99% warm · 41k reused · 312 re-read
+███████████████████░  99% cached · 41k reused · 312 reloaded
 
 
 
@@ -24,12 +24,12 @@ Updated the docs to say so.
 
 ────────────────────────────────────────────────────────────────────────────────
 ›
-  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree            42k ctx · 99% warm
+  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree          42k ctx · 99% cached
 --
 cursor (2, 22)
 
 == styles, no colour ==
  0: [0..2) bold
- 4: [22..30) bold
+ 4: [22..32) bold
 22: [0..2) bold
-23: [72..75) bold
+23: [70..73) bold

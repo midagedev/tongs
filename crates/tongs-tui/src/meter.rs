@@ -149,7 +149,7 @@ impl Meter<'_> {
         };
         line.push_text(&format!("{}%", self.percent()), number);
         let word = if strong { Role::Accent } else { Role::Dim };
-        line.push_text(" warm", palette.style(word));
+        line.push_text(" cached", palette.style(word));
     }
 
     fn counts(&self, line: &mut Line) {
@@ -161,7 +161,7 @@ impl Meter<'_> {
             &format_tokens(self.reread),
             palette.style(self.reread_role()),
         );
-        line.push_text(" re-read", palette.style(Role::Dim));
+        line.push_text(" reloaded", palette.style(Role::Dim));
     }
 
     fn cause(&self, line: &mut Line) {
@@ -191,7 +191,7 @@ impl Meter<'_> {
             let mut all = tail_cause.clone();
             all.push_text(" · ", palette.style(Role::Faint));
             all.push_text(
-                &format!("last of {} requests", self.requests),
+                &format!("request {0} of {0}", self.requests),
                 palette.style(Role::Dim),
             );
             all
@@ -200,7 +200,7 @@ impl Meter<'_> {
             &format_tokens(self.reread),
             palette.style(self.reread_role()),
         );
-        short_tail.push_text(" re-read", palette.style(Role::Dim));
+        short_tail.push_text(" reloaded", palette.style(Role::Dim));
         let head = self.row_head(bar_cells(width));
         if head.width() <= width {
             for whole in tail_all.iter().chain(std::iter::once(&tail_cause)) {
@@ -226,7 +226,7 @@ impl Meter<'_> {
             &format_tokens(self.reread),
             palette.style(self.reread_role()),
         );
-        short.push_text(" re-read", palette.style(Role::Dim));
+        short.push_text(" reloaded", palette.style(Role::Dim));
         let last = Line::styled(
             &format_tokens(self.reread),
             palette.style(self.reread_role()),
@@ -348,7 +348,7 @@ mod tests {
     fn the_good_and_the_bad_turn_read_at_a_glance() {
         assert_eq!(
             rows(41_200, 312, &UiVerdict::Met, 100),
-            ["███████████████████░  99% warm · 41k reused · 312 re-read"],
+            ["███████████████████░  99% cached · 41k reused · 312 reloaded"],
             "a turn that kept its prefix: a full-looking bar and the share warm"
         );
         let switch = UiVerdict::Displaced {
@@ -356,7 +356,7 @@ mod tests {
         };
         assert_eq!(
             rows(8_800, 5_400, &switch, 100),
-            ["████████████░░░░░░░░  61% warm · 8.8k reused · 5.4k re-read — branch switch"],
+            ["████████████░░░░░░░░  61% cached · 8.8k reused · 5.4k reloaded — branch switch"],
             "a turn that re-read says how much and why"
         );
     }
@@ -369,19 +369,19 @@ mod tests {
         assert_eq!(
             rows(8_800, 5_400, &switch, 60),
             [
-                "███████░░░░░  61% warm",
-                "8.8k reused · 5.4k re-read — branch switch"
+                "███████░░░░░  61% cached",
+                "8.8k reused · 5.4k reloaded — branch switch"
             ],
             "a narrow row has a shorter bar and puts the counts and the cause on a second row"
         );
         assert_eq!(
             rows(8_800, 5_400, &switch, 30),
-            ["████░░  61% warm", "8.8k reused · 5.4k re-read"],
+            ["████░░  61% cached", "8.8k reused · 5.4k reloaded"],
             "then the cause goes and the bar is shortest"
         );
         assert_eq!(
             rows(8_800, 5_400, &switch, 22),
-            ["████░░  61% warm", "5.4k re-read"],
+            ["████░░  61% cached", "5.4k reloaded"],
             "then the second row keeps what was re-read"
         );
         assert_eq!(
@@ -480,12 +480,12 @@ mod tests {
         };
         assert_eq!(
             plain(None, 1, 100),
-            ["██████████████░░░░░░  68% warm · 30k reused · 14k re-read"],
+            ["██████████████░░░░░░  68% cached · 30k reused · 14k reloaded"],
             "no floor to compare with: no verdict word, no dash"
         );
         assert_eq!(
             plain(None, 3, 100),
-            ["██████████████░░░░░░  68% warm · 30k reused · 14k re-read · last of 3 requests"],
+            ["██████████████░░░░░░  68% cached · 30k reused · 14k reloaded · request 3 of 3"],
             "a turn of three requests says the counts are the last one's"
         );
         let neutral = meter_rows(Tokens(30_000), Tokens(14_000), None, 1, 100, palette());
@@ -500,7 +500,7 @@ mod tests {
         );
         assert_eq!(
             plain(None, 3, 70),
-            ["██████████████░░░░░░  68% warm · 30k reused · 14k re-read"],
+            ["██████████████░░░░░░  68% cached · 30k reused · 14k reloaded"],
             "and drops that first"
         );
     }

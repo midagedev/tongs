@@ -74,7 +74,7 @@ fn ran(command: &str, ended: CommandEnd) -> CommandOutcome {
 fn queued_behind_a_turn(lines: &[&str]) -> (Rig, CancellationToken) {
     let mut rig = Rig::with_tree(Shown::default());
     rig.chat.engines(
-        vec!["fast".to_owned(), "zai".to_owned()],
+        ["fast", "zai"].map(Engine::named).to_vec(),
         Some("fast".to_owned()),
     );
     let run = rig.send("first");
@@ -441,7 +441,7 @@ fn esc_on_a_model_switch_that_waits_for_the_run_drops_it_and_the_chat_stays_on_i
     command(&mut rig, "/model");
     let text = rig.draw();
     assert!(
-        text.contains("(config: fast)"),
+        text.contains("  ▸ fast  m  in use"),
         "and the chat is on the engine it was on:\n{text}"
     );
 }
