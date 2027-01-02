@@ -126,7 +126,7 @@ fn writes_line(writes: CommandWrites, room: u16, palette: Palette) -> Line {
         }
         CommandWrites::Anywhere => (
             "shell writes anywhere: no sandbox".to_owned(),
-            "no sandbox".to_owned(),
+            "shell: no sandbox".to_owned(),
             Role::Warn,
         ),
         CommandWrites::Refused => (
