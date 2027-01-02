@@ -6,7 +6,7 @@ tongs is a small agent harness for the terminal, written in Rust: a chat and a h
 edit files, run commands and call MCP tools in a folder you choose. It is built for people who run their own model
 server (`llama-server`, `bloomery-serve`, Strata), and it works with any OpenAI-compatible endpoint, local or hosted.
 
-- **It is small.** One binary of 7.8 to 9.8 MB, no runtime to install, about 13 MB of memory while it waits for you, and
+- **It is small.** One binary under 10 MB, no runtime to install, about 13 MB of memory while it waits for you, and
   a system text of 2,450 bytes. Your machine's memory is for the model ([below](#small)).
 - **It shows what the server's cache kept.** After each turn the status line says how much of the prompt the server
   had kept (`99% cached`), and `tongs doctor` checks a server's usage counts, cache reuse and tool calls before your first session.
@@ -17,10 +17,11 @@ server (`llama-server`, `bloomery-serve`, Strata), and it works with any OpenAI-
 - **Sessions are plain files.** Each is an append-only journal that every request is made from. A reopened session
   keeps its exact system text and tool list, so a server that still holds that prefix can reuse it.
 
-<img src="docs/assets/chat.gif" alt="A tongs session in a terminal, at real speed: the question, the model reading a file, the line-numbered diff it asks to apply, and the meter of how much of the server's cache the turn reused" width="820">
+<img src="docs/assets/chat.gif" alt="A tongs session in a terminal, at real speed: the opening with the model, the server, the folder and the mode; a question about a failing test; the command and the line-numbered diff that wait for a yes; the answer; and the meter of how much of the prompt the server had kept" width="820">
 
-Recorded on 2026-12-13 with tongs 0.1.0 against a local model server (Qwen4-35B-A3B on `bloomery-serve`), cut between
-whole steps. Stills: [dark](docs/assets/chat-dark.png), [light](docs/assets/chat-light.png).
+Recorded on 2027-01-02 with tongs 0.1.17 against a model server on the same machine (Qwen4-35B-A3B on `bloomery-serve`
+0.4.8), at real speed and with nothing cut out. A script typed the two messages and pressed `y` on each card.
+Stills: [dark](docs/assets/chat-dark.png), [light](docs/assets/chat-light.png).
 
 ## Install
 
@@ -142,7 +143,7 @@ conditions, the failures by cause and the ideas that did not work are in
 
 ## Status
 
-The current release is 0.1.16. Before 1.0 a minor version may change the journal format, the bytes a request sends and
+The current release is 0.1.17. Before 1.0 a minor version may change the journal format, the bytes a request sends and
 the API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)); a session that used hooks does not open in 0.1.1 or earlier.
 
 tongs was run against `llama-server` at llama.cpp commit `59b7165` and `bloomery-serve` 0.4.6 on 2026-12-12, against

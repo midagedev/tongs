@@ -13,11 +13,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   entry in `crates/tongs-core/src/wire.rs`. One that moves only messages a server may refuse as they were keeps the version and
   is named in its entry.
 
-## Unreleased
+## 0.1.17 — 2027-01-02
 
 - **The screen says things in plainer words.** What the engine holds is `cached` or `not cached`, and what it must read again is `reload` (they were
   `warm`, `cold` and `re-read`): `99% cached`, `not cached · ~7 s to reload up to 18k`. The approval card asks a question (`Run this command?`) and says in the choice what "always" covers. The
-  status line says `waiting for your answer`. An MCP call reads `files · search` and its arguments, in `tongs run` too; the card still shows every argument as sent.
+  status line says `waiting for your answer`. An MCP call reads `files · search` and its arguments, in `tongs run` too; the card shows the arguments as they were sent, and `v` shows all of them where they do not fit.
 - **"Always" is offered only for what the card shows whole.** A card that had to cut the command, the path, a warning or the words of the "always" still took `a`. Now all of them must be on the
   screen uncut; only the lines of a change and the arguments of an MCP call may be cut. Otherwise the card offers `y`, `n` and `v`, in the whole view and on the one-row card alike. A long path takes more rows
   and is not cut. A hook's reason and what a `shell` call does to jobs stand above the command, and a card that cuts one says so. A change with no preview names its file. In `tongs-tui`, `ANY_CALL` is new.
@@ -40,6 +40,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **The opening is larger and says more.** Beside a bigger Gleed stand the version and four rows: the model and its context window, the server and its address, the folder with its branch and project file, and the
   mode with where the model's `shell` may write. A terminal under 64 columns or 24 rows keeps the small drawing. In `tongs-tui`, `UiEvent::StartsWith`, `StartFacts` and `CommandWrites` are new.
 - **A change that is one line too long for its place is shown whole**, where a row said `… 1 more line not shown`.
+- **The session list keeps the model and the time.** On a narrow terminal the price of a session that is not cached replaced them. Now that price gets shorter first, then the folder goes, and a long model name is cut with a mark.
 - **The bottom rows say less.** At rest the keys are `/ commands  ? keys`, and `?` on an empty line lists the rest. The mode is beside the model, `mode all` in the warning colour; a short or narrow terminal
   keeps it on the rule. The path through the conversation shows once it has branches. The wait for the first token is in `/stats`, and on the line where `show.speed` names it.
 - **Keys have one form**, `ctrl+e`, `shift+tab`, `enter`, `esc`, on the screen, in `--help` and in the docs. A narrow list leaves out whole hints, never part of a key's name.
@@ -51,7 +52,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **`/hooks trust` with a wrong hash** no longer calls hooks untrusted that are trusted and running, nor lists them twice.
 - **The end of a chat says what was not sent.** A message that waited for the turn, a text in the composer, and a message sent while a `!` line was being
   stopped left without a word; what was typed while `/new` ran was gone when a signal ended the chat.
-- **A message sent in the moment a run ends runs on a screen that shows it.** Where that run returned with an error, the chat looked idle and Esc
+- **A message sent just as a run ends is shown as running.** Where that run returned with an error, the chat looked idle and Esc
   did not stop the new turn. A message or `!` line stopped in that moment is said not to be sent.
 - **A draft under a recalled prompt is kept.** With a message waiting for the turn, a draft in the composer and Up pressed, Esc gave back the waiting message and lost the draft.
 - **A draft is kept when an earlier message is chosen for an edit.** It was replaced without a word. It now comes back when the edit is sent or given up.
@@ -59,8 +60,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **A long answer is drawn while it comes as it is drawn at once.** A list with every item written `1.` started again at 1 where its rows had become final
   (`1. 1. 1. 2. 3.`). A paragraph that ends in blanks or a closing mark, with code, a table or a title on the next line, had an empty row or a lone `_` after it. The line under an underlined title stayed as a row. Code with CRLF
   line ends had an empty row in it.
-- **Two that change the config file at the same time no longer undo each other.** `tongs config set` beside another one, or beside a chat that kept a trust decision, could say that its change was written and lose the other's.
-- **A stop check that still fails at the end of a turn is told to the model as it is.** After the two returns the turn ends and you are shown the findings, but with your next message the model read
+- **Two tongs processes that change the config file at the same time no longer undo each other.** `tongs config set` beside another one, or beside a chat that kept a trust decision, could say that its change was written and lose the other's.
+- **A stop check that still fails at the end of a turn is told to the model as it is.** After such a check has sent the model back twice, the turn ends and you are shown the findings, but with your next message the model read
   that it should fix them and that tongs would hand them back.
 - **A draft is kept when a recalled prompt is changed or sent.** With a draft in the composer, Up and then Enter, or any key that changed the recalled
   prompt, lost the draft without a word. It now comes back once that prompt is sent or cleared, and is named at the end of the chat.
