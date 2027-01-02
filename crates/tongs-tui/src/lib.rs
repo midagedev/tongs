@@ -6,6 +6,7 @@ mod buffer;
 mod cards;
 mod command;
 mod composer;
+mod diff_blanks;
 mod esc;
 mod event;
 mod fuzzy;

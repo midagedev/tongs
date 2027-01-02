@@ -52,7 +52,7 @@ fn a_second_ctrl_c_while_the_cancel_lands_quits_whatever_is_open() {
     assert_eq!(
         route(Key::ctrl('c'), RUNNING),
         Route::Ui,
-        "the first Ctrl-C is the UI's stop"
+        "the first ctrl+c is the UI's stop"
     );
     assert_eq!(
         route(Key::ctrl('c'), IDLE),
@@ -102,7 +102,7 @@ fn r_in_the_open_tree_retries_the_node_it_has_selected() {
         },
     };
     assert_eq!(route(alt, TREE), Route::Ui, "Alt-r is not r");
-    assert_eq!(route(Key::ctrl('r'), TREE), Route::Ui, "nor is Ctrl-R");
+    assert_eq!(route(Key::ctrl('r'), TREE), Route::Ui, "nor is ctrl+r");
 }
 
 #[test]
@@ -155,19 +155,19 @@ fn the_key_list_of_help_says_what_the_two_quit_keys_and_the_question_mark_do() {
             .find(|(named, _)| *named == keys)
             .map_or("", |(_, what)| *what)
     };
-    let ctrl_c = row("Ctrl-C");
+    let ctrl_c = row("ctrl+c");
     assert!(
-        ctrl_c.contains("Ctrl-C again to quit")
+        ctrl_c.contains("ctrl+c again to quit")
             && ctrl_c.contains("a second within a second quits")
             && ctrl_c.contains("clear the text")
             && ctrl_c.contains("close an open menu or view")
             && ctrl_c.contains("while a stop lands"),
-        "Ctrl-C's row is every rule of the key: {ctrl_c:?}"
+        "ctrl+c's row is every rule of the key: {ctrl_c:?}"
     );
     assert!(
-        row("Ctrl-D").contains("empty composer"),
+        row("ctrl+d").contains("empty composer"),
         "{:?}",
-        row("Ctrl-D")
+        row("ctrl+d")
     );
     let question = row("?");
     assert!(

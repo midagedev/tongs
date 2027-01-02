@@ -62,10 +62,10 @@ fn a_chat_the_host_said_nothing_of_the_sandbox_to_shows_no_word_of_it() {
 }
 
 #[test]
-fn a_wide_row_has_the_name_and_the_mode_beside_it() {
+fn a_wide_row_has_the_name() {
     let rule = rule_row(&opened(100, 30, Some(unconfined())));
     assert!(
-        rule.contains("no sandbox: sandbox_kernel_too_old · mode ask"),
+        rule.contains("no sandbox: sandbox_kernel_too_old ─"),
         "{rule:?}"
     );
     assert!(
@@ -74,7 +74,7 @@ fn a_wide_row_has_the_name_and_the_mode_beside_it() {
     );
     let refusal = rule_row(&opened(100, 30, Some(refused())));
     assert!(
-        refusal.contains("sandbox refused: sandbox_nested · mode ask"),
+        refusal.contains("sandbox refused: sandbox_nested ─"),
         "{refusal:?}"
     );
 }
@@ -128,10 +128,7 @@ fn the_longest_reason_name_is_whole_where_it_fits_and_the_head_alone_where_it_do
             reason: NAME.to_owned(),
         }),
     ));
-    assert!(
-        wide.contains(&format!("no sandbox: {NAME} · mode ask")),
-        "{wide:?}"
-    );
+    assert!(wide.contains(&format!("no sandbox: {NAME} ─")), "{wide:?}");
     let narrow = rule_row(&opened(
         20,
         3,
@@ -147,7 +144,7 @@ fn the_longest_reason_name_is_whole_where_it_fits_and_the_head_alone_where_it_do
 
 #[test]
 fn the_name_gives_way_before_the_head_and_the_head_beside_the_mode_gives_way_last() {
-    let rule = rule_row(&opened(40, 12, Some(unconfined())));
+    let rule = rule_row(&opened(40, 7, Some(unconfined())));
     assert!(rule.contains("no sandbox · mode ask"), "{rule:?}");
     assert!(!rule.contains("sandbox_kernel_too_old"), "{rule:?}");
     let narrow = rule_row(&opened(20, 3, Some(unconfined())));

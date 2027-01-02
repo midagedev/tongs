@@ -194,7 +194,7 @@ impl State {
             )),
             (TodoAsk::Edit(_), TodoSwitch::On) if self.is_running() => Err((
                 format!("/{} changes the list between runs", Name::Todo.word()),
-                "wait for the run to end, or press Esc to stop it".to_owned(),
+                "wait for the run to end, or press esc to stop it".to_owned(),
             )),
             (TodoAsk::Edit(edit), TodoSwitch::On) => Ok(vec![Effect::EditTodo { edit }]),
         }

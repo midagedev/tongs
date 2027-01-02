@@ -321,7 +321,7 @@ fn a_row_is_drawn_only_when_the_file_and_the_server_disagree_or_no_window_is_kno
     assert_eq!(
         Window::Unnamed.note().as_deref(),
         Some(
-            "the context window is unknown, so the chat never compacts on its own — set `context` in the engine's entry"
+            "context size unknown, so tongs cannot compact on its own\nset `context` for this engine in the config file"
         ),
         "no window anywhere: the meter has no count and nothing compacts, and the row says how to set one"
     );
@@ -333,7 +333,7 @@ fn a_row_is_drawn_only_when_the_file_and_the_server_disagree_or_no_window_is_kno
         .note()
         .as_deref(),
         Some(
-            "the config file names a context window of 8192 tokens and the server declares 16384 tokens (at /props): the chat uses the file's 8192 tokens — fix `context` in the engine's entry, or remove it to use the server's"
+            "the config file names a context window of 8192 tokens and the server declares 16384 tokens (at /props): the chat uses the file's 8192 tokens\nfix `context` in the engine's entry, or remove it to use the server's"
         ),
         "both numbers, and which is used"
     );
@@ -358,10 +358,7 @@ fn an_unknown_window_is_said_once_whether_the_model_list_was_read_or_not() {
     let blind = Sight::decide(Some(true), None);
     let read = info_rows(Window::Unnamed, None, blind);
     assert_eq!(read.len(), 1, "{read:?}");
-    assert!(
-        read[0].starts_with("the context window is unknown"),
-        "{read:?}"
-    );
+    assert!(read[0].starts_with("context size unknown"), "{read:?}");
     let unread = info_rows(
         Window::Unnamed,
         Some((&model, NoList::Refused { status: 404 })),

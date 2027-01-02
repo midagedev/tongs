@@ -60,7 +60,7 @@ shown as writing text, with `--no-tools` as the way out. It exits 0 when the eng
 re-read takes (section 10). Nothing is written without `--save`.
 
 A server that is still loading its model is not an error. `tongs chat` and `tongs run` say `ADDRESS is loading the
-model` and wait for it (Ctrl-C stops the wait); one that is busy, or that wants a key, is named with its next step.
+model` and wait for it (`ctrl+c` stops the wait); one that is busy, or that wants a key, is named with its next step.
 
 Then the shortest real run, one prompt with no tools:
 
@@ -144,25 +144,24 @@ The header names the model the server serves, the server's address and the work 
 and change. Gleed, the flame, stands beside it; it shows what the server still holds of a session you reopen (section
 10). If the server declares its context window, a row under the header says where the number came from.
 
-Below is the composer, between two rows. The rule above it says where you are in the conversation and the mode
-(`start · mode ask`). The row under it lists the keys and, at the right, the model, how full the context is and, once
+Below is the composer, between two rows. The rule above it says what the chat is doing and, once the
+conversation has branches, where you are in it. The row under it names two keys, `/` for the commands and `?` for the keys, and, at the right, the mode (`ask`), the model, how full the context is and, once
 there is a request, how much of it was cached.
 
 ## 4. Ask, and read the meter
 
-Type a question and press Enter.
+Type a question and press `enter`.
 
 ```
 › what does src/lib.rs do?
 
-· note: the work folder is ~/demo/work; the system is li…
 ✓ read src/lib.rs  <1 ms
 
 It turns a comma separated string such as "1, 2, 3" into a list of numbers. It panics when a part is not a number, and
 an empty string is one of those parts.
 ```
 
-- The `· note:` row is a note tongs wrote for the model, once, about the place it works in (section 14).
+- With your first message tongs also tells the model the place it works in (section 14). No row says so; `/inspect` has the note.
 - `✓ read src/lib.rs` is a tool call: a mark, the tool, its argument and the time. `read`, `list` and `grep` inside the
   work folder run without asking.
 - The reuse meter is the share at the right end of the key row, `93% cached`: how much of the last prompt the server
@@ -175,12 +174,12 @@ an empty string is one of those parts.
   the context meter").
 - A turn ends with its speed on the line at the left of the rule (a turn under a second only when it measured a rate
   that is no sample, as `done in 0.4s · 224 tok/s · pp 3.7k tok/s`): `done in 17s · 142 tok/s · pp 2.1k
-  tok/s · first token 0.4s`. `tok/s` is how fast the model wrote, `pp` how fast the server read your prompt, and `first
-  token` how long you waited for the first piece. A tilde, `~142 tok/s`, says tongs timed the rate itself because the
+  tok/s`. `tok/s` is how fast the model wrote and `pp` how fast the server read your prompt; `/stats` also has how long you
+  waited for the first piece. A tilde, `~142 tok/s`, says tongs timed the rate itself because the
   server gave none; a part that could not be measured is not shown, nor a rate over only a few tokens (under 32 written or 100 read), which would say how short the turn was. `/stats` lists the same numbers for each request of
   the last run and for the session (`docs/chat.md`: "Speed").
 
-`Esc` stops a run. The text that had arrived stays, and your next message carries it. `Ctrl-D` on an empty composer ends
+`esc` stops a run. The text that had arrived stays, and your next message carries it. `ctrl+d` on an empty composer ends
 the chat.
 
 **How long the model thinks.** `--effort off|low|medium|high|xhigh|max` asks for less or more thinking, in the way the
@@ -217,20 +216,21 @@ Ask for a change.
 › make parse return an empty list for an empty string
 
 ╭─ Change this file?  src/lib.rs  +3
-│  @@ -1,3 +1,6 @@
-│   pub fn parse(src: &str) -> Vec<u32> {
-│  +    if src.trim().is_empty() {
-│  +        return Vec::new();
-│  +    }
-│       src.split(',').map(|s| s.trim().parse().unwrap()).collect()
-│   }
+│
+│   1   pub fn parse(src: &str) -> Vec<u32> {
+│   2 +     if src.trim().is_empty() {
+│   3 +         return Vec::new();
+│   4 +     }
+│   5       src.split(',').map(|s| s.trim().parse().unwrap()).collect()
+│   6   }
+│
 ╰─ y allow once   a always allow edit writing in ~/demo/work   n reject
 ```
 
 Nothing is written before you answer. `y` allows this call once. `n` rejects it, and the model is told. `a` allows the
 same kind of call again without asking, for the branch of the conversation you are on: that exact command, that tool
-writing in the work folder, or that one tool of that MCP server. `Esc` rejects this one call and the run goes on. The
-card takes `y`, `a`, `n` and Enter only a moment after it shows, so keys you typed ahead never answer a card you had not
+writing in the work folder, or that one tool of that MCP server. `esc` rejects this one call and the run goes on. The
+card takes `y`, `a`, `n` and `enter` only a moment after it shows, so keys you typed ahead never answer a card you had not
 seen. A command shows itself the same way, and so does an MCP tool's call.
 
 After `y`:
@@ -242,7 +242,7 @@ Done. parse now returns an empty list for an empty or blank string.
 
 ## 6. Modes
 
-The mode says how much the chat may do without asking. The status line always shows it.
+The mode says how much the chat may do without asking. The row under the input line always shows it.
 
 | mode | what runs without asking |
 |---|---|
@@ -251,7 +251,7 @@ The mode says how much the chat may do without asking. The status line always sh
 | `plan` | a read; a call that changes anything is not run, and the model is told |
 | `all` | everything but a change of a frozen path and a call that a hook says to ask about |
 
-Shift-Tab goes `ask`, `edits`, `plan`, `ask`. `/mode` lists them and `/mode NAME` sets one. `all` is never entered by
+`shift+tab` goes `ask`, `edits`, `plan`, `ask`. `/mode` lists them and `/mode NAME` sets one. `all` is never entered by
 a key: start the chat with `tongs chat --allow-all` first. A write or a move into `.git`, the config file or the state
 directory asks in `ask` and `edits`. A mode is not a sandbox (section 13). `docs/permissions.md` has the rules.
 
@@ -287,12 +287,12 @@ folder, honouring `.gitignore`:
   notes.md  tab insert  1/1
 ```
 
-Tab writes the path into your text, `Ctrl-N` and `Ctrl-P` pick another match, `Esc` closes the row, and Enter sends what
+`tab` writes the path into your text, `ctrl+n` and `ctrl+p` pick another match, `esc` closes the row, and `enter` sends what
 you typed. tongs attaches no file content: the model reads the file with its own `read` tool.
 
 ## 9. Another engine: `/model`
 
-`/model` lists the engines of the config file with the one in use, and `/model NAME`, or Enter on a row, moves the session to another engine of the config file, between turns.
+`/model` lists the engines of the config file with the one in use, and `/model NAME`, or `enter` on a row, moves the session to another engine of the config file, between turns.
 The conversation goes with it.
 
 ```
@@ -336,7 +336,7 @@ That second row is the price card. It says what the next request will cost befor
 - With no reuse rule (no `--reuse`, no `reuse` in the config) tongs cannot price the next request, so the card is its
   head row alone (`↺ resumed · 1 turn`): no number is shown and no state is guessed.
 
-`Ctrl-O` lists the sessions of this folder inside the chat, and `Ctrl-T` opens the conversation as a tree: edit an
+`ctrl+o` lists the sessions of this folder inside the chat, and `ctrl+t` opens the conversation as a tree: edit an
 earlier message and it branches there. Each place shows what the next request would read again. With no reuse rule (see the price card above) tongs cannot
 price a place, and the list and the tree show no price rather than a question mark. A session of another
 folder opens only on purpose, with `tongs chat --session ID --here`.
@@ -403,7 +403,7 @@ default text (built in, for a session with tools): 2449 bytes
 `--system none` sends no text of its own, and `--system PATH` replaces the built-in text with a file of yours (at most
 16384 bytes). The system text never changes in a session. What is true only now goes in a note, written before the
 message that needs it: where the session works, the platform, the date in UTC, and whether anyone is there to answer.
-The chat shows each as the dim `· note:` row.
+The chat shows a note as a dim `· note:` row, but for the one about the place, which is in `/inspect`.
 
 ## 15. Where things live
 
@@ -491,7 +491,7 @@ What to know when you build on this:
 
 - `README.md`: the map of every file below; `docs/cli.md`: every command and flag; `docs/servers.md`: attaching to a server
   and to a hosted API; `docs/run.md`: scripts and CI.
-- `docs/commands.md`: the slash commands, the editor (`Ctrl-G`), compaction and the history search.
+- `docs/commands.md`: the slash commands, the editor (`ctrl+g`), compaction and the history search.
 - `docs/config.md`: every key of the config file, what `show` chooses, and the flag each key matches.
 - `docs/permissions.md`: the modes, the allow and deny rules and the sandbox.
 - `docs/mcp.md`: MCP servers.

@@ -4,22 +4,22 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 › handle empty input in parse.rs
 
 ✓ edit src/parse.rs +10 −1  11 ms
-  @@ -12,4 +12,13 @@
-   fn parse(src: &str) -> Result<Vec<It…
-  -    scan(src)
-  +    if src.is_empty() {
-  +        return Ok(Vec::new());
-  +    }
-  +    let trimmed = src.trim();
-  +    if trimmed.is_empty() {
-  … 6 more lines · ctrl-x shows the call
+  12   fn parse(src: &str) -> Result<Ve…
+  13 -     scan(src)
+  13 +     if src.is_empty() {
+  14 +         return Ok(Vec::new());
+  15 +     }
+  16 +     let trimmed = src.trim();
+  17 +     if trimmed.is_empty() {
+  18 +         return Ok(Vec::new());
+  … 5 more lines not shown
 
 Handled empty and blank input in
 parse.rs.
 
 ────────────────────────────────────────
 ›
-  / commands  ^D quit  ⏎ send
+  / commands  ? keys
 --
 cursor (2, 10)
 
@@ -27,24 +27,24 @@ cursor (2, 10)
 TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 0: [2..33) ok+bg:add
- 1: [2..8) ok+bg:add
- 2: [2..32) ok+bg:add
- 3: [2..30) ok+bg:add
- 4: [2..40) ash
+ 0: [2..5) ash [5..7) ok+bg:add [7..12) bg:add
+ 1: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..29) bg:add [29..33) code+bg:add [33..36) bg:add
+ 2: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..13) keyword+bg:add [13..22) bg:add [22..30) code+bg:add [30..34) bg:add
+ 3: [2..5) ash [5..7) ok+bg:add [7..15) bg:add [15..21) keyword+bg:add [21..22) bg:add [22..24) code+bg:add [24..25) bg:add [25..28) warn+bg:add [28..30) bg:add [30..33) code+bg:add [33..37) bg:add
+ 4: [2..26) ash
  9: [0..40) faint
 10: [0..2) accent+bold
-11: [4..12) ash [17..21) ash [25..29) ash
+11: [4..12) ash [16..20) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
- 0: [2..33) ok+bg:add
- 1: [2..8) ok+bg:add
- 2: [2..32) ok+bg:add
- 3: [2..30) ok+bg:add
- 4: [2..40) ash
+ 0: [2..5) ash [5..7) ok+bg:add [7..12) bg:add
+ 1: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..29) bg:add [29..33) function+bg:add [33..36) bg:add
+ 2: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..13) keyword+bg:add [13..22) bg:add [22..30) function+bg:add [30..34) bg:add
+ 3: [2..5) ash [5..7) ok+bg:add [7..15) bg:add [15..21) keyword+bg:add [21..22) bg:add [22..24) function+bg:add [24..25) bg:add [25..28) type+bg:add [28..30) bg:add [30..33) function+bg:add [33..37) bg:add
+ 4: [2..26) ash
  9: [0..40) faint
 10: [0..2) accent+bold
-11: [4..12) ash [17..21) ash [25..29) ash
+11: [4..12) ash [16..20) ash

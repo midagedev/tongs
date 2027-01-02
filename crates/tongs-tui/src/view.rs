@@ -16,10 +16,10 @@ use crate::mcp_call::{shown_name, shown_target};
 use crate::mention::forms as mention_forms;
 use crate::menu::how_to;
 use crate::meter::{at_most, estimate_words, format_tokens, percent_warm};
-use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
+use crate::permission::{ModeShown, SEPARATOR, mode_beside, mode_fitting, mode_line, with_sandbox};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
-use crate::show::{Row, ShowKey, Thinking};
+use crate::show::{Part, Row, ShowKey, SpeedParts, Thinking};
 use crate::slash::rows::{Form, command_popup_rows, completion_forms};
 use crate::slash::{Offer, completed};
 use crate::state::{
@@ -65,7 +65,7 @@ const MIN_KEYS: usize = 2;
 
 // WHY: the binary's terminal tests wait for an idle chat by this text; a test in this crate holds it equal to the row's
 // first keys.
-pub const IDLE_HINT: &str = "/ commands  ^D quit";
+pub const IDLE_HINT: &str = "/ commands  ? keys";
 
 fn wants(state: &State) -> Wants {
     let run = state.mode.run();
@@ -213,7 +213,7 @@ fn live_thought_head(state: &State, reasoning: &Reasoning, width: u16) -> Line {
         }
         if let (true, Some(word)) = (with_key, key) {
             line.push_text("  ", Style::DEFAULT);
-            line.push_text("^E", palette.style(Role::Text));
+            line.push_text("ctrl+e", palette.style(Role::Text));
             line.push_text(" ", Style::DEFAULT);
             line.push_text(word, dim);
         }
@@ -371,10 +371,23 @@ fn after_line(state: &State, after: After, width: u16) -> Option<Line> {
     let palette = state.palette;
     match after {
         After::Nothing => None,
-        After::Done { took } => done_line(took.masked(state.show.speed), width, palette),
+        After::Done { took } => done_line(
+            took.masked(said_at_the_end(state.show.speed)),
+            width,
+            palette,
+        ),
         After::Cooling { said: _, since: _ } => {
             (Room::of(state) == Room::Whole).then(|| eyes_line(state, Eyes::Done))
         }
+    }
+}
+
+// WHY: the wait for the first token is in /stats; a person who names it in `show.speed` has it on the rule too.
+fn said_at_the_end(chosen: SpeedParts) -> SpeedParts {
+    if chosen == SpeedParts::ALL {
+        SpeedParts::of(&[Part::Decode, Part::Prompt])
+    } else {
+        chosen
     }
 }
 
@@ -413,12 +426,19 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
     first_fitting(forms, width)
 }
 
-fn draw_status(state: &State, plan: Plan, buf: &mut Buffer, y: u16) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModeSaid {
+    Below,
+    Here,
+}
+
+fn draw_status(state: &State, plan: Plan, said: ModeSaid, buf: &mut Buffer, y: u16) {
     let width = buf.width();
-    let label = match state.shown_mode {
-        ModeShown::Is(mode) => Some(mode_line(mode, width, state.palette)),
-        ModeShown::Hidden => None,
+    let mode = match (state.shown_mode, said) {
+        (ModeShown::Is(mode), ModeSaid::Here) => Some(mode),
+        (ModeShown::Is(_), ModeSaid::Below) | (ModeShown::Hidden, _) => None,
     };
+    let label = mode.map(|mode| mode_line(mode, width, state.palette));
     let label_width = label.as_ref().map_or(0, Line::width);
     let sandbox = state.shown_sandbox.forms(state.palette);
     let floor = sandbox.last().map_or(0, |form| {
@@ -435,12 +455,8 @@ fn draw_status(state: &State, plan: Plan, buf: &mut Buffer, y: u16) {
     ) && plan.approval < 3;
     let (left, label) = if question_here {
         let left = status_left(state, plan, width);
-        let label = match state.shown_mode {
-            ModeShown::Is(mode) => {
-                mode_fitting(mode, right_room(left.as_ref(), width), state.palette)
-            }
-            ModeShown::Hidden => None,
-        };
+        let label = mode
+            .and_then(|mode| mode_fitting(mode, right_room(left.as_ref(), width), state.palette));
         (left, label)
     } else {
         let left = status_left(state, plan, width.saturating_sub(reserve))
@@ -456,7 +472,7 @@ fn draw_status(state: &State, plan: Plan, buf: &mut Buffer, y: u16) {
     );
     let label_width = label.as_ref().map_or(0, Line::width);
     let room = right_room(left.as_ref(), width).saturating_sub(label_width);
-    let crumb_room = if Room::at(width).crumb() && !state.tree.is_empty() {
+    let crumb_room = if Room::at(width).crumb() && state.tree.branches() {
         let apart = if label.is_some() { 3 } else { 0 };
         (width / 2).min(48).min(room.saturating_sub(apart))
     } else {
@@ -632,7 +648,7 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
     match &state.mode {
         Mode::Running(run) => match &run.activity {
             Activity::Deciding { .. } => {
-                Cow::Borrowed(&[("←→", "choose"), ("⏎", "confirm"), ("esc", "reject")])
+                Cow::Borrowed(&[("←→", "choose"), ("enter", "confirm"), ("esc", "reject")])
             }
             Activity::Free {
                 stage: Stage::Stopping,
@@ -643,41 +659,32 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
                 ..
             } => {
                 if !state.composer.is_empty() {
-                    Cow::Borrowed(&[("⏎", "queue"), ("esc", "stop")])
+                    Cow::Borrowed(&[("enter", "queue"), ("esc", "stop")])
                 } else if !run.queued.is_empty() {
                     Cow::Borrowed(&[("↑", "edit queued"), ("esc", "stop")])
                 } else if state.shell_running() {
-                    Cow::Borrowed(&[("esc", "stop"), ("ctrl-b", "background")])
+                    Cow::Borrowed(&[("esc", "stop"), ("ctrl+b", "background")])
                 } else if let Some(offer) = state.thought_hint() {
-                    Cow::Owned(vec![("esc", "stop"), ("^T", "tree"), ("^E", offer)])
+                    Cow::Owned(vec![("esc", "stop"), ("ctrl+t", "tree"), ("ctrl+e", offer)])
                 } else {
-                    Cow::Borrowed(&[("esc", "stop"), ("^T", "tree")])
+                    Cow::Borrowed(&[("esc", "stop"), ("ctrl+t", "tree")])
                 }
             }
         },
         Mode::Idle {
             compose: Compose::Branch(_),
             ..
-        } => Cow::Borrowed(&[("⏎", "send as a branch"), ("esc", "cancel")]),
+        } => Cow::Borrowed(&[("enter", "send as a branch"), ("esc", "cancel")]),
         Mode::Idle {
             compose: Compose::Message { .. },
             ..
         } => match state.menu.filter(|_| state.menu_has_keys()) {
             Some(open) => Cow::Borrowed(how_to(open.kind)),
-            None if state.quit_armed() => Cow::Borrowed(&[("Ctrl-C", "again to quit")]),
-            None if state.composer.is_empty() => Cow::Owned(vec![
-                ("/", "commands"),
-                ("^D", "quit"),
-                ("⏎", "send"),
-                (state.keys.newline().hint, "newline"),
-                ("^T", "tree"),
-                ("^O", "sessions"),
-            ]),
+            None if state.quit_armed() => Cow::Borrowed(&[("ctrl+c", "again to quit")]),
+            None if state.composer.is_empty() => Cow::Owned(vec![("/", "commands"), ("?", "keys")]),
             None => Cow::Owned(vec![
-                ("⏎", "send"),
+                ("enter", "send"),
                 (state.keys.newline().hint, "newline"),
-                ("^T", "tree"),
-                ("^O", "sessions"),
             ]),
         },
     }
@@ -756,13 +763,33 @@ fn gauge_forms(state: &State) -> Vec<Line> {
         }
         line
     };
+    let mode = match state.shown_mode {
+        ModeShown::Is(mode) => Some(mode_beside(mode, palette)),
+        ModeShown::Hidden => None,
+    };
     let mut forms = vec![
-        join(vec![model.clone(), ctx(Meter::Whole), warm.clone()]),
-        join(vec![model.clone(), ctx(Meter::Share), warm.clone()]),
-        join(vec![model.clone(), ctx(Meter::Count), warm.clone()]),
-        join(vec![model, warm.clone()]),
-        join(vec![ctx(Meter::Count), warm.clone()]),
-        join(vec![warm]),
+        join(vec![
+            mode.clone(),
+            model.clone(),
+            ctx(Meter::Whole),
+            warm.clone(),
+        ]),
+        join(vec![
+            mode.clone(),
+            model.clone(),
+            ctx(Meter::Share),
+            warm.clone(),
+        ]),
+        join(vec![
+            mode.clone(),
+            model.clone(),
+            ctx(Meter::Count),
+            warm.clone(),
+        ]),
+        join(vec![mode.clone(), model, warm.clone()]),
+        join(vec![mode.clone(), ctx(Meter::Count), warm.clone()]),
+        join(vec![mode.clone(), warm]),
+        join(vec![mode]),
     ];
     forms.retain(|form| !form.is_empty());
     forms.dedup();
@@ -781,26 +808,46 @@ fn share_of(used: u64, window: u64) -> u64 {
     used.saturating_mul(100).checked_div(window).unwrap_or(0)
 }
 
-fn draw_completion(state: &State, buf: &mut Buffer, y: u16, offer: &Offer) {
-    let forms = completion_forms(offer, state.composer.text(), state.palette);
-    draw_forms(state, buf, y, forms);
+struct HintRow {
+    keys: Line,
+    gauge: Option<Line>,
 }
 
-fn draw_forms(state: &State, buf: &mut Buffer, y: u16, forms: Vec<Form>) {
-    let width = buf.width();
+impl HintRow {
+    fn mode_said(&self) -> ModeSaid {
+        if self.gauge.is_some() {
+            ModeSaid::Below
+        } else {
+            ModeSaid::Here
+        }
+    }
+
+    fn draw(&self, buf: &mut Buffer, y: u16) {
+        let width = buf.width();
+        buf.put_line(0, y, &self.keys, width);
+        if let Some(gauge) = &self.gauge {
+            buf.put_line(width.saturating_sub(gauge.width()), y, gauge, width);
+        }
+    }
+}
+
+fn row_of_forms(state: &State, width: u16, forms: Vec<Form>) -> HintRow {
     for gauge in gauge_forms(state) {
         let beside = forms
             .iter()
             .filter(|form| form.beside_status)
             .find(|form| form.line.width() + gauge.width() + 2 <= width);
         if let Some(form) = beside {
-            buf.put_line(0, y, &form.line, width);
-            buf.put_line(width - gauge.width(), y, &gauge, width);
-            return;
+            return HintRow {
+                keys: form.line.clone(),
+                gauge: Some(gauge),
+            };
         }
     }
-    let alone = first_fitting(forms.into_iter().map(|form| form.line), width);
-    buf.put_line(0, y, &alone, width);
+    HintRow {
+        keys: first_fitting(forms.into_iter().map(|form| form.line), width),
+        gauge: None,
+    }
 }
 
 fn search_forms(search: &SearchView<'_>, palette: Palette) -> Vec<Form> {
@@ -831,8 +878,8 @@ fn search_forms(search: &SearchView<'_>, palette: Palette) -> Vec<Form> {
         line.append(&hints(pairs, palette));
         line
     };
-    let older = ("^R", "older");
-    let take = ("⏎", "take");
+    let older = ("ctrl+r", "older");
+    let take = ("enter", "take");
     let back = ("esc", "back");
     let pairs: Vec<Vec<(&str, &str)>> = match search.position {
         Position::At { .. } => vec![vec![older, take, back], vec![take, back], vec![back]],
@@ -913,13 +960,13 @@ fn slash_popup_hint_forms(keys: PopupKeys, palette: Palette) -> Vec<Form> {
     let pairs = |pick: bool, complete: bool, run: bool, esc: Option<&'static str>| {
         let mut pairs: Vec<(&str, &str)> = Vec::new();
         if pick {
-            pairs.push(("^N/^P", "pick"));
+            pairs.push(("ctrl+n/p", "pick"));
         }
         if complete {
             pairs.push(("tab", "complete"));
         }
         if run {
-            pairs.push(("⏎", "run"));
+            pairs.push(("enter", "run"));
         }
         if let Some(word) = esc {
             pairs.push(("esc", word));
@@ -943,33 +990,28 @@ fn slash_popup_hint_forms(keys: PopupKeys, palette: Palette) -> Vec<Form> {
         .collect()
 }
 
-fn draw_hint(state: &State, buf: &mut Buffer, y: u16, popup_open: bool) {
-    let width = buf.width();
+fn hint_of(state: &State, width: u16, popup_open: bool) -> HintRow {
     if let Some(search) = state.composer.search_view() {
-        draw_forms(state, buf, y, search_forms(&search, state.palette));
-        return;
+        return row_of_forms(state, width, search_forms(&search, state.palette));
     }
     if let Some(row) = state.mention_row() {
-        draw_forms(state, buf, y, mention_forms(&row, width, state.palette));
-        return;
+        return row_of_forms(state, width, mention_forms(&row, width, state.palette));
     }
     if let Some(offer) = state.offer() {
-        if popup_open && let Offer::Names(names) = &offer {
-            let text = state.composer.text();
+        let text = state.composer.text();
+        let forms = if popup_open && let Offer::Names(names) = &offer {
             let picked = state.slash_pick.index_for(text, names.len()).is_some();
             let keys = popup_keys(names.len(), picked, text, popup_esc(state));
-            draw_forms(state, buf, y, slash_popup_hint_forms(keys, state.palette));
+            slash_popup_hint_forms(keys, state.palette)
         } else {
-            draw_completion(state, buf, y, &offer);
-        }
-        return;
+            completion_forms(&offer, text, state.palette)
+        };
+        return row_of_forms(state, width, forms);
     }
     if state.earlier_awaited() {
-        draw_forms(state, buf, y, earlier_forms(state.palette));
-        return;
+        return row_of_forms(state, width, earlier_forms(state.palette));
     }
     let pairs = hint_pairs(state);
-    let forms = gauge_forms(state);
     let keys = |n: usize| {
         let mut left = Line::styled("  ", Style::DEFAULT);
         left.append(&hints(pairs.get(..n).unwrap_or(&[]), state.palette));
@@ -977,23 +1019,21 @@ fn draw_hint(state: &State, buf: &mut Buffer, y: u16, popup_open: bool) {
     };
     let fits = |left: &Line, gauge: &Line| left.width() + gauge.width() + 2 <= width;
     let floor = MIN_KEYS.min(pairs.len());
-    for gauge in &forms {
+    for gauge in gauge_forms(state) {
         if let Some(left) = (floor..=pairs.len())
             .rev()
             .map(keys)
-            .find(|left| fits(left, gauge))
+            .find(|left| fits(left, &gauge))
         {
-            buf.put_line(0, y, &left, width);
-            buf.put_line(width - gauge.width(), y, gauge, width);
-            return;
+            return HintRow {
+                keys: left,
+                gauge: Some(gauge),
+            };
         }
     }
-    if let Some(left) = (0..=pairs.len())
-        .rev()
-        .map(keys)
-        .find(|left| left.width() <= width || left.width() <= 2)
-    {
-        buf.put_line(0, y, &left.truncated(width), width);
+    HintRow {
+        keys: first_fitting((0..=pairs.len()).rev().map(keys), width),
+        gauge: None,
     }
 }
 
@@ -1620,8 +1660,12 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
         buf.put_line(0, y, &above_line(state.above, palette), width);
         y += 1;
     }
+    let hint = plan
+        .hint_shown()
+        .then(|| hint_of(state, width, plan.popup > 0));
     if plan.status > 0 {
-        draw_status(state, plan, buf, y);
+        let said = hint.as_ref().map_or(ModeSaid::Here, HintRow::mode_said);
+        draw_status(state, plan, said, buf, y);
         y += 1;
     }
     let cursor = draw_composer(state, buf, y, plan);
@@ -1630,8 +1674,8 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
         draw_queued(state, buf, y, plan.queued);
         y += plan.queued;
     }
-    if plan.hint_shown() {
-        draw_hint(state, buf, y, plan.popup > 0);
+    if let Some(hint) = hint {
+        hint.draw(buf, y);
         y += 1;
     }
     Frame {

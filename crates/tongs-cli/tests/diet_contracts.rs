@@ -572,7 +572,7 @@ fn chat_pty_normalizes_nfd_hangul_and_renders_markdown_constructs() -> Res<()> {
 
     chat.write_all(b"\x04")?;
     let (code, cooked, raw) = chat.finish()?;
-    assert_eq!(code, Some(0), "tongs chat must exit 0 on Ctrl-D");
+    assert_eq!(code, Some(0), "tongs chat must exit 0 on ctrl+d");
     assert!(cooked, "terminal must return to cooked mode on exit");
     let teardown = b"\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m";
     assert!(

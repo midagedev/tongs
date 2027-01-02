@@ -5,7 +5,7 @@ use crate::command;
 use crate::event::ToolFilter;
 use crate::layout::window_slice;
 use crate::msg::{Key, KeyCode};
-use crate::sessions::{hints, put_pair};
+use crate::sessions::{hints_within, put_pair};
 use crate::status::elapsed;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
@@ -57,6 +57,7 @@ pub(crate) enum EntryKind {
     Thought,
     Tool,
     Shell,
+    Told,
 }
 
 impl EntryKind {
@@ -65,6 +66,7 @@ impl EntryKind {
             Self::Thought => "thought",
             Self::Tool => "tool",
             Self::Shell => "shell",
+            Self::Told => "note",
         }
     }
 
@@ -73,6 +75,7 @@ impl EntryKind {
             Self::Thought => Role::Accent,
             Self::Tool => Role::Code,
             Self::Shell => Role::Warn,
+            Self::Told => Role::Dim,
         }
     }
 }
@@ -205,7 +208,8 @@ impl InspectLog {
         }
         if let Some(reason) = reason {
             about.push_str("\nreason: ");
-            about.push_str(&clean(reason.trim()));
+            let lines: Vec<String> = reason.trim().lines().map(clean).collect();
+            about.push_str(&lines.join("\n"));
         }
         let command = command.unwrap_or("");
         if !command.is_empty() {
@@ -244,6 +248,17 @@ impl InspectLog {
         });
     }
 
+    pub(crate) fn push_told(&mut self, title: &str, text: &str) {
+        self.push_entry(InspectEntry {
+            kind: EntryKind::Told,
+            title: clean(title),
+            about: String::new(),
+            command: String::new(),
+            body: cap_utf8(text, MAX_ENTRY_BYTES),
+            took_ms: None,
+        });
+    }
+
     fn push_entry(&mut self, entry: InspectEntry) {
         let size = entry.size();
         self.entries.push_front(entry);
@@ -251,11 +266,17 @@ impl InspectLog {
         while self.entries.len() > MAX_ENTRIES
             || (self.total_bytes > MAX_BYTES && self.entries.len() > 1)
         {
-            if let Some(old) = self.entries.pop_back() {
-                self.total_bytes = self.total_bytes.saturating_sub(old.size());
-            } else {
+            let last = self.entries.len().saturating_sub(1);
+            let oldest = self
+                .entries
+                .iter()
+                .rposition(|entry| entry.kind != EntryKind::Told)
+                .filter(|at| *at > 0)
+                .unwrap_or(last);
+            let Some(old) = self.entries.remove(oldest) else {
                 break;
-            }
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(old.size());
         }
     }
 
@@ -267,12 +288,13 @@ impl InspectLog {
     }
 
     fn counts(&self) -> (usize, usize) {
-        let thoughts = self
-            .entries
-            .iter()
-            .filter(|e| e.kind == EntryKind::Thought)
-            .count();
-        (thoughts, self.entries.len().saturating_sub(thoughts))
+        let count = |tab: InspectTab| {
+            self.entries
+                .iter()
+                .filter(|entry| tab.matches(entry.kind))
+                .count()
+        };
+        (count(InspectTab::Thoughts), count(InspectTab::Tools))
     }
 }
 
@@ -456,16 +478,15 @@ fn draw_overlay_bar(active_tab: InspectTab, buf: &mut Buffer, palette: Palette) 
         title.push_text(tab.label(), style);
         title.push_text(if active { "]" } else { " " }, style);
     }
-    let key_hints = hints(
-        &[
-            ("tab", "filter"),
-            ("n/p", "item"),
-            ("j/k", "scroll"),
-            ("esc", "close"),
-        ],
-        palette,
-    );
-    put_pair(buf, 0, &title, Some(&key_hints));
+    let pairs = [
+        ("tab", "filter"),
+        ("n/p", "item"),
+        ("j/k", "scroll"),
+        ("esc", "close"),
+    ];
+    let room = buf.width().saturating_sub(title.width() + 2);
+    let key_hints = hints_within(&pairs, room, palette);
+    put_pair(buf, 0, &title, key_hints.as_ref());
 }
 
 fn draw_footer(
@@ -739,6 +760,31 @@ mod tests {
             !bodies[1].contains("reason"),
             "a call with nothing to say has no reason line: {}",
             bodies[1]
+        );
+    }
+
+    #[test]
+    fn what_the_start_told_outlives_the_calls_that_push_the_oldest_out() {
+        let mut log = InspectLog::default();
+        log.push_told("the work folder is your home", "it is wide");
+        for at in 0..MAX_ENTRIES * 2 {
+            log.push_tool("read", Some(&format!("{at}.rs")), "ok", None, None, None);
+        }
+        let big = "x".repeat(MAX_ENTRY_BYTES);
+        for _ in 0..8 {
+            log.push_shell("cat big", "exit 0", &big, None);
+        }
+        assert!(
+            log.entries
+                .iter()
+                .any(|entry| entry.title == "the work folder is your home"),
+            "the note is said once, so nothing brings it back"
+        );
+        assert!(
+            log.entries.len() <= MAX_ENTRIES && log.total_bytes <= MAX_BYTES,
+            "and the bounds hold: {} entries, {} bytes",
+            log.entries.len(),
+            log.total_bytes
         );
     }
 

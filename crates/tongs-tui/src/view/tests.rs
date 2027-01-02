@@ -31,6 +31,18 @@ fn state(cols: u16, motion: Motion) -> State {
     })
 }
 
+// WHY: seven rows have no hint row, so the mode is on the rule.
+fn short_state(cols: u16) -> State {
+    State::new(Config {
+        cols,
+        rows: 7,
+        theme: Theme::Dark,
+        depth: Depth::TrueColor,
+        motion: Motion::Full,
+        keys: Keys::Disambiguated,
+    })
+}
+
 fn event(s: &mut State, event: UiEvent) {
     reduce(s, Msg::Event(event));
 }
@@ -897,10 +909,15 @@ fn the_narrow_header_does_not_say_what_the_engine_holds() {
 
 fn hint_row(state: &State, width: u16, offer: Option<&Offer>) -> String {
     let mut buf = Buffer::new(width, 1);
-    match offer {
-        Some(offer) => draw_completion(state, &mut buf, 0, offer),
-        None => draw_hint(state, &mut buf, 0, false),
-    }
+    let row = match offer {
+        Some(offer) => row_of_forms(
+            state,
+            width,
+            completion_forms(offer, state.composer.text(), state.palette),
+        ),
+        None => hint_of(state, width, false),
+    };
+    row.draw(&mut buf, 0);
     buf.row_text(0)
 }
 
@@ -1483,7 +1500,7 @@ fn a_turn_that_measured_its_speed_shows_the_eyes_for_the_cooling_and_then_the_wo
         );
         says.push((cols, row));
     }
-    let full = "done in 17s · ~142 tok/s · pp 2.1k tok/s · first token 0.4s";
+    let full = "done in 17s · ~142 tok/s · pp 2.1k tok/s";
     for (cols, wanted) in [
         (GLEED_COLS, "done in 17s"),
         (EYES_COLS, "done in 17s"),
@@ -1504,7 +1521,11 @@ fn a_turn_that_measured_its_speed_shows_the_eyes_for_the_cooling_and_then_the_wo
 }
 
 fn on_a_tree(cols: u16, mode: Option<ApprovalMode>) -> State {
-    let mut s = state(cols, Motion::Full);
+    let mut s = short_state(cols);
+    let mut tree = tree_with_a_prompt();
+    let mut aside = tree.nodes[1].clone();
+    aside.id = NodeId(3);
+    tree.nodes.push(aside);
     if let Some(mode) = mode {
         event(
             &mut s,
@@ -1514,12 +1535,7 @@ fn on_a_tree(cols: u16, mode: Option<ApprovalMode>) -> State {
             },
         );
     }
-    event(
-        &mut s,
-        UiEvent::TreeChanged {
-            tree: tree_with_a_prompt(),
-        },
-    );
+    event(&mut s, UiEvent::TreeChanged { tree });
     send(&mut s);
     s
 }
@@ -1527,7 +1543,7 @@ fn on_a_tree(cols: u16, mode: Option<ApprovalMode>) -> State {
 #[test]
 fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
     fn with_mode(cols: u16) -> State {
-        let mut s = state(cols, Motion::Full);
+        let mut s = short_state(cols);
         event(
             &mut s,
             UiEvent::ModeIs {
@@ -2212,7 +2228,7 @@ fn slash_jobs_opens_a_list_of_every_job_that_arrows_move_in_and_esc_q_and_ctrl_c
             .is_some_and(|row| row.starts_with("tongs · jobs")
                 && row
                     .trim_end()
-                    .ends_with("↑↓ move  ⏎ follow  x stop  esc close")),
+                    .ends_with("↑↓ move  enter follow  x stop  esc close")),
         "a title and the keys, as the session list has them: {rows:?}"
     );
     let listed: Vec<&str> = rows
@@ -2382,8 +2398,8 @@ fn at_forty_columns_the_job_list_keeps_its_keys_under_the_title_and_a_followed_l
     );
     assert_eq!(
         rows.get(1).map(|row| row.trim_end()),
-        Some("  ↑↓ move  ⏎ follow  x stop  esc close"),
-        "the keys that do not fit beside the title take the row under it: {rows:?}"
+        Some("  enter follow  x stop  esc close"),
+        "the keys that do not fit beside the title take the row under it, and one too many goes whole: {rows:?}"
     );
     assert!(
         rows.get(2)
@@ -2486,7 +2502,7 @@ fn while_the_models_shell_call_runs_ctrl_b_asks_to_move_it_and_the_hint_row_says
     assert!(
         hint_row(&s, COLS, None)
             .trim_start()
-            .starts_with("esc stop  ^T tree"),
+            .starts_with("esc stop  ctrl+t tree"),
         "{:?}",
         hint_row(&s, COLS, None)
     );
@@ -2501,7 +2517,7 @@ fn while_the_models_shell_call_runs_ctrl_b_asks_to_move_it_and_the_hint_row_says
     assert!(
         hint_row(&s, COLS, None)
             .trim_start()
-            .starts_with("esc stop  ctrl-b background"),
+            .starts_with("esc stop  ctrl+b background"),
         "{:?}",
         hint_row(&s, COLS, None)
     );
@@ -2528,7 +2544,7 @@ fn while_the_models_shell_call_runs_ctrl_b_asks_to_move_it_and_the_hint_row_says
     assert!(
         hint_row(&s, COLS, None)
             .trim_start()
-            .starts_with("esc stop  ^T tree"),
+            .starts_with("esc stop  ctrl+t tree"),
         "{:?}",
         hint_row(&s, COLS, None)
     );

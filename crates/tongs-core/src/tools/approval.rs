@@ -202,7 +202,7 @@ impl Bar {
             Self::DeniedByHook { hook, reason } => format!(
                 "denied_by_hook: hook `{hook}` denied this call: {reason} — adjust the hook in the config file, or start with --no-hooks"
             ),
-            Self::PlanMode => "plan_mode: the chat is in plan mode, so nothing that changes anything runs — switch the mode with Shift-Tab or /mode".to_owned(),
+            Self::PlanMode => "plan_mode: the chat is in plan mode, so nothing that changes anything runs — switch the mode with shift+tab or /mode".to_owned(),
         }
     }
 

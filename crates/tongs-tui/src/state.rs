@@ -11,14 +11,14 @@ use std::mem;
 use self::lent::{Lent, Put};
 use self::todo::Todo;
 use self::window::Window;
-use crate::approval::{Approval, Arm, CardView, transcript_diff_rows};
+use crate::approval::{Approval, Arm, CardView, lang_of, transcript_diff_rows};
 use crate::cards::{
     ForkNote, HookTags, MoveRead, Opening, Took, ToolEnd, apply_read_range, check_rows,
     compaction_rows, copied_row, dim_rows, fold_row, fork_rows, header, hook_action_rows,
     hook_failed_rows, hook_note_row, info_rows, is_open_ended_read_range, move_read_row, note_row,
-    opening_form, prompt_echo, reasoning_done, refusal_rows, resume_card, splash, split_read_range,
-    stopped_line, switched_line, thought_head, thought_room, thought_rows, tool_done,
-    tool_done_annotated, tool_done_read, tool_done_sized, tool_reason,
+    opening_form, prompt_echo, reason_rows, reasoning_done, refusal_rows, resume_card, splash,
+    split_read_range, stopped_line, switched_line, thought_head, thought_room, thought_rows,
+    tool_done, tool_done_annotated, tool_done_read, tool_done_sized,
 };
 use crate::command;
 use crate::composer::{
@@ -30,6 +30,7 @@ use crate::event::{
     Reason, ShellEnd, SkillCommand, SkillListing, Stop, Tokens, ToolFilter, ToolOutcome,
     TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
+use crate::highlight::Lang;
 use crate::inspect::{InspectLog, InspectView};
 use crate::jobs::{self, JobsSeen, JobsStep};
 use crate::mention::{Arrival, Files, Mention};
@@ -1160,8 +1161,12 @@ impl State {
                 return;
             }
             self.close_fold();
-            let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
-            let end = ToolEnd::above(outcome, why.as_ref());
+            let why = if said.is_some() {
+                reason_rows(reason, self.cols, self.palette)
+            } else {
+                Vec::new()
+            };
+            let end = ToolEnd::above(outcome, why.first());
             let shown =
                 command::split(&tool.name, tool.command.as_deref(), self.cols, self.palette);
             let command = shown.first;
@@ -1173,7 +1178,13 @@ impl State {
                 && images.is_empty()
                 && let Some(change) = change.filter(|diff| !diff.is_empty())
             {
-                let (size, diff_rows) = transcript_diff_rows(change, 0, self.cols, self.palette);
+                let (size, diff_rows) = transcript_diff_rows(
+                    change,
+                    tool.command.as_deref().map_or(Lang::Plain, lang_of),
+                    0,
+                    self.cols,
+                    self.palette,
+                );
                 let row = tool_done_sized(
                     &tool.name,
                     command,
@@ -1874,6 +1885,7 @@ impl State {
             UiEvent::Letter { text } => return self.send(&text).into_iter().collect(),
             UiEvent::UserMessage { text } => self.restore_message(&text),
             UiEvent::Noted { text } => self.noted(&text),
+            UiEvent::Told { title, text } => self.inspect.push_told(&title, &text),
             UiEvent::Checked { line } => self.checked(&line),
             UiEvent::Hooked { line, kind } => self.hooked(&line, kind),
             UiEvent::Jobs { jobs } => self.jobs.told(jobs, self.now),
@@ -2265,23 +2277,23 @@ impl State {
         let (what, next) = match self.mode.overlay() {
             Some(Overlay::Tree) => (
                 "the tree is open",
-                "close it with Esc, then press Ctrl-G in the composer",
+                "close it with esc, then press ctrl+g in the composer",
             ),
             Some(Overlay::Sessions(_)) => (
                 "the session list is open",
-                "close it with Esc, then press Ctrl-G in the composer",
+                "close it with esc, then press ctrl+g in the composer",
             ),
             Some(Overlay::Inspect(_)) => (
                 "the inspector is open",
-                "close it with Esc, then press Ctrl-G in the composer",
+                "close it with esc, then press ctrl+g in the composer",
             ),
             Some(Overlay::Jobs(_)) => (
                 "the job list is open",
-                "close it with Esc, then press Ctrl-G in the composer",
+                "close it with esc, then press ctrl+g in the composer",
             ),
             Some(Overlay::Closed) | None => (
                 "a tool call is waiting for your answer",
-                "answer it, then press Ctrl-G in the composer",
+                "answer it, then press ctrl+g in the composer",
             ),
         };
         let rows = refusal_rows(
@@ -3342,6 +3354,122 @@ mod tests {
         );
     }
 
+    fn print_the_cost_of_frames(change: &str, tool: &str, question: Ask) {
+        let mut s = state(100, 30);
+        type_text(&mut s, "change it");
+        enter(&mut s);
+        event(
+            &mut s,
+            UiEvent::ApprovalRequested {
+                id: 7,
+                tool: tool.to_owned(),
+                ask: question,
+                always: None,
+                guard: None,
+            },
+        );
+        let mut buf = Buffer::new(1, 1);
+        let mut frames = |s: &mut State, name: &str, key: Option<Key>| {
+            let mut times: Vec<_> = (0..20)
+                .map(|_| {
+                    let began = std::time::Instant::now();
+                    if let Some(key) = key {
+                        reduce(s, Msg::Key(key));
+                    }
+                    std::hint::black_box(view(s, &mut buf));
+                    began.elapsed()
+                })
+                .collect();
+            times.sort_unstable();
+            println!("cost {change}, {name}: median {:?} a frame", times[10]);
+        };
+        frames(&mut s, "card", None);
+        at(&mut s, crate::approval::ARM_MS);
+        reduce(&mut s, Msg::Key(Key::char('v')));
+        frames(&mut s, "whole view, top", None);
+        frames(
+            &mut s,
+            "whole view, a scroll key each",
+            Some(Key::plain(KeyCode::Down)),
+        );
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::End)));
+        frames(&mut s, "whole view, end", None);
+    }
+
+    #[test]
+    #[ignore = "prints the cost of a card with a large change; run by hand with --release"]
+    fn cost_of_a_frame_of_a_large_change() {
+        use std::fmt::Write as _;
+        let mut diff = String::from("@@ -1,8000 +1,8000 @@\n");
+        for at in 0..4000 {
+            writeln!(diff, " fn item_{at}(src: &str) -> Result<Vec<u8>, Error> {{\n-    let x = src.len() + {at};\n+    let y = src.len() * {at}; // why").unwrap();
+        }
+        let path = "src/items.rs".to_owned();
+        print_the_cost_of_frames("12,000 rows", "edit", Ask::Diff { path, diff });
+    }
+
+    #[test]
+    #[ignore = "prints the cost of a card with a change of one long line; run by hand with --release"]
+    fn cost_of_a_frame_of_a_change_of_one_long_line() {
+        use std::fmt::Write as _;
+        for (name, word) in [("one long line", "name"), ("one long line, wide", "이름")] {
+            let mut items = String::new();
+            for at in 0..22_000 {
+                write!(
+                    items,
+                    "{{\"id\":{at},\"{word}\":\"item {at}\",\"on\":true}},"
+                )
+                .unwrap();
+            }
+            let (front, back) = items.split_at(items.find("{\"id\":11000,").unwrap());
+            let diff = format!(
+                "@@ -1,1 +1,1 @@\n-[{front}{{\"id\":1}},{back}0]\n+[{front}{{\"id\":2}},{back}0]\n"
+            );
+            let path = "data.json".to_owned();
+            print_the_cost_of_frames(name, "edit", Ask::Diff { path, diff });
+        }
+    }
+
+    #[test]
+    #[ignore = "prints the cost of a card with a rewrite of a megabyte; run by hand with --release"]
+    fn cost_of_a_frame_of_a_rewrite_indented_by_tabs() {
+        use std::fmt::Write as _;
+        for (name, end) in [("tabs", ""), ("tabs, one before a comment", "\t// why")] {
+            let mut diff = String::from("@@ -1,20000 +1,20000 @@\n");
+            for (sign, word) in [('-', "old"), ('+', "new")] {
+                for at in 0..20_000 {
+                    writeln!(
+                        diff,
+                        "{sign}\t\tif {word}.item[{at}] != nil && ready(ctx) {{"
+                    )
+                    .unwrap();
+                }
+            }
+            writeln!(diff, "+\tdone(){end}").unwrap();
+            let path = "items.go".to_owned();
+            print_the_cost_of_frames(name, "edit", Ask::Diff { path, diff });
+        }
+    }
+
+    #[test]
+    #[ignore = "prints the cost of a card with a very long word; run by hand with --release"]
+    fn cost_of_a_frame_of_a_command_of_one_long_word() {
+        for (name, word) in [
+            ("one word", "x".repeat(1_000_000)),
+            ("one wide word", "한".repeat(333_333)),
+        ] {
+            let folder = None;
+            print_the_cost_of_frames(
+                name,
+                "shell",
+                Ask::Command {
+                    command: word,
+                    folder,
+                },
+            );
+        }
+    }
+
     fn asked_to_run(size: (u16, u16), command: &str, guard: Option<&str>) -> State {
         let mut s = state(size.0, size.1);
         type_text(&mut s, "run");
@@ -3788,6 +3916,34 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_command_shows_its_last_lines_each_cut_at_the_width() {
+        let mut s = state(40, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                1,
+                "shell",
+                "sh test.sh && echo ok",
+                ToolOutcome::Done { exit: Some(1) },
+                Reason::Said {
+                    line: "test empty ... FAILED\n  left: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n\ttab\ntest one ... ok"
+                        .to_owned(),
+                },
+            ),
+            [
+                "✗ shell sh test.sh && echo …  exit 1  1s",
+                "  test empty ... FAILED",
+                "    left: [1, 2, 3, 4, 5, 6, 7, 8, 9, 1…",
+                "      tab",
+                "  test one ... ok",
+            ]
+        );
+    }
+
+    #[test]
     fn a_reason_cut_before_its_name_leaves_the_name_in_the_row_above() {
         let mut s = state(60, 12);
         type_text(&mut s, "q");
@@ -4059,7 +4215,7 @@ mod tests {
             .collect();
         assert!(
             head < rows.len()
-                && rows[head].ends_with("^E all")
+                && rows[head].ends_with("ctrl+e all")
                 && text.len() == 1
                 && text[0].trim().ends_with("the thought"),
             "past its room the thought is one row, the line being written, under a head that names the key: {rows:?}"
@@ -4125,16 +4281,16 @@ mod tests {
             "past the room at 24 rows the thought is the line being written"
         );
         assert!(
-            rows.last().is_some_and(|row| row.contains("^E all"))
+            rows.last().is_some_and(|row| row.contains("ctrl+e all"))
                 && rows
                     .iter()
-                    .any(|row| row.contains("· thinking 1s") && row.ends_with("^E all")),
+                    .any(|row| row.contains("· thinking 1s") && row.ends_with("ctrl+e all")),
             "the head row and the hint name the key: {rows:?}"
         );
         assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
         let (rows, _) = screen(&s);
         assert!(
-            text_rows(&rows) > 10 && rows.last().is_some_and(|row| row.contains("^E fold")),
+            text_rows(&rows) > 10 && rows.last().is_some_and(|row| row.contains("ctrl+e fold")),
             "open in place, with every row the screen has: {rows:?}"
         );
         assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
@@ -4145,7 +4301,7 @@ mod tests {
         let (rows, _) = screen(&s);
         assert_eq!(text_rows(&rows), 1, "the composer keeps its key");
         assert!(
-            !rows.last().is_some_and(|row| row.contains("^E")),
+            !rows.last().is_some_and(|row| row.contains("ctrl+e")),
             "no hint for a key the composer has: {rows:?}"
         );
     }
@@ -4167,7 +4323,7 @@ mod tests {
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('e'))),
             [],
-            "Ctrl-E toggles expanded thought locally with no host effect"
+            "ctrl+e toggles expanded thought locally with no host effect"
         );
         event(&mut s, delta("Answer."));
         let shown = committed(&mut s);
@@ -4754,7 +4910,7 @@ mod tests {
         assert!(s.quits(ctrl_d), "an idle, empty composer");
         assert!(
             !s.quits(ctrl_c),
-            "Ctrl-C needs a first press that shows the question"
+            "ctrl+c needs a first press that shows the question"
         );
         reduce(&mut s, Msg::Key(ctrl_c));
         assert!(s.quits(ctrl_c), "and quits on the second");
@@ -4763,8 +4919,8 @@ mod tests {
         assert!(!s.quits(ctrl_d) && !s.quits(ctrl_c), "a composer with text");
         enter(&mut s);
         assert!(s.is_running(), "a turn runs");
-        assert!(s.quits(ctrl_d), "Ctrl-D quits during a turn too");
-        assert!(!s.quits(ctrl_c), "Ctrl-C stops the turn instead");
+        assert!(s.quits(ctrl_d), "ctrl+d quits during a turn too");
+        assert!(!s.quits(ctrl_c), "ctrl+c stops the turn instead");
         assert_eq!(
             reduce(&mut s, Msg::Key(ctrl_d)),
             [Effect::Quit],
@@ -5170,12 +5326,13 @@ mod tests {
         s.cols = 80;
         let row = hint(&s);
         assert!(
-            row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached") && !row.contains("^O"),
+            row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% cached")
+                && !row.contains("ctrl+o"),
             "the status keeps its room before the last keys do: {row:?}"
         );
         // RE-PIN(2026-12-11): the meter yields to the model name, where the
         // pin above made the model go first ("narrower, the model goes first": `  44k/131k ctx · 68% cached`). The
-        // derivation: at 50 columns the keys' left side takes 20 cells (`  ⏎ send  ⇧⏎ newline`), leaving 30 for the status
+        // derivation: at 50 columns the keys' left side takes 20 cells (`  / commands  ? keys`), leaving 30 for the status
         // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% cached` is 43 cells, `… · 44k ctx (33%) · …` 38 (11 + 3 + 13 + 3 + 8; the review's S9 found 39 here) and
         // `… · 44k ctx · …` 32: none is within 30, and `qwen3.8-27b · 68% cached` (22) does, so the meter goes whole and the model
         // stays. (FAIL-first: with the old order of forms this line reads `44k/131k ctx · 68% cached` and the assertion fails.)
@@ -5467,7 +5624,7 @@ mod tests {
                 .find(|r| r.ends_with(" ─") && r.contains(" › "))
                 .unwrap_or_default()
         };
-        assert!(crumb(&s).ends_with("start › fix parser › add test ─"));
+        assert_eq!(crumb(&s), "", "with no branch the path says nothing");
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
         reduce(&mut s, Msg::Key(Key::char('e')));
@@ -5601,6 +5758,55 @@ mod tests {
     }
 
     #[test]
+    fn an_information_row_with_a_next_step_is_marked_and_says_the_step_under_it() {
+        let mut s = state(40, 20);
+        event(
+            &mut s,
+            UiEvent::Info {
+                text: "the size is unknown, so nothing compacts\nset `context` in the file"
+                    .to_owned(),
+            },
+        );
+        let lines: Vec<Line> = commit(&mut s)
+            .into_iter()
+            .filter(|line| !line.plain().is_empty())
+            .collect();
+        let rows: Vec<String> = lines.iter().map(Line::plain).collect();
+        assert_eq!(
+            rows,
+            [
+                "! the size is unknown, so nothing",
+                "  compacts",
+                "  set `context` in the file",
+            ]
+        );
+        let palette = Palette::new(Theme::Dark, Depth::TrueColor);
+        assert_eq!(
+            lines[0].spans()[0].style(),
+            palette.style(crate::style::Role::Warn)
+        );
+    }
+
+    #[test]
+    fn what_the_model_was_told_is_in_the_inspector_and_draws_no_row() {
+        let mut s = state(60, 20);
+        event(
+            &mut s,
+            UiEvent::Told {
+                title: "told the model the folder".to_owned(),
+                text: "the work folder is /w.".to_owned(),
+            },
+        );
+        assert_eq!(committed(&mut s), Vec::<String>::new());
+        s.update(Msg::Key(Key::ctrl('x')), Mono(1));
+        let shown = screen(&s).0.join("\n");
+        assert!(
+            shown.contains("told the model the folder") && shown.contains("the work folder is /w."),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn an_information_row_is_dim_wrapped_whole_and_no_refusal() {
         let mut s = state(40, 20);
         let text = "the server declares a context window of 8192 tokens (at /props), and the chat compacts on its own at 75 % of it";
@@ -5640,8 +5846,12 @@ mod tests {
             node.label = format!("{} and then a good deal more and more", node.label);
             node.price.reread = None;
         }
+        let mut aside = tree.nodes[2].clone();
+        aside.id = NodeId(9);
+        tree.nodes.insert(2, aside);
         event(&mut s, UiEvent::TreeChanged { tree });
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
         reduce(&mut s, Msg::Key(Key::char('e')));
         let (rows, _) = screen(&s);
@@ -6398,7 +6608,7 @@ mod tests {
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [Effect::Interrupt],
-            "ctrl-c on the card asks the core to stop"
+            "ctrl+c on the card asks the core to stop"
         );
         let (rows, frame) = screen(&s);
         assert!(
@@ -6786,7 +6996,7 @@ mod tests {
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [],
-            "Ctrl-C on an edit leaves it; it does not quit"
+            "ctrl+c on an edit leaves it; it does not quit"
         );
         let (rows, _) = screen(&s);
         assert!(
@@ -6797,12 +7007,12 @@ mod tests {
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             Vec::<Effect>::new(),
-            "on the empty composer that is left, the first Ctrl-C asks for a second"
+            "on the empty composer that is left, the first ctrl+c asks for a second"
         );
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [Effect::Quit],
-            "and the second Ctrl-C quits"
+            "and the second ctrl+c quits"
         );
     }
 
@@ -7011,7 +7221,7 @@ mod tests {
                 ..Mods::default()
             },
         };
-        assert!(!s.sends(newline), "Alt-Enter makes a new line");
+        assert!(!s.sends(newline), "alt+enter makes a new line");
         event(
             &mut s,
             UiEvent::TreeChanged {

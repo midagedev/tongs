@@ -1053,7 +1053,7 @@ pub(crate) fn mode_reopened(reopened: Reopened) -> Option<UiEvent> {
         Reopened::Kept(ApprovalMode::Ask) => None,
         Reopened::Kept(mode) => Some(UiEvent::Info {
             text: format!(
-                "this session was left in mode {} and is in it again — Shift-Tab or /mode changes it",
+                "this session was left in mode {} and is in it again — shift+tab or /mode changes it",
                 mode.word()
             ),
         }),
@@ -1123,8 +1123,11 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
             .into_iter()
             .map(|text| UiEvent::Noted { text })
             .collect(),
-        NoteKind::Place
-        | NoteKind::Memory
+        NoteKind::Place => vec![UiEvent::Told {
+            title: crate::situation::said(note, text).to_owned(),
+            text: note_said(text).to_owned(),
+        }],
+        NoteKind::Memory
         | NoteKind::Unattended
         | NoteKind::Attended
         | NoteKind::Limit

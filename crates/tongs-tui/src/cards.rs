@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use crate::art::Art;
-use crate::event::{Cost, Held, KeptTurn, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage};
+use crate::event::{
+    Cost, Held, KeptTurn, MoveKind, Price, Reason, Tail, Tokens, ToolOutcome, UiImage,
+};
 use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::link;
 use crate::mcp_call::{shown_name, shown_target};
@@ -223,7 +225,24 @@ pub(crate) fn note_rows(
 }
 
 pub(crate) fn info_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
-    wrap_pieces(&[(text.to_owned(), palette.style(Role::Dim))], width)
+    let dim = palette.style(Role::Dim);
+    let Some((said, next_step)) = text.split_once('\n') else {
+        return wrap_pieces(&[(text.to_owned(), dim)], width);
+    };
+    let room = width.saturating_sub(2);
+    let mut out = Vec::new();
+    for (text, style) in [(said, palette.style(Role::Text)), (next_step, dim)] {
+        for row in wrap_pieces(&[(text.to_owned(), style)], room) {
+            let mut line = if out.is_empty() {
+                Line::styled("! ", palette.style(Role::Warn))
+            } else {
+                Line::styled("  ", Style::DEFAULT)
+            };
+            line.append(&row);
+            out.push(line.truncated(width));
+        }
+    }
+    out
 }
 
 pub(crate) fn copied_row(chars: Option<usize>, width: u16, palette: Palette) -> Line {
@@ -1463,11 +1482,25 @@ pub(crate) fn fold_row(
     prefix.truncated(width)
 }
 
-pub(crate) fn tool_reason<'a>(
-    forms: impl IntoIterator<Item = &'a str>,
-    width: u16,
-    palette: Palette,
-) -> Line {
+pub(crate) fn reason_rows(reason: &Reason, width: u16, palette: Palette) -> Vec<Line> {
+    if let Reason::Said { line: said } = reason
+        && said.trim_end().contains('\n')
+    {
+        return said
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut row = Line::styled("  ", Style::DEFAULT);
+                let text = clean(&line.replace('\t', "    "));
+                row.push_text(text.trim_end(), palette.style(Role::Dim));
+                row.truncated(width)
+            })
+            .collect();
+    }
+    vec![tool_reason(reason.forms(), width, palette)]
+}
+
+fn tool_reason<'a>(forms: impl IntoIterator<Item = &'a str>, width: u16, palette: Palette) -> Line {
     let dim = palette.style(Role::Dim);
     first_fitting(
         forms
@@ -2237,12 +2270,11 @@ mod tests {
         glyph.width() == Some(1) && glyph.width_cjk() == Some(1)
     }
 
-    const STILL_AMBIGUOUS: [(&str, &str); 24] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 23] = [
         ("title.rs", "·●"),
         ("approval.rs", "·…↑↓─│╭╰"),
         ("cards.rs", "·×–─┬┴╰○◐"),
         ("command.rs", "·…"),
-        ("esc.rs", "⇧"),
         ("inspect.rs", "→"),
         ("mcp_call.rs", "·"),
         ("jobs.rs", "·…↑↓"),

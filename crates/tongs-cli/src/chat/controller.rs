@@ -412,6 +412,7 @@ pub(crate) struct Controller {
     chosen: Show,
     chosen_here: Vec<ShowKey>,
     entries: Vec<Listed>,
+    budget: Option<String>,
     workspace: Workspace,
     titled: Titled,
     reported: Option<ProgramStatus>,
@@ -459,6 +460,7 @@ impl Controller {
             chosen: Show::default(),
             chosen_here: Vec::new(),
             entries: Vec::new(),
+            budget: None,
             workspace: Workspace::unread(),
             titled: Titled::default(),
             reported: None,
@@ -672,6 +674,7 @@ impl Controller {
         self.here = Here::new(self.home.clone());
         self.context = self.context.armed();
         self.here.tools = std::mem::take(&mut replay.tools);
+        self.budget = replay.budget.take();
         let recorded = replay.mode;
         if let Some(Header {
             model,
@@ -2682,9 +2685,14 @@ impl Controller {
                 Effect::ListServer => self.actions.push(Action::Server {
                     after_miss: self.here.last_missed,
                 }),
-                Effect::ListConfig => self.show(UiEvent::ConfigListed {
-                    text: chat_text(&self.entries, self.chosen, &self.chosen_here),
-                }),
+                Effect::ListConfig => {
+                    let mut text = chat_text(&self.entries, self.chosen, &self.chosen_here);
+                    if let Some(budget) = &self.budget {
+                        text.push_str(budget);
+                        text.push('\n');
+                    }
+                    self.show(UiEvent::ConfigListed { text });
+                }
                 Effect::Set { key, value } => self.set(&key, &value),
                 Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),
@@ -2850,6 +2858,10 @@ impl Controller {
                 self.header = self.header.take().map(|header| header.moved_to(&moved));
                 self.sent = None;
                 self.context = moved.context;
+                self.budget = Some(crate::effort::sends_line(
+                    &moved.effort,
+                    &moved.effort.reasoning,
+                ));
                 self.show(UiEvent::EngineSwitched {
                     name: moved.name,
                     model: moved.engine.served_model.as_str().to_owned(),

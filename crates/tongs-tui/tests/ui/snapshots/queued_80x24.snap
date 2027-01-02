@@ -24,7 +24,7 @@ The parser fails on the empty input case.▍
 › also
   ↳ and update the docs · queued, sends when this turn ends
   ↳ then run clippy on the whole workspace please · queued
-  ⏎ queue  esc stop
+  enter queue  esc stop
 --
 cursor (6, 20)
 
@@ -38,7 +38,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 20: [0..2) faint
 21: [0..4) faint [23..26) faint [26..59) ash
 22: [0..4) faint [49..52) faint [52..58) ash
-23: [4..9) ash [15..19) ash
+23: [8..13) ash [19..23) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -50,4 +50,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 20: [0..2) faint
 21: [0..4) faint [23..26) faint [26..59) ash
 22: [0..4) faint [49..52) faint [52..58) ash
-23: [4..9) ash [15..19) ash
+23: [8..13) ash [19..23) ash

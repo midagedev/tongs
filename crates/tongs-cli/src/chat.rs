@@ -170,7 +170,7 @@ impl fmt::Display for ChatError {
             ),
             Self::Signals(error) => write!(
                 f,
-                "signals_failed: the command could not listen for Ctrl-C and hang-ups: {error} — report this as a tongs defect"
+                "signals_failed: the command could not listen for ctrl+c and hang-ups: {error} — report this as a tongs defect"
             ),
             Self::Task(error) => write!(
                 f,
@@ -944,11 +944,13 @@ impl Afloat<'_> {
             reasoning: self.engaged.basis.settings.reasoning,
             effort: effort.clone(),
         };
-        let (session, replay, began) = match Self::open_session(open, signals).await? {
+        let (session, mut replay, began) = match Self::open_session(open, signals).await? {
             Ok(started) => started,
             Err(exit) => return Ok(Err(exit)),
         };
-        info.extend(crate::effort::default_row(&session, &effort).map_err(Failure::Open)?);
+        let budget = crate::effort::budget_rows(&session, &effort).map_err(Failure::Open)?;
+        info.extend(budget.fell_back);
+        replay.budget = Some(budget.in_force);
         let first = session.id();
         let rules = if self.args.no_tools {
             Vec::new()

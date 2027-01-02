@@ -24,7 +24,7 @@ Updated the docs to say so.
 
 ────────────────────────────────────────────────────────────────────────────────
 ›
-  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree          42k ctx · 99% cached
+  / commands  ? keys                                        42k ctx · 99% cached
 --
 cursor (2, 22)
 

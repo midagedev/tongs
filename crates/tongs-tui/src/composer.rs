@@ -1653,7 +1653,7 @@ mod tests {
                 alt: false,
             },
         };
-        assert_eq!(c.on_key(shifted, 40), Outcome::Edited, "shift-enter edits");
+        assert_eq!(c.on_key(shifted, 40), Outcome::Edited, "shift+enter edits");
         assert_eq!(c.text, "a\n", "and adds a line break");
         assert_eq!(
             c.take_submit().as_deref(),
@@ -1680,7 +1680,7 @@ mod tests {
         assert_eq!(
             c.on_key(Key::ctrl('j'), 40),
             Outcome::Edited,
-            "so does ctrl-j"
+            "so does ctrl+j"
         );
         assert_eq!(c.text, "a\nb\n", "each adds one line break");
     }

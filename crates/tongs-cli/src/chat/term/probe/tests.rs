@@ -417,7 +417,7 @@ fn the_cursor_keys_are_the_same_key_in_both_forms() {
                 ..Mods::default()
             }
         }],
-        "Shift-Tab"
+        "shift+tab"
     );
 }
 
@@ -434,12 +434,12 @@ fn plain_bytes_are_the_keys_crossterm_makes_of_them_and_the_rest_is_dropped() {
             Key::plain(KeyCode::Backspace),
             Key::ctrl('c'),
         ],
-        "a line feed is Ctrl-J, so it inserts a line instead of sending"
+        "a line feed is ctrl+j, so it inserts a line instead of sending"
     );
     assert_eq!(
         keys(b"\x08"),
         vec![Key::ctrl('h')],
-        "a backspace byte is Ctrl-H, as crossterm reads it"
+        "a backspace byte is ctrl+h, as crossterm reads it"
     );
     assert_eq!(
         keys(b"a\x00\x1c\x1fb\xffc"),

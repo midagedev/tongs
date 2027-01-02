@@ -5,11 +5,11 @@ use crate::mcp::Off;
 fn the_starting_line_names_every_server_when_they_fit() {
     assert_eq!(
         starting_line(&["files", "notes"], 80),
-        "tongs: starting MCP servers: files, notes (Ctrl-C cancels them)"
+        "tongs: starting MCP servers: files, notes (ctrl+c cancels them)"
     );
     assert_eq!(
         starting_line(&["files"], 80),
-        "tongs: starting MCP servers: files (Ctrl-C cancels them)"
+        "tongs: starting MCP servers: files (ctrl+c cancels them)"
     );
 }
 
@@ -31,23 +31,23 @@ fn the_starting_line_counts_the_names_that_do_not_fit_and_is_never_wider_than_th
     for cols in [80_u16, 100, 120] {
         let line = starting_line(&names, cols);
         assert!(
-            line.ends_with("(Ctrl-C cancels them)"),
+            line.ends_with("(ctrl+c cancels them)"),
             "{cols} columns: the way out is said where the line has room for it: {line:?}"
         );
     }
     assert_eq!(
         starting_line(&names, 80),
-        "tongs: starting MCP servers: alpha_server and 3 more (Ctrl-C cancels them)",
+        "tongs: starting MCP servers: alpha_server and 3 more (ctrl+c cancels them)",
         "the names that fit, then how many more: the first is always named"
     );
     assert_eq!(
         starting_line(&names, 100),
-        "tongs: starting MCP servers: alpha_server, bravo_server and 2 more (Ctrl-C cancels them)",
+        "tongs: starting MCP servers: alpha_server, bravo_server and 2 more (ctrl+c cancels them)",
         "a wider terminal names more of them"
     );
     assert_eq!(
         starting_line(&names, 120),
-        "tongs: starting MCP servers: alpha_server, bravo_server, charlie_server, delta_server (Ctrl-C cancels them)",
+        "tongs: starting MCP servers: alpha_server, bravo_server, charlie_server, delta_server (ctrl+c cancels them)",
         "and one that holds them all names all, with no count"
     );
 }
@@ -61,7 +61,7 @@ fn the_line_that_clears_the_starting_line_returns_to_its_start_and_erases_it() {
 fn the_ending_line_names_the_servers_it_waits_for_and_is_never_wider_than_the_terminal() {
     assert_eq!(
         ending_line(&["files", "notes"], 80),
-        "tongs: ending MCP servers: files, notes (Ctrl-C ends them at once)"
+        "tongs: ending MCP servers: files, notes (ctrl+c ends them at once)"
     );
     for cols in [20_u16, 40, 60, 70, 80, 120] {
         let line = ending_line(&["alpha_server", "bravo_server", "charlie_server"], cols);
@@ -79,7 +79,7 @@ fn the_ending_line_names_the_servers_it_waits_for_and_is_never_wider_than_the_te
     }
     assert_eq!(
         ending_line(&["alpha_server", "bravo_server", "charlie_server"], 80),
-        "tongs: ending MCP servers: alpha_server and 2 more (Ctrl-C ends them at once)",
+        "tongs: ending MCP servers: alpha_server and 2 more (ctrl+c ends them at once)",
         "the names that fit, then how many more"
     );
 }

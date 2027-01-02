@@ -69,18 +69,18 @@ a server address to a first useful session.
 - Its thinking streams in place as it arrives and stays in the scrollback when the thought ends; `/thinking` switches
   to one line or to none.
 - An approval card shows the diff with line numbers, and every applied edit leaves its diff in the transcript.
-- Each turn ends with a speed line: decode and prompt rates and the wait for the first token, each from a named source.
+- Each turn ends with a speed line, decode and prompt rates from a named source; `/stats` adds the wait for the first token.
 - The model keeps a short todo list, drawn above the status line while it works; `/todo` edits it between runs.
 - Gleed's eyes in the status line wink while the model works and narrow when the chat waits for you.
 
 **Staying in control** ([`docs/permissions.md`](docs/permissions.md))
-- Four modes, `ask` (the default), `edits`, `plan` and `all` (Shift-Tab cycles the first three), and allow and deny
+- Four modes, `ask` (the default), `edits`, `plan` and `all` (`shift+tab` cycles the first three), and allow and deny
   rules in the config file.
 - `--freeze GLOB` or `permissions.frozen` marks paths such as `tests/**`: a write or move to them asks one-shot in every mode, including `all` (in unattended `tongs run`, refused to the model as `frozen: <path> is read-only in this run` while the run continues).
 - Hooks can add context to a prompt, deny or ask before a tool call, rewrite its arguments, filter its result to text no
   longer than the original, and send the model back when it would stop. A hook can never widen what a call may do, and
   a repository's hooks run only after you trust the file by its SHA-256 ([`docs/hooks.md`](docs/hooks.md)).
-- The conversation is a tree: `Ctrl-T` opens it, editing an earlier message branches there, and each place shows the
+- The conversation is a tree: `ctrl+t` opens it, editing an earlier message branches there, and each place shows the
   most the server would read again ([`docs/chat.md`](docs/chat.md)).
 
 **Teaching it your ways** ([`docs/model-context.md`](docs/model-context.md))

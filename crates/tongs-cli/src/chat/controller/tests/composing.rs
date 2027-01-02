@@ -408,7 +408,7 @@ fn a_second_ctrl_c_while_a_stop_lands_ends_the_chat_even_with_a_search_open() {
     rig.key(Key::ctrl('c'));
     assert!(
         cancel.is_cancelled(),
-        "the first Ctrl-C asks the run to stop"
+        "the first ctrl+c asks the run to stop"
     );
     rig.key(Key::ctrl('r'));
     assert!(
@@ -419,13 +419,13 @@ fn a_second_ctrl_c_while_a_stop_lands_ends_the_chat_even_with_a_search_open() {
     assert_eq!(
         rig.chat.ending(),
         None,
-        "the second Ctrl-C ends the chat once the run has ended, not before"
+        "the second ctrl+c ends the chat once the run has ended, not before"
     );
     rig.core(&cancelled_turn());
     rig.end(Stop::Cancelled);
     assert_eq!(
         rig.chat.ending(),
         Some(Exit::Ok),
-        "the open search did not take the Ctrl-C: it is the force quit, the same as with none open"
+        "the open search did not take the ctrl+c: it is the force quit, the same as with none open"
     );
 }

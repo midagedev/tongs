@@ -3,7 +3,7 @@ use crate::event::{Cost, NodeId, Price, Tail, Tokens, TreeNode, TreeSnapshot};
 use crate::fuzzy::{FilterStep, ListFilter, match_score, push_highlighted};
 use crate::layout::{Cell, lines, span};
 use crate::meter::{at_most, format_tokens};
-use crate::sessions::{hints, overlay_title};
+use crate::sessions::{hints_within, overlay_title, put_pair};
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width, first_line, truncate_boundary};
@@ -52,6 +52,7 @@ pub(crate) struct TreeModel {
     crumbs: Crumbs,
     columns: (u16, u16),
     filter: ListFilter,
+    branched: bool,
 }
 
 #[derive(Debug)]
@@ -99,6 +100,7 @@ impl TreeModel {
         let keep = self.selected_id();
         self.snapshot = snapshot;
         self.rows = self.derive_rows();
+        self.branched = self.is_branched();
         self.crumbs = Crumbs::Snapshot(
             self.path_to(self.snapshot.active)
                 .iter()
@@ -342,6 +344,20 @@ impl TreeModel {
         self.snapshot.active
     }
 
+    // WHY: in a session with no branch the path is its one line of questions, which says nothing of where the chat is.
+    pub(crate) fn branches(&self) -> bool {
+        self.branched || self.is_ahead()
+    }
+
+    fn is_branched(&self) -> bool {
+        let nodes = &self.snapshot.nodes;
+        let mut parents: Vec<NodeId> = nodes.iter().filter_map(|node| node.parent).collect();
+        let children = parents.len();
+        crate::sort::ord(&mut parents);
+        parents.dedup();
+        parents.len() < children || parents.contains(&self.snapshot.active)
+    }
+
     pub(crate) fn breadcrumb(&self, width: u16, palette: Palette, heat: Option<u8>) -> Line {
         let end = heat.map_or_else(|| palette.style(Role::Accent), |level| palette.heat(level));
         let crumbs = self.crumbs.labels();
@@ -492,28 +508,20 @@ impl TreeModel {
             return;
         }
         let active_filter = self.filter.active();
-        let keys = if active_filter.is_some() {
-            hints(
-                &[("↑↓", "move"), ("⏎", "switch"), ("esc", "clear")],
-                palette,
-            )
+        let keys: &[(&str, &str)] = if active_filter.is_some() {
+            &[("↑↓", "move"), ("enter", "switch"), ("esc", "clear")]
         } else {
-            hints(
-                &[
-                    ("↑↓", "move"),
-                    ("/", "filter"),
-                    ("⏎", "switch"),
-                    ("e", "edit"),
-                    ("esc", "close"),
-                ],
-                palette,
-            )
+            &[
+                ("↑↓", "move"),
+                ("/", "filter"),
+                ("enter", "switch"),
+                ("e", "edit"),
+                ("esc", "close"),
+            ]
         };
         let title = overlay_title("tree", palette);
-        buf.put_line(0, 0, &title.truncated(w), w);
-        if title.width() + keys.width() + 2 <= w {
-            buf.put_line(w - keys.width(), 0, &keys, w);
-        }
+        let keys = hints_within(keys, w.saturating_sub(title.width() + 2), palette);
+        put_pair(buf, 0, &title, keys.as_ref());
         if let Some(active) = active_filter
             && h >= 4
         {
@@ -627,7 +635,7 @@ impl TreeModel {
         };
         let label = clean(&node.label);
         let form = |head: &str, label: Option<&str>, price: Option<(&str, Role)>| {
-            let mut line = Line::styled("⏎ ", palette.style(Role::Text));
+            let mut line = Line::styled("enter ", palette.style(Role::Text));
             line.push_text(head, dim);
             if let Some(label) = label {
                 line.push_text(" · ", palette.style(Role::Faint));
@@ -866,7 +874,7 @@ mod tests {
         );
         assert_eq!(
             text.last().map(String::as_str),
-            Some("⏎ switches to turn 3 · try a · reloads up to 6.2k tokens"),
+            Some("enter switches to turn 3 · try a · reloads up to 6.2k tokens"),
             "the selected move is said in words"
         );
         let footer = |width: u16| {
@@ -875,11 +883,11 @@ mod tests {
             buf.row_text(8)
         };
         assert_eq!(
-            footer(44),
-            "⏎ switches to turn 3 · reloads up to 6.2k",
+            footer(45),
+            "enter switches to turn 3 · reloads up to 6.2k",
             "a narrow footer drops the label and the price's words, never cuts a number"
         );
-        assert_eq!(footer(30), "⏎ turn 3 · reloads up to 6.2k");
+        assert_eq!(footer(33), "enter turn 3 · reloads up to 6.2k");
     }
     #[test]
     fn a_node_with_no_stated_price_or_count_draws_no_word_and_no_question_mark() {
@@ -915,7 +923,7 @@ mod tests {
         );
         assert_eq!(
             rows.last().map(|row| row.trim_end()),
-            Some("⏎ switches to turn 2 · try nom"),
+            Some("enter switches to turn 2 · try nom"),
             "the footer says what Enter does and no price"
         );
     }

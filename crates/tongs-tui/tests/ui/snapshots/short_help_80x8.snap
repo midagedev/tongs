@@ -2,11 +2,11 @@
 source: crates/tongs-tui/tests/ui/short.rs
 ---
  0|  /help           list these commands
- 1|  /quit           leave the chat                            ^D
+ 1|  /quit           leave the chat                            ctrl+d
  2|  //WORD          send /WORD as a message, not as a command
  3|
  4|  ↑ 28 lines above
  5|────────────────────────────────────────────────────────────────────────────────
  6|›
- 7|  / commands  ^D quit  ⏎ send  ⇧⏎ newline    qwen3.8-27b q4 · 44k/131k ctx (33%)
+ 7|  / commands  ? keys                         qwen3.8-27b q4 · 44k/131k ctx (33%)
 cursor (2, 6)

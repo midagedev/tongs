@@ -24,7 +24,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ▗▗ 1m15s ───────────────────────────────────────────────────────────────────────
 ›
-  esc stop  ctrl-b background
+  esc stop  ctrl+b background
 --
 cursor (2, 22)
 

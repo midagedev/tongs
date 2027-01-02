@@ -636,9 +636,10 @@ fn capped(tokens: u32) -> tongs_core::wire::Reasoning {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_budget_keeps_it() {
-    use crate::effort::{apply, carry, default_row};
+    use crate::effort::{apply, budget_rows, carry, default_row};
     use tongs_core::wire::Reasoning;
 
+    let in_config = |session: &Session, settled| budget_rows(session, settled).unwrap().in_force;
     let default = budget_default();
     let line = "budget 4096 (medium, unconfirmed; --effort max lifts it)";
 
@@ -646,6 +647,7 @@ async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_
     assert_eq!(carry(&bare, &default).unwrap(), None);
     assert_eq!(bare.reasoning().unwrap(), capped(4096));
     assert_eq!(default_row(&bare, &default).unwrap().as_deref(), Some(line));
+    assert_eq!(in_config(&bare, &default), line);
 
     let (_alive, held) = opened_asking("default-held", capped(16_384), false).await;
     assert_eq!(carry(&held, &default).unwrap(), None);
@@ -659,6 +661,13 @@ async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_
         None,
         "and the default is not said of a budget the session brought"
     );
+    assert_eq!(
+        in_config(&held, &default),
+        "budget 16384",
+        "/config says what this session sends, not what a new one would"
+    );
+    held.set_reasoning(Reasoning::default()).unwrap();
+    assert_eq!(in_config(&held, &default), "no thinking budget is sent");
 
     let (_alive, run_bare) = opened_asking("default-run-bare", Reasoning::default(), false).await;
     apply(&run_bare, &default).unwrap();
@@ -674,6 +683,7 @@ async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_
     assert_eq!(carry(&asked, &low).unwrap(), None);
     assert_eq!(asked.reasoning().unwrap(), capped(1024));
     assert_eq!(default_row(&asked, &low).unwrap(), None);
+    assert_eq!(in_config(&asked, &low), "budget 1024");
 }
 
 #[tokio::test(flavor = "multi_thread")]

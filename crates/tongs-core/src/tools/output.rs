@@ -15,6 +15,11 @@ use crate::todo::TodoList;
 // row of it, and the event ring holds thousands of events.
 const SAID_MAX: usize = 512;
 
+// PIN(2027-01-02): design value: a test runner's last lines name the test that failed and the count, and five rows are a
+// quarter of a 24-row screen. 300 bytes are 100 Hangul syllables, two rows of an 80-column screen, where a row shows one.
+const SAID_LINES: usize = 5;
+const SAID_LINE_MAX: usize = 300;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Said {
     #[default]
@@ -33,6 +38,36 @@ impl Said {
         }
         let end = text.floor_char_boundary(SAID_MAX);
         Self::Line(Arc::from(text.get(..end).unwrap_or_default()))
+    }
+
+    #[must_use]
+    pub fn last_lines<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> Self {
+        let mut last: Vec<&str> = lines
+            .rev()
+            .map(str::trim_end)
+            .filter(|line| !line.is_empty())
+            .take(SAID_LINES)
+            .collect();
+        last.reverse();
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let shared = last.iter().copied().map(indent).min().unwrap_or(0);
+        let mut text = String::new();
+        for line in last {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            let line = line.get(shared..).unwrap_or_else(|| line.trim_start());
+            let end = line.floor_char_boundary(SAID_LINE_MAX);
+            text.push_str(line.get(..end).unwrap_or_default());
+            if end < line.len() {
+                text.push('…');
+            }
+        }
+        if text.is_empty() {
+            Self::Nothing
+        } else {
+            Self::Line(Arc::from(text))
+        }
     }
 
     #[must_use]
@@ -379,6 +414,31 @@ mod tests {
         );
         assert_eq!(Said::line(""), Said::Nothing, "no text, nothing said");
         assert_eq!(Said::line(" \t "), Said::Nothing, "blank is nothing");
+    }
+
+    #[test]
+    fn the_last_lines_keep_their_order_and_their_indent_to_each_other_and_are_bounded() {
+        let said = |text: &str| Said::last_lines(text.lines());
+        assert_eq!(
+            said("one\ntwo\n\nthree\nfour\n  \nfive\nsix\n"),
+            Said::Line(Arc::from("two\nthree\nfour\nfive\nsix")),
+            "the last five that are not blank"
+        );
+        assert_eq!(
+            said("    error: no such item\n      --> src/lib.rs:3\n"),
+            Said::Line(Arc::from("error: no such item\n  --> src/lib.rs:3")),
+            "only the indent they share goes"
+        );
+        assert_eq!(said(" \n\n"), Said::Nothing);
+        let Said::Line(long) = said(&format!("{}é tail\nend", "a".repeat(SAID_LINE_MAX - 1)))
+        else {
+            panic!("two lines are said");
+        };
+        assert_eq!(
+            &*long,
+            format!("{}…\nend", "a".repeat(SAID_LINE_MAX - 1)),
+            "a long line is cut at a character and says so, and takes no room from the next"
+        );
     }
 
     #[test]

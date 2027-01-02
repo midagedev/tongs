@@ -70,7 +70,7 @@ fn the_composer_takes_no_key_no_paste_and_no_second_editor_while_it_is_lent() {
     for (what, msg) in [
         ("a letter", Msg::Key(Key::char('x'))),
         ("Enter", Msg::Key(Key::plain(KeyCode::Enter))),
-        ("Ctrl-G", Msg::Key(Key::ctrl('g'))),
+        ("ctrl+g", Msg::Key(Key::ctrl('g'))),
         (
             "a paste",
             Msg::Paste {

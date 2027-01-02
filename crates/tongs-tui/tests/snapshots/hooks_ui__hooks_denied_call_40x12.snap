@@ -13,6 +13,6 @@ expression: text
 ⊘ shell rm -rf b… · denied by hook guard
 working (0s) ───────────────────────────
 ›
-  esc stop  ^T tree          qwen3.8-27b
+  esc stop  ctrl+t tree      qwen3.8-27b
 --
 cursor (2, 10)

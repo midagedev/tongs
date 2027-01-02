@@ -6,7 +6,7 @@ source: crates/tongs-tui/tests/ui/short.rs
  2|  ▸ edits  edits here; asks for commands, MCP, outside, protected paths  in use
  3|    plan   reads only, changes nothing
  4|    all    asks only about a frozen path or when a hook says so
- 5|─────────────────────────────────────────────────────────────────── mode edits ─
+ 5|────────────────────────────────────────────────────────────────────────────────
  6|›
- 7|  ↑↓ move  ⏎ choose  esc close               qwen3.8-27b q4 · 44k/131k ctx (33%)
+ 7|  ↑↓ move  enter choose  esc close   edits · qwen3.8-27b q4 · 44k/131k ctx (33%)
 cursor (2, 6)

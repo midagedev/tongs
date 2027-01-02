@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
-tongs · tree                      ↑↓ move  / filter  ⏎ switch  e edit  esc close
+tongs · tree                  ↑↓ move  / filter  enter switch  e edit  esc close
 
   ● start                                           4.4k  cached
   ├─● fix parser                                    8.8k  cached
@@ -24,9 +24,9 @@ tongs · tree                      ↑↓ move  / filter  ⏎ switch  e edit  es
 
 
 › try nom, please
-⏎ switches to turn 2 · try nom · reloads up to 14k tokens ~ 3 s
+enter switches to turn 2 · try nom · reloads up to 14k tokens ~ 3 s
 --
-cursor (63, 23) hidden
+cursor (67, 23) hidden
 
 == styles, no colour ==
  0: [0..5) bold [8..12) bold

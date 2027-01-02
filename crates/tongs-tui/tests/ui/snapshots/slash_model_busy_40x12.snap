@@ -10,12 +10,12 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 › explain the parser
 
 refused: /model needs no turn running —
-the line stays here: Esc stops the turn,
-then Enter runs it
+the line stays here: esc stops the turn,
+then enter runs it
 
 working (0s) ───────────────────────────
 › /model zai
-  ⏎ queue  esc stop       qwen3.8-27b q4
+  enter queue  esc stop   qwen3.8-27b q4
 --
 cursor (12, 10)
 
@@ -29,7 +29,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  5: [0..8) error+bold [9..15) error+bold [16..21) error+bold [22..24) error+bold [25..29) error+bold [30..37) error+bold [38..39) ash
  9: [0..6) accent [6..7) Rgb(255, 196, 107) [8..12) ash [13..14) Rgb(255, 235, 200) [14..15) accent [15..17) Rgb(232, 98, 44) [17..19) Rgb(194, 65, 42) [19..21) Rgb(160, 64, 42) [21..40) faint
 10: [0..2) faint [2..8) accent+bold
-11: [4..9) ash [15..19) ash [26..40) ash
+11: [8..13) ash [19..23) ash [26..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -41,4 +41,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  5: [0..8) error+bold [9..15) error+bold [16..21) error+bold [22..24) error+bold [25..29) error+bold [30..37) error+bold [38..39) ash
  9: [0..6) accent [6..7) Rgb(156, 58, 0) [8..12) ash [13..14) hot [14..15) accent [15..17) Rgb(186, 82, 26) [17..19) Rgb(194, 94, 53) [19..21) Rgb(196, 122, 94) [21..40) faint
 10: [0..2) faint [2..8) accent+bold
-11: [4..9) ash [15..19) ash [26..40) ash
+11: [8..13) ash [19..23) ash [26..40) ash

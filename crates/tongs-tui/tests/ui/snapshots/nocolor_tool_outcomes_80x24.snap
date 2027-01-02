@@ -24,7 +24,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ────────────────────────────────────────────────────────────────────────────────
 ›
-  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions
+  / commands  ? keys
 --
 cursor (2, 22)
 

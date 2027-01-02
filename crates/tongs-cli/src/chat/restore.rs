@@ -15,9 +15,7 @@ use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::skills::typed_form;
 use tongs_core::todo::{Edit, Edits, TodoList};
-use tongs_core::tools::{
-    MEMORY_KILL_NOTICE, Recorded, STOPPED_BACKGROUND_NOTICE, Said, Sandbox, recorded_mode,
-};
+use tongs_core::tools::{Recorded, recorded_mode, said_of};
 use tongs_core::tree::Tree;
 use tongs_tui::{
     LONGEST_MOTION_MS, Mono, MoveKind, Msg, Reason, ShellEnd, Stop, TodoChange, ToolOutcome,
@@ -40,6 +38,7 @@ pub(crate) struct Replay {
     pub(crate) tools: SessionTools,
     pub(crate) mode: Recorded,
     pub(crate) todo: tongs_tui::TodoList,
+    pub(crate) budget: Option<String>,
 }
 
 impl Replay {
@@ -627,18 +626,8 @@ fn reason_of(result: &ToolResult, tool: &str) -> Reason {
         ToolResult::Error { name, message } => {
             reason_of_refusal(&Refusal::of(&format!("{}: {message}", name.as_str())))
         }
-        ToolResult::Output {
-            text,
-            exit: Some(code),
-            ..
-        } if *code != 0 && tool == "shell" => {
-            let said = sandbox_hint_of(text)
-                .and_then(Sandbox::hint_forms)
-                .map_or_else(
-                    || last_output_line(text).map_or(Said::Nothing, Said::line),
-                    Said::Sandbox,
-                );
-            reason_of_said(&said)
+        ToolResult::Output { text, exit, .. } if tool == "shell" => {
+            reason_of_said(&said_of(text, *exit))
         }
         ToolResult::Output { .. }
         | ToolResult::Rejected { .. }
@@ -646,43 +635,6 @@ fn reason_of(result: &ToolResult, tool: &str) -> Reason {
         | ToolResult::NotRun
         | ToolResult::Interrupted => Reason::Unsaid,
     }
-}
-
-fn sandbox_hint_of(text: &str) -> Option<Sandbox> {
-    Sandbox::ALL.into_iter().find(|&level| {
-        level
-            .hint()
-            .is_some_and(|hint| text.lines().any(|line| line.trim() == hint))
-    })
-}
-
-fn is_tool_line(line: &str) -> bool {
-    const PREFIXES: [&str; 6] = [
-        "(no output)",
-        "note: timeout_s ",
-        "[... ",
-        "[output may be incomplete:",
-        "[output had bytes that are not valid UTF-8",
-        "[sandbox:",
-    ];
-    PREFIXES.iter().any(|prefix| line.starts_with(prefix))
-        || line.strip_prefix("note: ").is_some_and(|rest| {
-            [STOPPED_BACKGROUND_NOTICE, MEMORY_KILL_NOTICE]
-                .iter()
-                .any(|notice| rest.starts_with(notice))
-        })
-}
-
-fn last_output_line(text: &str) -> Option<&str> {
-    // WHY: a result that does not lead with the status line is not one this build wrote; its whole text is read.
-    let output = match text.strip_prefix("exit_code: ") {
-        Some(status) => status.split_once('\n').map_or("", |(_, output)| output),
-        None => text,
-    };
-    output
-        .lines()
-        .map(str::trim)
-        .rfind(|line| !line.is_empty() && !is_tool_line(line))
 }
 
 pub(crate) fn shell_ran_event(command: &CommandEntry) -> UiEvent {

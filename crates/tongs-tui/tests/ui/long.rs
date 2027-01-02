@@ -8,7 +8,8 @@ use tongs_tui::{
 };
 
 // WHY: what no scene sends. The test below holds that every event with a text in it is in a scene or here.
-const NOT_IN_A_SCENE: [&str; 38] = [
+const NOT_IN_A_SCENE: [&str; 39] = [
+    r#"{"event":"told","title":"the work folder is your home","text":"it is wide"}"#,
     r#"{"event":"sandbox_is","shown":{"state":"unconfined","reason":"no bwrap"}}"#,
     r#"{"event":"sandbox_is","shown":{"state":"refused","reason":"no bwrap"}}"#,
     r#"{"event":"edited","edited":{"edited":"kept","reason":"no editor","next_step":"set EDITOR"}}"#,

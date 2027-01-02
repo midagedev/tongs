@@ -21,6 +21,6 @@ expression: text
   ↑ 2 lines above
 ────────────────────────────────────────
 ›
-  / commands  ^D quit        qwen3.8-27b
+  / commands  ? keys         qwen3.8-27b
 --
 cursor (2, 10)

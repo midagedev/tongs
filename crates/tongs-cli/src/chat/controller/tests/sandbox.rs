@@ -21,7 +21,7 @@ fn rule(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn a_sandbox_the_machine_could_not_give_is_named_on_the_rule_beside_the_mode() {
+fn a_sandbox_the_machine_could_not_give_is_named_on_the_rule() {
     let mut rig = told(Some(SandboxShown::Unconfined {
         reason: "sandbox_kernel_too_old".to_owned(),
     }));
@@ -29,7 +29,7 @@ fn a_sandbox_the_machine_could_not_give_is_named_on_the_rule_beside_the_mode() {
     assert!(
         rule(&text)
             .iter()
-            .any(|line| line.contains("no sandbox: sandbox_kernel_too_old · mode ask")),
+            .any(|line| line.contains("no sandbox: sandbox_kernel_too_old ─")),
         "the rule names it:\n{text}"
     );
 }
@@ -43,7 +43,7 @@ fn a_refused_sandbox_is_named_as_refused() {
     assert!(
         rule(&text)
             .iter()
-            .any(|line| line.contains("sandbox refused: sandbox_nested · mode ask")),
+            .any(|line| line.contains("sandbox refused: sandbox_nested ─")),
         "{text}"
     );
 }

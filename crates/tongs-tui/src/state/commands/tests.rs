@@ -193,13 +193,13 @@ fn sessions_and_tree_are_what_their_keys_are() {
     assert_eq!(
         run_line(&mut by_command, "/sessions"),
         reduce(&mut by_key, Msg::Key(Key::ctrl('o'))),
-        "/sessions asks what Ctrl-O asks"
+        "/sessions asks what ctrl+o asks"
     );
     reduce(&mut by_key, Msg::Key(Key::ctrl('t')));
     assert_eq!(
         run_line(&mut by_command, "/tree"),
         [Effect::OpenTree],
-        "/tree asks the host for the tree, which decides as it does for Ctrl-T"
+        "/tree asks the host for the tree, which decides as it does for ctrl+t"
     );
     assert!(
         !by_command.tree_open(),
@@ -273,7 +273,7 @@ fn quit_is_what_ctrl_d_is_and_works_beside_a_running_turn() {
     assert_eq!(
         run_line(&mut s, "/quit"),
         [Effect::Quit],
-        "the chat stops the turn and ends, as Ctrl-D does"
+        "the chat stops the turn and ends, as ctrl+d does"
     );
 }
 
@@ -691,7 +691,7 @@ fn one_name_the_letters_start_is_named_with_its_help_and_the_tab_that_writes_it(
     type_text(&mut s, "/ses");
     let row = hint_row(&s);
     assert!(
-        row.starts_with("  tab complete  ⏎ run  esc close"),
+        row.starts_with("  tab complete  enter run  esc close"),
         "the popup shows the name and what it does, so the row names its keys: Tab, Enter and Esc: {row:?}"
     );
     assert!(
@@ -706,7 +706,7 @@ fn one_name_the_letters_start_is_named_with_its_help_and_the_tab_that_writes_it(
     );
     let row = hint_row(&s);
     assert!(
-        row.starts_with("  ⏎ run  esc close") && !row.contains("tab complete"),
+        row.starts_with("  enter run  esc close") && !row.contains("tab complete"),
         "once it is written out Tab has nothing left to do, and the row stops offering it: {row:?}"
     );
 }
@@ -813,7 +813,7 @@ fn the_hint_row_is_the_keys_hint_for_text_that_offers_no_command() {
         type_text(&mut s, text);
         let row = hint_row(&s);
         assert!(
-            row.starts_with("  ⏎ send"),
+            row.starts_with("  enter send"),
             "{text:?} offers no command, so the row is the keys': {row:?}"
         );
     }
@@ -834,7 +834,7 @@ fn an_edit_s_text_is_never_offered_a_command() {
     s.composer.clear();
     type_text(&mut s, "/ses");
     assert!(
-        hint_row(&s).starts_with("  ⏎ send as a branch"),
+        hint_row(&s).starts_with("  enter send as a branch"),
         "the edit's hint stays: {:?}",
         hint_row(&s)
     );
@@ -867,7 +867,7 @@ fn the_status_line_stays_beside_the_hint_where_both_fit() {
     type_text(&mut s, "/ses");
     let row = hint_row(&s);
     assert!(
-        row.starts_with("  tab complete  ⏎ run  esc close") && row.contains("44k/131k ctx"),
+        row.starts_with("  tab complete  enter run  esc close") && row.contains("44k/131k ctx"),
         "the popup's keys on the left and the gauge on the right: {row:?}"
     );
 }
@@ -881,7 +881,7 @@ fn a_command_beside_a_running_turn_is_offered_too() {
     run_line(&mut s, "go");
     type_text(&mut s, "/qu");
     assert!(
-        hint_row(&s).starts_with("  tab complete  ⏎ run  esc stop"),
+        hint_row(&s).starts_with("  tab complete  enter run  esc stop"),
         "the composer is typed in while a turn runs: {:?}",
         hint_row(&s)
     );
@@ -1007,7 +1007,7 @@ fn a_near_name_is_offered_only_from_three_letters_and_the_refusal_after_enter_st
         type_text(&mut s, text);
         let row = hint_row(&s);
         assert!(
-            row.starts_with("  ⏎ send"),
+            row.starts_with("  enter send"),
             "{text:?} is one or two letters that start no command: no guess while typing: {row:?}"
         );
     }

@@ -5,13 +5,12 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ╭─ Change this file?  src/parse.rs  +3
 │
-│  @@ -12,6 +12,9 @@
-│  12 12 │  fn parse(src: &str) -> Result<Vec<Item>, Error> {
-│     13 │ +    if src.is_empty() {
-│     14 │ +        return Ok(Vec::new());
-│     15 │ +    }
-│  13 16 │      scan(src)
-│  14 17 │  }
+│  12   fn parse(src: &str) -> Result<Vec<Item>, Error> {
+│  13 +     if src.is_empty() {
+│  14 +         return Ok(Vec::new());
+│  15 +     }
+│  16       scan(src)
+│  17   }
 │
 ╰─ y allow once   a always allow edits under src/   n reject
 
@@ -22,9 +21,10 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
+
 ▐▐ waiting for your answer 0s ──────────────────────────────────────────────────
 ›
-  ←→ choose  ⏎ confirm  esc reject
+  ←→ choose  enter confirm  esc reject
 --
 cursor (0, 23) hidden
 
@@ -35,18 +35,17 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [0..2) accent+bg:badge+bold [2..8) bg:badge
  2: [0..3) accent [3..20) bold [22..34) code [36..38) ok
  3: [0..1) accent
- 4: [0..3) accent [3..20) cold+bg:code [20..80) bg:code
- 5: [0..3) accent [3..8) ash [8..10) faint [10..61) ash
- 6: [0..3) accent [3..8) ash [8..10) faint [10..35) ok+bg:add [35..80) bg:add
- 7: [0..3) accent [3..8) ash [8..10) faint [10..42) ok+bg:add [42..80) bg:add
- 8: [0..3) accent [3..8) ash [8..10) faint [10..17) ok+bg:add [17..80) bg:add
- 9: [0..3) accent [3..8) ash [8..10) faint [10..25) ash
-10: [0..3) accent [3..8) ash [8..10) faint [10..13) ash
-11: [0..1) accent
-12: [0..3) accent [3..4) hot+bold [5..15) ash [18..19) hot+bg:selected+bold [19..20) bg:selected [20..49) bg:selected+bold+underline [52..53) hot+bold [54..60) ash
+ 4: [0..3) accent [3..8) ash [8..10) keyword [11..16) code [23..26) warn [31..37) warn [38..41) warn [42..46) warn [49..54) warn
+ 5: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..14) keyword+bg:add [14..19) bg:add [19..27) code+bg:add [27..80) bg:add
+ 6: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..16) bg:add [16..22) keyword+bg:add [22..23) bg:add [23..25) code+bg:add [25..26) bg:add [26..29) warn+bg:add [29..31) bg:add [31..34) code+bg:add [34..80) bg:add
+ 7: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..80) bg:add
+ 8: [0..3) accent [3..8) ash [12..16) code
+ 9: [0..3) accent [3..8) ash
+10: [0..1) accent
+11: [0..3) accent [3..4) hot+bold [5..15) ash [18..19) hot+bg:selected+bold [19..20) bg:selected [20..49) bg:selected+bold+underline [52..53) hot+bold [54..60) ash
 21: [0..2) ash [27..29) ash [30..32) Rgb(255, 196, 107) [32..34) accent [34..36) Rgb(232, 98, 44) [36..38) Rgb(194, 65, 42) [38..40) Rgb(160, 64, 42) [40..80) faint
 22: [0..2) faint
-23: [5..11) ash [15..22) ash [28..34) ash
+23: [5..11) ash [19..26) ash [32..38) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -55,15 +54,14 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [0..2) accent+bg:badge+bold [2..8) bg:badge
  2: [0..3) accent [3..20) bold [22..34) code [36..38) ok
  3: [0..1) accent
- 4: [0..3) accent [3..20) cold+bg:code [20..80) bg:code
- 5: [0..3) accent [3..8) ash [8..10) faint [10..61) ash
- 6: [0..3) accent [3..8) ash [8..10) faint [10..35) ok+bg:add [35..80) bg:add
- 7: [0..3) accent [3..8) ash [8..10) faint [10..42) ok+bg:add [42..80) bg:add
- 8: [0..3) accent [3..8) ash [8..10) faint [10..17) ok+bg:add [17..80) bg:add
- 9: [0..3) accent [3..8) ash [8..10) faint [10..25) ash
-10: [0..3) accent [3..8) ash [8..10) faint [10..13) ash
-11: [0..1) accent
-12: [0..3) accent [3..4) hot+bold [5..15) ash [18..19) hot+bg:selected+bold [19..20) bg:selected [20..49) bg:selected+bold+underline [52..53) hot+bold [54..60) ash
+ 4: [0..3) accent [3..8) ash [8..10) keyword [11..16) function [23..26) type [31..37) type [38..41) type [42..46) type [49..54) type
+ 5: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..14) keyword+bg:add [14..19) bg:add [19..27) function+bg:add [27..80) bg:add
+ 6: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..16) bg:add [16..22) keyword+bg:add [22..23) bg:add [23..25) function+bg:add [25..26) bg:add [26..29) type+bg:add [29..31) bg:add [31..34) function+bg:add [34..80) bg:add
+ 7: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..80) bg:add
+ 8: [0..3) accent [3..8) ash [12..16) function
+ 9: [0..3) accent [3..8) ash
+10: [0..1) accent
+11: [0..3) accent [3..4) hot+bold [5..15) ash [18..19) hot+bg:selected+bold [19..20) bg:selected [20..49) bg:selected+bold+underline [52..53) hot+bold [54..60) ash
 21: [0..2) ash [27..29) ash [30..32) Rgb(156, 58, 0) [32..34) accent [34..36) Rgb(186, 82, 26) [36..38) Rgb(194, 94, 53) [38..40) Rgb(196, 122, 94) [40..80) faint
 22: [0..2) faint
-23: [5..11) ash [15..22) ash [28..34) ash
+23: [5..11) ash [19..26) ash [32..38) ash

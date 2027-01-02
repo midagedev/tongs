@@ -192,7 +192,7 @@ with nothing that is a step is refused as `no_steps`). An image is its hash and 
 | `--config FILE` | the config file to read |
 | `--key-env NAME` | the environment variable that holds the bearer key |
 | `--json` | print one JSON object with the same facts instead of the rows |
-| `--watch SECONDS` | reprint the reading every SECONDS seconds (1 or more) until interrupted (Ctrl-C exits 130); with `--json` one object a reading |
+| `--watch SECONDS` | reprint the reading every SECONDS seconds (1 or more) until interrupted (`ctrl+c` exits 130); with `--json` one object a reading |
 | `-h, --help` | the help text |
 
 ### `tongs completions`

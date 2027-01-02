@@ -36,16 +36,22 @@ fn opened_on(seat: &Arc<ModeSeat>, recorded: Recorded) -> Rig {
     rig
 }
 
-fn on_rule(text: &str, word: &str) -> bool {
-    text.lines()
-        .any(|line| line.contains('─') && line.contains(&format!("mode {word} ─")))
+fn says_mode(text: &str, word: &str) -> bool {
+    let said = match word {
+        "all" => "  mode all · ".to_owned(),
+        word => format!("  {word} · "),
+    };
+    text.lines().any(|line| line.contains(&said))
 }
 
 #[test]
 fn the_mode_is_shown_when_the_chat_opens_and_shift_tab_moves_the_seat_through_the_cycle() {
     let (mut rig, seat) = opened(AllPermit::Withheld, Recorded::Never);
     let text = rig.draw();
-    assert!(on_rule(&text, "ask"), "the opening says the mode:\n{text}");
+    assert!(
+        says_mode(&text, "ask"),
+        "the opening says the mode:\n{text}"
+    );
     for (word, mode) in [
         ("edits", ApprovalMode::Edits),
         ("plan", ApprovalMode::Plan),
@@ -56,7 +62,7 @@ fn the_mode_is_shown_when_the_chat_opens_and_shift_tab_moves_the_seat_through_th
         land_records(&mut rig, || Ok(()));
         let text = rig.draw();
         assert_eq!(seat.get(), mode, "the seat is where the key moved it");
-        assert!(on_rule(&text, word), "the status line says {word}:\n{text}");
+        assert!(says_mode(&text, word), "the screen says {word}:\n{text}");
     }
 }
 
@@ -68,7 +74,7 @@ fn shift_tab_leaves_all_for_ask_and_the_cycle_never_enters_it() {
     land_records(&mut rig, || Ok(()));
     let text = rig.draw();
     assert_eq!(seat.get(), ApprovalMode::All);
-    assert!(on_rule(&text, "all"), "{text}");
+    assert!(says_mode(&text, "all"), "{text}");
     land_records(&mut rig, || Ok(()));
     rig.key(shift_tab());
     land_records(&mut rig, || Ok(()));
@@ -102,7 +108,7 @@ fn mode_all_without_the_permit_is_a_named_row_and_the_seat_is_unchanged() {
         "the refusal says what was refused and the way out, and leads with no id:\n{text}"
     );
     assert!(
-        on_rule(&text, "ask"),
+        says_mode(&text, "ask"),
         "the status line is as it was:\n{text}"
     );
 }
@@ -121,7 +127,7 @@ fn mode_names_the_seat_took_are_all_four_and_each_shows() {
         land_records(&mut rig, || Ok(()));
         let text = rig.draw();
         assert_eq!(seat.get(), mode);
-        assert!(on_rule(&text, word), "{word}:\n{text}");
+        assert!(says_mode(&text, word), "{word}:\n{text}");
     }
 }
 
@@ -156,7 +162,7 @@ fn a_session_left_in_plan_comes_back_in_plan_with_a_row_whether_or_not_all_is_pe
         let (mut rig, seat) = opened(permit, Recorded::Was(ApprovalMode::Plan));
         let text = rig.draw();
         assert_eq!(seat.get(), ApprovalMode::Plan, "{permit:?}");
-        assert!(on_rule(&text, "plan"), "{permit:?}:\n{text}");
+        assert!(says_mode(&text, "plan"), "{permit:?}:\n{text}");
         assert!(!text.contains("mode_downgraded"), "{permit:?}:\n{text}");
         // RE-PIN(2026-12-16): the row was `refused: mode_restored: …`; it says what the chat did, not what it
         // refused, so it is drawn as information without the id. The sentence is the same.
@@ -189,14 +195,14 @@ fn a_session_left_in_all_is_in_ask_with_a_row_where_all_is_withheld_and_in_all_w
     let text = rig.draw();
     assert_eq!(seat.get(), ApprovalMode::Ask);
     assert!(
-        text.contains("mode_downgraded") && on_rule(&text, "ask"),
-        "the downgrade is a row and the status line says ask:\n{text}"
+        text.contains("mode_downgraded") && says_mode(&text, "ask"),
+        "the downgrade is a row and the screen says ask:\n{text}"
     );
     let (mut rig, seat) = opened(AllPermit::Granted, Recorded::Was(ApprovalMode::All));
     let text = rig.draw();
     assert_eq!(seat.get(), ApprovalMode::All);
     assert!(
-        on_rule(&text, "all")
+        says_mode(&text, "all")
             && !text.contains("mode_downgraded")
             && text.contains("this session was left in mode all and is in it again")
             && !text.contains("refused:"),
@@ -211,7 +217,7 @@ fn a_session_that_recorded_no_mode_goes_on_in_the_mode_the_chat_is_in() {
     let mut rig = opened_on(&seat, Recorded::Never);
     let text = rig.draw();
     assert_eq!(seat.get(), ApprovalMode::Edits);
-    assert!(on_rule(&text, "edits"), "{text}");
+    assert!(says_mode(&text, "edits"), "{text}");
 }
 
 fn land_records(rig: &mut Rig, result: impl Fn() -> Result<(), SessionError>) -> Vec<ApprovalMode> {
@@ -392,7 +398,7 @@ fn a_record_the_journal_refuses_is_a_named_row_and_the_switch_holds() {
         ApprovalMode::Edits,
         "the switch holds for this chat"
     );
-    assert!(on_rule(&text, "edits"), "{text}");
+    assert!(says_mode(&text, "edits"), "{text}");
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         one_line.contains("the switch to mode edits could not be written")
@@ -443,7 +449,7 @@ fn a_session_opened_inside_the_chat_goes_on_in_the_mode_the_chat_is_in_and_says_
         ApprovalMode::Edits,
         "the session left in plan does not take the person's choice back"
     );
-    assert!(on_rule(&text, "edits"), "{text}");
+    assert!(says_mode(&text, "edits"), "{text}");
     assert!(
         !text.contains("is in it again") && !text.contains("mode_downgraded"),
         "an opening inside the chat restores nothing, so it says nothing:\n{text}"
@@ -1042,8 +1048,8 @@ mod yours {
         );
         let text = rig.draw();
         assert!(
-            on_rule(&text, "all"),
-            "first frame shows mode all on the status line:\n{text}"
+            says_mode(&text, "all"),
+            "first frame shows mode all under the input line:\n{text}"
         );
 
         let seat_reopen = Arc::new(ModeSeat::new(AllPermit::Withheld));
@@ -1069,7 +1075,7 @@ mod yours {
         );
         let text_reopen = rig_reopen.draw();
         assert!(
-            on_rule(&text_reopen, "plan") && !text_reopen.contains("mode_downgraded"),
+            says_mode(&text_reopen, "plan") && !text_reopen.contains("mode_downgraded"),
             "override shows plan without a spurious mode_downgraded row:\n{text_reopen}"
         );
     }

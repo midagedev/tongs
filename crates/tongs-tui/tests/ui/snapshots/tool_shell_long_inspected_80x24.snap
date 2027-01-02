@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
-tongs ∙ inspect  [all] thoughts  tools
+tongs ∙ inspect  [all] thoughts  tools           n/p item  j/k scroll  esc close
 
   ▸ tool    shell python3 - <<'EOF'…                                    212 ms
 
@@ -29,7 +29,7 @@ tongs ∙ inspect  [all] thoughts  tools
 cursor (80, 23) hidden
 
 == styles, dark ==
- 0: [0..5) accent+bold [5..8) faint [8..15) bold [17..22) accent+bold [22..39) ash
+ 0: [0..5) accent+bold [5..8) faint [8..15) bold [17..22) accent+bold [22..39) ash [53..57) ash [63..69) ash [75..80) ash
  2: [0..4) accent+bg:selected+bold [4..12) code+bg:selected+bold [12..36) bg:selected+bold [36..72) bg:selected [72..78) ash+bg:selected [78..80) bg:selected
  4: [0..2) bg:code [2..6) code+bg:code+bold [6..9) faint+bg:code [9..33) bg:code+bold [33..71) bg:code [71..78) ash+bg:code [78..80) bg:code
  6: [2..8) ash [8..13) code

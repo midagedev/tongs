@@ -825,7 +825,7 @@ fn a_mode_switched_while_a_compaction_runs_is_written_when_it_ends_and_never_bes
     );
     let text = rig.draw();
     assert!(
-        text.contains("mode edits ─") && text.contains("esc stop"),
+        text.contains("  edits · ") && text.contains("esc stop"),
         "the screen shows the switch and the compaction that still runs:\n{text}"
     );
     written(&mut rig);

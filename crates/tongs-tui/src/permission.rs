@@ -141,6 +141,16 @@ pub(crate) fn mode_forms(mode: ApprovalMode, palette: Palette) -> [Line; 2] {
     [full, bare]
 }
 
+// WHY: `all` alone beside a model's name does not read as the mode that runs everything, so it keeps the word before it.
+pub(crate) fn mode_beside(mode: ApprovalMode, palette: Palette) -> Line {
+    let [full, bare] = mode_forms(mode, palette);
+    match mode {
+        ApprovalMode::Ask => Line::styled(mode.word(), palette.style(Role::Text)),
+        ApprovalMode::Edits | ApprovalMode::Plan => bare,
+        ApprovalMode::All => full,
+    }
+}
+
 pub(crate) fn mode_line(mode: ApprovalMode, width: u16, palette: Palette) -> Line {
     let [full, bare] = mode_forms(mode, palette);
     if width >= FULL_FORM_FROM { full } else { bare }

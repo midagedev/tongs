@@ -17,9 +17,9 @@ const HEAD: &str = "tongs: ";
 
 const fn way_out(has_ctrl_d: bool) -> &'static str {
     if has_ctrl_d {
-        " (^C or ^D quits)"
+        " (ctrl+c or ctrl+d quits)"
     } else {
-        " (^C quits)"
+        " (ctrl+c quits)"
     }
 }
 
@@ -96,8 +96,10 @@ fn lined(server: &str, waited: Millis, progress: &str, cols: u16, way_out: &str)
     };
     let fixed = cells(HEAD) + cells(&rest);
     let full = fixed + cells(server);
-    if full + cells(way_out) <= width {
-        return format!("{HEAD}{server}{rest}{way_out}");
+    for way_out in [way_out, self::way_out(false)] {
+        if full + cells(way_out) <= width {
+            return format!("{HEAD}{server}{rest}{way_out}");
+        }
     }
     if full <= width {
         return format!("{HEAD}{server}{rest}");
@@ -124,7 +126,7 @@ fn again(words: &str, cols: u16) -> String {
 
 pub(crate) fn once(server: &str, limit: Millis) -> String {
     format!(
-        "{HEAD}{server} is loading the model — waiting for it, at most {} (Ctrl-C stops)",
+        "{HEAD}{server} is loading the model — waiting for it, at most {} (ctrl+c stops)",
         limit.words()
     )
 }

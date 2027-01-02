@@ -118,6 +118,17 @@ impl Line {
         }
     }
 
+    pub(crate) fn push_measured(&mut self, text: String, style: Style, width: u16) {
+        if !text.is_empty() {
+            self.push(Span {
+                text,
+                style,
+                width,
+                href: None,
+            });
+        }
+    }
+
     pub fn push_text(&mut self, text: &str, style: Style) {
         self.push(Span::new(text, style));
     }

@@ -99,7 +99,7 @@ fn the_default_live_thinking_row_counts_seconds_and_estimated_tokens_as_the_thou
     at(&mut s, 75_000);
     assert_eq!(
         row_starting(&s, "· thinking"),
-        "· thinking 1m15s · ~272 tokens  ^E all",
+        "· thinking 1m15s · ~272 tokens  ctrl+e all",
         "the clock is the one every live row reads, the estimate grows with the text, and the key that opens it all is named"
     );
     event(&mut s, delta("Answer."));
@@ -369,8 +369,8 @@ fn a_ui_told_nothing_and_a_ui_told_the_defaults_draw_the_same_rows_and_all_of_th
     assert!(!all.contains("cached"), "and no meter row: {all}");
     let rule = untold.rule.unwrap_or_default();
     assert!(
-        rule.starts_with("done in 17s · ~142 tok/s · pp 2.1k tok/s · first token 0.4s"),
-        "the default says every part of the speed: {rule:?}"
+        rule.starts_with("done in 17s · ~142 tok/s · pp 2.1k tok/s ─"),
+        "the default says both rates; the wait for the first token is in /stats: {rule:?}"
     );
 }
 

@@ -101,28 +101,29 @@ pub(crate) fn help_rows(echoed: bool, width: u16, palette: Palette) -> Vec<Line>
 
 // WHY: the idle hint row names its keys first and in this order, and a test holds every key of that row to a row here, so
 // the two lists cannot drift apart; `tongs chat --help` carries the rest.
-pub(crate) const fn key_card(keys: Keys) -> [(&'static str, &'static str); 11] {
+pub(crate) const fn key_card(keys: Keys) -> [(&'static str, &'static str); 12] {
     [
         (
             "/",
-            "the commands; Tab writes the one that matches, Esc closes the list",
+            "the commands; tab writes the one that matches, esc closes the list",
         ),
-        ("^D", "quit, from an empty composer"),
-        ("⏎", "send; beside a running turn, queue the message"),
+        ("?", "these keys, from an empty composer"),
+        ("ctrl+d", "quit, from an empty composer"),
+        ("enter", "send; beside a running turn, queue the message"),
         (keys.newline().hint, "a new line in the message"),
-        ("^T", "the tree of this session"),
-        ("^O", "the saved sessions of this folder"),
+        ("ctrl+t", "the tree of this session"),
+        ("ctrl+o", "the saved sessions of this folder"),
         (
-            "^C",
+            "ctrl+c",
             "stop a running turn; clear the text; on an empty composer a second press within a second quits",
         ),
         (
-            "Esc",
+            "esc",
             "stop a running turn; reject an approval; close a list, a menu or a view",
         ),
-        ("Shift-Tab", "the next mode: ask, edits, plan"),
-        ("^E", "the whole thought being written; again folds it"),
-        ("^Y", "copy the answer so far, or the last one"),
+        ("shift+tab", "the next mode: ask, edits, plan"),
+        ("ctrl+e", "the whole thought being written; again folds it"),
+        ("ctrl+y", "copy the answer so far, or the last one"),
     ]
 }
 
@@ -1184,7 +1185,7 @@ pub(crate) fn set_bare_refusal() -> (String, String) {
 pub(crate) fn busy_refusal(command: Name) -> (String, String) {
     (
         format!("/{} needs no turn running", command.word()),
-        "the line stays here: Esc stops the turn, then Enter runs it".to_owned(),
+        "the line stays here: esc stops the turn, then enter runs it".to_owned(),
     )
 }
 

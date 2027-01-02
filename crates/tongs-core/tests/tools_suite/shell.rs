@@ -1131,7 +1131,7 @@ async fn output_that_is_not_utf8_is_replaced_and_the_result_says_so() {
 }
 
 #[tokio::test]
-async fn a_failed_command_hands_a_person_its_last_line_and_the_model_the_text_it_always_got() {
+async fn a_failed_command_hands_a_person_its_last_lines_and_the_model_the_text_it_always_got() {
     let rig = Rig::new("said");
     let run = |command: &str| {
         let plan = rig
@@ -1148,8 +1148,8 @@ async fn a_failed_command_hands_a_person_its_last_line_and_the_model_the_text_it
     let failed = run("echo 'making x'; echo 'cp: cannot create x: No such file' >&2; exit 3").await;
     assert_eq!(
         failed.said(),
-        &Said::line("cp: cannot create x: No such file"),
-        "a person reads the last line the command wrote"
+        &Said::Line("making x\ncp: cannot create x: No such file".into()),
+        "a person reads the last lines the command wrote"
     );
     assert_eq!(
         failed.text(),

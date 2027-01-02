@@ -12,7 +12,7 @@ case.▍
 › also
   ↳ and update the docs · queued
   ↳ then run clippy on the who… · queued
-  ⏎ queue  esc stop
+  enter queue  esc stop
 --
 cursor (6, 8)
 
@@ -27,7 +27,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  8: [0..2) faint
  9: [0..4) faint [23..26) faint [26..32) ash
 10: [0..4) faint [31..34) faint [34..40) ash
-11: [4..9) ash [15..19) ash
+11: [8..13) ash [19..23) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -40,4 +40,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  8: [0..2) faint
  9: [0..4) faint [23..26) faint [26..32) ash
 10: [0..4) faint [31..34) faint [34..40) ash
-11: [4..9) ash [15..19) ash
+11: [8..13) ash [19..23) ash

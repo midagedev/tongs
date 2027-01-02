@@ -2,7 +2,8 @@ use super::scenes;
 use super::support::Term;
 use std::fmt::Write as _;
 use tongs_tui::{
-    Color, Config, Depth, Keys, Motion, Msg, Palette, Role, Show, ShowKey, Theme, Tint, Ui, UiEvent,
+    Color, Config, Depth, Key, Keys, Motion, Msg, Palette, Role, Show, ShowKey, Theme, Tint, Ui,
+    UiEvent,
 };
 
 pub(crate) const SIZES: [(u16, u16); 4] = [(100, 30), (80, 24), (40, 12), (20, 3)];
@@ -548,14 +549,14 @@ fn without_colour_the_screens_that_lean_on_it_keep_their_meaning_in_words_and_ma
 
 #[test]
 fn a_terminal_without_the_keyboard_protocol_is_told_the_newline_key_it_has() {
-    let idle = scenes::idle();
-    for (cols, rows, room) in [(80, 24, true), (60, 12, true), (40, 12, false)] {
-        let mut played = play_keys(&idle, cols, rows, Keys::Legacy);
+    let mut typing = scenes::idle();
+    typing.push(Msg::Key(Key::char('x')));
+    for (cols, rows) in [(80, 24), (60, 12), (40, 12)] {
+        let mut played = play_keys(&typing, cols, rows, Keys::Legacy);
         let text = text_plane(&mut played.term);
         assert!(
-            text.contains("^J newline") == room && !text.contains('⇧'),
-            "{cols}x{rows}: the hint row names Ctrl-J and never Shift-Enter, and where `/ commands  ^D quit` leaves no room for \
-             the newline key it names neither:\n{text}"
+            text.contains("ctrl+j newline") && !text.contains("shift+enter"),
+            "{cols}x{rows}: the hint row names ctrl+j and never shift+enter:\n{text}"
         );
         let snapshot = format!(
             "{text}\n\n== styles, dark ==\n{}",

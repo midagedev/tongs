@@ -637,6 +637,20 @@ fn selected(text: &str, said: &str) -> bool {
         .any(|line| line.starts_with('▸') && line.contains(said))
 }
 
+// WHY: a session with no branch draws no path. At rest its last prompt is the path's end.
+fn on_a_line_of_its_own(text: &str, crumb: &str) -> bool {
+    let last = crumb.rsplit(" › ").next().unwrap_or(crumb);
+    let drawn = text
+        .lines()
+        .any(|line| line.contains('─') && line.contains(" › "));
+    let asked = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("› "))
+        .map(str::trim)
+        .rfind(|line| !line.is_empty());
+    idle_hint(text) && !drawn && (last == "start" || asked == Some(last))
+}
+
 fn crumb(text: &str, crumb: &str) -> bool {
     text.lines().any(|line| {
         // WHY: 2026-12-12: the words can hold the speed parts (`done in 2ms · pp 498 tok/s · first token 1ms ─── …`), so the
@@ -651,7 +665,7 @@ fn crumb(text: &str, crumb: &str) -> bool {
             .find_map(|word| shown.strip_suffix(&format!(" · mode {word}")))
             .unwrap_or(shown);
         rule.starts_with('─') && shown.ends_with(crumb)
-    })
+    }) || on_a_line_of_its_own(text, crumb)
 }
 
 fn armed(text: &str) -> bool {
@@ -730,7 +744,7 @@ fn reopened(server: &FakeServer, dir: &Path, text: &str) -> Res<()> {
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     for wanted in [
         "› hello",
         "Hello from the fake.",
@@ -766,7 +780,7 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
         Reply::stall("Once upon a time"),
     ])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
 
     let mut keypress = Vec::new();
     for end in 1..=5 {
@@ -788,7 +802,7 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
     chat.keys(b"write a note\r")?;
     chat.expect("y allow once")?;
     chat.expect("Change this file?  note.txt  +1")?;
-    chat.expect("│      1 │ +hi")?;
+    chat.expect("│   1 + hi")?;
     chat.until("the approval armed", armed)?;
     chat.keys(b"y")?;
     chat.expect("Wrote note.txt.")?;
@@ -876,7 +890,7 @@ fn a_tall_card_leaves_the_conversation_on_screen_when_it_is_answered() -> Res<()
         Reply::text("Wrote it."),
     ])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"hello\r")?;
     chat.expect("Hello from the fake.")?;
     chat.keys(b"write a long file\r")?;
@@ -916,7 +930,7 @@ fn a_signal_ends_the_chat_with_its_exit_and_gives_the_terminal_back() -> Res<()>
         let dir = Tmp::new(&format!("signal-{code}"))?;
         let (_runtime, server) = fake(vec![Reply::stall("Thinking about it")])?;
         let mut chat = Chat::start(&server.url(), &dir.0)?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         if streaming {
             chat.keys(b"go\r")?;
             chat.expect("Thinking about it")?;
@@ -986,7 +1000,7 @@ fn a_window_the_server_declares_and_the_file_leaves_unnamed_draws_no_start_row()
             .start(),
     )?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         !screen.contains("context window") && !screen.contains("refused"),
@@ -1027,7 +1041,7 @@ fn a_window_in_the_file_that_differs_from_the_servers_is_one_row_with_both_numbe
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         !screen.contains("refused"),
@@ -1080,7 +1094,7 @@ fn a_window_below_the_configured_one_is_one_warning_row_with_both_numbers_and_no
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         !screen.contains("refused"),
@@ -1126,7 +1140,7 @@ fn a_server_with_no_model_list_opens_the_chat_for_a_named_model_and_says_once_wh
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         screen.contains("hosted-model")
@@ -1167,7 +1181,7 @@ fn a_chat_attached_to_a_server_that_is_loading_shows_one_live_line_and_opens_by_
     chat.until("the live line", |text| {
         text.contains("is loading the model · 0 s")
     })?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let text = chat.text();
     assert!(
         !text.contains("is loading the model"),
@@ -1176,8 +1190,8 @@ fn a_chat_attached_to_a_server_that_is_loading_shows_one_live_line_and_opens_by_
     let bytes = String::from_utf8_lossy(&chat.bytes()).into_owned();
     for wanted in [
         "tongs: http://127.0.0.1:",
-        " is loading the model · 0 s (^C or ^D quits)",
-        " is loading the model · 1 s (^C or ^D quits)",
+        " is loading the model · 0 s (ctrl+c quits)",
+        " is loading the model · 1 s (ctrl+c quits)",
     ] {
         assert!(bytes.contains(wanted), "`{wanted}` was drawn:\n{bytes:?}");
     }
@@ -1238,7 +1252,7 @@ fn a_chat_whose_budget_question_is_limited_shows_the_wait_on_one_line_and_opens_
         ..ASKS
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let text = chat.text();
     assert!(
         !text.contains("rate limited"),
@@ -1246,7 +1260,7 @@ fn a_chat_whose_budget_question_is_limited_shows_the_wait_on_one_line_and_opens_
     );
     let bytes = String::from_utf8_lossy(&chat.bytes()).into_owned();
     assert!(
-        bytes.contains("tongs: rate limited · retry 1 of 6 in 1s (^C quits)"),
+        bytes.contains("tongs: rate limited · retry 1 of 6 in 1s (ctrl+c quits)"),
         "{bytes:?}"
     );
     assert_eq!(bodies(&server).len(), 2, "the question, twice");
@@ -1300,7 +1314,7 @@ fn the_first_screen_counts_the_skipped_skills_in_the_skills_row_and_draws_no_row
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = chat.text();
     let flat = one_line(&screen);
     assert!(
@@ -1365,7 +1379,7 @@ fn a_line_typed_while_the_server_loads_neither_ends_the_wait_nor_is_lost() -> Re
         text.contains("is loading the model")
     })?;
     chat.keys(b"abc\r")?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.until(
         "the composer holds what was typed during the wait",
         |text| text.lines().any(|line| line.trim_end() == "› abc"),
@@ -1468,7 +1482,7 @@ fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &start)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.turn_over()?;
@@ -1546,7 +1560,7 @@ fn without_tools_by_the_variable_a_paste_and_a_resize_reach_the_composer() -> Re
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
 
     chat.keys(b"\x1b[200~first line\rsecond line\x1b[201~")?;
     chat.expect("second line")?;
@@ -1615,7 +1629,7 @@ fn an_engine_of_the_config_file_gives_the_chat_its_model_without_a_flag() -> Res
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"hello\r")?;
     chat.expect("Answered by the engine.")?;
     let request = server
@@ -1671,7 +1685,7 @@ fn reasoning_sent_back(extra: &str) -> Res<Option<String>> {
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.turn_over()?;
@@ -1741,7 +1755,7 @@ fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back(
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.keys(b"two\r")?;
@@ -1861,7 +1875,7 @@ fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_scr
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("/set meter true")?;
     chat.expect("in this chat only")?;
     chat.keys(b"one\r")?;
@@ -1983,7 +1997,7 @@ fn a_reuse_fact_recorded_in_the_state_directory_prices_the_tree_without_the_flag
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.keys(b"two\r")?;
@@ -2036,7 +2050,7 @@ fn the_tree_key_the_hint_names_opens_the_tree_before_any_turn_and_without_a_fact
             ..PLAIN
         },
     )?;
-    chat.expect("^T tree")?;
+    chat.expect("? keys")?;
     for (turn, path) in [(false, "start"), (true, "start › one")] {
         if turn {
             chat.keys(b"one\r")?;
@@ -2074,7 +2088,7 @@ fn a_chat_that_never_asked_anything_is_not_listed() -> Res<()> {
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &start)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit before asking");
     let list = || -> Res<String> {
@@ -2115,7 +2129,7 @@ fn a_chat_that_never_asked_anything_is_not_listed() -> Res<()> {
         "a session with no turn is passed over, and is not counted as one that could not be read"
     );
     let mut chat = Chat::start_with(&server.url(), &dir.0, &start)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.keys(b"\x04")?;
@@ -2166,7 +2180,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_resumes_one_in_the_chat_s_place() -
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.turn_over()?;
@@ -2175,7 +2189,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_resumes_one_in_the_chat_s_place() -
     let first = last_id(&chat.text())?;
 
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("^O sessions")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x0f")?;
     chat.until("the list on the first session", |text| {
         text.contains("esc close") && text.contains("one") && card_price(text).is_some()
@@ -2283,7 +2297,7 @@ fn tree_keys_typed_with_the_enter_that_opens_a_session_never_act_on_the_tree_lef
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.turn_over()?;
@@ -2294,7 +2308,7 @@ fn tree_keys_typed_with_the_enter_that_opens_a_session_never_act_on_the_tree_lef
     assert_eq!(chat.exit()?, Some(0), "quit");
 
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"three\r")?;
     chat.expect("Third.")?;
     chat.until("the tree read after the run", |text| {
@@ -2317,10 +2331,11 @@ fn tree_keys_typed_with_the_enter_that_opens_a_session_never_act_on_the_tree_lef
             || crumb(text, "start › one › four")
             || crumb(text, "start › four")
     })?;
-    let text = chat.text();
+    let requests = server.requests();
+    let fourth = &requests.last().ok_or("a request")?.body;
     assert!(
-        !crumb(&text, "start › four"),
-        "the keys typed for the tree left did not take the session to its start:\n{text}"
+        fourth.contains("four") && fourth.contains("First."),
+        "the keys typed for the tree left did not take the session to its start: {fourth}"
     );
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
@@ -2341,14 +2356,14 @@ fn a_key_that_moves_typed_with_the_ctrl_o_asking_the_list_moves_in_it_once_shown
     };
     for said in ["one", "two"] {
         let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         chat.keys(format!("{said}\r").as_bytes())?;
         chat.expect(if said == "one" { "First." } else { "Second." })?;
         chat.keys(b"\x04")?;
         assert_eq!(chat.exit()?, Some(0), "quit");
     }
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("^O sessions")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x0f\x1b[B")?;
     chat.until("the list, on its second card", |text| {
         text.contains("esc close") && selected(text, "one")
@@ -2407,7 +2422,7 @@ fn a_message_in_the_inbox_is_drawn_as_a_row_apart_from_what_was_typed_and_sent_t
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"hello\r")?;
     chat.expect("message from lead: check the logs first")?;
     chat.expect("Looking.")?;
@@ -2471,7 +2486,7 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
     let mut ids = Vec::new();
     for (typed, answer) in [("one", "First."), ("two", "Second.")] {
         let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         chat.keys(format!("{typed}\r").as_bytes())?;
         chat.expect(answer)?;
         chat.turn_over()?;
@@ -2530,7 +2545,7 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
     assert_eq!(chat.exit()?, Some(0), "quit");
     assert_eq!(last_id(&chat.text())?, *second, "`-c` reopens the same one");
     let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"four\r")?;
     chat.expect("Fourth.")?;
     chat.turn_over()?;
@@ -2541,7 +2556,7 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &skipped)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"five\r")?;
     chat.expect("Fifth.")?;
     chat.turn_over()?;
@@ -2614,7 +2629,7 @@ fn a_stop_hook_runs_at_each_turn_end_in_a_new_chat_and_in_one_reopened_with_cont
         ),
     ] {
         let mut chat = Chat::start_with(&server.url(), &dir.0, &Start { more, ..PLAIN })?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         assert!(
             flat(&chat.text()).contains("hooks: 1"),
             "the start row counts the hook:\n{}",
@@ -2647,7 +2662,7 @@ fn a_quit_says_that_it_ended_a_session_end_hook_that_ran_over_the_chat_s_wait() 
     let (_runtime, server) = fake(vec![Reply::text("First.")])?;
     let more = &["--config", config.as_str()][..];
     let mut chat = Chat::start_with(&server.url(), &dir.0, &Start { more, ..PLAIN })?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.turn_over()?;
@@ -2680,7 +2695,7 @@ fn the_first_screen_says_which_project_file_a_new_session_read_when_it_is_the_cl
 
     fs::write(work.join("CLAUDE.md"), "Prefer spaces.\n")?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.until("the CLAUDE.md named on the first screen", |text| {
         flat(text).contains(claude_row)
     })?;
@@ -2706,7 +2721,7 @@ fn the_first_screen_says_which_project_file_a_new_session_read_when_it_is_the_cl
 
     fs::remove_file(work.join("CLAUDE.md"))?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"three\r")?;
     chat.expect("Third.")?;
     chat.turn_over()?;
@@ -2751,7 +2766,7 @@ fn the_first_screen_shows_the_reply_language_and_a_new_session_in_the_chat_is_to
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &told)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.until("the language named on the first screen", |text| {
         flat(text).contains("reply language: Brazilian Portuguese")
     })?;
@@ -2785,7 +2800,7 @@ fn the_first_screen_shows_the_reply_language_and_a_new_session_in_the_chat_is_to
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &plain)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"three\r")?;
     chat.expect("Third.")?;
     chat.turn_over()?;
@@ -2820,11 +2835,15 @@ fn a_terminal_that_speaks_the_keyboard_protocol_gets_its_first_level_and_gives_i
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
+    chat.keys(b"x")?;
+    chat.expect("newline")?;
     let hint = chat.text();
+    chat.keys(b"\x7f")?;
+    chat.expect("? keys")?;
     assert!(
-        hint.contains("⏎ send  ⇧⏎ newline"),
-        "a terminal that has Shift-Enter is told so in the hint row:\n{hint}"
+        hint.contains("enter send  shift+enter newline"),
+        "a terminal that has shift+enter is told so in the hint row:\n{hint}"
     );
     let bytes = chat.bytes();
     assert_eq!(count(&bytes, QUERY), 1, "the chat asked once");
@@ -2890,7 +2909,7 @@ fn a_chord_with_a_modifier_the_chat_has_no_name_for_types_nothing() -> Res<()> {
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"a\x1b[106;9ub\x1b[106;17uc\x1b[106;33ud\x1b[106;13ue")?;
     chat.until("the letters in the composer", |text| text.contains("abcde"))?;
     chat.keys(b"\r")?;
@@ -2921,10 +2940,14 @@ fn a_terminal_without_the_protocol_is_asked_once_gets_no_push_and_no_pop_and_kee
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
+    chat.keys(b"x")?;
+    chat.expect("newline")?;
     let hint = chat.text();
+    chat.keys(b"\x7f")?;
+    chat.expect("? keys")?;
     assert!(
-        hint.contains("⏎ send  ^J newline") && !hint.contains('⇧'),
+        hint.contains("enter send  ctrl+j newline") && !hint.contains("shift+enter"),
         "a terminal without the protocol is told the key it has:\n{hint}"
     );
     chat.keys(b"one\x1b\rtwo\nthree\r")?;
@@ -3003,7 +3026,7 @@ fn a_set_no_color_draws_the_chat_with_no_colour_and_an_unset_one_with_colour() -
                 ..PLAIN
             },
         )?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         chat.keys(b"hi\r")?;
         chat.expect("Plain words.")?;
         chat.keys(b"\x04")?;
@@ -3169,7 +3192,7 @@ fn a_panic_kills_mcp_server_group_and_removes_sandbox_temp_folder() -> Res<()> {
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let sandbox_enforced = matches!(
         tongs_core::tools::SandboxState::resolve(
             tongs_core::tools::SandboxChoice::Default,
@@ -3225,7 +3248,7 @@ fn ctrl_o_in_another_folder_offers_none_of_the_first_folder_s_sessions_and_says_
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &first.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"alpha question\r")?;
     chat.expect("Alpha.")?;
     chat.keys(b"\x04")?;
@@ -3233,7 +3256,7 @@ fn ctrl_o_in_another_folder_offers_none_of_the_first_folder_s_sessions_and_says_
     std::os::unix::fs::symlink(first.0.join("state"), elsewhere.0.join("state"))?;
 
     let mut chat = Chat::start_with(&server.url(), &elsewhere.0, &how)?;
-    chat.expect("^O sessions")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x0f")?;
     chat.until("the list, empty here, with its line", |text| {
         text.contains("esc close") && text.contains("1 more session in another folder")
@@ -3253,7 +3276,7 @@ fn ctrl_o_in_another_folder_offers_none_of_the_first_folder_s_sessions_and_says_
     assert_eq!(chat.exit()?, Some(0), "quit");
 
     let mut chat = Chat::start_with(&server.url(), &elsewhere.0, &how)?;
-    chat.expect("^O sessions")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x0f")?;
     chat.until("the list on this folder's session", |text| {
         text.contains("esc close") && text.contains("beta question")
@@ -3324,7 +3347,7 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
         ..PLAIN
     };
     let mut chat = Chat::start_with(&url, &dir.0, &new)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.keys(b"\x04")?;
@@ -3459,7 +3482,7 @@ fn a_command_line_is_answered_on_screen_and_reaches_neither_the_server_nor_the_j
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"/help\r")?;
     chat.until("the commands listed", |text| {
         text.contains("/sessions") && text.contains("leave the chat")
@@ -3516,7 +3539,7 @@ fn model_names_what_serves_the_chat_and_refuses_a_name_without_asking_the_server
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"/model\r")?;
     chat.until(
         "the model and the engine named, and no engine of a config",
@@ -3558,7 +3581,7 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.keys(b"/qu")?;
@@ -3567,7 +3590,7 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
             .any(|line| line.trim_start_matches([' ', '▸']).starts_with("/quit "))
             && text
                 .lines()
-                .any(|line| line.starts_with("  tab complete  ⏎ run  esc close"))
+                .any(|line| line.starts_with("  tab complete  enter run  esc close"))
     })?;
     chat.keys(b"\t")?;
     chat.until("the name written out", |text| {
@@ -3577,7 +3600,7 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
     assert_eq!(
         chat.exit()?,
         Some(0),
-        "/quit ends the chat with the exit Ctrl-D has"
+        "/quit ends the chat with the exit ctrl+d has"
     );
     let ended = chat.text();
     let id = last_id(&ended)?;
@@ -3589,7 +3612,7 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
                 .map(str::to_owned)
                 .as_slice()
         ),
-        "the line that opens the session again is printed, as it is on Ctrl-D: {ended}"
+        "the line that opens the session again is printed, as it is on ctrl+d: {ended}"
     );
     assert!(
         gave_back(&chat).is_ok(),
@@ -3609,7 +3632,7 @@ fn while_the_model_reasons_the_live_row_says_about_how_many_tokens_it_has_writte
         Answer::text("").with_reasoning(thought_of_272_tokens()),
     )])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"why\r")?;
     chat.until("the live thinking row with its estimate", |text| {
         text.lines()
@@ -3638,7 +3661,7 @@ fn a_finished_thought_and_the_same_thought_in_a_reopened_session_carry_the_same_
             .any(|line| line.starts_with("· thought") && line.contains("· ~272 tokens"))
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &start)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"why\r")?;
     chat.expect("Four.")?;
     chat.turn_over()?;
@@ -3672,7 +3695,7 @@ fn new_refused_for_the_project_file_names_a_way_out_the_chat_has_and_the_line_st
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     fs::create_dir(dir.0.join("work").join("AGENTS.md"))?;
     chat.keys(b"/new\r")?;
     chat.until("the refusal, whose way out is one the chat has", |text| {
@@ -3701,7 +3724,7 @@ fn new_starts_an_empty_session_in_place_and_the_one_it_leaves_stays_saved_whole(
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"alpha question\r")?;
     chat.expect("First.")?;
     chat.until("the breadcrumb of the first session's turn", |text| {
@@ -3831,7 +3854,7 @@ fn the_terminal_is_told_what_the_chat_does_and_a_reopened_session_rests_idle() -
         Reply::text("Wrote note.txt."),
     ])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"write a note\r")?;
     chat.expect("y allow once")?;
     chat.until("the approval armed", armed)?;
@@ -3958,7 +3981,7 @@ fn a_restored_chat_goes_on_where_a_killed_one_was_by_the_command_it_reported() -
             ..WITH_TOKEN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.turn_over()?;
@@ -4011,7 +4034,7 @@ fn a_new_session_is_reported_and_a_term_leaves_the_report_standing() -> Res<()> 
     let dir = Tmp::new("program-resume-new")?;
     let (_runtime, server) = fake(vec![Reply::text("First.")])?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &WITH_TOKEN)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.turn_over()?;
@@ -4040,7 +4063,7 @@ fn the_terminals_token_reaches_no_command_of_the_person_and_no_screen() -> Res<(
     let dir = Tmp::new("program-resume-token")?;
     let (_runtime, server) = fake(vec![Reply::text("unused")])?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &WITH_TOKEN)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"!echo \"token=[$OSC7577_TOKEN] term=[$TERM]\"\r")?;
     chat.expect("token=[] term=[xterm-256color]")?;
     chat.keys(b"\x04")?;
@@ -4048,7 +4071,7 @@ fn the_terminals_token_reaches_no_command_of_the_person_and_no_screen() -> Res<(
     assert_eq!(count(&chat.bytes(), RESUME_TOKEN.as_bytes()), 0);
 
     let mut without = Chat::start(&server.url(), &dir.0)?;
-    without.expect("send")?;
+    without.expect("? keys")?;
     without.keys(b"\x04")?;
     assert_eq!(without.exit()?, Some(0), "quit");
     assert_eq!(resume_reports(&without)?, [], "no token, no report");
@@ -4103,7 +4126,7 @@ fn inside_battle_a_letter_starts_a_turn_over_the_draft_and_no_hooks_leaves_it_al
         ..inside
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &off)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     assert!(!dir.0.join("told").exists(), "battle was never called");
@@ -4127,7 +4150,7 @@ fn ctrl_g_hands_the_terminal_to_a_real_editor_and_puts_what_it_saved_back_for_en
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
     let _holding = Holding(dir.0.join("pid"));
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"draft")?;
     chat.expect("› draft")?;
     chat.keys(b"\x07")?;
@@ -4228,7 +4251,7 @@ fn an_editor_that_fails_leaves_the_composer_as_it_was_says_why_and_the_terminal_
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"keep me")?;
     chat.expect("› keep me")?;
     chat.keys(b"\x07")?;
@@ -4258,7 +4281,7 @@ fn ctrl_g_with_no_editor_set_says_so_by_name_and_hands_nothing_over() -> Res<()>
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"keep me")?;
     chat.expect("› keep me")?;
     chat.keys(b"\x07")?;
@@ -4320,7 +4343,7 @@ fn chat_with_editor_out(dir: &Tmp, url: &str, script: &str, draft: &str) -> Res<
     };
     let mut chat = Chat::start_with(url, &dir.0, &how)?;
     let holding = Holding(dir.0.join("pid"));
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(draft.as_bytes())?;
     chat.expect(&format!("› {draft}"))?;
     chat.keys(b"\x07")?;
@@ -4522,7 +4545,7 @@ fn files_a_dead_chat_left_in_the_state_folder_are_swept_at_the_start_and_a_live_
             ..PLAIN
         },
     )?;
-    second.expect("send")?;
+    second.expect("? keys")?;
     assert!(
         live_file.exists(),
         "a chat that starts while another's editor is out leaves its file"
@@ -4667,7 +4690,7 @@ fn an_mcp_tool_is_offered_asked_for_called_with_its_arguments_and_its_server_is_
         &[],
         &[("CARGO_MANIFEST_DIR", "/leaked")],
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     assert!(
         !chat.text().contains("starting MCP servers"),
         "the line that says the servers are starting is gone when they have started:\n{}",
@@ -4756,7 +4779,7 @@ fn mcp_call_the_person_rejects_never_reaches_the_server_and_an_always_covers_tha
         Reply::text("Done."),
     ])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"go\r")?;
     chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"n")?;
@@ -4803,7 +4826,7 @@ fn mcp_server_that_dies_mid_call_is_named_everywhere_and_a_new_session_keeps_the
         Reply::text("Still named."),
     ])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"crash it\r")?;
     chat.expect("Call this MCP tool?  fake · crash")?;
     answer(&mut chat, b"y")?;
@@ -4870,7 +4893,7 @@ fn mcp_server_that_cannot_start_is_a_named_row_before_the_first_prompt_and_the_o
     let config = config.display().to_string();
     let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         screen.contains("bad: the command `/no/such/mcp-server` was not found")
@@ -4915,7 +4938,7 @@ fn no_mcp_starts_none_and_says_nothing_and_a_work_folder_s_own_file_never_lists_
     let config = mcp_config(&dir.0, &[("fake", &[])])?;
     let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &["--no-mcp"], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     assert!(
         !chat.text().contains("starting MCP servers") && !chat.text().contains("mcp_"),
         "nothing is said of servers the person turned off:\n{}",
@@ -4956,7 +4979,7 @@ fn no_mcp_starts_none_and_says_nothing_and_a_work_folder_s_own_file_never_lists_
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"/mcp\r")?;
     chat.until("no servers listed, and where they are configured", |text| {
         let text = one_line(text);
@@ -4996,7 +5019,7 @@ fn chat_held_in_the_start(dir: &Tmp, url: &str) -> Res<Chat> {
         &[("fake", &[("FAKE_START", "gate"), ("FAKE_GATE", &gate)])],
     )?;
     let mut chat = chat_with_mcp(url, &dir.0, &config, &[], &[])?;
-    chat.expect("starting MCP servers: fake (Ctrl-C cancels them)")?;
+    chat.expect("starting MCP servers: fake (ctrl+c cancels them)")?;
     until_number(&mut chat, &dir.0.join("fake.log.pid"))?;
     until_number(&mut chat, &dir.0.join("fake.log.child"))?;
     Ok(chat)
@@ -5009,7 +5032,7 @@ fn mcp_first_ctrl_c_during_the_start_cancels_the_servers_by_name_and_the_chat_op
     let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
     let mut chat = chat_held_in_the_start(&dir, &server.url())?;
     kill_process(Pid::from_child(&chat.child), Signal::INT)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         screen.contains("fake: mcp_start_cancelled: starting fake was cancelled")
@@ -5060,7 +5083,7 @@ fn mcp_every_signal_that_ends_a_running_chat_ends_its_servers_and_their_children
         let config = mcp_config(&dir.0, &[("fake", &[("FAKE_START", "grandchild")])])?;
         let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
         let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         kill_process(Pid::from_child(&chat.child), signal)?;
         assert_eq!(chat.exit()?, Some(code), "{signal:?}:\n{}", chat.text());
         ended(&dir.0.join("fake.log.pid"))?;
@@ -5126,7 +5149,7 @@ fn mcp_a_signal_while_the_chat_waits_for_a_server_whose_line_could_not_be_writte
     let config = mcp_config(&dir.0, &[("fake", &[("FAKE_START", "lingers")])])?;
     let (_runtime, server) = fake(vec![Reply::text("never")])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x04")?;
     until_exists(&mut chat, &dir.0.join("fake.log.eof"))?;
     chat.hang_up()?;
@@ -5164,7 +5187,7 @@ fn mcp_a_server_starts_in_the_work_folder_not_in_the_folder_the_chat_was_started
     let config = mcp_config(&dir.0, &[("fake", &[])])?;
     let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let said = numbers::text_in(&dir.0.join("fake.log.cwd"), || {
         chat.pump(Instant::now() + Duration::from_millis(10));
     })?;
@@ -5195,7 +5218,7 @@ fn config_listing(dir: &Path, list: &str) -> Res<String> {
 
 fn session_under(server: &FakeServer, dir: &Path, config: &str) -> Res<String> {
     let mut chat = chat_with_mcp(&server.url(), dir, config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"hi\r")?;
     chat.expect("First.")?;
     chat.keys(b"\x04")?;
@@ -5225,7 +5248,7 @@ fn a_reopened_session_says_which_servers_tools_it_was_not_made_with_and_which_ar
         ],
     )?;
     let mut chat = reopen_with(&server, &dir.0, &id, &config, &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         screen.contains("17 tools of the MCP server other were not part of this session when it was made — /new starts one that has them (mcp_tools_not_in_session)")
@@ -5255,7 +5278,7 @@ fn a_reopened_session_says_which_servers_tools_it_was_not_made_with_and_which_ar
         &[("fake", &[("FAKE_START", "listfile"), ("FAKE_LIST", &file)])],
     )?;
     let mut chat = reopen_with(&server, &dir.0, &id, &config, &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         screen.contains("1 tool of the MCP server fake is listed differently now than in this session's header (mcp__fake__echo)")
@@ -5287,7 +5310,7 @@ fn two_servers_that_register_one_tool_name_leave_out_the_later_one_s_tool_and_th
     )?;
     let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         screen.contains("1 tool of the MCP server a__b was left out because the name each registers under is already a tool of a server that comes first in the config file (mcp__a__b__echo)")
@@ -5325,7 +5348,7 @@ fn an_mcp_call_s_row_shows_the_arguments_the_model_sent_cut_to_the_width() -> Re
         Reply::text("Done."),
     ])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"echo\r")?;
     chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"y")?;
@@ -5349,10 +5372,10 @@ fn keys_typed_while_the_servers_start_are_the_composer_s_when_the_chat_opens_and
         let mut chat = chat_held_in_the_start(&dir, &server.url())?;
         chat.keys(keys)?;
         chat.until("the terminal echoed what was typed", |text| {
-            text.contains("(Ctrl-C cancels them)abc")
+            text.contains("(ctrl+c cancels them)abc")
         })?;
         kill_process(Pid::from_child(&chat.child), Signal::INT)?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         chat.until(
             &format!("{name}: the composer holds what was typed"),
             |text| text.lines().any(|line| line.trim_end() == "› abc"),
@@ -5426,7 +5449,7 @@ fn mcp_a_chat_that_cannot_open_its_session_ends_the_servers_it_started_by_closin
     let config = mcp_config(&dir.0, &[("fake", &[])])?;
     let (_runtime, server) = fake(vec![Reply::text("First.")])?;
     let mut first = chat_with_mcp(&server.url(), &dir.0, &config, &["--no-mcp"], &[])?;
-    first.expect("send")?;
+    first.expect("? keys")?;
     first.keys(b"hi\r")?;
     first.expect("First.")?;
     first.keys(b"\x04")?;
@@ -5434,7 +5457,7 @@ fn mcp_a_chat_that_cannot_open_its_session_ends_the_servers_it_started_by_closin
     let id = session_named(&first.text())?;
     drop(first);
     let mut holder = reopen_with(&server, &dir.0, &id, &config, &["--no-mcp"])?;
-    holder.expect("send")?;
+    holder.expect("? keys")?;
     let mut second = reopen_with(&server, &dir.0, &id, &config, &[])?;
     assert_eq!(
         second.exit()?,
@@ -5460,7 +5483,7 @@ fn mcp_a_chat_that_cannot_open_its_session_ends_the_servers_it_started_by_closin
 fn chat_quitting_on_a_deaf_server(dir: &Tmp, url: &str) -> Res<Chat> {
     let config = mcp_config(&dir.0, &[("fake", &[("FAKE_START", "deaf")])])?;
     let mut chat = chat_with_mcp(url, &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x04")?;
     chat.until("the line that names the server it waits for", |text| {
         one_line(text).contains("tongs: ending MCP servers: fake")
@@ -5537,7 +5560,7 @@ fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_se
         Reply::text("Third."),
     ])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"echo\r")?;
     chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"y")?;
@@ -5554,7 +5577,7 @@ fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_se
     )?;
     let broken = broken.display().to_string();
     let mut chat = reopen_with(&server, &dir.0, &id, &broken, &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         screen.contains("fake: the command `/no/such/mcp-server` was not found")
@@ -5582,7 +5605,7 @@ fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_se
     drop(chat);
 
     let mut chat = reopen_with(&server, &dir.0, &id, &config, &["--no-mcp"])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let screen = one_line(&chat.text());
     assert!(
         screen.contains("17 MCP tools of this session are not here now")
@@ -5664,7 +5687,7 @@ fn an_at_completes_a_path_of_the_work_folder_and_the_prompt_sent_is_what_the_com
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"read @mai")?;
     chat.until(
         "the row offers the file with its place and the key",
@@ -5707,7 +5730,7 @@ fn a_file_the_answer_names_is_a_link_into_the_chats_work_folder() -> Res<()> {
     let work = fs::canonicalize(dir.0.join("work"))?;
     let (_runtime, server) = fake(vec![Reply::text("See [the plan](docs/a.md:12).")])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"where\r")?;
     chat.expect("the plan (docs/a.md:12)")?;
     let bytes = chat.bytes();
@@ -5727,7 +5750,7 @@ fn an_at_with_nothing_to_match_says_so_and_a_message_with_it_goes_as_typed() -> 
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"ping @zzz")?;
     chat.until("the row says no file matches", |text| {
         text.contains("no file matches @zzz")
@@ -5751,7 +5774,7 @@ fn earlier_prompts_of_the_folder_come_back_in_the_next_chat_and_ctrl_r_searches_
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"alpha question\r")?;
     chat.expect("First.")?;
     chat.keys(b"bravo question\r")?;
@@ -5767,7 +5790,7 @@ fn earlier_prompts_of_the_folder_come_back_in_the_next_chat_and_ctrl_r_searches_
     );
 
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.until_history_read()?;
     chat.keys(b"\x1b[A")?;
     chat.until("the newest earlier prompt is in the composer", |text| {
@@ -5822,7 +5845,7 @@ fn history_off_in_the_config_reads_and_writes_no_file() -> Res<()> {
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"alpha question\r")?;
     chat.expect("First.")?;
     chat.keys(b"\x1b[A")?;
@@ -5852,7 +5875,7 @@ fn a_command_typed_and_a_quit_pressed_at_once_still_leave_the_command_in_the_his
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"/help\r\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     let files = history_files(&dir.0.join("state"))?;
@@ -5892,7 +5915,7 @@ fn a_shell_line_runs_without_the_model_is_read_by_the_next_request_and_a_reopene
     let dir = Tmp::new("bang-flow")?;
     let (_runtime, server) = fake(vec![Reply::text("Seen."), Reply::text("Seen again.")])?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &WITH_PATH)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
 
     chat.keys(b"!printf 'out\\n'; echo err >&2; exit 3\r")?;
     chat.expect("✗ exit 3")?;
@@ -5970,7 +5993,7 @@ fn a_shell_line_runs_without_the_model_is_read_by_the_next_request_and_a_reopene
             ..WITH_PATH
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     in_order(
         &chat.text(),
         &[
@@ -6017,7 +6040,7 @@ fn a_session_chatted_in_run_unattended_and_chatted_in_again_is_told_once_each_wa
     ])?;
     let before = notes::utc_date()?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &PLAIN)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("One.")?;
     chat.turn_over()?;
@@ -6052,7 +6075,7 @@ fn a_session_chatted_in_run_unattended_and_chatted_in_again_is_told_once_each_wa
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &again)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     for (typed, answer) in [("three", "Three."), ("four", "Four.")] {
         chat.keys(format!("{typed}\r").as_bytes())?;
         chat.expect(answer)?;
@@ -6097,7 +6120,7 @@ fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
         Reply::text("Three."),
     ])?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &PLAIN)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("One.")?;
     chat.turn_over()?;
@@ -6130,7 +6153,7 @@ fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &again)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"three\r")?;
     chat.expect("Three.")?;
     chat.turn_over()?;
@@ -6159,7 +6182,7 @@ fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
 #[test]
 fn ctrl_b_moves_the_models_running_shell_call_to_the_background_and_the_call_returns_at_once()
 -> Res<()> {
-    let dir = Tmp::new("ctrl-b")?;
+    let dir = Tmp::new("ctrl+b")?;
     let (_runtime, server) = fake(vec![
         Reply::tool_call(ToolCallReply::new(
             "c1",
@@ -6169,11 +6192,11 @@ fn ctrl_b_moves_the_models_running_shell_call_to_the_background_and_the_call_ret
         Reply::text("Moved."),
     ])?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &WITH_PATH)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"go\r")?;
     chat.until("the approval armed", armed)?;
     chat.keys(b"y")?;
-    chat.expect("ctrl-b background")?;
+    chat.expect("ctrl+b background")?;
     chat.keys(b"\x02")?;
     chat.expect("[1] running · pid ")?;
     chat.expect("Moved.")?;
@@ -6216,7 +6239,7 @@ fn a_chat_that_panics_while_a_job_runs_leaves_no_process_of_the_job_behind() -> 
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"!sleep 300 & echo $! > sleeper.pid\r")?;
     chat.expect("running · pid ")?;
     let pid: u32 = fs::read_to_string(dir.0.join("work").join("sleeper.pid"))?
@@ -6247,7 +6270,7 @@ fn escape_stops_a_running_shell_line_and_leaves_no_process_behind() -> Res<()> {
     let dir = Tmp::new("bang-stop")?;
     let (_runtime, server) = fake(vec![])?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &WITH_PATH)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"!sleep 30 & echo $! > sleeper.pid; wait\r")?;
     let pid_file = dir.0.join("work").join("sleeper.pid");
     let pid: u32 = {
@@ -6383,7 +6406,7 @@ impl Pair {
                 ..PLAIN
             },
         )?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         Ok(chat)
     }
 
@@ -6401,7 +6424,7 @@ impl Pair {
                 ..PLAIN
             },
         )?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         Ok(chat)
     }
 
@@ -6751,11 +6774,19 @@ fn a_chat_on_a_budget_engine_with_no_effort_says_its_default_at_the_start_and_at
         vec![Reply::text("Two says.")],
     )?;
     let mut chat = pair.chat(&[])?;
+    chat.keys(b"/config\r")?;
+    chat.expect("budget 4096")?;
     assert!(
         one_line(&chat.text()).contains(DEFAULT_ROW),
-        "the first screen says what the engine is asked for:\n{}",
+        "/config says what the engine is asked for:\n{}",
         chat.text()
     );
+    chat.keys(b"/new\r")?;
+    chat.expect("new session · the old one stays")?;
+    chat.keys(b"/config\r")?;
+    chat.until("the new session's budget in /config", |text| {
+        one_line(text).matches(DEFAULT_ROW).count() == 2
+    })?;
     chat.keys(b"hello\r")?;
     chat.expect("One says.")?;
     chat.until_turn_over("start › hello")?;
@@ -6904,9 +6935,11 @@ fn a_chat_on_an_engine_whose_entry_declares_nothing_takes_the_default_from_the_s
     drop(chat);
 
     let mut chat = pair.chat(&["--engine", "second"])?;
+    chat.keys(b"/config\r")?;
+    chat.expect("budget 4096 (medium, /props")?;
     assert!(
         one_line(&chat.text()).contains("budget 4096 (medium, /props; --effort max lifts it)"),
-        "the first screen says what the engine is asked for, and whose word it is:\n{}",
+        "/config says what the engine is asked for, and whose word it is:\n{}",
         chat.text()
     );
     chat.keys(b"again\r")?;
@@ -6936,8 +6969,15 @@ fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_
     )?;
     let mut chat = pair.chat_asking(&["--engine", "second"])?;
     assert!(
+        !chat.text().contains("4096"),
+        "the first screen asks the person for nothing:\n{}",
+        chat.text()
+    );
+    chat.keys(b"/config\r")?;
+    chat.expect("thinking_budget_asked")?;
+    assert!(
         one_line(&chat.text()).contains("thinking_budget_asked: 4096 (medium, 2xx unconfirmed)"),
-        "the first screen says that one request was made, once:\n{}",
+        "/config says that one request was made:\n{}",
         chat.text()
     );
     chat.keys(b"hello\r")?;
@@ -6953,6 +6993,8 @@ fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_
     drop(chat);
 
     let mut chat = pair.chat_asking(&["--engine", "second"])?;
+    chat.keys(b"/config\r")?;
+    chat.expect("budget 4096 (medium, 2xx")?;
     assert!(
         one_line(&chat.text())
             .contains("budget 4096 (medium, 2xx unconfirmed; --effort max lifts it)")
@@ -7106,9 +7148,11 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
     drop(chat);
 
     let mut chat = pair.chat(&["--engine", "second"])?;
+    chat.keys(b"/config\r")?;
+    chat.expect("budget 4096 (medium, saved")?;
     assert!(
         one_line(&chat.text()).contains("budget 4096 (medium, saved; --effort max lifts it)"),
-        "the first screen says what the engine is asked for, and why:\n{}",
+        "/config says what the engine is asked for, and why:\n{}",
         chat.text()
     );
     chat.keys(b"again\r")?;
@@ -7301,7 +7345,7 @@ fn a_chat_started_with_an_address_alone_records_it_as_an_address_and_a_reopening
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"by address\r")?;
     chat.expect("One says.")?;
     chat.keys(b"\x04")?;
@@ -7337,7 +7381,7 @@ fn enter_on_an_open_row_sends_the_draft_as_typed_and_the_row_names_only_tab() ->
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"read @mai")?;
     chat.until("the row offers the file and names only Tab", |text| {
         text.lines().any(|line| {
@@ -7360,9 +7404,12 @@ fn enter_on_an_open_row_sends_the_draft_as_typed_and_the_row_names_only_tab() ->
 
 const BACK_TAB: &[u8] = b"\x1b[Z";
 
-fn mode_on_rule(text: &str, word: &str) -> bool {
-    text.lines()
-        .any(|line| line.contains('─') && line.contains(&format!("mode {word} ─")))
+fn mode_shown(text: &str, word: &str) -> bool {
+    let said = match word {
+        "all" => "  mode all · ".to_owned(),
+        word => format!("  {word} · "),
+    };
+    text.lines().any(|line| line.contains(&said))
 }
 
 fn quit(chat: &mut Chat) -> Res<String> {
@@ -7378,12 +7425,12 @@ fn shift_tab_cycles_ask_edits_plan_and_never_enters_all_and_mode_all_needs_the_f
     let dir = Tmp::new("mode-cycle")?;
     let (_runtime, server) = fake(vec![Reply::text("never")])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
-    chat.until("the rule says mode ask", |text| mode_on_rule(text, "ask"))?;
+    chat.expect("? keys")?;
+    chat.until("the row says mode ask", |text| mode_shown(text, "ask"))?;
     for word in ["edits", "plan", "ask", "edits"] {
         chat.keys(BACK_TAB)?;
-        chat.until(&format!("the rule says mode {word}"), |text| {
-            mode_on_rule(text, word)
+        chat.until(&format!("the row says mode {word}"), |text| {
+            mode_shown(text, word)
         })?;
     }
     chat.command("/mode all")?;
@@ -7394,12 +7441,12 @@ fn shift_tab_cycles_ask_edits_plan_and_never_enters_all_and_mode_all_needs_the_f
             && !text.contains("mode_all_withheld")
     })?;
     assert!(
-        mode_on_rule(&chat.text(), "edits"),
+        mode_shown(&chat.text(), "edits"),
         "the refused switch left the mode as it was:\n{}",
         chat.text()
     );
     chat.keys(b"/mode plan\r")?;
-    chat.until("the rule says mode plan", |text| mode_on_rule(text, "plan"))?;
+    chat.until("the row says mode plan", |text| mode_shown(text, "plan"))?;
     assert!(
         server
             .requests()
@@ -7423,11 +7470,11 @@ fn plan_mode_answers_a_write_with_a_refusal_the_model_reads_and_asks_nobody() ->
         Reply::text("I would write note.txt."),
     ])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     for word in ["edits", "plan"] {
         chat.keys(BACK_TAB)?;
-        chat.until(&format!("the rule says mode {word}"), |text| {
-            mode_on_rule(text, word)
+        chat.until(&format!("the row says mode {word}"), |text| {
+            mode_shown(text, word)
         })?;
     }
     chat.keys(b"write a note\r")?;
@@ -7462,7 +7509,7 @@ fn plan_mode_answers_a_write_with_a_refusal_the_model_reads_and_asks_nobody() ->
     );
     let mut chat = reopened_with(&server, &dir.0, &left, &[])?;
     chat.until("the refused call and the mode, read back", |text| {
-        text.contains("⊘ write note.txt  plan mode") && mode_on_rule(text, "plan")
+        text.contains("⊘ write note.txt  plan mode") && mode_shown(text, "plan")
     })?;
     quit(&mut chat)?;
     Ok(())
@@ -7480,7 +7527,7 @@ fn reopened_with(server: &FakeServer, dir: &Path, text: &str, more: &[&str]) -> 
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     Ok(chat)
 }
 
@@ -7490,29 +7537,29 @@ fn a_session_comes_back_in_the_mode_it_was_left_in_and_all_comes_back_as_ask_unl
     let dir = Tmp::new("mode-reopen")?;
     let (_runtime, server) = fake(vec![Reply::text("never")])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     for word in ["edits", "plan"] {
         chat.keys(BACK_TAB)?;
-        chat.until(&format!("the rule says mode {word}"), |text| {
-            mode_on_rule(text, word)
+        chat.until(&format!("the row says mode {word}"), |text| {
+            mode_shown(text, word)
         })?;
     }
     let left = quit(&mut chat)?;
     drop(chat);
     let mut chat = reopened_with(&server, &dir.0, &left, &[])?;
     chat.until("the reopened session in plan mode", |text| {
-        mode_on_rule(text, "plan")
+        mode_shown(text, "plan")
     })?;
     quit(&mut chat)?;
     drop(chat);
     let mut chat = reopened_with(&server, &dir.0, &left, &["--allow-all"])?;
     chat.keys(b"/mode all\r")?;
-    chat.until("the rule says mode all", |text| mode_on_rule(text, "all"))?;
+    chat.until("the row says mode all", |text| mode_shown(text, "all"))?;
     let left = quit(&mut chat)?;
     drop(chat);
     let mut chat = reopened_with(&server, &dir.0, &left, &["--allow-all"])?;
     chat.until("the reopened session in mode all", |text| {
-        mode_on_rule(text, "all")
+        mode_shown(text, "all")
     })?;
     assert!(
         !chat.text().contains("mode_downgraded"),
@@ -7523,23 +7570,23 @@ fn a_session_comes_back_in_the_mode_it_was_left_in_and_all_comes_back_as_ask_unl
     drop(chat);
     let mut chat = reopened_with(&server, &dir.0, &left, &[])?;
     chat.until("the downgrade row and mode ask", |text| {
-        text.contains("mode_downgraded") && mode_on_rule(text, "ask")
+        text.contains("mode_downgraded") && mode_shown(text, "ask")
     })?;
     quit(&mut chat)?;
     drop(chat);
     let mut chat = reopened_with(&server, &dir.0, &left, &["--allow-all"])?;
     chat.until("the session in all again, with the restore row", |text| {
-        mode_on_rule(text, "all")
+        mode_shown(text, "all")
             && text.contains("this session was left in mode all and is in it again")
             && !text.contains("refused: this session")
     })?;
     chat.keys(b"/mode ask\r")?;
-    chat.until("the rule says mode ask", |text| mode_on_rule(text, "ask"))?;
+    chat.until("the row says mode ask", |text| mode_shown(text, "ask"))?;
     quit(&mut chat)?;
     drop(chat);
     let mut chat = reopened_with(&server, &dir.0, &left, &["--allow-all"])?;
     chat.until("the session in ask, as the switch left it", |text| {
-        mode_on_rule(text, "ask")
+        mode_shown(text, "ask")
     })?;
     assert!(
         !chat.text().contains("mode_downgraded") && !chat.text().contains("is in it again"),
@@ -7574,19 +7621,19 @@ fn a_switch_is_in_the_journal_before_the_chat_goes_on_and_a_new_session_records_
         Reply::text("Read it."),
     ])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.turn_over()?;
     for word in ["edits", "plan"] {
         chat.keys(BACK_TAB)?;
-        chat.until(&format!("the rule says mode {word}"), |text| {
-            mode_on_rule(text, word)
+        chat.until(&format!("the row says mode {word}"), |text| {
+            mode_shown(text, word)
         })?;
     }
     chat.command("/new")?;
     chat.until("the new session, still in plan", |text| {
-        mode_on_rule(text, "plan") && text.matches("tongs-fake ∙ 127.0.0.1").count() >= 2
+        mode_shown(text, "plan") && text.matches("tongs-fake ∙ 127.0.0.1").count() >= 2
     })?;
     assert_eq!(
         journals_recording_plan(&dir.0)?,
@@ -7640,7 +7687,7 @@ fn a_deny_rule_refuses_a_call_by_name_and_an_allow_rule_runs_one_without_asking(
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"try both\r")?;
     chat.expect("Done with the rules.")?;
     let text = chat.text();
@@ -7692,11 +7739,11 @@ fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -
         Reply::text("Unasked."),
     ])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &["--allow-all"], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     for word in ["edits", "plan"] {
         chat.keys(BACK_TAB)?;
-        chat.until(&format!("the rule says mode {word}"), |text| {
-            mode_on_rule(text, word)
+        chat.until(&format!("the row says mode {word}"), |text| {
+            mode_shown(text, word)
         })?;
     }
     chat.keys(b"one\r")?;
@@ -7719,8 +7766,8 @@ fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -
     );
     for word in ["ask", "edits"] {
         chat.keys(BACK_TAB)?;
-        chat.until(&format!("the rule says mode {word}"), |text| {
-            mode_on_rule(text, word)
+        chat.until(&format!("the row says mode {word}"), |text| {
+            mode_shown(text, word)
         })?;
     }
     chat.keys(b"two\r")?;
@@ -7730,7 +7777,7 @@ fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -
     chat.expect("Asked.")?;
     assert_eq!(logged_calls(&dir.0, "fake", "echo"), 1, "then it ran");
     chat.command("/mode all")?;
-    chat.until("the rule says mode all", |text| mode_on_rule(text, "all"))?;
+    chat.until("the row says mode all", |text| mode_shown(text, "all"))?;
     let cards = chat.text().matches("y allow once").count();
     chat.keys(b"three\r")?;
     chat.expect("Unasked.")?;
@@ -7751,10 +7798,10 @@ fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -
         &["--session", id.as_str()],
         &[],
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.until("the downgrade row, the refused call and mode ask", |text| {
         text.contains("mode_downgraded")
-            && mode_on_rule(text, "ask")
+            && mode_shown(text, "ask")
             && a_line_with(text, &["⊘", "fake · echo", "plan mode"])
     })?;
     for row in [
@@ -7790,7 +7837,7 @@ fn an_mcp_tool_rule_by_name_allows_it_unasked_a_deny_rule_refuses_it_and_plan_mo
         Reply::text("Planned again."),
     ])?;
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"go\r")?;
     chat.expect("Ruled.")?;
     let text = chat.text();
@@ -7825,8 +7872,8 @@ fn an_mcp_tool_rule_by_name_allows_it_unasked_a_deny_rule_refuses_it_and_plan_mo
     );
     for word in ["edits", "plan"] {
         chat.keys(BACK_TAB)?;
-        chat.until(&format!("the rule says mode {word}"), |text| {
-            mode_on_rule(text, word)
+        chat.until(&format!("the row says mode {word}"), |text| {
+            mode_shown(text, word)
         })?;
     }
     chat.keys(b"again\r")?;
@@ -7899,7 +7946,7 @@ fn a_shell_line_runs_in_the_environment_the_chat_was_started_with_and_the_models
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"!echo \"person:[$TONGS_TEST_PERSON_VAR]\"\r")?;
     chat.expect("person:[from-the-chat]")?;
     chat.expect("✓ exit 0")?;
@@ -7954,7 +8001,7 @@ fn a_shell_line_writes_outside_the_work_folder_and_the_models_call_in_the_same_c
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("!echo person > ../person.txt")?;
     chat.expect("\u{2713} exit 0")?;
     assert_eq!(
@@ -8043,11 +8090,11 @@ fn a_shell_line_and_a_move_work_in_plan_mode_which_still_refuses_the_models_writ
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     for word in ["edits", "plan"] {
         chat.keys(BACK_TAB)?;
-        chat.until(&format!("the rule says mode {word}"), |text| {
-            mode_on_rule(text, word)
+        chat.until(&format!("the row says mode {word}"), |text| {
+            mode_shown(text, word)
         })?;
     }
     chat.command("!echo person > person.txt")?;
@@ -8057,7 +8104,7 @@ fn a_shell_line_and_a_move_work_in_plan_mode_which_still_refuses_the_models_writ
         "the person's command ran in plan mode"
     );
     assert!(
-        mode_on_rule(&chat.text(), "plan"),
+        mode_shown(&chat.text(), "plan"),
         "and left the mode as it was:\n{}",
         chat.text()
     );
@@ -8066,7 +8113,7 @@ fn a_shell_line_and_a_move_work_in_plan_mode_which_still_refuses_the_models_writ
         one_line(text).contains("now on second")
     })?;
     assert!(
-        mode_on_rule(&chat.text(), "plan"),
+        mode_shown(&chat.text(), "plan"),
         "the move left the mode as it was:\n{}",
         chat.text()
     );
@@ -8438,7 +8485,7 @@ fn a_bang_line_the_chat_left_is_in_the_next_request_of_a_run_and_that_run_never_
     let dir = Tmp::new("bang-then-run")?;
     let (_runtime, server) = fake(vec![Reply::text("Hi."), Reply::text("I saw it.")])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("hello")?;
     chat.expect("Hi.")?;
     chat.turn_over()?;
@@ -8495,7 +8542,7 @@ fn tongs_typed_alone_in_a_terminal_starts_the_chat_with_the_defaults() -> Res<()
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("hi")?;
     chat.expect("Hello from the default chat.")?;
     chat.turn_over()?;
@@ -8626,7 +8673,7 @@ impl Pair {
                 ..PLAIN
             },
         )?;
-        chat.expect("send")?;
+        chat.expect("? keys")?;
         Ok(chat)
     }
 }
@@ -8746,7 +8793,7 @@ fn a_chat_goes_on_in_a_session_left_on_an_address_silently_at_the_same_engine_an
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("hello")?;
     chat.expect("One says.")?;
     chat.turn_over()?;
@@ -8871,7 +8918,7 @@ fn slash_memory_lists_the_files_and_a_chat_started_with_no_memory_says_it_is_off
     )?;
     let (_runtime, server) = fake(vec![Reply::text("never")])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("/memory")?;
     chat.expect("notes for every folder:")?;
     chat.expect("- 2026-12-01 answer in Korean")?;
@@ -8891,7 +8938,7 @@ fn slash_memory_lists_the_files_and_a_chat_started_with_no_memory_says_it_is_off
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("/memory")?;
     chat.expect("memory is off")?;
     assert!(
@@ -8915,7 +8962,7 @@ fn the_first_message_of_a_chat_carries_the_note_and_the_tools_and_no_memory_carr
     )?;
     let (_runtime, server) = fake(vec![Reply::text("One."), Reply::text("Two.")])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"hello\r")?;
     chat.expect("One.")?;
     chat.turn_over()?;
@@ -8929,7 +8976,7 @@ fn the_first_message_of_a_chat_carries_the_note_and_the_tools_and_no_memory_carr
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"hello\r")?;
     chat.expect("Two.")?;
     chat.turn_over()?;
@@ -8967,7 +9014,7 @@ fn remember_under_ask_shows_the_line_and_the_file_waits_and_writes_only_when_all
         Reply::text("Saved."),
     ])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"note it\r")?;
     chat.expect("y allow once")?;
     let card = chat.text();
@@ -9053,13 +9100,13 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("/set meter true")?;
     chat.expect("in this chat only")?;
     chat.keys(b"one\r")?;
     chat.expect("Hello from the fake.")?;
     chat.until_turn_over("one")?;
-    chat.expect(" tok/s · first token")?;
+    chat.expect("· pp ")?;
     let screen = chat.text();
     let computed: u32 = screen
         .lines()
@@ -9074,7 +9121,7 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     );
     let rate = computed * 2;
     assert!(
-        screen.contains(&format!("pp {rate} tok/s · first token")),
+        screen.contains(&format!("pp {rate} tok/s ─")),
         "the prompt rate is {computed} tokens in 0.5 s: {screen}"
     );
     let said = screen
@@ -9120,7 +9167,7 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.expect("Hello from the fake.")?;
     chat.command("/stats")?;
     chat.until("the whole stats card", whole_stats_card)?;
@@ -9168,7 +9215,7 @@ fn set_draws_a_show_choice_at_once_for_this_chat_alone_and_config_says_where_eac
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     let start = chat.text();
@@ -9180,11 +9227,11 @@ fn set_draws_a_show_choice_at_once_for_this_chat_alone_and_config_says_where_eac
         "`show.splash` false from the file: the chat opened on its one-row header and nothing else: {start}"
     );
     chat.until_turn_over("one")?;
-    chat.expect("tok/s · first token")?;
+    chat.expect("· pp ")?;
     assert_eq!(
         speed_rows(&chat.text()),
-        (1, 1),
-        "the control: the first turn's line says its speed"
+        (1, 0),
+        "the control: the first turn's line says its speed, and the wait for the first token is in /stats"
     );
     chat.command("/set speed off")?;
     chat.expect("in this chat only")?;
@@ -9249,7 +9296,7 @@ fn set_refuses_by_name_what_it_does_not_change_and_a_value_that_is_none_of_the_c
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let start = chat.text();
     assert!(
         start
@@ -9289,7 +9336,7 @@ fn a_terminal_that_answers_the_keyboard_question_after_400_ms_still_gets_the_pro
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let bytes = chat.bytes();
     assert_eq!(count(&bytes, QUERY), 1, "the chat asked once");
     assert_eq!(
@@ -9297,11 +9344,10 @@ fn a_terminal_that_answers_the_keyboard_question_after_400_ms_still_gets_the_pro
         1,
         "an answer inside the bound is the protocol's: level 1 is pushed, not read as a terminal without it"
     );
-    assert!(
-        chat.text().contains("⏎ send  ⇧⏎ newline"),
-        "and the hint row names Shift-Enter:\n{}",
-        chat.text()
-    );
+    chat.keys(b"x")?;
+    chat.expect("enter send  shift+enter newline")?;
+    chat.keys(b"\x7f")?;
+    chat.expect("? keys")?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
@@ -9322,7 +9368,7 @@ fn with_the_keyboard_probe_off_the_terminal_is_asked_nothing_and_the_chat_runs_o
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     let bytes = chat.bytes();
     assert_eq!(
         count(&bytes, QUERY),
@@ -9347,7 +9393,7 @@ fn the_status_line_names_the_branch_again_after_a_shell_line_moved_it() -> Res<(
     fs::write(git.join("HEAD"), "ref: refs/heads/main\n")?;
     let (_runtime, server) = fake(vec![])?;
     let mut chat = Chat::start_with(&server.url(), &dir.0, &PLAIN)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.until("the branch at start on the status line", |text| {
         text.contains("git:main")
     })?;
@@ -9388,9 +9434,9 @@ fn chat_in_mode_all_still_asks_one_shot_on_frozen_path() -> Res<()> {
             ..PLAIN
         },
     )?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("/mode all")?;
-    chat.until("the rule says mode all", |text| mode_on_rule(text, "all"))?;
+    chat.until("the row says mode all", |text| mode_shown(text, "all"))?;
     chat.keys(b"edit both\r")?;
     chat.expect("y allow once")?;
     let card_text = chat.text();
@@ -9456,8 +9502,8 @@ fn chat_started_with_allow_all_and_mode_all_shows_mode_all_on_first_frame_runs_u
             ..PLAIN
         },
     )?;
-    chat.until("first frame shows send and mode all", |text| {
-        text.contains("send") && mode_on_rule(text, "all")
+    chat.until("first frame is at rest and shows mode all", |text| {
+        idle_hint(text) && mode_shown(text, "all")
     })?;
     chat.keys(b"write out.txt\r")?;
     chat.expect("Done unasked.")?;
@@ -9561,7 +9607,7 @@ fn slash_server_reads_the_engine_the_chat_is_on_now_not_the_one_it_started_on() 
         ..PLAIN
     };
     let mut chat = Chat::start_with("", &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.command("/server")?;
     chat.until("the first engine's rows", |text| {
         server_rows(text).contains(&"is_sleeping —".to_owned())
@@ -9610,7 +9656,7 @@ fn slash_server_after_a_cache_miss_adds_what_the_server_shows_about_the_slot() -
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.until_turn_over("start › one")?;
@@ -9761,7 +9807,7 @@ fn a_count_route_that_is_not_there_is_one_row_in_the_chat_said_once() -> Res<()>
         ..PLAIN
     };
     let mut chat = Chat::start_with("", &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     for (text, answer) in [
         ("one", "One says."),
         ("two", "One again."),
@@ -9823,7 +9869,7 @@ fn a_model_move_asks_the_new_engines_count_route_near_the_line() -> Res<()> {
         ..PLAIN
     };
     let mut chat = Chat::start_with("", &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     for (text, answer) in [("hello", "One says."), ("again", "One again.")] {
         chat.keys(format!("{text}\r").as_bytes())?;
         chat.expect(answer)?;
@@ -9861,7 +9907,7 @@ fn closing_stdin_under_a_running_chat_ends_it_within_a_second() -> Res<()> {
     let dir = Tmp::new("stdin-closed-idle")?;
     let (_runtime, server) = fake(vec![Reply::text("unused")])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.hang_up()?;
     drop(chat.slave.take());
     assert_eq!(
@@ -9877,7 +9923,7 @@ fn closing_stdin_mid_turn_cancels_saves_state_and_exits() -> Res<()> {
     let dir = Tmp::new("stdin-closed-mid-turn")?;
     let (_runtime, server) = fake(vec![Reply::stall("Thinking about it")])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"go\r")?;
     chat.expect("Thinking about it")?;
     chat.hang_up()?;
@@ -9901,7 +9947,7 @@ fn sigterm_mid_turn_cancels_saves_state_and_gives_the_terminal_back() -> Res<()>
     let dir = Tmp::new("sigterm-mid-turn")?;
     let (_runtime, server) = fake(vec![Reply::stall("Thinking about it")])?;
     let mut chat = Chat::start(&server.url(), &dir.0)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"go\r")?;
     chat.expect("Thinking about it")?;
     kill_process(Pid::from_child(&chat.child), Signal::TERM)?;
@@ -9979,7 +10025,7 @@ fn chat_key(server: &FakeServer) -> Res<String> {
 }
 
 fn one_turn_then_new(chat: &mut Chat) -> Res<()> {
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.turn_over()?;
@@ -10104,7 +10150,7 @@ fn a_chat_quit_while_its_turn_streams_releases_the_session_once_the_turn_is_cut(
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
+    chat.expect("? keys")?;
     chat.keys(b"one\r")?;
     chat.expect("a long")?;
     let text = quit(&mut chat)?;

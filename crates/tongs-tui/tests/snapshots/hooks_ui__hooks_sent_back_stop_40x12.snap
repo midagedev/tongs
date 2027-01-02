@@ -16,6 +16,6 @@ Done implementing the parser.
   2): run cargo test before finishing
 working (0s) ───────────────────────────
 ›
-  esc stop  ^T tree          qwen3.8-27b
+  esc stop  ctrl+t tree      qwen3.8-27b
 --
 cursor (2, 10)

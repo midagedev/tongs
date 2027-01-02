@@ -1529,6 +1529,19 @@ pub(crate) fn tool_failed_reason() -> Vec<Msg> {
         },
     )
     .wait(160);
+    tool(&mut s, 3, "shell", "cargo test parser").wait(240);
+    finished_saying(
+        &mut s,
+        3,
+        ToolOutcome::Done { exit: Some(101) },
+        Some(2_100),
+        Reason::Said {
+            line: "test one ... ok\ntest empty ... FAILED\n  left: 1\n right: 0\n\
+                   test result: FAILED. 1 passed; 1 failed"
+                .to_owned(),
+        },
+    )
+    .wait(160);
     s.text("The folder is missing.");
     s.ended(Stop::Done).wait(80);
     s.msgs

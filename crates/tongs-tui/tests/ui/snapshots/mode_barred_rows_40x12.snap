@@ -15,9 +15,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 I can only describe the change while the
 chat is in plan mode.
 
-done in 1s ───────────────── mode plan ─
+done in 1s ─────────────────────────────
 ›
-  / commands  ^D quit     qwen3.8-27b q4
+  / commands  ? keys                plan
 --
 cursor (2, 10)
 
@@ -28,9 +28,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  1: [0..2) accent+bg:badge+bold [2..25) bg:badge
  3: [0..2) warn [2..7) bold [8..21) code [21..37) warn
  4: [0..2) cold [2..7) bold [8..16) code [16..27) cold
- 9: [0..10) ash [11..28) faint [29..34) ash [34..38) cold+bold [38..40) faint
+ 9: [0..10) ash [11..40) faint
 10: [0..2) accent+bold
-11: [4..12) ash [17..21) ash [26..40) ash
+11: [4..12) ash [16..20) ash [36..40) cold+bold
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -39,6 +39,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  1: [0..2) accent+bg:badge+bold [2..25) bg:badge
  3: [0..2) warn [2..7) bold [8..21) code [21..37) warn
  4: [0..2) cold [2..7) bold [8..16) code [16..27) cold
- 9: [0..10) ash [11..28) faint [29..34) ash [34..38) cold+bold [38..40) faint
+ 9: [0..10) ash [11..40) faint
 10: [0..2) accent+bold
-11: [4..12) ash [17..21) ash [26..40) ash
+11: [4..12) ash [16..20) ash [36..40) cold+bold

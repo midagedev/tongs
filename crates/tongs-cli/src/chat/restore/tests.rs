@@ -16,7 +16,7 @@ use tongs_core::store::{DirStore, Holder, Store as _};
 #[cfg(unix)]
 use tongs_core::tools::ShellEnv;
 use tongs_core::tools::{
-    CheckTable, FROZEN_ERROR_NAME, LocalExecutor, SchemaSubset, ToolCx, Toolbox,
+    CheckTable, FROZEN_ERROR_NAME, LocalExecutor, Said, SchemaSubset, ToolCx, Toolbox, said_of,
 };
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
@@ -25,10 +25,7 @@ use tongs_tui::{
     UiEvent, UiImage,
 };
 
-use super::{
-    call_view, firsts, last_output_line, partial_end, reason_of, replay, replay_entries,
-    shell_ran_event,
-};
+use super::{call_view, firsts, partial_end, reason_of, replay, replay_entries, shell_ran_event};
 use crate::chat::Began;
 use crate::chat::controller::{Controller, FRAME_MS, Header, Opening, Wake};
 use crate::chat::map::{Now, Running};
@@ -546,11 +543,8 @@ async fn a_command_in_a_journal_replays_as_the_shell_rows_it_was_drawn_as_live()
     }
 }
 
-// RE-PIN(2026-12-16): the place note replayed as its own words, `the work folder is /w.`, which the row cut at the
-// width: `· note: the work folder is /private/tmp/…/work; the…`, a half sentence under every first message (the
-// start-screen audit). The row is now the whole sentence `told the model the folder, system and date`; what the
-// assertion held (a note replays without its lead, as a dim row where the journal holds it, before the message) is
-// asserted of the unattended note, which is a person's sentence, as before.
+// RE-PIN(2027-01-02): the place note replayed as the row `told the model the folder, system and date` under every first
+// message, which asks the person for nothing. Its words are in the inspector now; the unattended note keeps its row.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it() {
     let dir = Dir::new("note");
@@ -589,7 +583,16 @@ async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it()
             })
             .unwrap_or_else(|| panic!("`{text}` is replayed without its lead: {events:?}"))
     };
-    let place = noted("told the model the folder, system and date");
+    let place = events
+        .iter()
+        .position(|event| {
+            *event
+                == UiEvent::Told {
+                    title: "told the model the folder, system and date".to_owned(),
+                    text: "the work folder is /w.".to_owned(),
+                }
+        })
+        .unwrap();
     let unattended = noted("this run is unattended.");
     let asked = events
         .iter()
@@ -601,7 +604,7 @@ async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it()
     );
     let text = drawn(&tree);
     assert!(
-        text.contains("· note: told the model the folder, system and date")
+        !text.contains("told the model")
             && text.contains("· note: this run is unattended.")
             && text.contains("› hello"),
         "drawn as rows and the message:\n{text}"
@@ -787,9 +790,9 @@ async fn a_reopened_failed_shell_call_says_its_last_line_of_output_under_its_row
                 outcome: ToolOutcome::Done { exit: Some(2) },
                 reason: Reason::Said { line },
                 ..
-            } if line == "b"
+            } if line == "a\nb"
         )),
-        "2026-12-13: a reopened failed `shell` call's row says the last line it wrote under it, as the live row did; \
+        "2026-12-13: a reopened failed `shell` call's row says the last lines it wrote under it, as the live row did; \
          before it said nothing: {events:?}"
     );
     assert_eq!(
@@ -800,52 +803,63 @@ async fn a_reopened_failed_shell_call_says_its_last_line_of_output_under_its_row
 }
 
 #[test]
-fn the_last_line_of_a_commands_output_skips_the_status_and_the_lines_the_tool_added() {
+fn the_last_lines_of_a_commands_output_skips_the_status_and_the_lines_the_tool_added() {
+    let last_lines = |text: &str| match said_of(text, Some(1)) {
+        Said::Line(lines) => Some(lines.to_string()),
+        Said::Nothing | Said::Sandbox(_) | Said::Job(_) => None,
+    };
     assert_eq!(
-        last_output_line("exit_code: 2\na\nb\n"),
-        Some("b"),
-        "the command's own last line"
+        last_lines("exit_code: 2\na\nb\n").as_deref(),
+        Some("a\nb"),
+        "the command's own last lines"
     );
     assert_eq!(
-        last_output_line(
-            "exit_code: 1\nnpm err! code ELIFECYCLE\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n"
-        ),
+        last_lines("exit_code: 1\nnpm err! code ELIFECYCLE\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n").as_deref(),
         Some("npm err! code ELIFECYCLE"),
         "the line the tool added after the output is not the command's"
     );
     assert_eq!(
-        last_output_line(
-            "exit_code: 137\nKilled\nnote: the kernel killed a process for memory while this command ran: one of this command's, or another in the same cgroup. That cgroup's memory limit is 8 GB, whatever `free` says.\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n"
-        ),
+        last_lines("exit_code: 137\nKilled\nnote: the kernel killed a process for memory while this command ran: one of this command's, or another in the same cgroup. That cgroup's memory limit is 8 GB, whatever `free` says.\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n").as_deref(),
         Some("Killed"),
         "nor is the line that says the kernel killed for memory, so the row reads as it did live"
     );
     assert_eq!(
-        last_output_line(
-            "exit_code: 1\nhead\n[... 7 of 12 output bytes not shown ...]\ntail\n[output may be incomplete: a process the command left behind still holds its output]"
-        ),
+        last_lines("exit_code: 1\nhead\n[... 7 of 12 output bytes not shown ...]\ntail\n[output may be incomplete: a process the command left behind still holds its output]").as_deref(),
         Some("tail"),
-        "nor the cap's cut, nor the held-open line"
+        "nor the cap's cut, nor the held-open line; a line of the head was never next to the tail's"
     );
     assert_eq!(
-        last_output_line("exit_code: 1\n(no output)\n"),
+        last_lines("exit_code: 1\nhead\n[... 7 of 12 output bytes not shown; all of it is in /s/out.txt]\n  \n").as_deref(),
+        Some("head"),
+        "a tail with no line in it leaves the head's"
+    );
+    assert_eq!(
+        last_lines("stopped [1] [2]\nexit_code: 1\nboom\n").as_deref(),
+        Some("boom"),
+        "nor what the call said of the jobs it stopped first, nor the status under it"
+    );
+    assert_eq!(
+        last_lines("exit_code: 1\nstopped [1]\nexit_code: 1\n").as_deref(),
+        Some("stopped [1]\nexit_code: 1"),
+        "a command that prints the same words keeps them"
+    );
+    assert_eq!(
+        last_lines("exit_code: 1\n(no output)\n").as_deref(),
         None,
         "a command that wrote nothing has no line to say"
     );
     assert_eq!(
-        last_output_line(
-            "exit_code: 1\nnote: timeout_s 600s is above the limit; 120s was used\nerror[E0382]: borrow of moved value\nnote: run with `RUST_BACKTRACE=1` for a backtrace\n"
-        ),
-        Some("note: run with `RUST_BACKTRACE=1` for a backtrace"),
+        last_lines("exit_code: 1\nnote: timeout_s 600s is above the limit; 120s was used\nerror[E0382]: borrow of moved value\nnote: run with `RUST_BACKTRACE=1` for a backtrace\n").as_deref(),
+        Some("error[E0382]: borrow of moved value\nnote: run with `RUST_BACKTRACE=1` for a backtrace"),
         "a command's own `note:` line (such as rustc) is kept while the tool's timeout note is skipped"
     );
     assert_eq!(
-        last_output_line("exit_code: 1"),
+        last_lines("exit_code: 1").as_deref(),
         None,
         "a status-only line with no trailing newline has no output line"
     );
     assert_eq!(
-        last_output_line("exit_code: 137 (killed by signal 9)\n"),
+        last_lines("exit_code: 137 (killed by signal 9)\n").as_deref(),
         None,
         "nor one that was only killed"
     );
@@ -921,13 +935,13 @@ fn a_reopened_plan_mode_row_and_every_other_result_say_nothing_under_the_row() {
         check: None,
     };
     let succeeded = ToolResult::Output {
-        text: "exit_code: 2\na\nb\n".to_owned(),
+        text: "exit_code: 0\na\nb\n".to_owned(),
         exit: Some(0),
         images: Vec::new(),
         check: None,
     };
     let timed_out = ToolResult::Output {
-        text: "exit_code: 2\na\nb\n".to_owned(),
+        text: "exit_code: none (timed_out after 2 s; the command and the processes it started were ended)\na\nb\n".to_owned(),
         exit: None,
         images: Vec::new(),
         check: None,
@@ -1003,6 +1017,103 @@ async fn a_reopened_check_note_is_drawn_as_wrapped_check_rows_not_one_cut_note_r
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_command_shows_the_same_lines_live_and_reopened() {
+    let said = |line: &str| Reason::Said {
+        line: line.to_owned(),
+    };
+    let cases = [
+        (
+            "stop-first",
+            r#"{"command":"echo boom; exit 1","stop":"1"}"#,
+            Some(said("boom")),
+        ),
+        (
+            "nothing-to-stop",
+            r#"{"command":"echo boom; exit 1","stop":"7"}"#,
+            Some(said("boom")),
+        ),
+        (
+            "cut",
+            r#"{"command":"echo first; seq 1 60000; echo last; exit 3"}"#,
+            Some(said("59997\n59998\n59999\n60000\nlast")),
+        ),
+        (
+            "signal",
+            r#"{"command":"echo boom; kill -9 $$"}"#,
+            Some(said("boom")),
+        ),
+        ("silent", r#"{"command":"exit 4"}"#, Some(Reason::Unsaid)),
+        ("only-stop", r#"{"stop":"1"}"#, Some(Reason::Unsaid)),
+        (
+            "timeout",
+            r#"{"command":"echo boom; sleep 9","timeout_s":1}"#,
+            Some(Reason::Unsaid),
+        ),
+        (
+            "left-running",
+            r#"{"command":"sleep 9 & echo boom; exit 1"}"#,
+            None,
+        ),
+    ];
+    for (name, arguments, says) in cases {
+        let dir = Dir::new(name);
+        let job = r#"{"command":"sleep 30","run_in_background":true}"#;
+        let fake = FakeServer::builder(Profile::Slot)
+            .replies([
+                Reply::tool_call(ToolCallReply::new("c1", "shell", job)),
+                Reply::tool_call(ToolCallReply::new("c2", "shell", arguments)),
+                Reply::text("It failed."),
+            ])
+            .start()
+            .await
+            .unwrap();
+        let (harness, store, _) = harness(&dir.0, &fake, None).await;
+        let work = WorkFolder::new([dir.0.join("work")]).unwrap();
+        let spec = SessionSpec::new().tools(["shell"]).work(work);
+        let session = harness.new_session(spec).await.unwrap();
+        let mut live = session.events();
+        session
+            .prompt(UserInput::typed("run it"), CancellationToken::new())
+            .await
+            .unwrap();
+        let tree = Journal::view(&*store, session.id()).await.unwrap();
+        let (live, reopened) = (
+            reasons_of(&drawn_live(&mut live)),
+            reasons_of(&events_of(&tree)),
+        );
+        // WHY: under a status the job's line may be the command's own words, so a reopened row quotes it and claims no job.
+        if says.is_none() {
+            assert!(
+                matches!(&reopened[1], Reason::Said { line } if line.starts_with("boom\n[2] still running in the background")),
+                "{name}: {reopened:?}"
+            );
+            assert_eq!(live[0], reopened[0], "{name}");
+        } else {
+            assert_eq!(live, reopened, "{name}");
+        }
+        assert_eq!(live.len(), 2, "{name}: {live:?}");
+        assert!(matches!(live[0], Reason::Job { .. }), "{name}: {live:?}");
+        match says {
+            Some(says) => assert_eq!(live[1], says, "{name}"),
+            None => assert!(matches!(live[1], Reason::Job { .. }), "{name}: {live:?}"),
+        }
+    }
+}
+
+fn drawn_live(live: &mut EventStream) -> Vec<UiEvent> {
+    let mut mapper = crate::chat::map::Mapper::new(None);
+    let mut drawn = Vec::new();
+    while let Some(event) = live.try_next() {
+        let now = Now {
+            mono: Mono(0),
+            unix: 0,
+        };
+        mapper.map(&event, Running::Turns, now, &mut drawn);
+    }
+    drawn
+}
+
 fn empty_rows(events: &[UiEvent]) -> Vec<&UiEvent> {
     events
         .iter()
@@ -1039,19 +1150,7 @@ async fn replays_as_drawn(name: &str, thought: &str) {
         .prompt(UserInput::typed("hello"), CancellationToken::new())
         .await
         .unwrap();
-    let mut mapper = crate::chat::map::Mapper::new(None);
-    let mut drawn_live = Vec::new();
-    while let Some(event) = live.try_next() {
-        mapper.map(
-            &event,
-            Running::Turns,
-            Now {
-                mono: Mono(0),
-                unix: 0,
-            },
-            &mut drawn_live,
-        );
-    }
+    let drawn_live = drawn_live(&mut live);
     let tree = Journal::view(&*store, session.id()).await.unwrap();
     let replayed = events_of(&tree);
     let (live_rows, replay_rows) = (empty_rows(&drawn_live), empty_rows(&replayed));
@@ -2228,6 +2327,82 @@ impl tongs_core::hooks::Hooks for AllHookCases {
     }
 }
 
+struct Redacts;
+
+impl tongs_core::hooks::Hooks for Redacts {
+    fn has_hooks(&self, event: tongs_core::hooks::HookEvent) -> bool {
+        matches!(event, tongs_core::hooks::HookEvent::PostTool)
+    }
+
+    fn post_tool<'a>(
+        &'a self,
+        input: &'a tongs_core::hooks::PostToolInput,
+        _cancel: &'a CancellationToken,
+    ) -> tongs_core::BoxFuture<'a, tongs_core::hooks::HookReport<tongs_core::hooks::PostToolVerdict>>
+    {
+        let text = input.result_text.clone();
+        let filtered = text
+            .contains("hunter2")
+            .then(|| tongs_core::hooks::HookText {
+                hook: "redact".to_owned(),
+                origin: tongs_core::hooks::HookOrigin::User,
+                text: text.replace("hunter2", "***"),
+            });
+        Box::pin(async move {
+            tongs_core::hooks::HookReport::ok(tongs_core::hooks::PostToolVerdict {
+                additions: Vec::new(),
+                filtered,
+            })
+        })
+    }
+}
+
+fn reasons_of(events: &[UiEvent]) -> Vec<Reason> {
+    let of = |event: &UiEvent| {
+        if let UiEvent::ToolFinished { reason, .. } = event {
+            Some(reason.clone())
+        } else {
+            None
+        }
+    };
+    events.iter().filter_map(of).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_command_shows_what_a_hook_left_of_its_output_and_invents_no_job() {
+    let job = "[3] running in the background: pid 41, log /s/logs/shell-3.log.";
+    let still = job.replace("running", "still running");
+    let calls = [
+        (
+            "echo login; echo password=hunter2; exit 1".to_owned(),
+            Some("login\npassword=***".to_owned()),
+        ),
+        (format!("echo '{job}'; exit 1"), Some(job.to_owned())),
+        (
+            format!("echo boom; echo '{still}'; exit 1"),
+            Some(format!("boom\n{still}")),
+        ),
+        (format!("echo '{job}'"), None),
+    ];
+    let mut replies: Vec<Reply> = calls
+        .iter()
+        .enumerate()
+        .map(|(at, (command, _))| {
+            let arguments = serde_json::json!({ "command": command }).to_string();
+            Reply::tool_call(ToolCallReply::new(format!("c{at}"), "shell", &arguments))
+        })
+        .collect();
+    replies.push(Reply::text("done"));
+    let ran = run_with_hooks("redacted", replies, None, Arc::new(Redacts)).await;
+    let (live, reopened) = (reasons_of(&ran.live), reasons_of(&events_of(&ran.tree)));
+    let wanted: Vec<Reason> = calls
+        .into_iter()
+        .map(|(_, line)| line.map_or(Reason::Unsaid, |line| Reason::Said { line }))
+        .collect();
+    assert_eq!(live, wanted, "live");
+    assert_eq!(reopened, wanted, "reopened");
+}
+
 fn render_hook_rows(events: &[UiEvent]) -> Vec<String> {
     let mut s = tongs_tui::State::new(Config {
         cols: 120,
@@ -2266,7 +2441,18 @@ async fn hook_case_run(
     replies: Vec<Reply>,
     limit: Option<tongs_core::units::Millis>,
 ) -> HookCaseRun {
-    use std::sync::atomic::AtomicU32;
+    let hooks = AllHookCases {
+        stops: std::sync::atomic::AtomicU32::new(0),
+    };
+    run_with_hooks(name, replies, limit, Arc::new(hooks)).await
+}
+
+async fn run_with_hooks(
+    name: &str,
+    replies: Vec<Reply>,
+    limit: Option<tongs_core::units::Millis>,
+    hooks: Arc<dyn tongs_core::hooks::Hooks>,
+) -> HookCaseRun {
     use tongs_core::run::Toolset;
     use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
 
@@ -2302,9 +2488,7 @@ async fn hook_case_run(
             .engine(Arc::new(engine))
             .facts(engine_id, EngineFacts::from_flags(None, None).unwrap())
             .tools(tools)
-            .hooks(Arc::new(AllHookCases {
-                stops: AtomicU32::new(0),
-            })),
+            .hooks(hooks),
     )
     .unwrap();
     let session = harness

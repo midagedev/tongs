@@ -421,7 +421,7 @@ impl Outcome {
             Outcome::Empty => kept(
                 "the file the editor saved is empty",
                 "edit_empty",
-                "the composer keeps its text; Ctrl-C clears it",
+                "the composer keeps its text; ctrl+c clears it",
             ),
             Outcome::TooLarge { .. } => kept(
                 &format!("the file the editor saved is over {MAX_BYTES} bytes"),

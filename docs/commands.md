@@ -10,13 +10,13 @@ look, other), a row each, with the key that does the same at the right.
 | command | what it does | what it asks of the chat |
 |---|---|---|
 | `/help` | list these commands | nothing: its rows are drawn in the transcript, never journaled and never sent |
-| `/sessions` | open a saved session (^O) | the saved sessions listed, as Ctrl-O asks it |
-| `/tree` | go back to an earlier message (^T) | the tree asked for as Ctrl-T asks it: opened, or the reason there is none |
+| `/sessions` | open a saved session (ctrl+o) | the saved sessions listed, as ctrl+o asks it |
+| `/tree` | go back to an earlier message (ctrl+t) | the tree asked for as ctrl+t asks it: opened, or the reason there is none |
 | `/new` | start a new session; this one stays saved | a new session in this folder, once no turn is running and no card is waiting |
-| `/edit` | write the message in your editor (^G) | the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent |
+| `/edit` | write the message in your editor (ctrl+g) | the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent |
 | `/compact` | summarize to free context | the engine asked for a summary of the earlier turns, once no turn is running: one compaction entry replaces them in what is sent, and the transcript keeps every row |
 | `/model [NAME]` | switch the model | nothing for the bare command: it is answered from what the screen holds; a name connects to that engine of the config file and moves the session onto it, between turns |
-| `/mode [NAME]` | what may run without asking (Shift-Tab) | the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed |
+| `/mode [NAME]` | what may run without asking (shift+tab) | the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed |
 | `/mcp` | MCP servers and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
 | `/memory` | notes that earlier sessions saved | the notes files read now: the chat answers with each file's path and lines, in the transcript |
 | `/todo [change]` | the todo list; add TEXT, done N, drop N or clear | nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message |
@@ -29,8 +29,8 @@ look, other), a row each, with the key that does the same at the right.
 | `/set KEY VALUE` | change what is shown, in this chat only | the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file |
 | `/theme [NAME]` | change the colours | nothing: the palette changes in this chat's screen at once, or a bare /theme lists the palettes |
 | `/thinking` | show reasoning whole, in one row or not at all | the next value of show.thinking for this chat only, as /set thinking VALUE makes it: the chat answers with the choice in a row, and nothing is written to the config file |
-| `/inspect` | look through the reasoning and tool runs (^X) | nothing: opens the inspector overlay over this session's recorded thoughts and tool runs |
-| `/quit` | leave the chat (^D) | the chat ended, as Ctrl-D on an empty composer ends it |
+| `/inspect` | look through the reasoning and tool runs (ctrl+x) | nothing: opens the inspector overlay over this session's recorded thoughts and tool runs |
+| `/quit` | leave the chat (ctrl+d) | the chat ended, as ctrl+d on an empty composer ends it |
 
 - `/todo` shows the todo list with its numbers; `/todo add TEXT`, `/todo done N`, `/todo drop N` and `/todo clear` change
   it, once no run is going (while one runs the change is refused by name, and the run goes on). Each change is recorded
@@ -40,13 +40,13 @@ look, other), a row each, with the key that does the same at the right.
   the list does not have is `todo_no_such_item`, whose next step is `/todo shows the numbers`. An empty list is one dim
   row that says so. With `"todo": "off"` the command says the list is off and changes nothing. `docs/chat.md` has the
   checklist and its states.
-- `/sessions` and `/tree` are Ctrl-O and Ctrl-T: the same request, by the same rule. With a turn running, Ctrl-O rings
+- `/sessions` and `/tree` are `ctrl+o` and `ctrl+t`: the same request, by the same rule. With a turn running, `ctrl+o` rings
   the bell and `/sessions` says why by name; a card waiting for you keeps the keys, so nothing is typed there. `/tree`
-  asks the chat for the key Ctrl-T is and the chat decides, as it does for the key: a tree that could not be read shows
+  asks the chat for the key `ctrl+t` is and the chat decides, as it does for the key: a tree that could not be read shows
   the reason row and opens nothing, for the command as for the key.
 - `/new` makes a session in the folder the chat works in, as `tongs chat --new` would: the project file (`AGENTS.md`, else `CLAUDE.md`, said on the new screen)
   is read again, the opening is drawn with Gleed idle, and the session that was open stays saved as it was, as when
-  Ctrl-O opens another. A turn that is running refuses it by name (`refused: /new needs no turn running`); it waits
+  `ctrl+o` opens another. A turn that is running refuses it by name (`refused: /new needs no turn running`); it waits
   for a tree read that is out, as opening a session from the list does.
 - `/model` lists the engines of the config file as a menu, each with its model and host, and `in use` at the one the chat is
   on. Where the file names one engine or none, or while a turn runs, it is a row: the model and engine the header names, then `(config: NAME)` when the chat is on an engine of the config
@@ -78,7 +78,7 @@ look, other), a row each, with the key that does the same at the right.
     a chat sends in a session (a message, a retry, a branch's request, the summary request of a compaction), the chat puts the session on the engine it is on,
     and when the session's last `engine` entry does not say that engine (its name or its `EngineId` differs) it writes
     one first, synced. It holds however the session came to be on screen: a start with `--session` or `-c`, the list
-    (Ctrl-O), `/new`, a branch move. **Opening a session writes nothing**, so a session opened only to read it is not
+    (`ctrl+o`), `/new`, a branch move. **Opening a session writes nothing**, so a session opened only to read it is not
     changed (its journal's bytes are the same after) and a session another chat holds is refused as it was; a state
     directory that cannot be written opens as it did; a request after the first finds the entry there and writes nothing. If the entry cannot be written the
     request is not sent (`engine_not_recorded: …`, nothing was sent; send the message, the retry or `/compact` again). A session that holds no
@@ -152,7 +152,7 @@ look, other), a row each, with the key that does the same at the right.
     entry's note and the prompt after it.
   - **While it connects.** The chat is in the phase of the switch (`Work::Switch` in the UI, `Job::Connect` in the host):
     the live row reads `connecting to NAME  3s` (the seconds count from the first one) and the status says `esc stop`.
-    Esc or Ctrl-C cancels the connection and the chat stays on the engine it was on; a signal that ends the chat
+    `esc` or `ctrl+c` cancels the connection and the chat stays on the engine it was on; a signal that ends the chat
     cancels it too. What you send meanwhile waits as behind a turn: it goes out when the switch has ended on the new
     engine, and comes back to the composer as typed when the switch failed or was stopped.
   - **When it fails.** A server that is loading its model, is busy or refuses the key is named in the row
@@ -167,7 +167,7 @@ look, other), a row each, with the key that does the same at the right.
     A switch of the mode made while the connection is out is written when it ends.
   - **What is refused.** With a turn, a shell line or another switch running: `refused: /model needs no turn running`, the
     line stays in the composer. Typed in the moment after a turn's end is drawn and before its task has returned the
-    session, it is held and connects once the session is back, as `/compact` does; Esc drops it, and a quit says
+    session, it is held and connects once the session is back, as `/compact` does; `esc` drops it, and a quit says
     `not_sent`. A word that is no engine of the config: it says so and lists the engines there are, or,
     when the config names none, how an engine is named (`tongs chat --endpoint URL` is a hint to fill in, not a command to
     paste). The engine the chat is on: `already on NAME`, and nothing is asked. While a session opens (the terminal's keys
@@ -186,7 +186,7 @@ look, other), a row each, with the key that does the same at the right.
   whether it may. `/mode all` is refused (`refused: mode all is not allowed in this chat`, with `--allow-all` as the way out) unless the
   chat was started with `--allow-all`; a word
   that is no mode is refused by name and the line stays in the composer; a chat with no tools (`--no-tools`) has no
-  mode and says so. Shift-Tab is the same switch by key: `ask`, `edits`, `plan`, `ask`, never `all`. A switch applies
+  mode and says so. `shift+tab` is the same switch by key: `ask`, `edits`, `plan`, `ask`, never `all`. A switch applies
   from the next tool call: a card already open stays the question it was. Nothing is sent to the model. What the modes
   do, the rules of the config file and the order that decides a call are in `docs/permissions.md`.
 - `/mcp` lists one row for each server of the config file: its name, its state (`running`, `failed`, `cancelled` or
@@ -229,7 +229,7 @@ look, other), a row each, with the key that does the same at the right.
   the config file is not written (`tongs config set` writes it). A key that is not one of those is refused by name with
   its reason: a setting that changes what the session sends (the system text, memory, the tools, the sandbox) is
   read when the chat starts, and the refusal says to start a new chat with the flag or `tongs config set`.
-- `/quit` ends the chat as Ctrl-D does on an empty composer, including the line that names the command which opens the
+- `/quit` ends the chat as `ctrl+d` does on an empty composer, including the line that names the command which opens the
   session again.
 
 ## Compaction
@@ -278,7 +278,7 @@ and owned there, and the chat adds nothing to it.
   history, and goes back to the compacted one by switching, as for any branch. Editing the last prompt after a compaction
   branches before the cut, so the edited turn sends the whole history, not the summary: the cost is the whole history's
   re-read, and the context may not hold it.
-- **While it runs.** The chat shows it as a turn that runs (the status line says `waiting: summary`). `Esc` stops it. A
+- **While it runs.** The chat shows it as a turn that runs (the status line says `waiting: summary`). `esc` stops it. A
   message typed meanwhile is queued, as behind any turn, and goes when the compaction ends; if it ends in a failure or a
   stop, the message comes back to the composer unsent, as after any refused turn. `/compact` while a turn runs is
   refused by name (`refused: /compact needs no turn running`) and the turn goes on.
@@ -378,10 +378,10 @@ lists the rules; design §7.8 and §7.9 have the grammar.
 
 ## The editor
 
-`Ctrl-G` and `/edit` hand the terminal to the person's editor. The key gives it the composer's text as typed; the
+`ctrl+g` and `/edit` hand the terminal to the person's editor. The key gives it the composer's text as typed; the
 command gives it an empty file (the line that ran it has left the composer). What the editor saved comes back to the
-composer with the caret at its end, and **nothing is sent**: Enter sends, and a text that comes back as a command line
-(`/quit`) is a command only when Enter takes it.
+composer with the caret at its end, and **nothing is sent**: `enter` sends, and a text that comes back as a command line
+(`/quit`) is a command only when `enter` takes it.
 
 - **Which editor.** The chat reads `$VISUAL`, then `$EDITOR`, once at its start (the first one that holds a word
   decides, even if it is unusable; an empty or white-space value is unset). With neither set, the key and the command
@@ -427,10 +427,10 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   script) may live on when the wrapper dies, and the chat then takes the terminal back under it. A SIGINT sent to the
   chat alone (`kill -INT`) while the editor is out does nothing. A chat that was killed outright (SIGKILL) leaves its
   editor running, and the next chat over the same state directory removes the file under it.
-- **Type-ahead.** Keys typed in the same burst as the `Ctrl-G` or just behind it are dropped if the input thread had
+- **Type-ahead.** Keys typed in the same burst as the `ctrl+g` or just behind it are dropped if the input thread had
   read them when it parked (it reads and drops them at its checkpoint), and are the editor's if they reach the
   terminal after it parked. Which of the two a key is depends on whether it arrived before the thread reached its
-  checkpoint, not on a clock; type nothing behind `Ctrl-G` that you want to keep. What you type between the editor's
+  checkpoint, not on a clock; type nothing behind `ctrl+g` that you want to keep. What you type between the editor's
   exit and the return is dropped (the flush takes what the terminal had not delivered); from the input thread's resume
   on, a key is the chat's.
 - **The window.** Focus reports are off while the editor is out (the modes are undone), so the chat does not know
@@ -469,21 +469,21 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   | the terminal was refused to the editor (not held, on the alternate screen), or the chat was asked to end before the editor started | `edit_unavailable` |
 
 - **Where it opens.** From the plain message composer and from a branch edit's, wherever the composer takes keys. On an
-  approval card, in the tree or the session list, `Ctrl-G` opens nothing and a row says so (`edit_unavailable`); keys
-  held back while a session opens or a move is drawn are drafts, and a held `Ctrl-G` is dropped (an editor opened
+  approval card, in the tree or the session list, `ctrl+g` opens nothing and a row says so (`edit_unavailable`); keys
+  held back while a session opens or a move is drawn are drafts, and a held `ctrl+g` is dropped (an editor opened
   from a screen you did not see is not what you asked for). `/edit` while a turn runs is allowed like any command.
 - **While a turn runs.** The turn goes on. The events that arrive while the editor has the terminal are applied and
   drawn when it returns; nothing is drawn meanwhile, so the streaming frame cannot be corrupted. A message queued
   behind the turn that goes back to the composer meanwhile (the turn was stopped) is kept: the editor's text goes after
   it, on a line of its own. An approval card that comes up while the editor is out **is not armed until you are back**:
   its arming counts from the return, as a card's from its showing, so the key you press to leave the editor decides
-  nothing. Interrupt signals (Ctrl-C reaches the editor too) are the editor's while it has the terminal; the signals
+  nothing. Interrupt signals (`ctrl+c` reaches the editor too) are the editor's while it has the terminal; the signals
   that end the chat are passed on to it (see "Signals while the editor is out").
 - **While it is out**, the composer takes no key and no paste.
 
 ## The line rule
 
-The composer's text is read once, when Enter takes it (`slash::classify`). It is a shell line when its first character
+The composer's text is read once, when `enter` takes it (`slash::classify`). It is a shell line when its first character
 is `!` (see "The shell line"). It is a command line when all of these hold; otherwise it is a message, sent as typed:
 
 1. The first character is `/`: nothing before it, not even a space.
@@ -514,14 +514,14 @@ is a message already and is sent unchanged: the escape never alters a message th
 
 **A message that comes back to the composer comes back escaped.** A message queued behind a turn that is then stopped,
 or taken back with ↑, goes into the composer as the line that sends it: a queued `/new` was typed `//new`, and returns
-as `//new`, so the next Enter sends it again as a message and never runs it. The same holds for the text of an edit that
+as `//new`, so the next `enter` sends it again as a message and never runs it. The same holds for the text of an edit that
 ends without being sent (a turn began under it), which becomes a plain draft. The one rule is `slash::escaped`: for
 every message the composer can send, `classify(escaped(m))` is that message. The texts it cannot write are the single
 lines that are `//` and a word of ASCII letters, with or without more text after white space (`//new`, `//help me`), and
 a bare `//`: the line rule takes one slash from each of them as typed, and a third slash makes a different message
 (`///new` is sent as it is, which is not `//new`), so no composer text sends one of them literally, and the composer
 never makes one. Lines recalled with ↑ from the history are the lines as typed, and an edit of an earlier message holds
-the message itself, which its Enter always sends as it is.
+the message itself, which its `enter` always sends as it is.
 
 An edit of an earlier message (the branch's composer) is always a message: its text is what the branch will say.
 
@@ -549,7 +549,7 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   message**, `!env` and `!echo $SECRET` included: a secret a command prints is a secret the model reads. The `policy`
   entry still records only the model's allow-list names.
 - **Terminal, input and stopping.** Standard input is closed (`/dev/null`): a command that reads input gets end-of-file
-  at once, and the chat's keys never reach it. Esc or Ctrl-C on a running line, a quit signal, and the 600 s bound end the
+  at once, and the chat's keys never reach it. `esc` or `ctrl+c` on a running line, a quit signal, and the 600 s bound end the
   command's whole process group: SIGTERM first, then SIGKILL after the grace period (2 s, `LocalExecutor`'s default)
   if the group is still there; no other signal is forwarded to it. The group is a process group, not a session: the
   command keeps the chat's controlling terminal, so a program that opens `/dev/tty` itself can read it while the chat
@@ -561,17 +561,17 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   not start the draft (`hello` and then `!ls` on the next line) is part of a message. Only an edit of an earlier turn's
   message can begin with `!` (its text is always a message); when that text comes back to the composer as a draft (the
   edit ended by something other than you, or the line recalled from the history) it gets that one leading space, so
-  Enter sends it again as a message and never runs it.
+  `enter` sends it again as a message and never runs it.
 - **On screen.** The command is echoed as `! COMMAND` (not as a `›` prompt: it is not a message), then its output
-  indented by two (neutralised like a tool's output: a control byte is shown as a visible symbol, `␛` for Esc, so an
+  indented by two (neutralised like a tool's output: a control byte is shown as a visible symbol, `␛` for `esc`, so an
   escape sequence is text and runs nothing, and a line is cut at the width), then one ending row: `✓ exit 0`, `✗ exit
   N`, `✗ killed by signal N`, `! timed out after T` or `◌ cancelled`, with the time when it took a second or more. At
   most 16 output rows are drawn, the first 8 and the last 7 with `… N rows not shown · the model reads B bytes` between
   (`B` is the length of the output the core kept, which is all the model reads, up to the 30,000-byte bound; a screen
   too narrow for the bytes keeps `… N rows not shown`). While it runs the live row reads `! COMMAND  3s` (the seconds
-  count from the first one) and the status says `esc stop`. A draft that Enter would run (a `!` with a command after
+  count from the first one) and the status says `esc stop`. A draft that `enter` would run (a `!` with a command after
   it, on one line) shows `shell line · runs as a command, not sent to the model` in the hint row; `!` alone and a
-  draft of several lines show none, as Enter refuses them.
+  draft of several lines show none, as `enter` refuses them.
 - **Journal and the model.** The command is a `command` entry (command, how it ended, the bounded output), written
   synced after it ends, also when it was cancelled (with what it printed until then). It is no tool call and never an
   orphan `tool` message: the next request carries it inside the user message that opens the next turn, as one note
@@ -599,11 +599,11 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   could not be written ends the same way, and its row ends with which of them the model does not read and what to do about it.
 - **While a turn or a command runs.** A `!` line follows the rule a message follows: it is queued under the composer
   (`↳ !git status · queued`), in order with the messages queued beside it, and each goes when the one before it has
-  ended on its own. Esc or Ctrl-C stops the running command or turn, and what was queued comes back to the composer as
+  ended on its own. `esc` or `ctrl+c` stops the running command or turn, and what was queued comes back to the composer as
   typed (a `!` line raw, as typed; a message with its escape), so nothing runs unseen; ↑ takes the last queued line
   back. Slash commands are never queued: beside a running command they answer at once, and the busy ones are refused, as
-  beside a turn. Esc ends the command's whole process group, as above, and records it as cancelled.
-- **The message after a stopped answer.** The text of an answer you stopped with Esc is journaled as it arrived, and the
+  beside a turn. `esc` ends the command's whole process group, as above, and records it as cancelled.
+- **The message after a stopped answer.** The text of an answer you stopped with `esc` is journaled as it arrived, and the
   next message carries it: the request lists the answer as the model's own, then one user message that opens with a line
   from you ("I stopped your last answer before you had finished it; it ends where I stopped it.") and holds your text
   after a blank line. A tool call the answer had begun is not carried (its arguments may be cut in the middle, and a call
@@ -615,7 +615,7 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   answer a server cut or broke on its own is not one you stopped, and is not carried.
 - **A line that goes the moment a turn ends.** A turn's end is drawn a moment before the turn's task has returned the
   session, and the next queued line goes in between: a `!` line is held until the session is back and then runs, never
-  refused as busy, as a message is. Esc in that moment drops the held line unsent and marks the turn stopped, and what was
+  refused as busy, as a message is. `esc` in that moment drops the held line unsent and marks the turn stopped, and what was
   queued behind it comes back to the composer; a quit ends the chat once the turn has returned, with a `not_sent` row for
   the held line. A turn that ends in a refusal sends nothing: every line queued behind it, a `!` line with its `!`, comes
   back to the composer.
@@ -631,14 +631,14 @@ While the composer holds a `/` and ASCII letters and nothing else, the hint row 
 offer, in the same row and the same style as the key hints:
 
 - the names that start with the letters (`/` alone: all of them), cut whole from the end with `…` when they do not fit;
-- one name, with what it does and `tab complete`: Tab writes the name out, with a space after it when it takes an
+- one name, with what it does and `tab complete`: `tab` writes the name out, with a space after it when it takes an
   argument;
 - no name starts with them but one is within two edits, and three or more letters are typed: `did you mean /sessions`.
-  Tab does nothing with it: a suggestion is never written into the composer. One or two letters that start no name
+  `tab` does nothing with it: a suggestion is never written into the composer. One or two letters that start no name
   (`/x`) offer nothing: they are within two edits of most names, so a name offered for them would be a guess. The
-  refusal after Enter has the whole word and keeps suggesting.
+  refusal after `enter` has the whole word and keeps suggesting.
 
-Several names and a suggestion are never completed by Tab, so what the row shows is what Tab does. The hint row keeps the
+Several names and a suggestion are never completed by `tab`, so what the row shows is what `tab` does. The hint row keeps the
 status line on its right where both fit. Nothing is offered while an edit's text is in the composer, or for text that is
 not a `/` and letters.
 
@@ -646,7 +646,7 @@ not a `/` and letters.
 
 Typing `@` at the start of a word offers the files of the work folder in the hint row, in the same row and the same
 style as the slash completion. It completes a path and nothing more: **the prompt that is sent is the composer's text,
-byte for byte**, and a path is written into it only by Tab, never by Enter. tongs attaches no file content to it; the
+byte for byte**, and a path is written into it only by `tab`, never by `enter`. tongs attaches no file content to it; the
 model reads the file with its own `read` tool, as it would for a path you typed. How far "what the composer shows is
 what is sent" holds is in "What is left out" below.
 
@@ -657,17 +657,17 @@ what is sent" holds is in "What is left out" below.
 - **The match.** A file matches when the query's characters, lower-cased, appear in the path's lower-cased characters in
   order, not necessarily next to each other (a subsequence of the relative path). The empty query matches every file.
   The matches are ordered by the number of characters in the path, fewest first, then by the path's bytes, so the order
-  depends on neither the walk nor a hash. The row shows the first match with its place (`1/7`); Ctrl-N and Ctrl-P move
+  depends on neither the walk nor a hash. The row shows the first match with its place (`1/7`); `ctrl+n` and `ctrl+p` move
   to the next and the previous and stop at the ends. The matches are computed when the word or the list changes, not at
   each frame. The pick follows the path, not the place: a list that arrives equal to the one on screen changes nothing,
   and a different list keeps the pick on the same path wherever it now stands among the matches, or goes to the first
   match when the path is gone.
 - **What is written.** The path as listed, relative to the work folder and `/`-separated, in place of the word (the `@`
-  goes with it). A path with white space in it is written in double quotes. Tab writes the match the row shows; the row
-  says `tab insert` only when that changes the text. **Enter does not write the path: it sends the text as it stands,
-  the word as typed**, with the row open or not, so one Enter never rewrites the draft and a held Enter (a session
-  opening) is a new line where text follows it and a bell where none does, as with no row. Esc closes the row and leaves
-  what you typed: it opens again at the next change of the word. While a turn runs, Esc is still the stop, and the row
+  goes with it). A path with white space in it is written in double quotes. `tab` writes the match the row shows; the row
+  says `tab insert` only when that changes the text. **`enter` does not write the path: it sends the text as it stands,
+  the word as typed**, with the row open or not, so one `enter` never rewrites the draft and a held `enter` (a session
+  opening) is a new line where text follows it and a bell where none does, as with no row. `esc` closes the row and leaves
+  what you typed: it opens again at the next change of the word. While a turn runs, `esc` is still the stop, and the row
   stays.
 - **What is left out.** A name the composer cannot hold as it is (a control character, a bidirectional override, a
   double quote, text that is not in Unicode normal form C) is not offered and is never changed into another name; nor is
@@ -677,7 +677,7 @@ what is sent" holds is in "What is left out" below.
   joiner and non-joiner (U+200D, U+200C) stay allowed, because emoji sequences and several scripts spell words with
   them. Names that are not UTF-8, symbolic links, named pipes, sockets and devices, and folders that could not be read
   are not offered either. The row counts them (`3 left out`) and says `list cut` when a bound stopped the walk. So a
-  path Tab writes is one the composer can show; the claim goes no further than that list: a character outside it that
+  path `tab` writes is one the composer can show; the claim goes no further than that list: a character outside it that
   draws nothing (a variation selector, another format character) is not caught, and text you type or paste is the
   composer's text as you made it.
 - **The walk.** The first `@` of a chat asks the chat to walk the folder, once, off the UI's thread; the row says
@@ -699,8 +699,8 @@ what is sent" holds is in "What is left out" below.
 
 ## The prompt history
 
-Up and Down at the first and last line of the composer recall earlier prompts, those of earlier chats in the same
-folder too. Ctrl-R searches them.
+`↑` and `↓` at the first and last line of the composer recall earlier prompts, those of earlier chats in the same
+folder too. `ctrl+r` searches them.
 
 - **What is kept.** Each line that is sent or run (a message, a queued message, a `!` shell line, a command that ran) is
   appended to a file of the project's folder, once: a line that repeats the one before it, and a line that was refused, are not. **The text
@@ -730,28 +730,28 @@ folder too. Ctrl-R searches them.
 - **The file is read once**, at the start of the chat, off the UI's thread: the earlier prompts are the oldest entries of
   the composer's history, and a read that lands after you have walked back keeps the walk on the same entry. Each prompt
   read goes through the composer's own normalisation before it can be recalled (a control character is dropped, a tab
-  is four spaces, a line break is one new line, a prompt of nothing is not an entry), so Up then Enter cannot send what
+  is four spaces, a line break is one new line, a prompt of nothing is not an entry), so `↑` then `enter` cannot send what
   typing could not have put in the composer. A file that cannot be read puts the reason in a row, and this chat's own
   prompts are still recalled.
-- **While it is read.** The read is a phase: not asked, being read, read, or failed. Up (or Ctrl-R) pressed while it is
+- **While it is read.** The read is a phase: not asked, being read, read, or failed. `↑` (or `ctrl+r`) pressed while it is
   being read finds no prompt yet and the hint row says `reading earlier prompts…` (`reading…` where the row is narrow),
   instead of nothing. **The key is not applied when the read lands**: nothing moves under you; press it again. A read
   that failed ends the phase, with its reason in a row.
-- **Ctrl-R, the search.** Ctrl-R opens an incremental search through the history, newest first; the hint row says
-  `search QUERY  n/m  ^R older  ⏎ take  esc back`. Typing narrows (the match is a case-insensitive substring search, Korean letters composed, from the
-  newest prompt again), Backspace removes the last character, Ctrl-R again steps to the next older match and stops at the
-  oldest, Enter takes the match into the composer with the caret at its end and sends nothing, and Esc or Ctrl-C puts back
-  exactly what you had typed, with the caret where it was, and the walk of Up and Down where it was. Every other key
-  does nothing while the search is open (a paste rings the bell: the query is typed), except Shift-Tab, which is the
-  chat's key and moves the permission mode (`docs/permissions.md`) without touching the search. A quit (Ctrl-D), the stop of a
-  running turn and the editor key wait for the search to end; Esc and Ctrl-C end it. With no history, Ctrl-R rings the
-  bell. A recall never loses your draft: Down past the newest prompt brings it back, with the caret where it stood, after
+- **`ctrl+r`, the search.** `ctrl+r` opens an incremental search through the history, newest first; the hint row says
+  `search QUERY  n/m  ctrl+r older  enter take  esc back`. Typing narrows (the match is a case-insensitive substring search, Korean letters composed, from the
+  newest prompt again), `backspace` removes the last character, `ctrl+r` again steps to the next older match and stops at the
+  oldest, `enter` takes the match into the composer with the caret at its end and sends nothing, and `esc` or `ctrl+c` puts back
+  exactly what you had typed, with the caret where it was, and the walk of `↑` and `↓` where it was. Every other key
+  does nothing while the search is open (a paste rings the bell: the query is typed), except `shift+tab`, which is the
+  chat's key and moves the permission mode (`docs/permissions.md`) without touching the search. A quit (`ctrl+d`), the stop of a
+  running turn and the editor key wait for the search to end; `esc` and `ctrl+c` end it. With no history, `ctrl+r` rings the
+  bell. A recall never loses your draft: `↓` past the newest prompt brings it back, with the caret where it stood, after
   a search that was taken as well. A recalled prompt that is changed is yours too: the draft waits under it, and is the
-  composer's text again once that prompt is sent or cleared with Ctrl-C, or at Down in an empty composer. After a command that opens a
+  composer's text again once that prompt is sent or cleared with `ctrl+c`, or at `↓` in an empty composer. After a command that opens a
   menu it comes back when the menu closes. A change that is not the search's (the messages of a stopped turn given back to the
-  composer, a text put in, a clear) ends the search first, as Esc does, and is made in the draft: with a search open when
+  composer, a text put in, a clear) ends the search first, as `esc` does, and is made in the draft: with a search open when
   a stop lands, the queued messages come back in front of the draft you had, and the match the search showed is not
-  taken for it. One exception to "Ctrl-C ends it": a second Ctrl-C while a stop is landing ends the chat once the run
+  taken for it. One exception to "`ctrl+c` ends it": a second `ctrl+c` while a stop is landing ends the chat once the run
   has ended, with a search open as with none (the same force quit as ever).
 
 ### The keys of the `@` row and the search
@@ -759,39 +759,39 @@ folder too. Ctrl-R searches them.
 | key | what it does |
 |---|---|
 | `@` (typed) | opens the file row at a word start |
-| Tab | writes the picked path while the `@` row is open; otherwise completes a slash command |
-| Enter | sends, with the `@` row open too: it never writes the path |
-| Esc | closes the `@` row while no turn runs; stops the turn while one runs; closes a search |
-| Ctrl-N, Ctrl-P | pick the next or the previous match of the `@` row |
-| Ctrl-R | opens the history search |
+| `tab` | writes the picked path while the `@` row is open; otherwise completes a slash command |
+| `enter` | sends, with the `@` row open too: it never writes the path |
+| `esc` | closes the `@` row while no turn runs; stops the turn while one runs; closes a search |
+| `ctrl+n`, `ctrl+p` | pick the next or the previous match of the `@` row |
+| `ctrl+r` | opens the history search |
 
-Held keys (a session opening): Tab, Shift-Tab, Ctrl-N, Ctrl-P and Ctrl-R are keys the composer's own table does not
-bind, so a draft made of held keys leaves them out, as it leaves out Ctrl-G.
+Held keys (a session opening): `tab`, `shift+tab`, `ctrl+n`, `ctrl+p` and `ctrl+r` are keys the composer's own table does not
+bind, so a draft made of held keys leaves them out, as it leaves out `ctrl+g`.
 
 ## Held keys and paste
 
 - Keys typed while the chat cannot take them (a session opening, a move being drawn) wait, and come back as the person's
   draft if what they waited for does not happen; a command line is a draft like any other text. When what they waited
-  for does happen, a message is sent to the session that opened, as before, and **an Enter that would run a command is
-  not replayed**: the line stays in the composer, and a command is run only by an Enter pressed on the screen you saw.
-  **Nothing held after that Enter is sent either**: from it on what was held is a draft. The rest is typed after the
-  line, and each later Enter is a new line where text follows it and nothing where none does, so `/quit`, Enter,
-  `hello`, Enter leaves the two lines in the composer and never sends `/quit` and `hello` as one message. What was held
-  before the command (`hello`, Enter, `/quit`, Enter) is sent as it always was, and only the command stays.
-- **In a draft, an Esc or Ctrl-C held back is a stop, replayed against the screen as it stands when it is replayed, in
-  order.** The keys that follow a kept-back command's Enter are a draft, and so are all the held keys when what they
-  waited for does not happen. A held Esc or Ctrl-C stops the turn that runs by then, whether one started before the held
-  keys or an earlier held message started it (`hello`, Enter, Esc stops the turn `hello` started, with or without a
+  for does happen, a message is sent to the session that opened, as before, and **an `enter` that would run a command is
+  not replayed**: the line stays in the composer, and a command is run only by an `enter` pressed on the screen you saw.
+  **Nothing held after that `enter` is sent either**: from it on what was held is a draft. The rest is typed after the
+  line, and each later `enter` is a new line where text follows it and nothing where none does, so `/quit`, `enter`,
+  `hello`, `enter` leaves the two lines in the composer and never sends `/quit` and `hello` as one message. What was held
+  before the command (`hello`, `enter`, `/quit`, `enter`) is sent as it always was, and only the command stays.
+- **In a draft, an `esc` or `ctrl+c` held back is a stop, replayed against the screen as it stands when it is replayed, in
+  order.** The keys that follow a kept-back command's `enter` are a draft, and so are all the held keys when what they
+  waited for does not happen. A held `esc` or `ctrl+c` stops the turn that runs by then, whether one started before the held
+  keys or an earlier held message started it (`hello`, `enter`, `esc` stops the turn `hello` started, with or without a
   kept-back `/quit` between them). When no turn runs by then it is dropped: it clears no draft and quits nothing.
-  Ctrl-D and Ctrl-O held back are dropped there, and a held `Ctrl-G` is dropped (see "The editor").
-- **Outside a draft a held key is replayed as typed**, in order, on the screen that has opened: a held Ctrl-C behind
+  `ctrl+d` and `ctrl+o` held back are dropped there, and a held `ctrl+g` is dropped (see "The editor").
+- **Outside a draft a held key is replayed as typed**, in order, on the screen that has opened: a held `ctrl+c` behind
   text clears the text. A quit key typed behind held text waits with it and is judged on the screen it lands on (a
-  Ctrl-D that finds the composer empty ends the chat before the held message is run, and the screen marks that message
+  `ctrl+d` that finds the composer empty ends the chat before the held message is run, and the screen marks that message
   `not_sent`); a quit key before any held text ends the chat as it comes.
-- **A held Enter that goes nowhere rings the bell once.** An Enter that would run a command stays in the composer and is
+- **A held `enter` that goes nowhere rings the bell once.** An `enter` that would run a command stays in the composer and is
   not replayed; when no text follows it there is nothing to start a new line with, so the bell says it was not lost
   silently. One bell covers all the keys dropped from one hold, however many there are.
-- A paste is text in the composer and nothing else: it never runs anything. A pasted `/quit` runs when you press Enter,
+- A paste is text in the composer and nothing else: it never runs anything. A pasted `/quit` runs when you press `enter`,
   because it is one line that parses as a command; a pasted draft of several lines is a message.
 
 ## Running tongs from another program
@@ -842,18 +842,19 @@ and each is a flag, a config key and a line that says what happened.
   --save` of such a server; the entry's own `effort_field` or `budget_field` always wins over a fact), is the one engine that asks for
   something when no effort is set
   anywhere (no flag, no engine `effort`, no file `effort`): `medium`, 4096 tokens, said once on standard error for `tongs run`
-  (and not with `--quiet`) and as a row at the start of a chat: `budget 4096 (medium, unconfirmed; --effort max lifts it)`
+  (and not with `--quiet`) and in the last line of a chat's `/config`: `budget 4096 (medium, unconfirmed; --effort max lifts it)`
+  (`/config` names what the open session sends: a reopened one that kept another budget has `budget 16384`, and one that sends none has `no thinking budget is sent`)
   (naming the configured `budget_field` when set, and noting `/props` or saved facts where the start learned from them, never claiming the server confirmed it). When the entry declares no field and none of those says it (no `/props` document, no
   `reasoning_budget` in it, or a word tongs does not read, and no kept fact), a start of the chat or of `tongs run PROMPT`
   probes the server once, before its first turn, by one request of one answer token that carries `reasoning_budget` (10 seconds
-  at most; with an effort asked for a busy server is asked again for at most 75, `docs/servers.md`). A 2xx is kept as an unconfirmed probed fact, so no later start probes again, and requests ask for the budget with one row,
-  `thinking_budget_asked: …`, stating plainly that 2xx gives no sign the server read the field; a 400 or 422 is kept
+  at most; with an effort asked for a busy server is asked again for at most 75, `docs/servers.md`). A 2xx is kept as an unconfirmed probed fact, so no later start probes again, and requests ask for the budget, said once as
+  `thinking_budget_asked: …`, stating plainly that 2xx gives no sign the server read the field; the chat says it in the last line of `/config`, not at its start, and `tongs run` on standard error. A 400 or 422 is kept
   as the fact `refused`, nothing is sent, and one row says so, `thinking_budget_refused: …`; any other answer or none keeps
   nothing, sends nothing and says `thinking_budget_unknown: …`, and the next start probes again. It never fails a start
   that asked for no effort; one that did ends as `effort_unsettled` where the cause may pass (exit 75, or 69 when the server is gone or
   the quota is spent), and after a 400, 401, 403, 404 or 422 as `bad_value` (exit 64), or `config_bad_value` (exit 78) for
   the engine entry's `effort`. A
-  start with a kept fact probes nothing and carries no `thinking_budget_asked` row, and a reopened session (`-c`,
+  start with a kept fact probes nothing and says no `thinking_budget_asked`, and a reopened session (`-c`,
   `--session`) does not probe either, so no probe completion request is sent before its resumed request; only one whose last
   request carried a budget though no fact is kept (it could not be written, or its file is gone) probes again as a first start does; a server that settles nothing then ends it as `effort_unsettled`. `TONGS_ASK_BUDGET=off` or `"ask_budget": "off"`
   turns the probe off: no budget is sent, one row says so as `thinking_budget_unknown: no thinking budget is sent — …`,
@@ -914,7 +915,7 @@ What is not built, and what no test covers. Each is a fact about today's program
 - **No wire break for an engine switch.** A follow-up would make the first request after a switch to another engine a new
   series under a profile that fits it (`Why::Wire`); it is not built, so a `reasoning` rule that the new engine refuses
   is found by the request (see `/model`, "History across models").
-- **`/model NAME<Tab>` does not complete names.** The hint row completes commands only.
+- **`/model NAME<tab>` does not complete names.** The hint row completes commands only.
 - **A reopened session's transcript draws no row for its `engine` entries.** They set the engine, not the picture.
 - **Opening a session whose state directory cannot be written has no test of its own** (see `/model`, "The journal says
   where a session last ran").

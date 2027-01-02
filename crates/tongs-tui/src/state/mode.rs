@@ -1715,7 +1715,7 @@ mod tests {
                     overlay: Overlay::Closed
                 }
             ),
-            "Ctrl-C on a card asks the stop and takes the card: {run:?}"
+            "ctrl+c on a card asks the stop and takes the card: {run:?}"
         );
         let (mode, asked, _) = Mode::Running(run).ask(card(2), Mono(10));
         assert_eq!(

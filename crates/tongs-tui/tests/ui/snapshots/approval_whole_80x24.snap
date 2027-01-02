@@ -3,28 +3,28 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 tongs · Change this file?  src/lexer.rs  +37 −2              ↑↓ scroll  esc back
 
-     60 │ +    let t19 = self.take_while(|c| c.is_alphanumeric());
-     61 │ +    let t20 = self.take_while(|c| c.is_alphanumeric());
-     62 │ +    let t21 = self.take_while(|c| c.is_alphanumeric());
-     63 │ +    let t22 = self.take_while(|c| c.is_alphanumeric());
-     64 │ +    let t23 = self.take_while(|c| c.is_alphanumeric());
-     65 │ +    let t24 = self.take_while(|c| c.is_alphanumeric());
-     66 │ +    let t25 = self.take_while(|c| c.is_alphanumeric());
-     67 │ +    let t26 = self.take_while(|c| c.is_alphanumeric());
-     68 │ +    let t27 = self.take_while(|c| c.is_alphanumeric());
-     69 │ +    let t28 = self.take_while(|c| c.is_alphanumeric());
-     70 │ +    let t29 = self.take_while(|c| c.is_alphanumeric());
-     71 │ +    let t30 = self.take_while(|c| c.is_alphanumeric());
-     72 │ +    let t31 = self.take_while(|c| c.is_alphanumeric());
-     73 │ +    let t32 = self.take_while(|c| c.is_alphanumeric());
-     74 │ +    let t33 = self.take_while(|c| c.is_alphanumeric());
-     75 │ +    let t34 = self.take_while(|c| c.is_alphanumeric());
-     76 │ +    let t35 = self.take_while(|c| c.is_alphanumeric());
-     77 │ +    // A comment long enough to be wider than any screen this card is
-            drawn on, so the whole view wraps it whole.
-  41    │ -    todo!()
-  42    │ -    unreachable!()
-y allow once   n reject                                              22-42 of 45
+  61 +     let t20 = self.take_while(|c| c.is_alphanumeric());
+  62 +     let t21 = self.take_while(|c| c.is_alphanumeric());
+  63 +     let t22 = self.take_while(|c| c.is_alphanumeric());
+  64 +     let t23 = self.take_while(|c| c.is_alphanumeric());
+  65 +     let t24 = self.take_while(|c| c.is_alphanumeric());
+  66 +     let t25 = self.take_while(|c| c.is_alphanumeric());
+  67 +     let t26 = self.take_while(|c| c.is_alphanumeric());
+  68 +     let t27 = self.take_while(|c| c.is_alphanumeric());
+  69 +     let t28 = self.take_while(|c| c.is_alphanumeric());
+  70 +     let t29 = self.take_while(|c| c.is_alphanumeric());
+  71 +     let t30 = self.take_while(|c| c.is_alphanumeric());
+  72 +     let t31 = self.take_while(|c| c.is_alphanumeric());
+  73 +     let t32 = self.take_while(|c| c.is_alphanumeric());
+  74 +     let t33 = self.take_while(|c| c.is_alphanumeric());
+  75 +     let t34 = self.take_while(|c| c.is_alphanumeric());
+  76 +     let t35 = self.take_while(|c| c.is_alphanumeric());
+  77 +     // A comment long enough to be wider than any screen this card is dra
+       wn on, so the whole view wraps it whole.
+  41 -     todo!()
+  42 -     unreachable!()
+  78   }
+y allow once   n reject                                              22-42 of 44
 --
 cursor (74, 23) hidden
 
@@ -33,27 +33,27 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..5) accent+bold [5..8) faint [8..25) bold [27..39) code [41..44) ok [45..47) error+bold [64..70) ash [76..80) ash
- 2: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 3: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 4: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 5: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 6: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 7: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 8: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 9: [2..7) ash [7..9) faint [9..66) ok+bg:add
-10: [2..7) ash [7..9) faint [9..66) ok+bg:add
-11: [2..7) ash [7..9) faint [9..66) ok+bg:add
-12: [2..7) ash [7..9) faint [9..66) ok+bg:add
-13: [2..7) ash [7..9) faint [9..66) ok+bg:add
-14: [2..7) ash [7..9) faint [9..66) ok+bg:add
-15: [2..7) ash [7..9) faint [9..66) ok+bg:add
-16: [2..7) ash [7..9) faint [9..66) ok+bg:add
-17: [2..7) ash [7..9) faint [9..66) ok+bg:add
-18: [2..7) ash [7..9) faint [9..66) ok+bg:add
-19: [2..7) ash [7..9) faint [9..80) ok+bg:add
-20: [10..11) bg:add [11..55) ok+bg:add
-21: [2..7) ash [7..9) faint [9..22) error+bg:del+bold
-22: [2..7) ash [7..9) faint [9..29) error+bg:del+bold
+ 2: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+ 3: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+ 4: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+ 5: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+ 6: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+ 7: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+ 8: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+ 9: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+10: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+11: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+12: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+13: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+14: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+15: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+16: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+17: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..62) bg:add
+18: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..80) ash+bg:add+italic
+19: [5..7) bg:add [7..47) ash+bg:add+italic
+20: [2..5) ash [5..7) error+bg:del+bold [7..11) bg:del [11..16) code+bg:del [16..18) bg:del
+21: [2..5) ash [5..7) error+bg:del+bold [7..11) bg:del [11..23) code+bg:del [23..25) bg:del
+22: [2..7) ash
 23: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [69..80) ash
 
 == styles, light ==
@@ -61,25 +61,25 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..5) accent+bold [5..8) faint [8..25) bold [27..39) code [41..44) ok [45..47) error+bold [64..70) ash [76..80) ash
- 2: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 3: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 4: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 5: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 6: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 7: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 8: [2..7) ash [7..9) faint [9..66) ok+bg:add
- 9: [2..7) ash [7..9) faint [9..66) ok+bg:add
-10: [2..7) ash [7..9) faint [9..66) ok+bg:add
-11: [2..7) ash [7..9) faint [9..66) ok+bg:add
-12: [2..7) ash [7..9) faint [9..66) ok+bg:add
-13: [2..7) ash [7..9) faint [9..66) ok+bg:add
-14: [2..7) ash [7..9) faint [9..66) ok+bg:add
-15: [2..7) ash [7..9) faint [9..66) ok+bg:add
-16: [2..7) ash [7..9) faint [9..66) ok+bg:add
-17: [2..7) ash [7..9) faint [9..66) ok+bg:add
-18: [2..7) ash [7..9) faint [9..66) ok+bg:add
-19: [2..7) ash [7..9) faint [9..80) ok+bg:add
-20: [10..11) bg:add [11..55) ok+bg:add
-21: [2..7) ash [7..9) faint [9..22) error+bg:del+bold
-22: [2..7) ash [7..9) faint [9..29) error+bg:del+bold
+ 2: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+ 3: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+ 4: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+ 5: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+ 6: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+ 7: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+ 8: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+ 9: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+10: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+11: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+12: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+13: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+14: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+15: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+16: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+17: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..62) bg:add
+18: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..80) ash+bg:add+italic
+19: [5..7) bg:add [7..47) ash+bg:add+italic
+20: [2..5) ash [5..7) error+bg:del+bold [7..11) bg:del [11..16) function+bg:del [16..18) bg:del
+21: [2..5) ash [5..7) error+bg:del+bold [7..11) bg:del [11..23) function+bg:del [23..25) bg:del
+22: [2..7) ash
 23: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [69..80) ash

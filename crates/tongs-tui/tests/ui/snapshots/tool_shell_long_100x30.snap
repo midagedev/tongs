@@ -11,7 +11,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                     raise SystemExit(f"missing: {old}")
                 s = s.replace(old, new)
             open(p, "w").write(s)
-        … +12 more lines · ctrl-x shows the call
+        … 12 more lines · ctrl+x shows all
 
 Applied.
 
@@ -30,7 +30,7 @@ Applied.
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ›
-  / commands  ^D quit  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions
+  / commands  ? keys
 --
 cursor (2, 28)
 
@@ -47,10 +47,10 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  7: [8..55) code
  8: [8..39) code
  9: [8..33) code
-10: [8..48) ash
+10: [8..42) ash
 27: [0..100) faint
 28: [0..2) accent+bold
-29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [55..63) ash
+29: [4..12) ash [16..20) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -65,7 +65,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  7: [8..55) code
  8: [8..39) code
  9: [8..33) code
-10: [8..48) ash
+10: [8..42) ash
 27: [0..100) faint
 28: [0..2) accent+bold
-29: [4..12) ash [17..21) ash [25..29) ash [34..41) ash [46..50) ash [55..63) ash
+29: [4..12) ash [16..20) ash

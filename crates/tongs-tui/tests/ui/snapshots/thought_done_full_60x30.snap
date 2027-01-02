@@ -30,7 +30,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ╺▗ working (4s) ────────────────────────────────────────────
 ›
-  esc stop  ^T tree
+  esc stop  ctrl+t tree
 --
 cursor (2, 28)
 
@@ -40,4 +40,4 @@ cursor (2, 28)
  3: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
 27: [0..2) accent [3..4) Rgb(255, 196, 107) [4..5) Rgb(255, 235, 200) [5..6) Rgb(255, 196, 107) [6..10) accent [11..15) ash [16..18) Rgb(232, 98, 44) [18..20) Rgb(194, 65, 42) [20..24) Rgb(160, 64, 42) [24..26) Rgb(194, 65, 42) [26..28) Rgb(232, 98, 44) [28..30) accent [30..31) Rgb(255, 196, 107) [31..32) Rgb(255, 235, 200) [32..33) accent [33..34) Rgb(194, 65, 42) [34..60) faint
 28: [0..2) faint
-29: [6..10) ash [15..19) ash
+29: [6..10) ash [19..23) ash
