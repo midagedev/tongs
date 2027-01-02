@@ -5,7 +5,7 @@ use crate::layout::{Cell, more, span};
 use crate::meter::{at_most, format_tokens};
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
-use crate::width::clean;
+use crate::width::{clean, display_width};
 
 const CARD_ROWS: u16 = 3;
 
@@ -285,31 +285,36 @@ impl SessionsModel {
             facts
         };
         let parts = [clean(&card.folder), clean(&card.model), age(card.age_secs)];
-        let (all, no_folder, time) = (
-            facts_of(&parts),
-            facts_of(&parts[1..]),
-            facts_of(&parts[2..]),
-        );
+        let (all, no_folder) = (facts_of(&parts), facts_of(&parts[1..]));
         let prices = Self::prices(card, palette, selected);
         let width = buf.width();
         let more_than_a_word = prices.get(..prices.len().saturating_sub(2)).unwrap_or(&[]);
-        let pairs = [
-            (&all, more_than_a_word),
-            (&no_folder, prices.as_slice()),
-            (&time, prices.as_slice()),
-        ];
+        let pairs = [(&all, more_than_a_word), (&no_folder, prices.as_slice())];
         let beside = pairs.into_iter().find_map(|(facts, prices)| {
             prices
                 .iter()
                 .find(|price| facts.width() + price.width() + 2 <= width)
-                .map(|price| (facts, Some(price)))
+                .map(|price| (facts.clone(), Some(price)))
         });
-        let alone = [&all, &no_folder]
-            .into_iter()
-            .find(|facts| facts.width() <= width)
-            .unwrap_or(&time);
-        let (facts, price) = beside.unwrap_or((alone, None));
-        put_card_row(buf, y + 1, facts, price, selected, space_style, palette);
+        // WHY: the mark alone is the price's shortest form, so the model is cut no more than it must be.
+        let shortest = prices.last();
+        let alone = || {
+            [&all, &no_folder]
+                .into_iter()
+                .find(|facts| prices.is_empty() && facts.width() <= width)
+                .map(|facts| (facts.clone(), None))
+        };
+        let (facts, price) = beside.or_else(alone).unwrap_or_else(|| {
+            let [_, model, time] = &parts;
+            let beside_model =
+                2 + display_width(time) + 3 + shortest.map_or(0, |price| price.width() + 2);
+            let room = width.saturating_sub(beside_model);
+            let model = Line::styled(model, Style::DEFAULT).truncated(room).plain();
+            let facts = facts_of(&[model, time.clone()]);
+            let price = shortest.filter(|price| facts.width() + price.width() + 2 <= width);
+            (facts, price)
+        });
+        put_card_row(buf, y + 1, &facts, price, selected, space_style, palette);
     }
 
     pub(crate) fn draw(&self, buf: &mut Buffer, palette: Palette) {
@@ -938,6 +943,40 @@ mod tests {
                     "{width} columns: the folder fits beside the short price: {row:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_long_model_is_cut_with_a_mark_and_the_time_stays_whole() {
+        let long = SessionCard {
+            model: "qwen3.8-27b-instruct-q4km".to_owned(),
+            ..card(1, "fix the parser", 10_900, 7_700)
+        };
+        let unpriced = SessionCard {
+            price: Price::default(),
+            ..long.clone()
+        };
+        for (card, width) in [&long, &unpriced]
+            .into_iter()
+            .flat_map(|card| (16..=60).map(move |width| (card, width)))
+        {
+            let list = SessionsModel::new(vec![card.clone()]);
+            let row = screen(&list, width, 10).swap_remove(3);
+            let said = row
+                .trim_start()
+                .split(" · ")
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            assert!(row.contains("3 h ago"), "{width} columns: {row:?}");
+            assert!(
+                row.contains("qwen3.8-27b-instruct-q4km") || said.ends_with('…'),
+                "{width} columns: {row:?}"
+            );
+            assert!(
+                width < 24 || row.contains("qwen"),
+                "{width} columns: {row:?}"
+            );
         }
     }
 }
