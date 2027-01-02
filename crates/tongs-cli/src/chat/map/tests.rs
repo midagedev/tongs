@@ -1289,8 +1289,8 @@ fn a_new_file_is_all_added_and_a_call_the_core_would_refuse_says_why_there_is_no
     assert!(
         matches!(
             card.as_slice(),
-            [UiEvent::ApprovalRequested { ask: Ask::Other { summary }, .. }]
-                if summary == "change src/lib.rs · no diff: old_text is not in the file"
+            [UiEvent::ApprovalRequested { ask: Ask::Diff { path, diff }, guard: Some(guard), .. }]
+                if path == "src/lib.rs" && diff.is_empty() && guard == "no diff: old_text is not in the file"
         ),
         "no diff of a guess, and why: {card:?}"
     );

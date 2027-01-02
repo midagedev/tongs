@@ -13,11 +13,12 @@ use crate::sessions::{hints, put_pair};
 use crate::style::{Color, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{
-    clean, clean_cow, display_width, fit_ending_path, path_tail, prefix_and_width, prefix_within,
-    suffix_within, wrap_words,
+    clean, clean_cow, display_width, prefix_and_width, prefix_within, suffix_within, wrap_words,
 };
 
 pub(crate) const ARM_MS: u64 = 400;
+
+pub const ANY_CALL: &str = "any call of this tool";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arm {
@@ -31,10 +32,12 @@ pub(crate) enum CardView {
     Whole { top: usize },
 }
 
+// WHY: an always stands for calls that were not seen, so it is offered only where all it rests on is on screen uncut:
+// the subject, each warning and what it covers. A part of any of them is not enough.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sight {
-    Named,
-    Unnamed,
+    Whole,
+    Partial,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +139,7 @@ impl Approval {
             | KeyCode::Backspace
             | KeyCode::Delete
             | KeyCode::Esc => {
-                let sight = whole_sight(self, rows);
+                let sight = whole_sight(self, (*top).min(max), (cols, rows), palette);
                 return self.card_key(view, key, at, sight);
             }
         };
@@ -193,7 +196,7 @@ impl Approval {
 
     fn choices(&self, sight: Sight) -> Vec<Decision> {
         let mut out = vec![Decision::AllowOnce];
-        if self.always.is_some() && sight == Sight::Named {
+        if self.always.is_some() && sight == Sight::Whole {
             out.push(Decision::AllowAlways);
         }
         out.push(Decision::Reject);
@@ -835,7 +838,8 @@ fn holds(text: &str, room: u16) -> bool {
 }
 
 fn is_blank(text: &str) -> bool {
-    text.trim().is_empty() || clean(text).trim().is_empty()
+    text.split_whitespace()
+        .all(|word| display_width(&clean(word)) == 0)
 }
 
 fn from_first_word(text: &str) -> &str {
@@ -861,18 +865,6 @@ fn named_path(path: &str) -> String {
     }
 }
 
-// WHY: a row of indent, or of the signs that stand for tabs and returns, tells one call from another no more than none does.
-fn telling_cells(text: &str) -> u16 {
-    clean(text)
-        .split(|c: char| c.is_whitespace() || ('\u{2400}'..='\u{243f}').contains(&c))
-        .map(display_width)
-        .fold(0, u16::saturating_add)
-}
-
-fn tells(shown: u16, subject: &str) -> bool {
-    shown >= NAME_MIN.min(telling_cells(subject))
-}
-
 fn blank_subject(approval: &Approval) -> Option<&'static str> {
     let (subject, words) = match &approval.ask {
         Ask::Command { command, .. } => (command, "a blank command"),
@@ -894,9 +886,7 @@ fn place_of(approval: &Approval, width: u16, palette: Palette) -> Place {
     let room = width.saturating_sub(BODY_LEAD);
     let fits = match &approval.ask {
         Ask::Command { .. } => head_words(approval, Place::Head, palette).width() <= room,
-        Ask::Mcp { .. } | Ask::Diff { .. } => named_forms(approval, palette)
-            .iter()
-            .any(|form| form.width() <= room),
+        Ask::Mcp { .. } | Ask::Diff { .. } => names_whole(approval, room, palette),
         Ask::Other { .. } => true,
     };
     if fits { Place::Head } else { Place::Row }
@@ -912,6 +902,12 @@ fn named_forms(approval: &Approval, palette: Palette) -> Vec<Line> {
         forms.extend([with_size, short, bare]);
     }
     forms
+}
+
+fn names_whole(approval: &Approval, room: u16, palette: Palette) -> bool {
+    named_forms(approval, palette)
+        .iter()
+        .any(|form| form.width() <= room)
 }
 
 fn short_head(verb: &str, name: &str, palette: Palette) -> Line {
@@ -930,52 +926,27 @@ fn subject(approval: &Approval) -> Option<(&'static str, String)> {
     }
 }
 
-struct Head {
-    line: Line,
-    is_cut: bool,
-    names: bool,
-}
-
-fn head(approval: &Approval, room: u16, body: BodyShown, palette: Palette) -> Head {
+fn head(approval: &Approval, room: u16, body: BodyShown, palette: Palette) -> Line {
     if let Some((verb, name)) = subject(approval) {
-        let names = blank_subject(approval).is_none();
         let forms = named_forms(approval, palette);
         if let Some(line) = forms.into_iter().find(|form| form.width() <= room) {
-            return Head {
-                line,
-                is_cut: false,
-                names,
-            };
+            return line;
         }
         let name_room = room.saturating_sub(display_width(verb) + 2);
         if holds(&name, name_room) {
             let end = format!("…{}", suffix_within(&name, name_room));
-            return Head {
-                line: short_head(verb, &end, palette),
-                is_cut: true,
-                names,
-            };
+            return short_head(verb, &end, palette);
         }
         let end = format!("…{}", suffix_within(&name, room.saturating_sub(1)));
-        return Head {
-            line: Line::styled(&end, palette.style(Role::Code)).truncated(room),
-            is_cut: true,
-            names: names && holds(&name, room.saturating_sub(1)),
-        };
+        return Line::styled(&end, palette.style(Role::Code)).truncated(room);
     }
     match body {
         BodyShown::Some => {
             let place = place_of(approval, room.saturating_add(BODY_LEAD), palette);
-            let question = head_words(approval, place, palette);
-            Head {
-                is_cut: question.width() > room,
-                line: question.truncated(room),
-                names: false,
-            }
+            head_words(approval, place, palette).truncated(room)
         }
         BodyShown::None => {
-            let all = approval.ask.summary();
-            let first = on_one_line(all);
+            let first = on_one_line(approval.ask.summary());
             let what = blank_subject(approval).map_or(first, str::to_owned);
             let verb = match &approval.ask {
                 Ask::Other { .. } => format!("Allow {} ", clean(&approval.tool)),
@@ -987,14 +958,7 @@ fn head(approval: &Approval, room: u16, body: BodyShown, palette: Palette) -> He
             let verb = if has_verb { verb } else { String::new() };
             let mut line = Line::styled(&verb, palette.style(Role::Text).bold());
             line.push_text(&what, palette.style(Role::Code));
-            let is_cut = line.width() > room;
-            let left = room.saturating_sub(display_width(&verb) + u16::from(is_cut));
-            let shown = telling_cells(prefix_within(&what, left));
-            Head {
-                line: line.truncated(room),
-                is_cut,
-                names: blank_subject(approval).is_none() && tells(shown, all),
-            }
+            line.truncated(room)
         }
     }
 }
@@ -1108,24 +1072,22 @@ fn command_rows(text: &str, inner: u16, palette: Palette) -> Vec<Line> {
         .collect()
 }
 
-fn folder_row(approval: &Approval, place: Place, inner: u16, palette: Palette) -> Option<BodyRow> {
-    let words = place_words(approval)?;
-    let dim = palette.style(Role::Dim);
-    let mut line = Line::styled("  ", dim);
-    // WHY: the whole view wraps what the card cuts, and a card that cuts a path keeps its tail, at a `/`.
-    let room = inner.saturating_sub(line.width());
-    let is_cut = place == Place::Row && display_width(&words) > room;
-    let shown = match place {
-        Place::Head => return None,
-        Place::Row => fit_ending_path(&words, room),
-        Place::Whole => words,
+fn folder_rows(approval: &Approval, place: Place, inner: u16, palette: Palette) -> Vec<Line> {
+    let words = match place {
+        Place::Head => None,
+        Place::Row | Place::Whole => place_words(approval),
     };
-    line.push_text(&shown, dim);
-    Some(BodyRow {
-        part: Part::Detail,
-        hung: Hung::flush(line),
-        is_cut,
-    })
+    let dim = palette.style(Role::Dim);
+    let lead = Line::styled("  ", dim);
+    words
+        .iter()
+        .flat_map(|words| wrap_words(words, inner.saturating_sub(lead.width()).max(1)))
+        .map(|part| {
+            let mut line = lead.clone();
+            line.push_text(&part, dim);
+            line
+        })
+        .collect()
 }
 
 fn called_rows(approval: &Approval, place: Place, inner: u16, palette: Palette) -> Vec<Line> {
@@ -1157,6 +1119,8 @@ enum Part {
     Guard,
     Subject,
     Detail,
+    // WHY: the lines of a change, and the arguments where an always covers any call, are what a card may leave out.
+    Rest,
 }
 
 struct Body<'a> {
@@ -1168,13 +1132,6 @@ struct Body<'a> {
 impl Body<'_> {
     fn len(&self) -> usize {
         self.lead.len() + self.diff.as_ref().map_or(0, DiffRows::len)
-    }
-
-    fn guards(&self) -> usize {
-        self.lead
-            .iter()
-            .filter(|row| row.part == Part::Guard)
-            .count()
     }
 
     fn rows(&self, from: usize, count: usize) -> Vec<BodyRow> {
@@ -1264,13 +1221,16 @@ fn whole_body(
                 let part = command_rows(said, command_inner, palette);
                 rows.extend(BodyRow::all(Part::Subject, part));
             }
-            rows.extend(folder_row(approval, place, command_inner, palette));
+            let folder = folder_rows(approval, place, command_inner, palette);
+            rows.extend(BodyRow::all(Part::Detail, folder));
         }
         Ask::Mcp { arguments, .. } => {
             let called = called_rows(approval, place, inner, palette);
             rows.extend(BodyRow::all(Part::Subject, called));
             let arguments = command_rows(arguments, command_inner, palette);
-            rows.extend(BodyRow::all(Part::Detail, arguments));
+            let covers_any = approval.always.as_deref().is_none_or(|it| it == ANY_CALL);
+            let part = if covers_any { Part::Rest } else { Part::Detail };
+            rows.extend(BodyRow::all(part, arguments));
         }
         Ask::Diff { path, diff } => {
             let named = match place {
@@ -1290,10 +1250,15 @@ fn whole_body(
         }
         Ask::Other { summary } => {
             let code = palette.style(Role::Code);
-            let said = wrap_words(&clean(summary), inner)
-                .iter()
-                .map(|part| Line::styled(part, code))
-                .collect();
+            let said = clean(summary);
+            // WHY: a word no row holds, a path most often, starts beside the verb before it, which alone names nothing.
+            let has_long = said.split(' ').any(|word| display_width(word) > inner);
+            let said = if has_long {
+                wrap_cells(&Line::styled(&said, code), &Line::new(), inner)
+            } else {
+                let parts = wrap_words(&said, inner);
+                parts.iter().map(|part| Line::styled(part, code)).collect()
+            };
             rows.extend(BodyRow::all(Part::Subject, said));
         }
     }
@@ -1313,7 +1278,7 @@ enum AlwaysSaid {
 }
 
 fn always_said(approval: &Approval, width: u16, palette: Palette) -> AlwaysSaid {
-    let row = choices_words(approval, Sight::Named, AlwaysSaid::InChoice, palette);
+    let row = choices_words(approval, Sight::Whole, AlwaysSaid::InChoice, palette);
     if row.width().saturating_add(BODY_LEAD) <= width {
         AlwaysSaid::InChoice
     } else {
@@ -1484,6 +1449,7 @@ struct WholeView<'a> {
     heights: Vec<usize>,
     always: Vec<Line>,
     inner: u16,
+    needed: Option<(usize, usize)>,
 }
 
 impl WholeView<'_> {
@@ -1491,24 +1457,50 @@ impl WholeView<'_> {
         let inner = whole_inner(width);
         let rooms = (inner, inner.saturating_sub(COMMAND_MARK_CELLS));
         let body = whole_body(approval, width, rooms, Place::Whole, palette);
-        let lead = body.lead.iter();
-        WholeView {
-            lead: lead
-                .flat_map(|row| wrap_cells(&row.hung.line, &row.hung.hang, inner))
-                .collect(),
-            heights: body
-                .diff
-                .as_ref()
-                .map_or_else(Vec::new, |diff| diff.heights(inner).collect()),
+        let is_named = subject(approval).is_some()
+            && names_whole(approval, title_room(width, palette), palette);
+        let heights = body.diff.as_ref();
+        let mut view = WholeView {
+            lead: Vec::new(),
+            heights: heights.map_or_else(Vec::new, |diff| diff.heights(inner).collect()),
             diff: body.diff,
-            always: approval.always.iter().fold(Vec::new(), |mut rows, always| {
-                rows.push(Line::new());
-                let line = always_line(always, palette);
-                rows.extend(wrap_cells(&line, &Line::new(), inner));
-                rows
-            }),
+            always: Vec::new(),
             inner,
+            needed: None,
+        };
+        for row in body.lead {
+            let first = view.lead.len();
+            let rows = wrap_cells(&row.hung.line, &row.hung.hang, inner);
+            view.lead.extend(rows);
+            let is_needed = match row.part {
+                Part::Guard | Part::Detail => true,
+                Part::Subject => !is_named,
+                Part::Rest => false,
+            };
+            if is_needed {
+                view.need(first);
+            }
         }
+        if let Some(always) = &approval.always {
+            view.always.push(Line::new());
+            let first = view.len();
+            let line = always_line(always, palette);
+            view.always.extend(wrap_cells(&line, &Line::new(), inner));
+            view.need(first);
+        }
+        view
+    }
+
+    fn need(&mut self, first: usize) {
+        let from = self.needed.map_or(first, |(from, _)| from);
+        self.needed = Some((
+            from,
+            if self.always.is_empty() {
+                self.lead.len()
+            } else {
+                self.len()
+            },
+        ));
     }
 
     fn len(&self) -> usize {
@@ -1545,6 +1537,17 @@ impl WholeView<'_> {
         );
         out
     }
+
+    fn sight(&self, approval: &Approval, top: usize, room: usize) -> Sight {
+        let shows = self
+            .needed
+            .is_some_and(|(from, to)| top <= from && to <= top + room);
+        if shows && blank_subject(approval).is_none() {
+            Sight::Whole
+        } else {
+            Sight::Partial
+        }
+    }
 }
 
 // WHY: a space and `v all`, and one cell of the reason beside them.
@@ -1565,12 +1568,11 @@ fn always_line(always: &str, palette: Palette) -> Line {
     line
 }
 
-#[derive(Clone)]
 enum Covers {
     NoAlways,
     InChoice,
-    Rows { rows: Vec<Line>, is_cut: bool },
-    LeftOut { rows: usize },
+    Rows(Vec<Line>),
+    NoRoom,
 }
 
 impl Covers {
@@ -1581,73 +1583,43 @@ impl Covers {
         match always_said(approval, width, palette) {
             AlwaysSaid::InChoice => Self::InChoice,
             AlwaysSaid::Above | AlwaysSaid::Short | AlwaysSaid::Keys => {
-                Self::above(&clean(always), width.saturating_sub(BODY_LEAD), palette)
+                let rows = always_rows(always, width.saturating_sub(BODY_LEAD), palette);
+                rows.map_or(Self::NoRoom, Self::Rows)
             }
         }
     }
 
-    fn above(words: &str, room: u16, palette: Palette) -> Self {
-        let line = always_line(words, palette);
-        if line.width() <= room {
-            return Self::Rows {
-                rows: vec![line],
-                is_cut: false,
-            };
-        }
-        let dim = palette.style(Role::Dim);
-        let hang = Line::styled("  ", dim);
-        let under = room.saturating_sub(hang.width());
-        let wrapped = |words: &str| -> Vec<Line> {
-            let text = format!("{} {words}", ALWAYS_LEAD.trim_start_matches('a').trim());
-            wrap_words(&text, under)
-                .iter()
-                .enumerate()
-                .map(|(at, part)| {
-                    let mut line = if at == 0 {
-                        Line::styled("a ", palette.style(Role::Hot))
-                    } else {
-                        hang.clone()
-                    };
-                    line.push_text(part, dim);
-                    line
-                })
-                .collect()
-        };
-        let (front, last) = words.rsplit_once(' ').unwrap_or(("", words));
-        let (rows, is_cut) = if last.contains(['/', '\\']) {
-            let lead = format!("{ALWAYS_LEAD}{front} ");
-            let beside = path_tail(last, room.saturating_sub(display_width(&lead)));
-            // WHY: `…` alone names no folder, so the path gets a row of its own before it is cut that far.
-            if beside.chars().nth(1).is_some() {
-                let text = format!("{front} {beside}");
-                (vec![always_line(text.trim_start(), palette)], true)
-            } else {
-                let tail = path_tail(last, under);
-                if tail.chars().nth(1).is_none() {
-                    return Self::LeftOut { rows: 1 };
-                }
-                let mut rows = wrapped(front);
-                let mut row = hang.clone();
-                row.push_text(&tail, dim);
-                rows.push(row);
-                (rows, display_width(last) > under)
-            }
-        } else {
-            (wrapped(words), false)
-        };
-        if rows.iter().any(|row| row.width() > room) {
-            return Self::LeftOut { rows: rows.len() };
-        }
-        Self::Rows { rows, is_cut }
-    }
-
-    fn left_out(self) -> Self {
+    fn len(&self) -> usize {
         match self {
-            Self::Rows { rows, .. } => Self::LeftOut { rows: rows.len() },
-            Self::InChoice => Self::LeftOut { rows: 1 },
-            Self::NoAlways | Self::LeftOut { .. } => self,
+            Self::NoAlways => 0,
+            Self::InChoice | Self::NoRoom => 1,
+            Self::Rows(rows) => rows.len(),
         }
     }
+}
+
+fn always_rows(always: &str, room: u16, palette: Palette) -> Option<Vec<Line>> {
+    let line = always_line(always, palette);
+    if line.width() <= room {
+        return Some(vec![line]);
+    }
+    let dim = palette.style(Role::Dim);
+    let text = line.plain();
+    let words = text.strip_prefix("a ").unwrap_or(&text);
+    let rows: Vec<Line> = wrap_words(words, room.saturating_sub(2).max(1))
+        .iter()
+        .enumerate()
+        .map(|(at, part)| {
+            let mut line = if at == 0 {
+                Line::styled("a ", palette.style(Role::Hot))
+            } else {
+                Line::styled("  ", dim)
+            };
+            line.push_text(part, dim);
+            line
+        })
+        .collect();
+    rows.iter().all(|row| row.width() <= room).then_some(rows)
 }
 
 fn whole_frame(rows: u16) -> (u16, usize) {
@@ -1655,13 +1627,22 @@ fn whole_frame(rows: u16) -> (u16, usize) {
     (top, usize::from(rows.saturating_sub(top + 1)))
 }
 
-// WHY: with no row under its title the whole view names nothing it can be held to.
-fn whole_sight(approval: &Approval, rows: u16) -> Sight {
-    if whole_frame(rows).1 > 0 && blank_subject(approval).is_none() {
-        Sight::Named
-    } else {
-        Sight::Unnamed
-    }
+fn whole_sight(
+    approval: &Approval,
+    top: usize,
+    (cols, rows): (u16, u16),
+    palette: Palette,
+) -> Sight {
+    WholeView::of(approval, cols, palette).sight(approval, top, whole_frame(rows).1)
+}
+
+fn whole_keys(palette: Palette) -> Line {
+    hints(&[("↑↓", "scroll"), ("esc", "back")], palette)
+}
+
+fn title_room(width: u16, palette: Palette) -> u16 {
+    let beside = width.saturating_sub(whole_keys(palette).width() + 2);
+    if beside >= TITLE_MIN { beside } else { width }
 }
 
 const TITLE_MIN: u16 = 24;
@@ -1684,24 +1665,18 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
     if w == 0 || h == 0 {
         return;
     }
-    let choices = choices_within(
-        approval,
-        whole_sight(approval, h),
-        AlwaysSaid::Above,
-        w,
-        palette,
-    );
+    let whole = WholeView::of(approval, w, palette);
+    let total = whole.len();
+    let (list_top, room) = whole_frame(h);
+    let top = top.min(total.saturating_sub(room));
+    let sight = whole.sight(approval, top, room);
+    let choices = choices_within(approval, sight, AlwaysSaid::Above, w, palette);
     if h == 1 {
         buf.put_line(0, 0, &choices.truncated(w), w);
         return;
     }
-    let keys = hints(&[("↑↓", "scroll"), ("esc", "back")], palette);
-    let beside = w.saturating_sub(keys.width() + 2);
-    let words = if beside >= TITLE_MIN {
-        head(approval, beside, BodyShown::Some, palette).line
-    } else {
-        head(approval, w, BodyShown::Some, palette).line
-    };
+    let keys = whole_keys(palette);
+    let words = head(approval, title_room(w, palette), BodyShown::Some, palette);
     let mut title = Line::styled("tongs", palette.style(Role::Accent).bold());
     title.push_text(" · ", palette.style(Role::Faint));
     title.append(&words);
@@ -1711,10 +1686,6 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
         words
     };
     put_pair(buf, 0, &title, Some(&keys));
-    let whole = WholeView::of(approval, w, palette);
-    let total = whole.len();
-    let (list_top, room) = whole_frame(h);
-    let top = top.min(total.saturating_sub(room));
     for (slot, row) in whole.rows(top, room).iter().enumerate() {
         let y = list_top + u16::try_from(slot).unwrap_or(u16::MAX);
         buf.put_line(2, y, row, w);
@@ -1741,18 +1712,29 @@ fn hint_form(lead: &str, tail: &str, palette: Palette) -> Line {
     line
 }
 
-fn cut_row(more: usize, width: u16, palette: Palette) -> Line {
+fn cut_row(more: usize, has_warning: bool, width: u16, palette: Palette) -> Line {
     let unit = if more == 1 { "line" } else { "lines" };
     let mut full = Line::styled(&format!("… {more} more {unit}"), palette.style(Role::Dim));
     full.push_text(" · ", palette.style(Role::Faint));
     full.append(&hint_form("", " shows all", palette));
+    let warned = [
+        (
+            format!("… {more} more {unit}, with a warning · "),
+            " shows all",
+        ),
+        (format!("… {more} more, with a warning · "), " all"),
+        ("… a warning · ".to_owned(), " all"),
+    ];
+    let warned = warned
+        .into_iter()
+        .filter(|_| has_warning)
+        .map(|(lead, tail)| hint_form(&lead, tail, palette));
     first_fitting(
-        [
-            full,
+        warned.chain((!has_warning).then_some(full)).chain([
             hint_form("… ", " all", palette),
             hint_form("", " all", palette),
             hint_form("", "", palette),
-        ],
+        ]),
         width,
     )
 }
@@ -1774,119 +1756,113 @@ fn reason_and_hint(reason: &Line, inner: u16, palette: Palette) -> Line {
     line
 }
 
-fn names_it(approval: &Approval, head: &Head, body: &[BodyRow]) -> bool {
-    let shown = body
-        .iter()
-        .filter(|row| row.part == Part::Subject)
-        .map(|row| row.hung.line.plain())
-        .map(|text| telling_cells(text.strip_prefix("$ ").unwrap_or(&text)))
-        .fold(0, u16::saturating_add);
-    let subject = match subject(approval) {
-        Some((_, name)) => name,
-        None => approval.ask.summary().to_owned(),
-    };
-    blank_subject(approval).is_none() && (head.names || tells(shown, &subject))
-}
-
+// WHY: rows are left out from the end only, so the warnings are the last to go and the lines of a change the first. A row
+// once laid out is never given up again: room for the row that says what was cut is taken first.
 fn card(approval: &Approval, rows: u16, width: u16, palette: Palette) -> Card {
+    let room = usize::from(rows.saturating_sub(2));
+    let body = body(approval, width, palette);
     let covers = Covers::of(approval, width, palette);
-    let card = lay(approval, (rows, width), covers.clone(), palette);
-    if card.sight == Sight::Named || approval.always.is_none() {
-        return card;
+    let covers_rows = covers.len();
+    let above = match covers {
+        Covers::InChoice => Some(Vec::new()),
+        Covers::Rows(rows) => Some(rows),
+        Covers::NoAlways | Covers::NoRoom => None,
+    };
+    let needed = || body.lead.iter().filter(|row| row.part != Part::Rest);
+    let is_whole = blank_subject(approval).is_none() && !needed().any(|row| row.is_cut);
+    if let Some(above) = above.filter(|_| is_whole) {
+        let least = needed().count();
+        let least = least + usize::from(least < body.len());
+        if body.len() + above.len() <= room || least + above.len() < room {
+            return lay(approval, (rows, width), (body, above, 0), palette);
+        }
     }
-    lay(approval, (rows, width), covers.left_out(), palette)
+    lay(
+        approval,
+        (rows, width),
+        (body, Vec::new(), covers_rows),
+        palette,
+    )
 }
 
-// WHY: a row once laid out is never given up again, so room for the row that says what was cut is taken first, and only
-// the code that cuts says that something was cut: the text itself may hold a `…`.
-fn lay(approval: &Approval, (rows, width): (u16, u16), covers: Covers, palette: Palette) -> Card {
+fn lay(
+    approval: &Approval,
+    (rows, width): (u16, u16),
+    (body, above, unsaid): (Body<'_>, Vec<Line>, usize),
+    palette: Palette,
+) -> Card {
     let room = usize::from(rows.saturating_sub(2));
     let head_room = width.saturating_sub(BODY_LEAD);
-    let body = body(approval, width, palette);
-    let is_offered = matches!(covers, Covers::InChoice | Covers::Rows { .. });
-    let (covers, covers_cut, missing) = match covers {
-        Covers::NoAlways | Covers::InChoice => (Vec::new(), false, 0),
-        Covers::Rows { rows, is_cut } => (rows, is_cut, 0),
-        Covers::LeftOut { rows } => (Vec::new(), true, rows),
+    let sight = if approval.always.is_some() && unsaid == 0 {
+        Sight::Whole
+    } else {
+        Sight::Partial
     };
-    let sight = |named: bool| {
-        if named && is_offered {
-            Sight::Named
-        } else {
-            Sight::Unnamed
-        }
-    };
-    let content = body.len() + covers.len();
-    let full = head(approval, head_room, BodyShown::Some, palette);
-    let full_sight = sight(names_it(approval, &full, &body.lead));
+    let content = body.len() + above.len();
     // WHY: where the rows do not all fit the card says so below, whatever one of them had to cut.
     let all = body.rows(0, if content <= room { body.len() } else { 0 });
-    let is_cut = covers_cut || full.is_cut || all.iter().any(|row| row.is_cut);
+    let is_cut = unsaid > 0 || all.iter().any(|row| row.is_cut);
     let hint = is_cut.then(|| whole_hint(head_room, palette));
-    let mut choices = choices_row(approval, full_sight, width, palette);
+    let choices = choices_row(approval, sight, width, palette);
+    let mut with_hint = choices.clone();
     let under = match hint {
         Some(hint) if choices.width() + 3 + hint.width() <= width => {
-            choices.push_text("   ", Style::DEFAULT);
-            choices.append(&hint);
+            with_hint.push_text("   ", Style::DEFAULT);
+            with_hint.append(&hint);
             None
         }
         hint => hint,
     };
     if content + usize::from(under.is_some()) <= room {
+        let head = head(approval, head_room, BodyShown::Some, palette);
         let has_blanks = content + BLANK_ROWS <= room;
         let blank = |is_there: bool| is_there.then(Line::new);
         let last_blank = blank(has_blanks && under.is_none());
         let inside = blank(has_blanks)
             .into_iter()
             .chain(all.into_iter().map(|row| row.hung.line))
-            .chain(covers)
+            .chain(above)
             .chain(under)
             .chain(last_blank);
         return Card {
-            rows: framed(approval.arm, &full.line, inside, choices, width, palette),
-            sight: full_sight,
+            rows: framed(approval.arm, &head, inside, with_hint, width, palette),
+            sight,
         };
     }
-    let for_rows = room.saturating_sub(1);
-    if covers.len() >= for_rows && !covers.is_empty() {
-        return Card {
-            rows: Vec::new(),
-            sight: Sight::Unnamed,
-        };
-    }
-    let guards = body.guards();
-    let left = for_rows - covers.len();
-    let least = usize::from(left >= 2 || guards == 0).min(left);
-    let guards_kept = guards.min(left - least);
-    let asks_kept = (body.len() - guards).min(left - guards_kept);
-    let more = body.len() - guards_kept - asks_kept + missing;
+    let count = |rows: &[BodyRow], part: Part| rows.iter().filter(|row| row.part == part).count();
+    let (guards, asked) = (
+        count(&body.lead, Part::Guard),
+        count(&body.lead, Part::Subject),
+    );
+    let kept = room.saturating_sub(above.len() + 1).min(body.len());
+    let more = body.len() - kept + unsaid;
     let hint = match body.lead.first() {
-        Some(reason) if left == 0 && guards > 0 && head_room > HINT_TAKES => {
+        Some(reason) if kept == 0 && guards > 0 && head_room > HINT_TAKES => {
             reason_and_hint(&reason.hung.line, head_room, palette)
         }
-        Some(_) | None => cut_row(more, head_room, palette),
+        Some(_) | None => cut_row(more, kept < guards, head_room, palette),
     };
-    let mut kept = body.rows(0, guards_kept);
-    kept.extend(body.rows(guards, asks_kept));
-    if guards_kept < guards
-        && let Some(last) = guards_kept.checked_sub(1).and_then(|at| kept.get_mut(at))
+    let mut shown_rows = body.rows(0, kept);
+    if kept < guards
+        && let Some(last) = shown_rows.last_mut()
     {
         last.hung.line.push_text("…", palette.style(Role::Warn));
     }
-    let head = if names_it(approval, &full, &kept) {
-        full
+    let asked_kept = count(&shown_rows, Part::Subject);
+    // WHY: one row of a longer command may be no more than `{`, so the head says the command on one line then.
+    let shown = if asked_kept == asked || asked_kept > 1 {
+        BodyShown::Some
     } else {
-        head(approval, head_room, BodyShown::None, palette)
+        BodyShown::None
     };
-    let sight = sight(names_it(approval, &head, &kept));
-    let choices = choices_row(approval, sight, width, palette);
-    let inside = kept
+    let head = head(approval, head_room, shown, palette);
+    let inside = shown_rows
         .into_iter()
         .map(|row| row.hung.line)
         .chain([hint])
-        .chain(covers);
+        .chain(above);
     Card {
-        rows: framed(approval.arm, &head.line, inside, choices, width, palette),
+        rows: framed(approval.arm, &head, inside, choices, width, palette),
         sight,
     }
 }
@@ -1917,7 +1893,7 @@ fn framed(
 // WHY: one row has no room to say what an always covers, so it offers none; `v` opens the view that does.
 fn sight_of(approval: &Approval, rows: u16, width: u16, palette: Palette) -> Sight {
     if rows < 3 {
-        Sight::Unnamed
+        Sight::Partial
     } else {
         card(approval, rows, width, palette).sight
     }
@@ -1938,8 +1914,8 @@ pub(crate) fn approval_rows(
 
 pub(crate) fn approval_height(approval: &Approval, width: u16, palette: Palette) -> u16 {
     let covers = match Covers::of(approval, width, palette) {
-        Covers::Rows { rows, .. } => rows.len(),
-        Covers::NoAlways | Covers::InChoice | Covers::LeftOut { .. } => 0,
+        Covers::Rows(rows) => rows.len(),
+        Covers::NoAlways | Covers::InChoice | Covers::NoRoom => 0,
     };
     let rows = body(approval, width, palette).len() + covers;
     u16::try_from(rows + BLANK_ROWS + 2).unwrap_or(u16::MAX)
@@ -2089,69 +2065,22 @@ mod tests {
         )
     }
 
-    // WHY: red against the card that cut both rows with `…` inside a name (`…/nightly/2026-1…`, `…/checkout/par…`).
     #[test]
-    fn a_card_cuts_a_long_path_at_a_folder_and_keeps_its_tail() {
-        let rows = plain(&approval_rows(&deep(), 8, 66, palette()));
-        assert_eq!(
-            rows,
-            [
-                "╭─ Run this command with edit?",
-                "│",
-                "│  $ touch notes.txt",
-                "│    in …/nightly/2026-12-16/4081/checkout/parser/tools/work",
-                "│  a always allows edit writing in …/checkout/parser/tools/work",
-                "│",
-                "╰─ y allow once   a always   n reject   v shows all",
-            ],
-            "the folder is what a person judges: the tail that fits stays whole folders, cut at a `/`"
-        );
+    fn a_long_path_is_on_the_card_whole_over_as_many_rows_as_it_takes() {
         for width in [30, 40, 50, 66, 100] {
-            for row in plain(&approval_rows(&deep(), 8, width, palette())) {
-                assert!(
-                    display_width(&row) <= width,
-                    "{width} columns: {row:?} fits"
-                );
-            }
-        }
-        for width in [50, 66, 100] {
-            let rows = plain(&approval_rows(&deep(), 8, width, palette()));
-            for row in rows.iter().filter(|row| row.contains(" in ")) {
-                assert!(
-                    row.ends_with("/work")
-                        && row
-                            .split_once("in …")
-                            .is_none_or(|(_, tail)| tail.starts_with('/')),
-                    "{width} columns: the path ends at its folder and a cut is at a `/`: {row:?}"
-                );
-            }
+            let rows = approval_height(&deep(), width, palette());
+            let shown = plain(&approval_rows(&deep(), rows, width, palette()));
+            let flat: String = shown
+                .iter()
+                .map(|row| row.trim_start_matches(['│', ' ']))
+                .collect();
+            assert_eq!(flat.matches(DEEP).count(), 2, "{width} columns: {shown:?}");
+            assert!(!flat.contains('…'), "{width} columns: {shown:?}");
         }
     }
 
     #[test]
-    fn the_always_row_never_shows_the_end_of_a_name_where_the_last_folder_does_not_fit() {
-        for width in 20..=100 {
-            let rows = plain(&approval_rows(&deep(), 8, width, palette()));
-            for row in rows.iter().filter(|row| row.contains("a always allows")) {
-                if let Some((_, path)) = row.split_once("writing in ") {
-                    assert!(
-                        path == "…" || path.starts_with("…/") || path == DEEP,
-                        "{width} columns: the grant's path is whole, cut at a `/`, or `…`: {row:?}"
-                    );
-                }
-            }
-        }
-        let rows = plain(&approval_rows(&deep(), 8, 40, palette()));
-        assert!(
-            rows.windows(2)
-                .any(|pair| pair[0] == "│  a always allows edit writing in"
-                    && pair[1] == "│    …/4081/checkout/parser/tools/work"),
-            "a path with no room beside the words has its own row: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn the_whole_view_shows_the_path_whole_where_the_card_cuts_it() {
+    fn the_whole_view_shows_a_long_path_whole() {
         let rows: Vec<String> = whole_rows(&deep(), 66, palette())
             .iter()
             .map(Line::plain)
@@ -2696,7 +2625,7 @@ mod tests {
     fn the_selected_choice_is_bold_and_underlined_and_moves() {
         let mut card = command(true);
         let style_of = |card: &Approval, word: &str| {
-            let row = choices_row(card, Sight::Named, 80, palette());
+            let row = choices_row(card, Sight::Whole, 80, palette());
             row.spans()
                 .iter()
                 .find(|span| span.text() == word)
@@ -2721,7 +2650,7 @@ mod tests {
             palette().style(Role::Accent),
             "armed bracket settles to the signature ember"
         );
-        let all = card.choices(Sight::Named);
+        let all = card.choices(Sight::Whole);
         card.step(&all, true);
         card.step(&all, true);
         card.step(&all, true);
@@ -2926,6 +2855,8 @@ mod tests {
 
     const HOOK: &str = "hook `release-guard` asks: this repository is public, so an issue made here is read by everyone; say yes only when the text names no customer and no host";
 
+    const STOPS: &str = "stops the model's jobs first, except kept ones";
+
     const CHANGE: &str = "@@ -12,2 +12,4 @@\n fn parse(src: &str) {\n+    if src.is_empty() { // …\n+        return Ok(Vec::with_capacity(src.len() / 4 + 16));\n+    }\n-    todo()\n";
 
     fn kinds() -> Vec<Approval> {
@@ -2980,11 +2911,20 @@ mod tests {
             other("https://example.com/reference/grammar.html"),
             other("…"),
             other("\n"),
+            other(&format!(
+                "change {DEEP}/mod.rs · no diff: the file is over 1024 KiB"
+            )),
+            run(
+                "python3 ~/src/parser/tools/release/publish.py",
+                Some("~/src/parser"),
+            ),
+            run("\u{200b}\u{200d}\n\u{200b}", Some("~/src/parser")),
         ];
         let grants = [
             None,
             Some("this exact command".to_owned()),
             Some("any page of example.com …".to_owned()),
+            Some(ANY_CALL.to_owned()),
             Some(format!("edit writing in {DEEP}")),
             Some(format!("any use of {word}")),
             Some("한글로 된 폴더에 쓰기 /작업/폴더/문서".to_owned()),
@@ -2993,6 +2933,8 @@ mod tests {
             None,
             Some("protected: .git".to_owned()),
             Some(HOOK.to_owned()),
+            Some(STOPS.to_owned()),
+            Some(format!("{STOPS} · {HOOK}")),
         ];
         let mut out = Vec::new();
         for (tool, ask) in asks {
@@ -3036,7 +2978,7 @@ mod tests {
 
     fn seen(card: &Approval, rows: u16, width: u16) -> Seen {
         let (drawn, sight) = if rows < 3 {
-            (approval_rows(card, rows, width, palette()), Sight::Unnamed)
+            (approval_rows(card, rows, width, palette()), Sight::Partial)
         } else {
             let drawn = super::card(card, rows, width, palette());
             (drawn.rows, drawn.sight)
@@ -3060,7 +3002,7 @@ mod tests {
             &text[1..text.len() - 1]
         };
         Seen {
-            offers_always: sight == Sight::Named,
+            offers_always: sight == Sight::Whole,
             offers_whole: text.iter().any(is_hint) || shown.iter().any(|row| row.ends_with("/v]")),
             flat: text.iter().map(|row| told(row)).collect(),
             inside: inside
@@ -3099,15 +3041,20 @@ mod tests {
         named && !told(&subject).is_empty()
     }
 
-    fn says_what_always_covers(always: &str, seen: &Seen) -> bool {
-        let (front, last) = always.rsplit_once(' ').unwrap_or(("", always));
-        let folder = last.rsplit_once('/').map(|(_, name)| format!("/{name}"));
-        seen.flat.contains(&told(always))
-            || folder.is_some_and(|folder| {
-                seen.flat.contains(&told(front))
-                    && seen.flat.contains("…/")
-                    && seen.flat.contains(&told(&folder))
-            })
+    fn is_told_whole(card: &Approval, flat: &str) -> bool {
+        let has = |text: &str| flat.contains(&told(text));
+        let asked = match &card.ask {
+            Ask::Command { folder, .. } => folder.as_ref().is_none_or(|folder| has(folder)),
+            Ask::Mcp { arguments, .. } => {
+                card.always.as_deref() == Some(ANY_CALL) || has(arguments)
+            }
+            Ask::Diff { .. } | Ask::Other { .. } => true,
+        };
+        asked
+            && !told(&subject_of(card)).is_empty()
+            && has(&subject_of(card))
+            && card.guard.as_ref().is_none_or(|guard| has(guard))
+            && card.always.as_ref().is_none_or(|always| has(always))
     }
 
     fn holds_all(card: &Approval, seen: &Seen) -> bool {
@@ -3140,17 +3087,12 @@ mod tests {
     fn to_say(card: &Approval, width: u16) -> ToSay {
         let body = body(card, width, palette());
         let is_blank = |row: &&BodyRow| row.hung.line.plain().trim().is_empty();
-        let (covers, covers_in_choice) = match Covers::of(card, width, palette()) {
-            Covers::InChoice => (1, true),
-            Covers::Rows { rows, .. } => (rows.len(), false),
-            Covers::LeftOut { rows } => (rows, false),
-            Covers::NoAlways => (0, false),
-        };
+        let covers = Covers::of(card, width, palette());
         ToSay {
             blank: body.rows(0, body.len()).iter().filter(is_blank).count(),
             body: body.len(),
-            covers,
-            covers_in_choice,
+            covers: covers.len(),
+            covers_in_choice: matches!(covers, Covers::InChoice),
         }
     }
 
@@ -3187,20 +3129,29 @@ mod tests {
         rows: u16,
         seen: &Seen,
     ) {
-        if let Some(always) = card.always.as_ref().filter(|_| seen.offers_always) {
-            assert!(
-                names_subject(card, seen),
-                "no subject: {}\n{}",
-                seen.size,
-                seen.all
-            );
-            assert!(
-                says_what_always_covers(always, seen),
-                "nothing says what it covers: {}\n{}",
-                seen.size,
-                seen.all
-            );
-        }
+        assert!(
+            !seen.offers_always || is_told_whole(card, &seen.flat),
+            "an always for what is not all shown: {}\n{}",
+            seen.size,
+            seen.all
+        );
+        let starts_blank =
+            matches!(&card.ask, Ask::Command { command, .. } if command.starts_with('\n'));
+        assert!(!(seen.offers_always && starts_blank), "{}", seen.size);
+        let has_warnings = card
+            .guard
+            .as_ref()
+            .is_none_or(|guard| seen.flat.contains(&told(guard)));
+        assert!(
+            rows < 3
+                || width < 28
+                || has_warnings
+                || seen.flat.contains("warning·v")
+                || seen.flat.contains("…vall"),
+            "a warning is left out without a word: {}\n{}",
+            seen.size,
+            seen.all
+        );
         let choices = seen.all.lines().last().unwrap_or("").to_owned();
         assert!(
             seen.offers_always || (rows < 3 || !choices.contains(" a ")) && !choices.contains("/a"),
@@ -3208,7 +3159,7 @@ mod tests {
             seen.size,
             seen.all
         );
-        let is_blank = told(&subject_of(card)).is_empty();
+        let is_blank = blank_subject(card).is_some();
         assert!(
             width < 28
                 || names_subject(card, seen)
@@ -3251,7 +3202,7 @@ mod tests {
         let Some(hint) = seen
             .inside
             .iter()
-            .find(|row| row.trim().starts_with("… ") && row.contains(" more line"))
+            .find(|row| row.trim().starts_with("… ") && row.contains(" more"))
         else {
             let hints = ["v", "v all", "v shows all"];
             let drawn = seen
@@ -3262,7 +3213,7 @@ mod tests {
             let counts = seen
                 .inside
                 .iter()
-                .any(|row| row.trim() == "… v all" || row.ends_with("… v all"));
+                .any(|row| row.ends_with("… v all") || row.ends_with("… a warning · v all"));
             let missing = if seen.offers_always { 0 } else { covers };
             assert!(
                 counts || width < 28 || drawn + say.blank + missing >= total || rows == 3,
@@ -3288,6 +3239,98 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_view_offers_an_always_only_while_all_it_rests_on_is_in_view() {
+        let kinds = kinds();
+        let is_whole_somewhere = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for part in kinds.chunks(kinds.len().div_ceil(8)) {
+                let count = &is_whole_somewhere;
+                scope.spawn(move || {
+                    for card in part {
+                        for (width, rows) in [20, 40, 80]
+                            .into_iter()
+                            .flat_map(|width| [1_u16, 3, 5, 9, 40].map(move |rows| (width, rows)))
+                        {
+                            let max = whole_max_top(card, width, rows, palette());
+                            let offers = (0..=max)
+                                .filter(|top| whole_view_offers(card, (width, rows), *top))
+                                .count();
+                            count.fetch_add(offers, std::sync::atomic::Ordering::Relaxed);
+                            assert!(
+                                rows < 40
+                                    || width < 40
+                                    || offers > 0
+                                    || card.always.is_none()
+                                    || blank_subject(card).is_some(),
+                                "{width}x{rows}, {card:?}: never offered"
+                            );
+                        }
+                    }
+                });
+            }
+        });
+        assert!(is_whole_somewhere.into_inner() > 1000);
+    }
+
+    fn whole_view_offers(card: &Approval, (width, rows): (u16, u16), top: usize) -> bool {
+        let mut buf = Buffer::new(width, rows);
+        draw_whole(card, top, &mut buf, palette());
+        let shown: Vec<String> = (0..rows).map(|y| buf.row_text(y)).collect();
+        let choices = shown.last().map_or("", String::as_str);
+        let drawn = choices.contains(" a ") || choices.trim_end().ends_with(" a");
+        let offers = card.always.is_some()
+            && whole_sight(card, top, (width, rows), palette()) == Sight::Whole;
+        let flat: String = shown.iter().map(|row| told(row)).collect();
+        assert!(
+            !drawn || offers,
+            "{width}x{rows} at {top}: drawn and not taken: {shown:?}"
+        );
+        assert!(
+            !offers || is_told_whole(card, &flat),
+            "{width}x{rows} at {top}: an always for what is not in view: {shown:?}"
+        );
+        offers
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_previewed_is_named_and_not_the_word_before_it() {
+        let card = Approval::new(
+            2,
+            "edit".to_owned(),
+            Ask::Other {
+                summary: format!("change {DEEP}/mod.rs · no diff: the file is over 1024 KiB"),
+            },
+            Some("edit writing in ~/src".to_owned()),
+            Mono(0),
+        );
+        for rows in 4..=12 {
+            let shown = plain(&approval_rows(&card, rows, 40, palette())).join("\n");
+            assert!(
+                shown.contains(&format!("change {}", &DEEP[..10])),
+                "{rows}:\n{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_cut_anywhere_offers_no_always() {
+        let card = shell("python3 ~/src/parser/tools/release/publish.py", None);
+        for rows in 1..=12 {
+            let shown = plain(&approval_rows(&card, rows, 40, palette()));
+            let flat: String = shown
+                .iter()
+                .map(|row| told(row.trim_start_matches('│')))
+                .collect();
+            let offers = sight_of(&card, rows, 40, palette()) == Sight::Whole;
+            assert!(
+                !offers || flat.contains("python3~/src/parser/tools/release/publish.py"),
+                "{shown:?}"
+            );
+        }
+        assert!(sight_of(&card, 12, 40, palette()) == Sight::Whole);
+    }
+
+    #[test]
     fn a_card_with_the_rows_it_asks_for_leaves_out_none() {
         for card in kinds() {
             for width in 1_u16..=100 {
@@ -3303,7 +3346,8 @@ mod tests {
                     width < 40
                         || seen.offers_always
                         || card.always.is_none()
-                        || blank_subject(&card).is_some(),
+                        || blank_subject(&card).is_some()
+                        || card.ask.summary().starts_with('\n'),
                     "{}\n{}",
                     seen.size,
                     seen.all
@@ -3328,10 +3372,7 @@ mod tests {
         let rows = plain(&approval_rows(&card, 8, 40, palette()));
         assert_eq!(rows[0], "╭─ Call github · create_issue?");
         assert!(rows[1].starts_with("│  hook `release-guard`"), "{rows:?}");
-        assert!(
-            rows.iter().any(|row| row.starts_with("│  $ {\"owner\"")),
-            "{rows:?}"
-        );
+        assert!(rows[5].ends_with("host"), "the whole reason: {rows:?}");
         assert!(
             rows.iter()
                 .any(|row| row.ends_with("more lines · v shows all")),
@@ -3417,6 +3458,7 @@ mod tests {
                 .map(|_| letters[pick(letters.len())])
                 .collect();
             let ends: String = (0..pick(4)).map(|_| letters[pick(letters.len())]).collect();
+            let shared = shared.repeat(if case % 60 == 0 { 400 } else { 1 });
             let mut line = || {
                 let own: String = (0..pick(3)).map(|_| letters[pick(letters.len())]).collect();
                 format!("{shared}{own}{ends}")
@@ -3506,7 +3548,7 @@ mod tests {
         };
         for rows in 3..=12 {
             let shown = plain(&approval_rows(&card, rows, 40, palette()));
-            let offers = sight_of(&card, rows, 40, palette()) == Sight::Named;
+            let offers = sight_of(&card, rows, 40, palette()) == Sight::Whole;
             assert!(
                 !offers || shown.iter().any(|row| row.contains("a always allows")),
                 "{rows} rows: {shown:?}"
@@ -3521,14 +3563,14 @@ mod tests {
             let shown = plain(&approval_rows(&late, rows, 60, palette())).join("\n");
             assert!(shown.contains("cargo test"), "{rows} rows:\n{shown}");
         }
-        for blank in ["", "\n\n", " \n\t\n "] {
+        for blank in ["", "\n\n", " \n\t\n ", "\u{200b}\u{200d}\n\u{200b}"] {
             for rows in 1..=12 {
                 let card = shell(blank, None);
                 let shown = plain(&approval_rows(&card, rows, 60, palette())).join("\n");
                 assert!(shown.contains("a blank command"), "{rows} rows:\n{shown}");
                 assert_eq!(
                     sight_of(&card, rows, 60, palette()),
-                    Sight::Unnamed,
+                    Sight::Partial,
                     "{rows} rows: no always for it"
                 );
             }

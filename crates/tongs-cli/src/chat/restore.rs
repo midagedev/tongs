@@ -15,7 +15,7 @@ use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::skills::typed_form;
 use tongs_core::todo::{Edit, Edits, TodoList};
-use tongs_core::tools::{Recorded, Said, recorded_mode, said_of};
+use tongs_core::tools::{Recorded, recorded_mode, said_of};
 use tongs_core::tree::Tree;
 use tongs_tui::{
     LONGEST_MOTION_MS, Mono, MoveKind, Msg, Reason, ShellEnd, Stop, TodoChange, ToolOutcome,

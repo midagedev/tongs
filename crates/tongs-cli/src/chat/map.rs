@@ -667,7 +667,7 @@ fn always_words(key: &AlwaysKey, home: Option<&str>) -> String {
             }
             KeyPart::Network { tool, host } => format!("{tool} reaching {host}"),
             KeyPart::Host { tool, class } => format!("{tool} doing {class}"),
-            KeyPart::Mcp { .. } => "any call of this tool".to_owned(),
+            KeyPart::Mcp { .. } => tongs_tui::ANY_CALL.to_owned(),
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -710,33 +710,40 @@ fn approval(
         | Effect::Memory { .. }
         | Effect::Skill { .. } => None,
     });
+    let mut no_diff = None;
     let ask = match (process, preview) {
         (Some(ask), _) => ask,
         (None, Some((path, Ok(change)))) => Ask::Diff {
             path: path.shown().to_owned(),
             diff: change.diff,
         },
-        (None, Some((path, Err(why)))) => Ask::Other {
-            summary: format!("change {} · no diff: {}", path.shown(), why.words()),
-        },
+        (None, Some((path, Err(why)))) => {
+            no_diff = Some(format!("no diff: {}", why.words()));
+            Ask::Diff {
+                path: path.shown().to_owned(),
+                diff: String::new(),
+            }
+        }
         (None, None) => Ask::Other {
             summary: described(request.effects()),
         },
     };
     let key = request.always_key();
-    let mut guard_parts = Vec::new();
+    let mut hooks = Vec::new();
     if let Some(hook) = request.hook_rewrite() {
-        guard_parts.push(format!("rewritten by hook {hook}"));
+        hooks.push(format!("rewritten by hook {hook}"));
     }
     if let Some((hook, why)) = request.hook_ask() {
         match why {
-            Some(why) => guard_parts.push(format!("hook {hook} asks: {why}")),
-            None => guard_parts.push(format!("hook {hook} asks")),
+            Some(why) => hooks.push(format!("hook {hook} asks: {why}")),
+            None => hooks.push(format!("hook {hook} asks")),
         }
     }
     if let Some(guard) = request.guard() {
-        guard_parts.push(guard.words().to_owned());
+        hooks.push(guard.words().to_owned());
     }
+    // WHY: what else the call does comes first: a hook's reason may be long, and a small card shows the start.
+    let mut guard_parts = Vec::new();
     let asked: serde_json::Value = serde_json::from_str(request.arguments()).unwrap_or_default();
     let set = |key: &str| asked.get(key).and_then(serde_json::Value::as_bool) == Some(true);
     if request.tool().as_str() == "shell" {
@@ -762,6 +769,8 @@ fn approval(
             });
         }
     }
+    guard_parts.extend(hooks);
+    guard_parts.extend(no_diff);
     let guard = (!guard_parts.is_empty()).then(|| guard_parts.join(" · "));
     UiEvent::ApprovalRequested {
         id,

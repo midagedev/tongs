@@ -48,6 +48,7 @@ mod ui;
 mod view;
 mod width;
 
+pub use approval::ANY_CALL;
 pub use buffer::{Buffer, Cell};
 pub use composer::{HISTORY_LIMIT, KeyUse, is_interrupt_key, key_use, opens_editor};
 pub use esc::{
