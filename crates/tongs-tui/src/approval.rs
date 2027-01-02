@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use unicode_segmentation::GraphemeCursor;
+
 use crate::buffer::Buffer;
 use crate::command;
 use crate::event::{Ask, Mono};
@@ -280,6 +282,14 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+// WHY: a span that ends inside a letter of several characters has its width counted in two parts, which is not its width.
+fn splits_no_letter(text: &str, at: usize) -> bool {
+    text.is_ascii()
+        || GraphemeCursor::new(at, text.len(), true)
+            .is_boundary(text, 0)
+            .unwrap_or(true)
+}
+
 fn inline_changed_spans(a: &str, b: &str) -> Option<((usize, usize), (usize, usize))> {
     let min_len = a.len().min(b.len());
     let max_len = a.len().max(b.len());
@@ -310,6 +320,9 @@ fn inline_changed_spans(a: &str, b: &str) -> Option<((usize, usize), (usize, usi
             .get(..pre)
             .and_then(|s| s.char_indices().rev().find(|&(_, c)| !is_word_char(c)))
             .map_or(0, |(idx, c)| idx + c.len_utf8());
+    }
+    while !splits_no_letter(a, pre) || !splits_no_letter(b, pre) {
+        pre = a.floor_char_boundary(pre - 1);
     }
     let a_tail = a.get(pre..).unwrap_or("");
     let b_tail = b.get(pre..).unwrap_or("");
@@ -343,6 +356,9 @@ fn inline_changed_spans(a: &str, b: &str) -> Option<((usize, usize), (usize, usi
                 .map_or(suf, |(idx, _)| idx);
             suf = suf.saturating_sub(trim);
         }
+    }
+    while !splits_no_letter(a, a.len() - suf) || !splits_no_letter(b, b.len() - suf) {
+        suf = a.len() - a.ceil_char_boundary(a.len() - suf + 1);
     }
     if pre + suf == 0 || (pre + suf) * 4 < max_len {
         return None;
@@ -615,7 +631,16 @@ impl DiffLook {
             tints.map_or(Style::DEFAULT, |(row, _)| palette.surface_style(row)),
         );
         let mut at = 0;
+        let mut end = 0;
         for (run, role) in self.runs(side, body, state) {
+            end += run.len();
+            let mut whole = end;
+            while !splits_no_letter(body, whole) {
+                whole = body.floor_char_boundary(whole - 1);
+            }
+            let Some(run) = body.get(at..whole) else {
+                continue;
+            };
             let (from, to) = changed.unwrap_or((usize::MAX, usize::MAX));
             let (start, end) = (
                 from.clamp(at, at + run.len()) - at,
@@ -3297,6 +3322,95 @@ mod tests {
                         || span.style().fg == p.style(Role::Dim).fg)),
             "the mark is no code"
         );
+    }
+
+    // WHY: a changed letter of several characters was drawn in two parts and counted as one, and the end of the change
+    // could not be scrolled to.
+    #[test]
+    fn a_change_counts_the_rows_it_draws_and_its_end_can_be_reached() {
+        let letters = [
+            "x",
+            "ab_9",
+            " ",
+            "한",
+            "é",
+            "e\u{301}",
+            "\u{301}",
+            "👍",
+            "👍🏻",
+            "👍🏽",
+            "👩\u{200d}👩\u{200d}👧",
+            "🇰🇷",
+            "🇰",
+            "☺\u{fe0f}",
+            "\u{200d}",
+            "\t",
+            "\u{202e}",
+            "\u{1b}",
+            "\u{1100}\u{1161}",
+            "\"",
+            "// ",
+            "0x1F",
+        ];
+        let mut seed = 7_usize;
+        let mut pick = |of: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % of
+        };
+        let p = palette();
+        for case in 0..1_500 {
+            let shared: String = (0..pick(40))
+                .map(|_| letters[pick(letters.len())])
+                .collect();
+            let ends: String = (0..pick(4)).map(|_| letters[pick(letters.len())]).collect();
+            let mut line = || {
+                let own: String = (0..pick(3)).map(|_| letters[pick(letters.len())]).collect();
+                format!("{shared}{own}{ends}")
+            };
+            let (old, new) = (line(), line());
+            let change = format!(
+                "@@ -1,2 +1,2 @@\n {shared}\n-{old}\n+{new}\n\\ No newline at end of file\n"
+            );
+            let lang = [Lang::Plain, Lang::Rust, Lang::Json][case % 3];
+            let widths = [1 + pick(12), 13 + pick(30), 43 + pick(60)];
+            for width in widths.map(|width| u16::try_from(width).expect("small")) {
+                let rows = DiffRows::new(&change, lang, width, p);
+                let drawn: Vec<usize> = rows
+                    .rows(0, rows.len())
+                    .iter()
+                    .map(|row| wrap_cells(&row.line, &row.hang, width).len())
+                    .collect();
+                let counted: Vec<usize> = rows.heights(width).collect();
+                assert_eq!(counted, drawn, "{width} columns: {change:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_whole_view_scrolls_to_the_end_of_a_change_in_an_emoji() {
+        let head = format!("// {}+", "x".repeat(68));
+        let diff = format!("@@ -1,1 +1,2 @@\n-{head}👍🏻\n+{head}👍🏽\n+the end\n");
+        for width in 20..=100 {
+            let ask = Ask::Diff {
+                path: "a.rs".to_owned(),
+                diff: diff.clone(),
+            };
+            let card = Approval::new(2, "edit".to_owned(), ask, None, Mono(0));
+            let mut buf = Buffer::new(width, 6);
+            draw_whole(
+                &card,
+                whole_max_top(&card, width, 6, palette()),
+                &mut buf,
+                palette(),
+            );
+            let shown = (0..6)
+                .map(|y| buf.row_text(y))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(shown.contains("the end"), "{width} columns:\n{shown}");
+        }
     }
 
     #[test]
