@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::ops::Range;
 
 use crate::buffer::Buffer;
 use crate::command;
@@ -10,7 +11,7 @@ use crate::sessions::{hints, put_pair};
 use crate::style::{Color, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{
-    clean, display_width, fit_ending_path, prefix_within, suffix_within, wrap_words,
+    clean, clean_cow, display_width, fit_ending_path, prefix_within, suffix_within, wrap_words,
 };
 
 pub(crate) const ARM_MS: u64 = 400;
@@ -357,18 +358,18 @@ enum Side {
     Added,
 }
 
-enum DiffItem {
+enum DiffItem<'d> {
     Hunk {
         at: Option<u32>,
     },
     Row {
         side: Side,
         number: Option<u32>,
-        body: String,
+        body: Cow<'d, str>,
     },
 }
 
-fn parse_diff_items(diff: &str) -> (Vec<DiffItem>, u32) {
+fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
     let mut items = Vec::new();
     let mut lines: Option<(u32, u32)> = None;
     let mut max_num = 0u32;
@@ -401,7 +402,7 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem>, u32) {
         items.push(DiffItem::Row {
             side,
             number,
-            body: clean(body),
+            body: clean_cow(body),
         });
     }
     (items, max_num)
@@ -457,7 +458,7 @@ pub(crate) fn transcript_diff_rows(
     let (size, diff, extra_more) = parse_change_payload(change);
     let pad = indent.saturating_add(2);
     let inner = width.saturating_sub(pad).max(1);
-    let all = rich_diff_rows(diff, lang, inner, palette);
+    let all = DiffRows::new(diff, lang, inner, palette);
     let total = all.len();
     let omitted = total
         .saturating_sub(TRANSCRIPT_DIFF_MAX_ROWS)
@@ -465,7 +466,7 @@ pub(crate) fn transcript_diff_rows(
     let prefix = " ".repeat(usize::from(pad));
     let mut out =
         Vec::with_capacity(total.min(TRANSCRIPT_DIFF_MAX_ROWS) + usize::from(omitted > 0));
-    for hung in all.into_iter().take(TRANSCRIPT_DIFF_MAX_ROWS) {
+    for hung in all.rows(0, TRANSCRIPT_DIFF_MAX_ROWS) {
         let mut line = Line::styled(&prefix, Style::DEFAULT);
         line.append(&hung.line);
         out.push(line.truncated(width).with_fill_color(hung.line.fill()));
@@ -496,6 +497,7 @@ impl Hung {
     }
 }
 
+#[derive(Clone, Copy)]
 struct DiffLook {
     digits: Option<usize>,
     lang: Lang,
@@ -509,6 +511,11 @@ struct Sides {
 }
 
 impl DiffLook {
+    fn code_from(&self) -> u16 {
+        let signs = if self.digits.is_some() { 2 } else { 1 };
+        u16::try_from(self.gutter() + signs).unwrap_or(u16::MAX)
+    }
+
     fn gutter(&self) -> usize {
         self.digits.map_or(0, |digits| digits + 1)
     }
@@ -611,76 +618,141 @@ impl DiffLook {
     }
 }
 
-fn changed_words(items: &[DiffItem]) -> Vec<Option<(usize, usize)>> {
-    let mut spans = vec![None; items.len()];
-    let side_at = |at: usize| match items.get(at) {
-        Some(DiffItem::Row { side, body, .. }) => Some((*side, body.as_str())),
-        Some(DiffItem::Hunk { .. }) | None => None,
-    };
-    let run_from = |mut at: usize, of: Side| {
-        while side_at(at).is_some_and(|(side, _)| side == of) {
-            at += 1;
-        }
-        at
-    };
-    let mut at = 0;
-    while at < items.len() {
-        let added = run_from(at, Side::Removed);
-        if added == at {
-            at += 1;
-            continue;
-        }
-        let end = run_from(added, Side::Added);
-        for (old_at, new_at) in (at..added).zip(added..end) {
-            if let (Some((_, old)), Some((_, new))) = (side_at(old_at), side_at(new_at))
-                && let Some((old_span, new_span)) = inline_changed_spans(old, new)
-            {
-                for (place, span) in [(old_at, old_span), (new_at, new_span)] {
-                    if let Some(slot) = spans.get_mut(place) {
-                        *slot = Some(span);
-                    }
-                }
-            }
-        }
-        at = end;
-    }
-    spans
-}
-
 pub(crate) fn lang_of(path: &str) -> Lang {
     path.rsplit_once('.')
         .map_or(Lang::Plain, |(_, ending)| Lang::from_info(ending))
 }
 
-// WHY: without the tints only the colour of a whole row tells added from removed at a glance, so the code's own colours
-// wait for them.
-fn rich_diff_rows(diff: &str, lang: Lang, inner: u16, palette: Palette) -> Vec<Hung> {
-    let (items, max_num) = parse_diff_items(diff);
-    let digits = digit_count(max_num).max(2);
-    let fits = usize::from(inner) >= digits + 1 + usize::from(DIFF_CODE_MIN_COLS);
-    let tinted = palette.tint(Tint::DiffAdd) != Color::Default;
-    let look = DiffLook {
-        digits: (max_num > 0 && fits).then_some(digits),
-        lang: if tinted { lang } else { Lang::Plain },
-        palette,
-    };
-    let spans = changed_words(&items);
-    let mut state = Sides::default();
-    let mut out = Vec::with_capacity(items.len());
-    for (item, changed) in items.iter().zip(spans) {
-        match item {
-            DiffItem::Hunk { at } => {
-                state = Sides::default();
-                if !out.is_empty() || (look.digits.is_none() && at.is_some_and(|at| at > 1)) {
-                    out.push(look.gap(*at));
-                }
+#[derive(Clone, Default)]
+struct Block {
+    removed: Range<usize>,
+    added: Range<usize>,
+}
+
+impl Block {
+    fn other(&self, at: usize) -> Option<usize> {
+        let (own, other) = if self.removed.contains(&at) {
+            (&self.removed, &self.added)
+        } else if self.added.contains(&at) {
+            (&self.added, &self.removed)
+        } else {
+            return None;
+        };
+        let pair = other.start + (at - own.start);
+        other.contains(&pair).then_some(pair)
+    }
+}
+
+struct DiffRows<'d> {
+    items: Vec<DiffItem<'d>>,
+    look: DiffLook,
+}
+
+impl<'d> DiffRows<'d> {
+    // WHY: without the tints only the colour of a whole row tells added from removed at a glance, so the code's own
+    // colours wait for them.
+    fn new(diff: &'d str, lang: Lang, inner: u16, palette: Palette) -> Self {
+        let (mut items, max_num) = parse_diff_items(diff);
+        let digits = digit_count(max_num).max(2);
+        let fits = usize::from(inner) >= digits + 1 + usize::from(DIFF_CODE_MIN_COLS);
+        let tinted = palette.tint(Tint::DiffAdd) != Color::Default;
+        let look = DiffLook {
+            digits: (max_num > 0 && fits).then_some(digits),
+            lang: if tinted { lang } else { Lang::Plain },
+            palette,
+        };
+        let parts = items
+            .iter()
+            .take_while(|item| matches!(item, DiffItem::Hunk { .. }))
+            .count();
+        if let Some(DiffItem::Hunk { at }) = parts.checked_sub(1).and_then(|last| items.get(last)) {
+            let says_a_line = look.digits.is_none() && at.is_some_and(|at| at > 1);
+            items.drain(..parts - usize::from(says_a_line));
+        }
+        Self { items, look }
+    }
+
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn block_at(&self, at: usize) -> Block {
+        let run_from = |mut at: usize, of: Side| {
+            while matches!(self.items.get(at), Some(DiffItem::Row { side, .. }) if *side == of) {
+                at += 1;
             }
-            DiffItem::Row { side, number, body } => {
-                out.push(look.row((*side, *number, body), changed, &mut state));
-            }
+            at
+        };
+        let added = run_from(at, Side::Removed);
+        Block {
+            removed: at..added,
+            added: added..run_from(added, Side::Added),
         }
     }
-    out
+
+    fn changed(&self, block: &Block, at: usize) -> Option<(usize, usize)> {
+        let body = |at: usize| match self.items.get(at) {
+            Some(DiffItem::Row { body, .. }) => Some(body.as_ref()),
+            Some(DiffItem::Hunk { .. }) | None => None,
+        };
+        let other = block.other(at)?;
+        let is_old = at < other;
+        let (old, new) = if is_old { (at, other) } else { (other, at) };
+        let (old, new) = inline_changed_spans(body(old)?, body(new)?)?;
+        Some(if is_old { old } else { new })
+    }
+
+    // WHY: a diff may have thousands of rows and the card is drawn many times a second: only the rows that show are built,
+    // and the highlighter's state runs from the top as far as the last of them.
+    fn rows(&self, from: usize, count: usize) -> Vec<Hung> {
+        let mut state = Sides::default();
+        let mut block = Block::default();
+        let mut out = Vec::new();
+        for (at, item) in self
+            .items
+            .iter()
+            .enumerate()
+            .take(from.saturating_add(count))
+        {
+            match item {
+                DiffItem::Hunk { at: line } => {
+                    state = Sides::default();
+                    if at >= from {
+                        out.push(self.look.gap(*line));
+                    }
+                }
+                DiffItem::Row { side, number, body } => {
+                    if *side == Side::Removed && at >= block.added.end {
+                        block = self.block_at(at);
+                    }
+                    if at >= from {
+                        let changed = self.changed(&block, at);
+                        out.push(self.look.row((*side, *number, body), changed, &mut state));
+                    } else {
+                        self.look.runs(*side, body, &mut state);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn heights(&self, width: u16) -> impl Iterator<Item = usize> {
+        let plain = DiffLook {
+            lang: Lang::Plain,
+            ..self.look
+        };
+        self.items.iter().map(move |item| match item {
+            DiffItem::Hunk { at } => wrap_cells(&plain.gap(*at).line, &Line::new(), width).len(),
+            DiffItem::Row { side, number, body } => {
+                if display_width(body).saturating_add(plain.code_from()) <= width {
+                    return 1;
+                }
+                let row = plain.row((*side, *number, body), None, &mut Sides::default());
+                wrap_cells(&row.line, &row.hang, width).len()
+            }
+        })
+    }
 }
 
 fn bracket(arm: Arm, palette: Palette) -> Style {
@@ -946,7 +1018,30 @@ fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
         .collect()
 }
 
-fn body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Line> {
+struct Body<'a> {
+    guards: usize,
+    lead: Vec<Hung>,
+    diff: Option<DiffRows<'a>>,
+}
+
+impl Body<'_> {
+    fn len(&self) -> usize {
+        self.lead.len() + self.diff.as_ref().map_or(0, DiffRows::len)
+    }
+
+    fn rows(&self, from: usize, count: usize) -> Vec<Line> {
+        let lead = self.lead.iter().skip(from).take(count);
+        let mut out: Vec<Line> = lead.map(|row| row.line.clone()).collect();
+        if let Some(diff) = &self.diff {
+            let skipped = from.saturating_sub(self.lead.len());
+            let rest = diff.rows(skipped, count - out.len());
+            out.extend(rest.into_iter().map(|row| row.line));
+        }
+        out
+    }
+}
+
+fn body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Body<'_> {
     hung_body(
         approval,
         cols,
@@ -954,9 +1049,6 @@ fn body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Lin
         place_of(approval, cols, palette),
         palette,
     )
-    .into_iter()
-    .map(|row| row.line)
-    .collect()
 }
 
 fn hung_body(
@@ -965,9 +1057,11 @@ fn hung_body(
     (inner, command_inner): (u16, u16),
     place: Place,
     palette: Palette,
-) -> Vec<Hung> {
+) -> Body<'_> {
+    let mut changes = None;
     let flush = |rows: Vec<Line>| rows.into_iter().map(Hung::flush).collect::<Vec<_>>();
     let mut rows = flush(guard_rows(approval, inner, palette));
+    let guards = rows.len();
     match &approval.ask {
         Ask::Command { command, .. } => {
             rows.extend(flush(command_rows(command, command_inner, palette)));
@@ -991,7 +1085,7 @@ fn hung_body(
                         .map(|part| Hung::flush(Line::styled(part, code))),
                 );
             }
-            rows.extend(rich_diff_rows(diff, lang_of(path), inner, palette));
+            changes = Some(DiffRows::new(diff, lang_of(path), inner, palette));
         }
         Ask::Other { summary } => {
             for part in wrap_words(&clean(summary), inner) {
@@ -999,7 +1093,11 @@ fn hung_body(
             }
         }
     }
-    rows
+    Body {
+        guards,
+        lead: rows,
+        diff: changes,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1132,22 +1230,72 @@ fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
     out
 }
 
-fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
-    let inner = whole_inner(width);
-    let rooms = (inner, inner.saturating_sub(COMMAND_MARK_CELLS));
-    let mut rows: Vec<Line> = hung_body(approval, width, rooms, Place::Whole, palette)
-        .iter()
-        .flat_map(|row| wrap_cells(&row.line, &row.hang, inner))
-        .collect();
-    if let Some(always) = &approval.always {
-        rows.push(Line::new());
-        rows.extend(wrap_cells(
-            &always_line(always, None, palette),
-            &Line::new(),
+struct WholeView<'a> {
+    lead: Vec<Line>,
+    diff: Option<DiffRows<'a>>,
+    heights: Vec<usize>,
+    always: Vec<Line>,
+    inner: u16,
+}
+
+impl WholeView<'_> {
+    fn of(approval: &Approval, width: u16, palette: Palette) -> WholeView<'_> {
+        let inner = whole_inner(width);
+        let rooms = (inner, inner.saturating_sub(COMMAND_MARK_CELLS));
+        let body = hung_body(approval, width, rooms, Place::Whole, palette);
+        let lead = body.lead.iter();
+        WholeView {
+            lead: lead
+                .flat_map(|row| wrap_cells(&row.line, &row.hang, inner))
+                .collect(),
+            heights: body
+                .diff
+                .as_ref()
+                .map_or_else(Vec::new, |diff| diff.heights(inner).collect()),
+            diff: body.diff,
+            always: approval.always.iter().fold(Vec::new(), |mut rows, always| {
+                rows.push(Line::new());
+                let line = always_line(always, None, palette);
+                rows.extend(wrap_cells(&line, &Line::new(), inner));
+                rows
+            }),
             inner,
-        ));
+        }
     }
-    rows
+
+    fn len(&self) -> usize {
+        self.lead.len() + self.heights.iter().sum::<usize>() + self.always.len()
+    }
+
+    fn rows(&self, top: usize, room: usize) -> Vec<Line> {
+        let mut out: Vec<Line> = self.lead.iter().skip(top).take(room).cloned().collect();
+        let mut above = top.saturating_sub(self.lead.len());
+        if let Some(diff) = self.diff.as_ref().filter(|_| out.len() < room) {
+            let first = self
+                .heights
+                .iter()
+                .take_while(|height| {
+                    let gone = above >= **height;
+                    above -= if gone { **height } else { 0 };
+                    gone
+                })
+                .count();
+            let drawn = diff.rows(first, room - out.len() + 1);
+            let wrapped = drawn
+                .iter()
+                .flat_map(|row| wrap_cells(&row.line, &row.hang, self.inner));
+            out.extend(wrapped.skip(above).take(room - out.len()));
+            above = if first < self.heights.len() { 0 } else { above };
+        }
+        out.extend(
+            self.always
+                .iter()
+                .skip(above)
+                .take(room - out.len())
+                .cloned(),
+        );
+        out
+    }
 }
 
 // WHY: the card's body rows start under `│  `.
@@ -1186,7 +1334,7 @@ const WHOLE_TITLE_TAKES: u16 = 28;
 
 pub(crate) fn whole_max_top(approval: &Approval, cols: u16, rows: u16, palette: Palette) -> usize {
     let (_, room) = whole_frame(rows);
-    whole_rows(approval, cols, palette)
+    WholeView::of(approval, cols, palette)
         .len()
         .saturating_sub(room)
 }
@@ -1221,24 +1369,20 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
         words
     };
     put_pair(buf, 0, &title, Some(&keys));
-    let rows = whole_rows(approval, w, palette);
+    let whole = WholeView::of(approval, w, palette);
+    let total = whole.len();
     let (list_top, room) = whole_frame(h);
-    let top = top.min(rows.len().saturating_sub(room));
-    for (slot, row) in rows.iter().skip(top).take(room).enumerate() {
+    let top = top.min(total.saturating_sub(room));
+    for (slot, row) in whole.rows(top, room).iter().enumerate() {
         let y = list_top + u16::try_from(slot).unwrap_or(u16::MAX);
         buf.put_line(2, y, row, w);
     }
-    let end = (top + room).min(rows.len());
+    let end = (top + room).min(total);
     let position = Line::styled(
-        &format!("{}-{end} of {}", top + 1, rows.len()),
+        &format!("{}-{end} of {}", top + 1, total),
         palette.style(Role::Dim),
     );
-    put_pair(
-        buf,
-        h - 1,
-        &choices,
-        (rows.len() > room).then_some(&position),
-    );
+    put_pair(buf, h - 1, &choices, (total > room).then_some(&position));
 }
 
 const ALWAYS_FIRST_ROOM: usize = 3;
@@ -1294,17 +1438,18 @@ fn reason_and_hint(reason: &Line, inner: u16, palette: Palette) -> Line {
 
 fn card_rows(approval: &Approval, rows: u16, width: u16, palette: Palette) -> CardRows {
     let inner = card_inner(width);
-    let mut body = body(approval, width, inner, palette);
+    let body = body(approval, width, inner, palette);
     let always = above(approval, width, palette)
         .map(|always| always_line(always, Some(width.saturating_sub(BODY_LEAD)), palette));
     let room = usize::from(rows - 2);
-    let guards = guard_rows(approval, inner, palette).len();
+    let guards = body.guards;
     let asks = body.len() - guards;
     let all = body.len() + usize::from(always.is_some());
     let head_room = width.saturating_sub(BODY_LEAD);
     if all <= room {
         let (head, sight) = head(approval, head_room, BodyShown::Some, palette);
         let elided = |line: &Line| line.width() > head_room || line.plain().contains('…');
+        let body = body.rows(0, all);
         let hint = (body.iter().chain(&always).any(elided)).then(|| {
             first_fitting(
                 [
@@ -1330,14 +1475,15 @@ fn card_rows(approval: &Approval, rows: u16, width: u16, palette: Palette) -> Ca
     let guards_kept = guards.min(left - least);
     let asks_kept = asks.min(left - guards_kept);
     let more = all - guards_kept - asks_kept - usize::from(always.is_some());
-    let reason = body.first().cloned().filter(|_| left == 0 && guards > 0);
-    body.drain(guards_kept..guards);
-    body.truncate(guards_kept + asks_kept);
+    let reason = body.rows(0, usize::from(left == 0 && guards > 0)).pop();
+    let asked = body.rows(guards, asks_kept);
+    let mut body = body.rows(0, guards_kept);
     if guards_kept < guards
         && let Some(last) = guards_kept.checked_sub(1).and_then(|at| body.get_mut(at))
     {
         last.push_text("…", palette.style(Role::Warn));
     }
+    body.extend(asked);
     body.push(match reason {
         Some(reason) => reason_and_hint(&reason, head_room, palette),
         None => cut_row(more, head_room, palette),
@@ -1521,7 +1667,21 @@ fn name_within(text: &str, style: Style, room: u16) -> Line {
 mod tests {
     use super::*;
     use crate::style::{Color, Depth, Theme};
-    use std::fmt::Write as _;
+
+    fn rich_diff_rows(diff: &str, lang: Lang, inner: u16, palette: Palette) -> Vec<Hung> {
+        DiffRows::new(diff, lang, inner, palette).rows(0, usize::MAX)
+    }
+
+    fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
+        let whole = WholeView::of(approval, width, palette);
+        let rows = whole.rows(0, whole.len());
+        assert_eq!(
+            rows.len(),
+            whole.len(),
+            "the count is the count of the rows"
+        );
+        rows
+    }
 
     fn palette() -> Palette {
         Palette::new(Theme::Dark, Depth::TrueColor)
@@ -2064,6 +2224,36 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_of_the_whole_view_is_the_rows_it_would_be_in_the_whole() {
+        let change = "@@ -1,9 +1,9 @@\n /* a comment that is open\n-over some rows\n-and a second\n+over many more rows, one wider than a narrow screen\n+and a third\n+ends */ let a = \"text\";\n let b = 2;\n@@ -40,2 +40,2 @@\n-let c = 3;\n+let c = 4;\n";
+        let card = Approval::new(
+            1,
+            "edit".to_owned(),
+            Ask::Diff {
+                path: "src/a.rs".to_owned(),
+                diff: change.to_owned(),
+            },
+            Some("edits under src/".to_owned()),
+            Mono(0),
+        )
+        .guarded(Some(HOOK.to_owned()));
+        for width in [20, 40, 80] {
+            let all = whole_rows(&card, width, palette());
+            let whole = WholeView::of(&card, width, palette());
+            for room in 1..=6 {
+                for top in 0..all.len() {
+                    let want: Vec<Line> = all.iter().skip(top).take(room).cloned().collect();
+                    assert_eq!(
+                        whole.rows(top, room),
+                        want,
+                        "{width} columns, {top}, {room}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_comment_open_on_one_side_of_a_diff_does_not_colour_the_other() {
         let p = palette();
         let rows = rich_diff_rows(
@@ -2083,26 +2273,6 @@ mod tests {
                     .any(|(run, worn)| run == "let" && *worn == style),
                 "row {row}: {runs:?}"
             );
-        }
-    }
-
-    #[test]
-    #[ignore = "prints the cost of a large diff; run by hand with --release"]
-    fn cost_of_a_large_diff() {
-        let mut change = String::from("@@ -1,4000 +1,8000 @@\n");
-        for at in 0..4000 {
-            write!(
-                change,
-                " fn item_{at}(src: &str) -> Result<Vec<u8>, Error> {{\n-    let x = src.len() + {at};\n+    let y = src.len() * {at}; // why\n"
-            )
-            .expect("a String takes every write");
-        }
-        for (name, lang) in [("plain", Lang::Plain), ("rust", Lang::Rust)] {
-            let began = std::time::Instant::now();
-            for _ in 0..20 {
-                std::hint::black_box(rich_diff_rows(&change, lang, 97, palette()));
-            }
-            println!("{name}: {:?} for 12000 rows", began.elapsed() / 20);
         }
     }
 

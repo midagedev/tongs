@@ -3351,6 +3351,58 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "prints the cost of a card with a large change; run by hand with --release"]
+    fn cost_of_a_frame_of_a_large_change() {
+        use std::fmt::Write as _;
+        let mut diff = String::from("@@ -1,8000 +1,8000 @@\n");
+        for at in 0..4000 {
+            writeln!(diff, " fn item_{at}(src: &str) -> Result<Vec<u8>, Error> {{\n-    let x = src.len() + {at};\n+    let y = src.len() * {at}; // why").unwrap();
+        }
+        let mut s = state(100, 30);
+        type_text(&mut s, "change it");
+        enter(&mut s);
+        event(
+            &mut s,
+            UiEvent::ApprovalRequested {
+                id: 7,
+                tool: "edit".to_owned(),
+                ask: Ask::Diff {
+                    path: "src/items.rs".to_owned(),
+                    diff,
+                },
+                always: None,
+                guard: None,
+            },
+        );
+        let mut buf = Buffer::new(1, 1);
+        let mut frames = |s: &mut State, name: &str, key: Option<Key>| {
+            let mut took: Vec<_> = (0..40)
+                .map(|_| {
+                    let began = std::time::Instant::now();
+                    if let Some(key) = key {
+                        reduce(s, Msg::Key(key));
+                    }
+                    std::hint::black_box(view(s, &mut buf));
+                    began.elapsed()
+                })
+                .collect();
+            took.sort_unstable();
+            println!("cost {name}: median {:?} a frame", took[20]);
+        };
+        frames(&mut s, "card", None);
+        at(&mut s, crate::approval::ARM_MS);
+        reduce(&mut s, Msg::Key(Key::char('v')));
+        frames(&mut s, "whole view, top", None);
+        frames(
+            &mut s,
+            "whole view, a scroll key each",
+            Some(Key::plain(KeyCode::Down)),
+        );
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::End)));
+        frames(&mut s, "whole view, end", None);
+    }
+
+    #[test]
     fn a_chord_on_an_armed_card_decides_nothing() {
         let mut s = state(60, 12);
         type_text(&mut s, "run");
