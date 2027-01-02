@@ -5,9 +5,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ╭─ Call this MCP tool?  github · create_issue
 │
-│  hook `release-guard` asks: this repository is public, so an issue made here
-│  is read by everyone; say yes only when the text names no customer and no
-│  host
+│  hook `release-guard` asks: this repository is public, so an issue made
+│  here is read by everyone; say yes only when the text names no customer and
+│  no host
 │  $ {"owner":"acme","repo":"parser","title":"error recovery after an unclosed
 │    bracket","body":"The lexer stops at the first one."}
 │
@@ -35,9 +35,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [0..2) accent+bg:badge+bold [2..9) bg:badge
  2: [0..3) accent [3..22) bold [24..45) ash
  3: [0..1) accent
- 4: [0..3) accent [3..78) warn
- 5: [0..3) accent [3..75) warn
- 6: [0..3) accent [3..7) warn
+ 4: [0..3) accent [3..73) warn
+ 5: [0..3) accent [3..77) warn
+ 6: [0..3) accent [3..10) warn
  7: [0..3) accent [3..5) faint [5..78) code
  8: [0..3) accent [3..5) faint [5..57) code
  9: [0..1) accent
@@ -53,9 +53,9 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [0..2) accent+bg:badge+bold [2..9) bg:badge
  2: [0..3) accent [3..22) bold [24..45) ash
  3: [0..1) accent
- 4: [0..3) accent [3..78) warn
- 5: [0..3) accent [3..75) warn
- 6: [0..3) accent [3..7) warn
+ 4: [0..3) accent [3..73) warn
+ 5: [0..3) accent [3..77) warn
+ 6: [0..3) accent [3..10) warn
  7: [0..3) accent [3..5) faint [5..78) code
  8: [0..3) accent [3..5) faint [5..57) code
  9: [0..1) accent

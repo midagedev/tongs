@@ -12,7 +12,7 @@ use crate::status::elapsed;
 use crate::stop_check::stop_check_rows;
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::{Line, Span, first_fitting};
-use crate::width::{clean, display_width, truncate_boundary, wrap_words};
+use crate::width::{clean, display_width, exact, truncate_boundary, wrap_words};
 
 const WORDMARK: &str = "tongs";
 const SERVED_GAP: &str = " ∙ ";
@@ -358,8 +358,9 @@ pub(crate) fn compaction_rows(
             + [summary, read]
                 .into_iter()
                 .flatten()
-                .map(|note| 3 + display_width(note))
-                .sum::<u16>()
+                .fold(0u16, |sum, note| {
+                    sum.saturating_add(3 + display_width(note))
+                })
     };
     let mut branch = Line::styled(lead, palette.style(Role::Accent).bold());
     if let Some((words, summary, read)) = forms.iter().find(|form| size(form) <= width) {
@@ -439,7 +440,8 @@ pub(crate) fn stopped_line(
     forms.push(vec![fact]);
     let width_of = |form: &[String]| {
         let seps = u16::try_from(form.len().saturating_sub(1)).unwrap_or(u16::MAX);
-        form.iter().map(|piece| display_width(piece)).sum::<u16>() + 3 * seps
+        let widths = form.iter().map(|piece| display_width(piece));
+        widths.fold(3 * seps, u16::saturating_add)
     };
     let shortest = vec![verb.to_owned()];
     let pieces = forms
@@ -1213,7 +1215,7 @@ fn unique_path_suffixes(tool: &str, raw: &[String]) -> Vec<Target> {
     let mut unique: Vec<(String, Option<String>)> = Vec::new();
     let mut hrefs = Vec::new();
     for entry in raw {
-        let cleaned = clean(entry);
+        let cleaned = clean(&exact(entry));
         let (path_part, range_part) = split_read_range(&cleaned);
         let normalized = if path_part == "/" {
             "/".to_owned()
@@ -1301,7 +1303,7 @@ fn parse_quoted_grep(target: &str) -> Option<(&str, Option<&str>)> {
 fn grep_fold_targets(raw: &[String]) -> (Vec<Target>, Option<String>) {
     let cleaned: Vec<String> = raw
         .iter()
-        .map(|entry| clean(entry))
+        .map(|entry| clean(&exact(entry)))
         .filter(|entry| !entry.is_empty())
         .collect();
     if cleaned.is_empty() {

@@ -1,6 +1,6 @@
 use crate::style::{Palette, Role, Style};
 use crate::text::{Line, first_fitting};
-use crate::width::{clean, display_width};
+use crate::width::{clean, display_width, exact_lines};
 
 // PIN(2026-12-14): design value, the same bound as the edit diff's rows under a tool row (`TRANSCRIPT_DIFF_MAX_ROWS`). A
 // tool row shows at most eight lines of a command, the first on the row itself; the rest is one dim count line, and the
@@ -60,7 +60,7 @@ pub(crate) fn split<'a>(
                 return Line::new();
             }
             let mut row = indent.clone();
-            row.append(&Line::styled(line, code).truncated(room));
+            row.append(&Line::styled(&exact_lines(line), code).truncated(room));
             row
         })
         .collect();

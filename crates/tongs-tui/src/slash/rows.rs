@@ -14,7 +14,7 @@ use crate::show::ShowKey;
 use crate::speed::{Figures, StatsCard, wait_words};
 use crate::style::{Palette, Role, Scheme, Style, Tint};
 use crate::text::Line;
-use crate::width::{clean, display_width, truncate_boundary, wrap_words};
+use crate::width::{clean, display_width, exact, truncate_boundary, wrap_words};
 
 const ESCAPE: (&str, &str) = ("//WORD", "send /WORD as a message, not as a command");
 
@@ -576,7 +576,7 @@ fn push_hooks_wide(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette:
     let matcher_col = hooks
         .iter()
         .filter_map(|h| h.matcher.as_deref())
-        .map(|m| display_width(&clean(m)))
+        .map(|m| display_width(&clean(&exact(m))))
         .max()
         .unwrap_or(0);
     let badge = "  failed last run";
@@ -584,7 +584,7 @@ fn push_hooks_wide(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette:
     for hook in hooks {
         let name = flat(&hook.name);
         let event = flat(&hook.event);
-        let cmd = flat(&hook.command);
+        let cmd = exact(&hook.command);
         let mut row = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
         row.push_text(&name, text);
         let pad_name = name_col.saturating_sub(display_width(&clean(&name))) + GAP;
@@ -601,7 +601,7 @@ fn push_hooks_wide(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette:
         let pad_event = event_col.saturating_sub(display_width(&clean(&event))) + GAP;
         row.push_text(&" ".repeat(usize::from(pad_event)), Style::DEFAULT);
         if matcher_col > 0 {
-            let m = hook.matcher.as_deref().map(flat).unwrap_or_default();
+            let m = hook.matcher.as_deref().map(exact).unwrap_or_default();
             if !m.is_empty() {
                 row.push_text(&m, code);
             }
@@ -632,7 +632,7 @@ fn push_hooks_narrow(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palett
     for hook in hooks {
         let name = flat(&hook.name);
         let event = flat(&hook.event);
-        let cmd = flat(&hook.command);
+        let cmd = exact(&hook.command);
         let mut head = Line::styled(&pad1, Style::DEFAULT);
         head.push_text(&name, text);
         if hook.project {
@@ -641,7 +641,7 @@ fn push_hooks_narrow(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palett
         }
         head.push_text(" · ", faint);
         head.push_text(&event, ash);
-        let matcher_on_head = hook.matcher.as_deref().map(flat).filter(|m| !m.is_empty());
+        let matcher_on_head = hook.matcher.as_deref().map(exact).filter(|m| !m.is_empty());
         let mut separate_matcher = None;
         if let Some(m) = matcher_on_head {
             if head.width() + 3 + display_width(&clean(&m)) <= width {

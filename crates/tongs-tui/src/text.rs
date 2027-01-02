@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::esc::safe_href;
 use crate::style::{Color, Palette, Style, Tint};
-use crate::width::{clean, display_width, grapheme_width};
+use crate::width::{WIDEST, clean, display_width, grapheme_width};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +107,7 @@ impl Line {
 
     pub fn push(&mut self, span: Span) {
         if !span.text.is_empty() {
-            self.width = self.width.saturating_add(span.width);
+            self.width = self.width.saturating_add(span.width).min(WIDEST);
             self.spans.push(span);
         }
     }

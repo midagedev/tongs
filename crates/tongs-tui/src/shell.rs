@@ -2,7 +2,7 @@ use crate::cards::Took;
 use crate::event::ShellEnd;
 use crate::style::{Palette, Role};
 use crate::text::Line;
-use crate::width::{clean, display_width, wrap_words};
+use crate::width::{Long, clean, display_width, exact, wrap_exact};
 
 // PIN(2026-12-11): design values. A command's output is for a glance, and the whole of it is in the journal and in what
 // the model reads: sixteen rows are two thirds of a 24-row screen, which leaves the composer and the status in view
@@ -27,7 +27,7 @@ pub(crate) fn shell_rows(
 
 fn echo_rows(command: &str, width: u16, palette: Palette) -> Vec<Line> {
     let avail = width.saturating_sub(2).max(1);
-    wrap_words(&clean(command), avail)
+    wrap_exact(&clean(&exact(command)), avail, Long::OnItsOwnRow)
         .into_iter()
         .enumerate()
         .map(|(place, row)| {

@@ -13,7 +13,8 @@ use crate::sessions::{hints, put_pair};
 use crate::style::{Color, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{
-    clean, clean_cow, display_width, prefix_and_width, prefix_within, suffix_within, wrap_words,
+    Long, clean, clean_cow, display_width, exact, exact_lines, prefix_and_width, prefix_within,
+    suffix_within, wrap_exact, wrap_words,
 };
 
 pub(crate) const ARM_MS: u64 = 400;
@@ -219,7 +220,7 @@ impl Approval {
     }
 
     pub(crate) fn what(&self) -> String {
-        format!("{} {}", self.tool, clean(self.ask.summary()))
+        format!("{} {}", self.tool, clean(&exact(self.ask.summary())))
     }
 }
 
@@ -857,15 +858,15 @@ fn from_first_word(text: &str) -> &str {
 }
 
 fn on_one_line(text: &str) -> String {
-    let lines: Vec<&str> = from_first_word(text).split('\n').map(str::trim).collect();
-    clean(&lines.join("\n"))
+    // WHY: the first line's indent is left out as the blank lines above it are: neither is a part of what runs.
+    clean(&exact_lines(from_first_word(text).trim_start_matches(' ')))
 }
 
 fn named_path(path: &str) -> String {
     if is_blank(path) {
         "(blank)".to_owned()
     } else {
-        clean(path)
+        clean(&exact(path))
     }
 }
 
@@ -977,7 +978,7 @@ fn place_words(approval: &Approval) -> Option<String> {
     match &approval.ask {
         Ask::Command { folder, .. } => folder
             .as_ref()
-            .map(|folder| format!("in {}", clean(folder))),
+            .map(|folder| format!("in {}", clean(&exact(folder)))),
         Ask::Mcp { server, .. } => {
             let tool = approval
                 .tool
@@ -1043,7 +1044,7 @@ fn body_row(arm: Arm, content: &Line, width: u16, palette: Palette) -> Line {
 
 fn command_parts(text: &str, inner: u16, palette: Palette) -> Vec<Line> {
     let code = palette.style(Role::Code);
-    command::body(text)
+    exact_lines(command::body(text))
         .split('\n')
         .flat_map(|line| {
             let cleaned = clean(line);
@@ -1055,7 +1056,8 @@ fn command_parts(text: &str, inner: u16, palette: Palette) -> Vec<Line> {
                 0
             };
             let pad = " ".repeat(usize::from(hang));
-            wrap_words(words, inner - hang)
+            let words = if hang == indent { words } else { &cleaned };
+            wrap_exact(words, inner - hang, Long::OnItsOwnRow)
                 .into_iter()
                 .map(move |part| Line::styled(&format!("{pad}{part}"), code))
                 .collect::<Vec<_>>()
@@ -1085,7 +1087,10 @@ fn folder_rows(approval: &Approval, place: Place, inner: u16, palette: Palette) 
     let lead = Line::styled("  ", dim);
     words
         .iter()
-        .flat_map(|words| wrap_words(words, inner.saturating_sub(lead.width()).max(1)))
+        .flat_map(|words| {
+            let room = inner.saturating_sub(lead.width());
+            wrap_exact(words, room, Long::OnItsOwnRow)
+        })
         .map(|part| {
             let mut line = lead.clone();
             line.push_text(&part, dim);
@@ -1101,7 +1106,7 @@ fn called_rows(approval: &Approval, place: Place, inner: u16, palette: Palette) 
     };
     words
         .iter()
-        .flat_map(|words| wrap_words(words, inner))
+        .flat_map(|words| wrap_exact(words, inner, Long::OnItsOwnRow))
         .map(|part| Line::styled(&part, palette.style(Role::Text)))
         .collect()
 }
@@ -1111,7 +1116,7 @@ fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
         .guard
         .iter()
         .flat_map(|guard| {
-            wrap_words(&clean(guard), inner)
+            wrap_exact(&clean(&exact_lines(guard)), inner, Long::OnItsOwnRow)
                 .into_iter()
                 .map(|part| Line::styled(&part, palette.style(Role::Warn)))
         })
@@ -1240,11 +1245,11 @@ fn whole_body(
             let named = match place {
                 Place::Head => true,
                 Place::Row => false,
-                Place::Whole => display_width(path).saturating_add(WHOLE_TITLE_TAKES) <= cols,
+                Place::Whole => names_whole(approval, title_room(cols, palette), palette),
             };
             if !named {
                 let code = palette.style(Role::Code);
-                let path = wrap_words(&clean(path), inner)
+                let path = wrap_exact(&clean(&exact(path)), inner, Long::OnItsOwnRow)
                     .iter()
                     .map(|part| Line::styled(part, code))
                     .collect();
@@ -1254,15 +1259,10 @@ fn whole_body(
         }
         Ask::Other { summary } => {
             let code = palette.style(Role::Code);
-            let said = clean(summary);
+            let said = clean(&exact(summary));
             // WHY: a word no row holds, a path most often, starts beside the verb before it, which alone names nothing.
-            let has_long = said.split(' ').any(|word| display_width(word) > inner);
-            let said = if has_long {
-                wrap_cells(&Line::styled(&said, code), &Line::new(), inner)
-            } else {
-                let parts = wrap_words(&said, inner);
-                parts.iter().map(|part| Line::styled(part, code)).collect()
-            };
+            let parts = wrap_exact(&said, inner, Long::BesideTheLast);
+            let said = parts.iter().map(|part| Line::styled(part, code)).collect();
             rows.extend(BodyRow::all(Part::Subject, said));
         }
     }
@@ -1330,7 +1330,7 @@ fn choices_words(approval: &Approval, sight: Sight, said: AlwaysSaid, palette: P
         let (key, word) = key_and_word(choice);
         let word = match (said, &approval.always) {
             (AlwaysSaid::InChoice, Some(always)) if choice == Decision::AllowAlways => {
-                Cow::Owned(format!("{word} allow {}", clean(always)))
+                Cow::Owned(format!("{word} allow {}", clean(&exact(always))))
             }
             (AlwaysSaid::InChoice | AlwaysSaid::Above, _) => Cow::Borrowed(word),
             (AlwaysSaid::Short, _) => Cow::Borrowed(short_word(choice)),
@@ -1568,7 +1568,7 @@ fn always_line(always: &str, palette: Palette) -> Line {
         ALWAYS_LEAD.strip_prefix('a').unwrap_or(ALWAYS_LEAD),
         palette.style(Role::Dim),
     );
-    line.push_text(&clean(always), palette.style(Role::Dim));
+    line.push_text(&clean(&exact(always)), palette.style(Role::Dim));
     line
 }
 
@@ -1610,7 +1610,7 @@ fn always_rows(always: &str, room: u16, palette: Palette) -> Option<Vec<Line>> {
     let dim = palette.style(Role::Dim);
     let text = line.plain();
     let words = text.strip_prefix("a ").unwrap_or(&text);
-    let rows: Vec<Line> = wrap_words(words, room.saturating_sub(2).max(1))
+    let rows: Vec<Line> = wrap_exact(words, room.saturating_sub(2), Long::OnItsOwnRow)
         .iter()
         .enumerate()
         .map(|(at, part)| {
@@ -1650,8 +1650,6 @@ fn title_room(width: u16, palette: Palette) -> u16 {
 }
 
 const TITLE_MIN: u16 = 24;
-// WHY: `Change `, `?` and the keys at the right stand beside the path in the title.
-const WHOLE_TITLE_TAKES: u16 = 28;
 
 pub(crate) fn whole_max_top(approval: &Approval, cols: u16, rows: u16, palette: Palette) -> usize {
     let (_, room) = whole_frame(rows);
@@ -1977,7 +1975,7 @@ fn compact_words(approval: &Approval, room: u16, palette: Palette) -> Line {
             let left = room.saturating_sub(line.width());
             if left > 1 && !arguments.is_empty() {
                 line.push_text(" ", text);
-                line.append(&Line::styled(&clean(arguments), code).truncated(left - 1));
+                line.append(&Line::styled(&clean(&exact(arguments)), code).truncated(left - 1));
             }
         }
         Ask::Diff { .. } => line.append(&name_within(&subject, code, left)),
@@ -2923,6 +2921,15 @@ mod tests {
                 Some("~/src/parser"),
             ),
             run("\u{200b}\u{200d}\n\u{200b}", Some("~/src/parser")),
+            run(
+                "rm -rf \"Client  A\" \"Client   B\"  &&  ls",
+                Some("~/Client  A"),
+            ),
+            run("printf 'a\tb' > notes\t1\n\tcp  notes\t1  /srv/www", None),
+            run("rm -rf notes \nls old  ", None),
+            change("crates/Client  A/src\t/lexer/recovery.rs "),
+            change("crates/\u{1b}[31m/\u{7}\u{8}\u{b}src/lexer/recovery.rs"),
+            change(&format!("crates/{}/recovery.rs", "\u{7}".repeat(60))),
         ];
         let grants = [
             None,
@@ -2974,6 +2981,7 @@ mod tests {
     struct Seen {
         size: String,
         all: String,
+        rows: Vec<String>,
         flat: String,
         inside: Vec<String>,
         offers_always: bool,
@@ -3015,6 +3023,7 @@ mod tests {
                 .cloned()
                 .collect(),
             all: shown.join("\n"),
+            rows: shown,
             size: format!("{width}x{rows}, kind {}", card.id),
         }
     }
@@ -3040,9 +3049,71 @@ mod tests {
                 let least = NAME_MIN - if seen.inside.is_empty() { 3 } else { 1 };
                 seen.flat
                     .contains(prefix_within(&start_of(&subject), least))
+                    || seen
+                        .all
+                        .contains(prefix_within(&on_one_line(&subject), NAME_MIN - 1))
             }
         };
         named && !told(&subject).is_empty()
+    }
+
+    // WHY: read as a person reads the rows: a row that stops short ended at one space, and nothing else is known.
+    fn is_read_from(rows: &[String], width: u16, text: &str) -> bool {
+        let signs = |text: &str| text.replace('\u{2420}', " ").replace('\u{2409}', "\t");
+        let mut rows = rows.iter().map(|row| row.trim_end()).peekable();
+        text.split('\n').all(|line| {
+            let line = clean(&line.replace('\t', "\u{2409}")).replace('\u{2409}', "\t");
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            let hangs = indent + usize::from(HANG_MIN_ROOM) <= usize::from(width);
+            let mut read = String::new();
+            while let Some(row) = rows.next() {
+                let row = if read.is_empty() || !hangs {
+                    row
+                } else {
+                    row.get(indent..).unwrap_or("")
+                };
+                read.push_str(&signs(row));
+                if read == line {
+                    return true;
+                }
+                let pad = if hangs { indent } else { 0 };
+                let next = rows.peek().and_then(|next| next.get(pad..)).unwrap_or("");
+                let here = display_width(row)
+                    + if read.len() == row.len() {
+                        0
+                    } else {
+                        u16::try_from(pad).unwrap()
+                    };
+                let left = width.saturating_sub(here);
+                let is_sign = row.ends_with('\u{2420}') || next.starts_with('\u{2420}');
+                let is_wide = next
+                    .chars()
+                    .next()
+                    .is_some_and(|c| display_width(&c.to_string()) > 1);
+                if !is_sign && (left > 1 || left == 1 && !is_wide) {
+                    read.push(' ');
+                }
+            }
+            false
+        })
+    }
+
+    fn is_spelled_out(card: &Approval, shown: &[String], lead: usize, room: u16) -> bool {
+        let after = |row: &String, cells: usize| row.chars().skip(cells).collect::<String>();
+        let starts = |text: &str, cells: usize| {
+            (0..shown.len()).any(|at| {
+                let rows: Vec<String> = shown[at..].iter().map(|row| after(row, cells)).collect();
+                is_read_from(&rows, room, text)
+            })
+        };
+        match &card.ask {
+            Ask::Command { command, .. } => starts(command::body(command), lead + 2),
+            Ask::Diff { path, .. } => {
+                let name = clean(&exact(path));
+                shown.iter().any(|row| row.contains(&name)) || starts(path, lead)
+            }
+            Ask::Mcp { .. } | Ask::Other { .. } => true,
+        }
     }
 
     fn is_told_whole(card: &Approval, flat: &str) -> bool {
@@ -3134,7 +3205,9 @@ mod tests {
         seen: &Seen,
     ) {
         assert!(
-            !seen.offers_always || is_told_whole(card, &seen.flat),
+            !seen.offers_always
+                || is_told_whole(card, &seen.flat)
+                    && is_spelled_out(card, &seen.rows, 3, card_inner(width)),
             "an always for what is not all shown: {}\n{}",
             seen.size,
             seen.all
@@ -3290,7 +3363,17 @@ mod tests {
             "{width}x{rows} at {top}: drawn and not taken: {shown:?}"
         );
         assert!(
-            !offers || is_told_whole(card, &flat),
+            !offers
+                || is_told_whole(card, &flat)
+                    && is_spelled_out(
+                        card,
+                        &shown,
+                        2,
+                        whole_inner(width).saturating_sub(match card.ask {
+                            Ask::Command { .. } => COMMAND_MARK_CELLS,
+                            Ask::Mcp { .. } | Ask::Diff { .. } | Ask::Other { .. } => 0,
+                        }),
+                    ),
             "{width}x{rows} at {top}: an always for what is not in view: {shown:?}"
         );
         offers

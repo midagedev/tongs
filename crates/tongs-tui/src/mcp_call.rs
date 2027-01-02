@@ -4,7 +4,7 @@ use std::fmt;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
-use crate::width::{is_invisible_format, is_terminal_hazard};
+use crate::width::{exact, is_invisible_format, is_terminal_hazard};
 
 const PREFIX: &str = "mcp__";
 const JOINT: &str = "__";
@@ -24,17 +24,17 @@ pub(crate) fn shown_name(name: &str) -> Cow<'_, str> {
 
 pub(crate) fn shown_target<'a>(name: &str, target: &'a str) -> Cow<'a, str> {
     if !name.starts_with(PREFIX) {
-        return Cow::Borrowed(target);
+        return exact(target);
     }
     // WHY: arguments cut at the card's bound, or that are no object, do not parse: they stay as they came.
     let Ok(Arguments(pairs)) = serde_json::from_str::<Arguments<'_>>(target) else {
-        return Cow::Borrowed(target);
+        return exact(target);
     };
     let only = match pairs.as_slice() {
         [(_, only)] => text_of(only),
         _ => None,
     };
-    Cow::Owned(only.unwrap_or_else(|| {
+    let shown = only.unwrap_or_else(|| {
         pairs
             .iter()
             .map(|(key, value)| {
@@ -43,7 +43,8 @@ pub(crate) fn shown_target<'a>(name: &str, target: &'a str) -> Cow<'a, str> {
             })
             .collect::<Vec<_>>()
             .join(" · ")
-    }))
+    });
+    Cow::Owned(exact(&shown).into_owned())
 }
 
 fn text_of(value: &RawValue) -> Option<String> {
