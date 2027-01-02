@@ -26,8 +26,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   blank or letter that no one sees are written by their number, `Client\u{a0}A`. A hook's reason, a thought and a command's output wrap as plain text.
 - **A very long word no longer ends the chat.** A command, an argument, a hook's reason, a title or an answer with a word of some 65,000 characters or more (`echo <base64> | base64 -d > f`) stopped
   `tongs chat` with a panic. The time to wrap such a word grows with its length now and not with its square.
-- **What `/server` answers is drawn when it comes.** An answer that came after the command's row was drawn stayed off the screen until the next key or event. So did the tail of a job's log in `/jobs`, a
-  refused move of a command to the background and the row of a letter that came after `ctrl+c`.
+- **What `/server` answers is drawn when it comes.** In an idle chat, an answer that came after the command's row was drawn stayed off the screen until the next key or event. So did what `/jobs N` says of a
+  job that has ended and what `/jobs kill all` says with nothing running.
 - **A row shows its outcome at a glance.** The time is always dim and only a failure is red, and the error's name is said once. A stop check that passed has a green `✓` row, one that failed a red `✗` row.
 - **`/mode`, `/model` and `/help` are easier to read.** `/mode` and `/model` mark the row `in use`, `/model` lists each engine's model and host, and `/help` groups the commands with one short row each and its shortcut at the right.
   `/` lists `/new` before `/sessions` now. In `tongs-tui`, `Engine` has `model` and `host`.

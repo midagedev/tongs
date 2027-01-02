@@ -977,7 +977,11 @@ fn parts(screen: &str) -> (&str, &str) {
 
 fn played(order: &[Act]) -> World {
     let mut world = World::new();
-    for act in order {
+    for (at, act) in order.iter().enumerate() {
+        if at + 1 == order.len() {
+            // WHY: a frame still due would hide a change that leaves none; the acts before were the last of a shorter order.
+            world.rig.draw_unread();
+        }
         world.act(*act);
     }
     world

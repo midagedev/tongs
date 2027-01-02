@@ -90,12 +90,16 @@ impl Rig {
     }
 
     fn draw(&mut self) -> String {
+        self.draw_unread();
+        self.screen.text()
+    }
+
+    fn draw_unread(&mut self) {
         self.now += FRAME_MS + 1;
         self.chat.clock(Mono(self.now));
         if let Some(bytes) = self.chat.frame(Mono(self.now)) {
             self.screen.feed(&bytes);
         }
-        self.screen.text()
     }
 
     fn key(&mut self, key: Key) {
