@@ -749,7 +749,11 @@ impl<'d> DiffRows<'d> {
         let other = block.other(at)?;
         let is_old = at < other;
         let (old, new) = if is_old { (at, other) } else { (other, at) };
-        let (old, new) = inline_changed_spans(body(old)?, body(new)?)?;
+        let (old, new) = (body(old)?, body(new)?);
+        if old.len().max(new.len()) > COLOURED_LINE_MAX {
+            return None;
+        }
+        let (old, new) = inline_changed_spans(old, new)?;
         Some(if is_old { old } else { new })
     }
 
@@ -3378,6 +3382,20 @@ mod tests {
                 .any(|row| row.ends_with("more lines · v shows all")),
             "{rows:?}"
         );
+    }
+
+    #[test]
+    fn a_line_longer_than_four_kibibytes_has_no_mark_on_its_changed_word() {
+        for (cells, marks) in [(40, true), (COLOURED_LINE_MAX + 1, false)] {
+            let front = "a ".repeat(cells / 2);
+            let diff = format!("@@ -1,1 +1,1 @@\n-{front}old\n+{front}new");
+            let rows = rich_diff_rows(&diff, Lang::Plain, 60, palette());
+            let word = palette().tint(Tint::DiffDelWord);
+            let is_marked = rows
+                .iter()
+                .any(|row| row.line.spans().iter().any(|span| span.style().bg == word));
+            assert_eq!(is_marked, marks, "{cells}");
+        }
     }
 
     #[test]

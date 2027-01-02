@@ -3354,7 +3354,7 @@ mod tests {
         );
     }
 
-    fn print_the_cost_of_frames(change: &str, path: &str, diff: String) {
+    fn print_the_cost_of_frames(change: &str, tool: &str, ask: Ask) {
         let mut s = state(100, 30);
         type_text(&mut s, "change it");
         enter(&mut s);
@@ -3362,11 +3362,8 @@ mod tests {
             &mut s,
             UiEvent::ApprovalRequested {
                 id: 7,
-                tool: "edit".to_owned(),
-                ask: Ask::Diff {
-                    path: path.to_owned(),
-                    diff,
-                },
+                tool: tool.to_owned(),
+                ask,
                 always: None,
                 guard: None,
             },
@@ -3407,7 +3404,8 @@ mod tests {
         for at in 0..4000 {
             writeln!(diff, " fn item_{at}(src: &str) -> Result<Vec<u8>, Error> {{\n-    let x = src.len() + {at};\n+    let y = src.len() * {at}; // why").unwrap();
         }
-        print_the_cost_of_frames("12,000 rows", "src/items.rs", diff);
+        let path = "src/items.rs".to_owned();
+        print_the_cost_of_frames("12,000 rows", "edit", Ask::Diff { path, diff });
     }
 
     #[test]
@@ -3427,7 +3425,27 @@ mod tests {
             let diff = format!(
                 "@@ -1,1 +1,1 @@\n-[{front}{{\"id\":1}},{back}0]\n+[{front}{{\"id\":2}},{back}0]\n"
             );
-            print_the_cost_of_frames(name, "data.json", diff);
+            let path = "data.json".to_owned();
+            print_the_cost_of_frames(name, "edit", Ask::Diff { path, diff });
+        }
+    }
+
+    #[test]
+    #[ignore = "prints the cost of a card with a very long word; run by hand with --release"]
+    fn cost_of_a_frame_of_a_command_of_one_long_word() {
+        for (name, word) in [
+            ("one word", "x".repeat(1_000_000)),
+            ("one wide word", "한".repeat(333_333)),
+        ] {
+            let folder = None;
+            print_the_cost_of_frames(
+                name,
+                "shell",
+                Ask::Command {
+                    command: word,
+                    folder,
+                },
+            );
         }
     }
 
