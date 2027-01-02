@@ -268,11 +268,19 @@ fn a_word_longer_than_any_count_of_columns_is_drawn_wherever_a_text_is() {
 }
 
 #[test]
-#[ignore = "every scene at every width, and a word of a megabyte: minutes; run by hand with --release"]
+#[ignore = "every scene at every width: minutes; run by hand with --release"]
 fn a_long_word_is_drawn_in_every_scene() {
     sweep(&every_scene(), &words(), &[1, 9, 40, 80, 200]);
-    let megabyte = [("a megabyte", "x".repeat(1_000_000))];
-    sweep(&every_scene(), &megabyte, &[80, 200]);
+}
+
+#[test]
+#[ignore = "each text as a word of a megabyte: minutes; run by hand with --release"]
+fn a_word_of_a_megabyte_is_drawn_wherever_a_text_is() {
+    let words = [
+        ("a megabyte", "x".repeat(1_000_000)),
+        ("a wide megabyte", "한".repeat(333_333)),
+    ];
+    sweep(&one_of_each(), &words, &[20, 80, 200]);
 }
 
 #[test]
