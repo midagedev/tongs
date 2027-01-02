@@ -6,14 +6,14 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ✓ shell ls dist  12 ms
 ✗ shell cp -r dist /srv/www  exit 1  840 ms
   cp: cannot create directory '/srv/www/dist': No such file or directory
+✗ shell cargo test parser  exit 101  2s
+  test one ... ok
+  test empty ... FAILED
+    left: 1
+   right: 0
+  test result: FAILED. 1 passed; 1 failed
 
 The folder is missing.
-
-
-
-
-
-
 
 
 
@@ -42,6 +42,12 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [0..2) ok [2..7) bold [8..15) code [15..22) ash
  3: [0..2) error+bold [2..7) bold [8..27) code [27..35) error+bold [35..43) ash
  4: [2..72) ash
+ 5: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
+ 6: [2..17) ash
+ 7: [2..23) ash
+ 8: [2..11) ash
+ 9: [2..11) ash
+10: [2..41) ash
 27: [0..2) ash [3..47) faint [47..50) Rgb(160, 64, 42) [50..53) Rgb(194, 65, 42) [53..55) Rgb(232, 98, 44) [55..56) accent [56..57) Rgb(160, 64, 42) [57..100) faint
 28: [0..2) accent+bold
 29: [4..12) ash [16..20) ash
@@ -54,6 +60,12 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [0..2) ok [2..7) bold [8..15) code [15..22) ash
  3: [0..2) error+bold [2..7) bold [8..27) code [27..35) error+bold [35..43) ash
  4: [2..72) ash
+ 5: [0..2) error+bold [2..7) bold [8..25) code [25..35) error+bold [35..39) ash
+ 6: [2..17) ash
+ 7: [2..23) ash
+ 8: [2..11) ash
+ 9: [2..11) ash
+10: [2..41) ash
 27: [0..2) ash [3..47) faint [47..50) Rgb(196, 122, 94) [50..53) Rgb(194, 94, 53) [53..55) Rgb(186, 82, 26) [55..56) accent [56..57) Rgb(196, 122, 94) [57..100) faint
 28: [0..2) accent+bold
 29: [4..12) ash [16..20) ash
