@@ -230,7 +230,15 @@ impl ShellReport {
         if let Some(forms) = self.denial_hint.and_then(Sandbox::hint_forms) {
             return Said::Sandbox(forms);
         }
-        Said::last_lines(self.output.head.lines().chain(self.output.tail.lines()))
+        let Captured { head, tail, .. } = &self.output;
+        if self.output.dropped_bytes == 0 {
+            return Said::last_lines(head.lines().chain(tail.lines()));
+        }
+        // WHY: bytes were left out between the two, so a line of the head beside one of the tail would read as its neighbour.
+        match Said::last_lines(tail.lines()) {
+            Said::Nothing => Said::last_lines(head.lines()),
+            said @ (Said::Line(_) | Said::Sandbox(_) | Said::Job(_)) => said,
+        }
     }
 
     #[must_use]
@@ -1897,8 +1905,8 @@ mod tests {
         cut.tail = "middle of a li\nthe real error\n".to_owned();
         assert_eq!(
             ended(Ended::Exited { code: 2 }, cut).said(),
-            Said::Line(Arc::from("head line\nmiddle of a li\nthe real error")),
-            "what the cap kept at the end is where the command stopped"
+            Said::Line(Arc::from("middle of a li\nthe real error")),
+            "what the cap kept at the end is where the command stopped, and a line of the head was never next to it"
         );
         let mut blank_tail = captured("only head says\n", 4);
         blank_tail.tail = "\n \n".to_owned();

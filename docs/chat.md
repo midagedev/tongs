@@ -200,7 +200,7 @@ is built.
   does not move when the call ends. It holds for every tool (MCP included), for a `!` line and for the `connecting to`
   row of a model switch; a command of several lines shows its first line and `…` there, and the same in the title of
   its `ctrl+x` entry. The time is always dim; of a call that failed only the outcome is red (`! edit src/parse.rs  failed  4 ms`), and
-  the name of the error is in the row under it. A `shell` command that failed has its last lines of output there, at most five, blank ones
+  the name of the error is in the row under it. A `shell` command that failed has its last lines of output there (of an output that was cut, those after the cut), at most five, blank ones
   left out and long ones cut with `…` (the model reads what it always read). An MCP call reads as its server, its tool and its arguments
   (`✓ files · search error recovery after a bracket  420 ms`; several arguments are `key: value` pairs, cut with `…`); `ctrl+x`
   has the tool's full name and the arguments as they were sent. The turn's own clock is on the status line (`working (42s)`, or the bare time while another row

@@ -671,14 +671,37 @@ fn is_tool_line(line: &str) -> bool {
 }
 
 fn command_lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+fn is_cut_mark(line: &str) -> bool {
+    line.starts_with("[... ") && line.contains(" output bytes not shown")
+}
+
     // WHY: a result that does not lead with the status line is not one this build wrote; its whole text is read.
+    // WHY: a call that stopped jobs first says so above the status line, which the live row does not show.
+    let text = match text.split_once('\n') {
+        Some((stopped, rest))
+            if stopped.starts_with("stopped [") && rest.starts_with("exit_code: ") =>
+        {
+            rest
+        }
+        Some(_) | None => text,
+    };
     let output = match text.strip_prefix("exit_code: ") {
         Some(status) => status.split_once('\n').map_or("", |(_, output)| output),
         None => text,
     };
-    output
-        .lines()
-        .filter(|line| !is_tool_line(line.trim_start()))
+    let is_said = |line: &&str| !is_tool_line(line.trim_start());
+    let lines: Vec<&str> = output.lines().collect();
+    let (head, tail) = match lines.iter().position(|line| is_cut_mark(line)) {
+        Some(at) => lines.split_at(at),
+        None => (lines.as_slice(), [].as_slice()),
+    };
+    // WHY: as in the live row, the lines before the cut are said only when none is left after it.
+    let has_tail = tail
+        .iter()
+        .any(|line| is_said(line) && !line.trim().is_empty());
+    let shown = if has_tail { tail } else { head };
+    let shown: Vec<&str> = shown.iter().copied().filter(is_said).collect();
+    shown.into_iter()
 }
 
 pub(crate) fn shell_ran_event(command: &CommandEntry) -> UiEvent {

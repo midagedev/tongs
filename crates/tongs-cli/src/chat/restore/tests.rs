@@ -830,8 +830,23 @@ fn the_last_lines_of_a_commands_output_skips_the_status_and_the_lines_the_tool_a
     );
     assert_eq!(
         last_lines("exit_code: 1\nhead\n[... 7 of 12 output bytes not shown ...]\ntail\n[output may be incomplete: a process the command left behind still holds its output]").as_deref(),
-        Some("head\ntail"),
-        "nor the cap's cut, nor the held-open line"
+        Some("tail"),
+        "nor the cap's cut, nor the held-open line; a line of the head was never next to the tail's"
+    );
+    assert_eq!(
+        last_lines("exit_code: 1\nhead\n[... 7 of 12 output bytes not shown; all of it is in /s/out.txt]\n  \n").as_deref(),
+        Some("head"),
+        "a tail with no line in it leaves the head's"
+    );
+    assert_eq!(
+        last_lines("stopped [1] [2]\nexit_code: 1\nboom\n").as_deref(),
+        Some("boom"),
+        "nor what the call said of the jobs it stopped first, nor the status under it"
+    );
+    assert_eq!(
+        last_lines("exit_code: 1\nstopped [1]\nexit_code: 1\n").as_deref(),
+        Some("stopped [1]\nexit_code: 1"),
+        "a command that prints the same words keeps them"
     );
     assert_eq!(
         last_lines("exit_code: 1\n(no output)\n").as_deref(),
@@ -1005,6 +1020,76 @@ async fn a_reopened_check_note_is_drawn_as_wrapped_check_rows_not_one_cut_note_r
         flat.contains("240 frames in 4 s"),
         "wrapped, the end of the line is on screen where a note row cut it:\n{text}"
     );
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_command_shows_the_same_lines_live_and_reopened() {
+    let cases = [
+        (
+            "stop-first",
+            r#"{"command":"echo boom; exit 1","stop":"1"}"#.to_owned(),
+            "boom",
+        ),
+        (
+            "cut",
+            r#"{"command":"echo first; seq 1 60000; echo last; exit 3"}"#.to_owned(),
+            "59997\n59998\n59999\n60000\nlast",
+        ),
+    ];
+    for (name, arguments, lines) in cases {
+        let dir = Dir::new(name);
+        let job = r#"{"command":"sleep 30","run_in_background":true}"#;
+        let fake = FakeServer::builder(Profile::Slot)
+            .replies([
+                Reply::tool_call(ToolCallReply::new("c1", "shell", job)),
+                Reply::tool_call(ToolCallReply::new("c2", "shell", &arguments)),
+                Reply::text("It failed."),
+            ])
+            .start()
+            .await
+            .unwrap();
+        let (harness, store, _) = harness(&dir.0, &fake, None).await;
+        let work = WorkFolder::new([dir.0.join("work")]).unwrap();
+        let spec = SessionSpec::new().tools(["shell"]).work(work);
+        let session = harness.new_session(spec).await.unwrap();
+        let mut live = session.events();
+        session
+            .prompt(UserInput::typed("run it"), CancellationToken::new())
+            .await
+            .unwrap();
+        let said = |events: &[UiEvent]| -> Vec<String> {
+            let of = |event: &UiEvent| {
+                if let UiEvent::ToolFinished {
+                    reason: Reason::Said { line },
+                    outcome: ToolOutcome::Done { exit: Some(_) },
+                    ..
+                } = event
+                {
+                    Some(line.clone())
+                } else {
+                    None
+                }
+            };
+            events.iter().filter_map(of).collect()
+        };
+        let tree = Journal::view(&*store, session.id()).await.unwrap();
+        let (live, reopened) = (said(&drawn_live(&mut live)), said(&events_of(&tree)));
+        assert_eq!(live.last().map(String::as_str), Some(lines), "{name}, live");
+        assert_eq!(reopened.last(), live.last(), "{name}, reopened");
+    }
+}
+
+fn drawn_live(live: &mut EventStream) -> Vec<UiEvent> {
+    let mut mapper = crate::chat::map::Mapper::new(None);
+    let mut drawn = Vec::new();
+    while let Some(event) = live.try_next() {
+        let now = Now {
+            mono: Mono(0),
+            unix: 0,
+        };
+        mapper.map(&event, Running::Turns, now, &mut drawn);
+    }
+    drawn
+}
+
 }
 
 fn empty_rows(events: &[UiEvent]) -> Vec<&UiEvent> {
@@ -1043,19 +1128,7 @@ async fn replays_as_drawn(name: &str, thought: &str) {
         .prompt(UserInput::typed("hello"), CancellationToken::new())
         .await
         .unwrap();
-    let mut mapper = crate::chat::map::Mapper::new(None);
-    let mut drawn_live = Vec::new();
-    while let Some(event) = live.try_next() {
-        mapper.map(
-            &event,
-            Running::Turns,
-            Now {
-                mono: Mono(0),
-                unix: 0,
-            },
-            &mut drawn_live,
-        );
-    }
+    let drawn_live = drawn_live(&mut live);
     let tree = Journal::view(&*store, session.id()).await.unwrap();
     let replayed = events_of(&tree);
     let (live_rows, replay_rows) = (empty_rows(&drawn_live), empty_rows(&replayed));
