@@ -172,7 +172,7 @@ impl SessionsModel {
         };
     }
 
-    fn price(card: &SessionCard, palette: Palette, selected: bool) -> Option<Line> {
+    fn prices(card: &SessionCard, palette: Palette, selected: bool) -> Vec<Line> {
         let on = |role: Role| {
             if selected {
                 palette.on(role, Tint::Selected)
@@ -180,27 +180,42 @@ impl SessionsModel {
                 palette.style(role)
             }
         };
+        let form = |(mark, word, role): (&str, &str, Role), rest: &str, rest_role: Role| {
+            let mut line = Line::styled(mark, on(role));
+            line.push_text(word, on(role).bold());
+            line.push_text(rest, on(rest_role));
+            line
+        };
         match card.price.cost() {
-            Cost::Unknown => None,
+            Cost::Unknown => Vec::new(),
             Cost::Warm(tail) => {
-                let mut line = Line::styled("● ", on(Role::Accent));
-                line.push_text("cached", on(Role::Accent).bold());
                 let rest = match tail {
                     Tail::Nothing => " · resumes at once".to_owned(),
                     Tail::Reads(reread) => format!(" · reloads {}", at_most(reread.tokens)),
                 };
-                line.push_text(&rest, on(Role::Dim));
-                Some(line)
+                let cached = ("● ", "cached", Role::Accent);
+                vec![
+                    form(cached, &rest, Role::Dim),
+                    form(cached, "", Role::Dim),
+                    form(("●", "", Role::Accent), "", Role::Dim),
+                ]
             }
             Cost::Cold(reread) => {
-                let price = match reread.seconds {
-                    Some(s) => format!(" · ~{s} s to reload {}", at_most(reread.tokens)),
-                    None => format!(" · reloads {}", at_most(reread.tokens)),
+                let tokens = at_most(reread.tokens);
+                let not_cached = ("○ ", "not cached", Role::Cold);
+                let rests = match reread.seconds {
+                    Some(s) => vec![
+                        format!(" · ~{s} s to reload {tokens}"),
+                        format!(" · reload ~{s} s"),
+                        String::new(),
+                    ],
+                    None => vec![format!(" · reloads {tokens}"), String::new()],
                 };
-                let mut line = Line::styled("○ ", on(Role::Cold));
-                line.push_text("not cached", on(Role::Cold).bold());
-                line.push_text(&price, on(Role::Cold));
-                Some(line)
+                rests
+                    .iter()
+                    .map(|rest| form(not_cached, rest, Role::Cold))
+                    .chain([form(("○", "", Role::Cold), "", Role::Cold)])
+                    .collect()
             }
         }
     }
@@ -259,35 +274,42 @@ impl SessionsModel {
         }
         put_card_row(buf, y, &title, Some(&size), selected, space_style, palette);
 
-        let mut facts = Line::styled("  ", space_style);
-        let dim = on(Role::Dim);
-        for (i, part) in [clean(&card.folder), clean(&card.model), age(card.age_secs)]
-            .iter()
-            .filter(|part| !part.is_empty())
-            .enumerate()
-        {
-            if i > 0 {
-                facts.push_text(" · ", on(Role::Faint));
+        let facts_of = |parts: &[String]| {
+            let mut facts = Line::styled("  ", space_style);
+            for (i, part) in parts.iter().filter(|part| !part.is_empty()).enumerate() {
+                if i > 0 {
+                    facts.push_text(" · ", on(Role::Faint));
+                }
+                facts.push_text(part, on(Role::Dim));
             }
-            facts.push_text(part, dim);
-        }
-        match Self::price(card, palette, selected) {
-            Some(price) if facts.width() + price.width() + 2 <= buf.width() => put_card_row(
-                buf,
-                y + 1,
-                &facts,
-                Some(&price),
-                selected,
-                space_style,
-                palette,
-            ),
-            Some(price) => {
-                let mut alone = Line::styled("  ", space_style);
-                alone.append(&price);
-                put_card_row(buf, y + 1, &alone, None, selected, space_style, palette);
-            }
-            None => put_card_row(buf, y + 1, &facts, None, selected, space_style, palette),
-        }
+            facts
+        };
+        let parts = [clean(&card.folder), clean(&card.model), age(card.age_secs)];
+        let (all, no_folder, time) = (
+            facts_of(&parts),
+            facts_of(&parts[1..]),
+            facts_of(&parts[2..]),
+        );
+        let prices = Self::prices(card, palette, selected);
+        let width = buf.width();
+        let more_than_a_word = prices.get(..prices.len().saturating_sub(2)).unwrap_or(&[]);
+        let pairs = [
+            (&all, more_than_a_word),
+            (&no_folder, prices.as_slice()),
+            (&time, prices.as_slice()),
+        ];
+        let beside = pairs.into_iter().find_map(|(facts, prices)| {
+            prices
+                .iter()
+                .find(|price| facts.width() + price.width() + 2 <= width)
+                .map(|price| (facts, Some(price)))
+        });
+        let alone = [&all, &no_folder]
+            .into_iter()
+            .find(|facts| facts.width() <= width)
+            .unwrap_or(&time);
+        let (facts, price) = beside.unwrap_or((alone, None));
+        put_card_row(buf, y + 1, facts, price, selected, space_style, palette);
     }
 
     pub(crate) fn draw(&self, buf: &mut Buffer, palette: Palette) {
@@ -644,8 +666,8 @@ mod tests {
     fn a_narrow_list_keeps_the_price() {
         let rows = screen(&model(), 34, 12);
         assert!(
-            rows[3].contains("● cached · resumes at once"),
-            "the price outranks the folder on a narrow screen: {:?}",
+            rows[3].starts_with("  qwen3.8-27b · 2 min ago") && rows[3].ends_with('●'),
+            "the price keeps its mark on a narrow screen, beside the model and the time: {:?}",
             rows[3]
         );
         for w in 1..100 {
@@ -896,6 +918,25 @@ mod tests {
                         unrecorded: 1,
                     })
                     .draw(&mut buf, palette());
+            }
+        }
+    }
+
+    #[test]
+    fn a_price_never_pushes_out_the_model_or_the_time() {
+        for reread in [0, 7_700, 63_000] {
+            let list = SessionsModel::new(vec![card(1, "fix the parser", 10_900, reread)]);
+            for width in 40..=120 {
+                let rows = screen(&list, width, 10);
+                let row = &rows[3];
+                assert!(
+                    row.contains("qwen3.8-27b · 3 h ago") && row.contains("cached"),
+                    "{width} columns: {row:?}"
+                );
+                assert!(
+                    width < 72 || row.contains("~/src/parser"),
+                    "{width} columns: the folder fits beside the short price: {row:?}"
+                );
             }
         }
     }

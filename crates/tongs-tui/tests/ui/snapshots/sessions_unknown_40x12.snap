@@ -4,13 +4,13 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 tongs · sessions
 
   fix the empty-input parse
-  ● cached · resumes at once
+  qwen3.8-27b q4 · 5 min ago    ● cached
 
 ▸ port the lexer to nom    7 turns · 18k
-  ~/src/parser · qwen3.8-27b q4 · 3 h a…
+  qwen3.8-27b q4 · 3 h ago
 
   벤치마크 정리           5 turns · 9.6k
-  ○ not cached · ~4 s to reload up to 9…
+  qwen3.8-27b q4 · yesterday           ○
   … 1 more
 ⏎ resumes port the lexer to nom
 --
@@ -21,11 +21,11 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..5) accent+bold [5..8) faint [8..16) bold
- 3: [2..4) accent [4..10) accent+bold [10..28) ash
+ 3: [2..16) ash [16..19) faint [19..28) ash [32..34) accent [34..40) accent+bold
  5: [0..2) hot+bg:selected+bold [2..23) bg:selected+bold [23..27) bg:selected [27..34) ash+bg:selected [34..37) faint+bg:selected [37..40) bg:selected
- 6: [0..2) bg:selected [2..14) ash+bg:selected [14..17) faint+bg:selected [17..31) ash+bg:selected [31..34) faint+bg:selected [34..40) ash+bg:selected
+ 6: [0..2) bg:selected [2..16) ash+bg:selected [16..19) faint+bg:selected [19..26) ash+bg:selected [26..40) bg:selected
  8: [26..33) ash [33..36) faint
- 9: [2..4) cold [4..14) cold+bold [14..40) cold
+ 9: [2..16) ash [16..19) faint [19..28) ash [39..40) cold
 10: [0..10) ash
 11: [2..9) ash
 
@@ -34,10 +34,10 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..5) accent+bold [5..8) faint [8..16) bold
- 3: [2..4) accent [4..10) accent+bold [10..28) ash
+ 3: [2..16) ash [16..19) faint [19..28) ash [32..34) accent [34..40) accent+bold
  5: [0..2) hot+bg:selected+bold [2..23) bg:selected+bold [23..27) bg:selected [27..34) ash+bg:selected [34..37) faint+bg:selected [37..40) bg:selected
- 6: [0..2) bg:selected [2..14) ash+bg:selected [14..17) faint+bg:selected [17..31) ash+bg:selected [31..34) faint+bg:selected [34..40) ash+bg:selected
+ 6: [0..2) bg:selected [2..16) ash+bg:selected [16..19) faint+bg:selected [19..26) ash+bg:selected [26..40) bg:selected
  8: [26..33) ash [33..36) faint
- 9: [2..4) cold [4..14) cold+bold [14..40) cold
+ 9: [2..16) ash [16..19) faint [19..28) ash [39..40) cold
 10: [0..10) ash
 11: [2..9) ash

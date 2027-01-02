@@ -7,13 +7,13 @@ tongs · sessions                          ↑↓ move  / search  ⏎ resume  es
   ~/src/parser · qwen3.8-27b q4 · 5 min ago           ● cached · resumes at once
 
 ▸ port the lexer to nom                                            7 turns · 18k
-  ○ not cached · ~7 s to reload up to 18k
+  ~/src/parser · qwen3.8-27b q4 · 3 h ago             ○ not cached · reload ~7 s
 
   벤치마크 정리                                                   5 turns · 9.6k
-  ○ not cached · ~4 s to reload up to 9.6k
+  ~/src/parser · qwen3.8-27b q4 · yesterday           ○ not cached · reload ~4 s
 
   README pass                                                     2 turns · 4.1k
-  ○ not cached · ~1 s to reload up to 4.1k
+  ~/src/parser · qwen3.8-27b q4 · 4 days ago          ○ not cached · reload ~1 s
 
 
 
@@ -36,11 +36,11 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [67..74) ash [74..77) faint
  3: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [54..56) accent [56..62) accent+bold [62..80) ash
  5: [0..2) hot+bg:selected+bold [2..23) bg:selected+bold [23..67) bg:selected [67..74) ash+bg:selected [74..77) faint+bg:selected [77..80) bg:selected
- 6: [0..2) bg:selected [2..4) cold+bg:selected [4..14) cold+bg:selected+bold [14..41) cold+bg:selected [41..80) bg:selected
+ 6: [0..2) bg:selected [2..14) ash+bg:selected [14..17) faint+bg:selected [17..31) ash+bg:selected [31..34) faint+bg:selected [34..41) ash+bg:selected [41..54) bg:selected [54..56) cold+bg:selected [56..66) cold+bg:selected+bold [66..80) cold+bg:selected
  8: [66..73) ash [73..76) faint
- 9: [2..4) cold [4..14) cold+bold [14..42) cold
+ 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [54..56) cold [56..66) cold+bold [66..80) cold
 11: [66..73) ash [73..76) faint
-12: [2..4) cold [4..14) cold+bold [14..42) cold
+12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [54..56) cold [56..66) cold+bold [66..80) cold
 23: [2..9) ash [31..34) faint [34..75) cold
 
 == styles, light ==
@@ -51,9 +51,9 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [67..74) ash [74..77) faint
  3: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [54..56) accent [56..62) accent+bold [62..80) ash
  5: [0..2) hot+bg:selected+bold [2..23) bg:selected+bold [23..67) bg:selected [67..74) ash+bg:selected [74..77) faint+bg:selected [77..80) bg:selected
- 6: [0..2) bg:selected [2..4) cold+bg:selected [4..14) cold+bg:selected+bold [14..41) cold+bg:selected [41..80) bg:selected
+ 6: [0..2) bg:selected [2..14) ash+bg:selected [14..17) faint+bg:selected [17..31) ash+bg:selected [31..34) faint+bg:selected [34..41) ash+bg:selected [41..54) bg:selected [54..56) cold+bg:selected [56..66) cold+bg:selected+bold [66..80) cold+bg:selected
  8: [66..73) ash [73..76) faint
- 9: [2..4) cold [4..14) cold+bold [14..42) cold
+ 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [54..56) cold [56..66) cold+bold [66..80) cold
 11: [66..73) ash [73..76) faint
-12: [2..4) cold [4..14) cold+bold [14..42) cold
+12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [54..56) cold [56..66) cold+bold [66..80) cold
 23: [2..9) ash [31..34) faint [34..75) cold
