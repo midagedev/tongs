@@ -8,7 +8,7 @@ tongs
 
 · thought: Look at …
 ✓ read tests…  12 ms
-✗ shell  exit 101
+✗ shell c…  exit 101
 
 The parser fails on
 the empty input

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
-use crate::cards::{thought_room, thought_rows};
+use crate::cards::{called, thought_room, thought_rows};
 use crate::command;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView, VisualRow};
 use crate::event::{Cost, Mono, Tail};
@@ -1098,30 +1098,26 @@ fn live_row(state: &State, name: &str, command: Option<&str>, since: Option<Mono
     let (glyph, style) = ember(state.now, state.motion, palette);
     let mut line = Line::styled(glyph, style);
     line.push_text(" ", Style::DEFAULT);
-    line.append(&glowing_word(
+    let called_as = glowing_word(
         &shown_name(name),
         state.now,
         state.motion,
         palette,
         Emphasis::Bold,
-    ));
+    );
     let tail = since
         .map(|since| state.now.since(since))
         .filter(|ms| *ms >= LIVE_COUNTER_FROM_MS)
         .map(|ms| format!("  {}", elapsed(ms)));
     let tail_w = tail.as_deref().map_or(0, display_width);
-    let room = width.saturating_sub(line.width() + tail_w + 1);
-    if let Some(command) = command {
-        let shown = Line::styled(
+    let room = width.saturating_sub(line.width() + tail_w);
+    let target = command.map(|command| {
+        Line::styled(
             &command::headline(&shown_target(name, command)),
             palette.style(Role::Code),
         )
-        .truncated(room);
-        if !shown.is_empty() {
-            line.push_text(" ", Style::DEFAULT);
-            line.append(&shown);
-        }
-    }
+    });
+    line.append(&called(&called_as, target.as_ref(), room, palette));
     if let Some(tail) = tail {
         line.push_text(&tail, palette.style(Role::Dim));
     }

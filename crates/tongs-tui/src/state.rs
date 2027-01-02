@@ -3759,7 +3759,7 @@ mod tests {
         );
         assert_eq!(
             rows,
-            ["✗ shell  exit 2  1s", "  make: *** No rule…"],
+            ["✗ shell…  exit 2  1s", "  make: *** No rule…"],
             "the reason row is the width, ellipsis last, and the finished row is as it was"
         );
     }

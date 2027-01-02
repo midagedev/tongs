@@ -4,7 +4,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 › handle empty input
   in parse.rs
 
-✓ edit +10 −1  11 ms
+✓ edi… +10 −1  11 ms
   @@ -12,4 +12,13 @@
    fn parse(src: &s…
   -    scan(src)

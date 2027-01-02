@@ -769,6 +769,24 @@ pub(crate) fn failed_words(name: &str) -> String {
     }
 }
 
+// WHY: wider than the cell that can be left, so the cut puts its `…` there.
+const NO_ROOM: &str = "  ";
+
+pub(crate) fn called(name: &Line, target: Option<&Line>, room: u16, palette: Palette) -> Line {
+    let mut line = name.clone();
+    let Some(target) = target.filter(|target| !target.is_empty()) else {
+        return line.truncated(room);
+    };
+    let left = room.saturating_sub(line.width());
+    if left >= 2 {
+        line.push_text(" ", palette.style(Role::Text));
+        line.append(&target.truncated(left - 1));
+    } else {
+        line.push_text(NO_ROOM, palette.style(Role::Code));
+    }
+    line.truncated(room)
+}
+
 fn target_line(tool: &str, target: &str, palette: Palette) -> Line {
     let href = link::of_tool(tool, target);
     Line::from(
@@ -959,32 +977,24 @@ fn tool_denied_by_hook(
     let min_tail_w = sep_w + display_width(&min_denial);
 
     let mut line = Line::styled("⊘ ", palette.style(Role::Warn));
-    let name_line = Line::styled(&clean(&shown_name(name)), palette.style(Role::Text).bold())
-        .truncated(width.saturating_sub(line.width()));
-    line.append(&name_line);
-
-    if let Some(cmd) = command
-        .map(|command| clean(&shown_target(name, command)))
-        .filter(|s| !s.is_empty())
-    {
-        let cmd_w = display_width(&cmd);
-        let room_with_full = width.saturating_sub(line.width() + 1 + full_tail_w);
-        let room_with_min = width.saturating_sub(line.width() + 1 + min_tail_w);
-        let cmd_room = if cmd_w <= room_with_full {
-            cmd_w
-        } else if room_with_full >= 4 {
-            room_with_full
-        } else {
-            room_with_min
-        };
-        if cmd_room >= 4 {
-            let shown = Line::styled(&cmd, palette.style(Role::Code)).truncated(cmd_room);
-            if !shown.is_empty() {
-                line.push_text(" ", palette.style(Role::Text));
-                line.append(&shown);
-            }
-        }
-    }
+    let name_line = Line::styled(&clean(&shown_name(name)), palette.style(Role::Text).bold());
+    let target = command.map(|command| {
+        Line::styled(
+            &clean(&shown_target(name, command)),
+            palette.style(Role::Code),
+        )
+    });
+    let taken = line.width() + name_line.width() + 1;
+    let room_with_full = width.saturating_sub(taken + full_tail_w);
+    let room_with_min = width.saturating_sub(taken + min_tail_w);
+    let wanted = target.as_ref().map_or(0, Line::width);
+    let target_room = if wanted <= room_with_full || room_with_full >= 4 {
+        room_with_full
+    } else {
+        room_with_min
+    };
+    let room = (name_line.width() + 1 + target_room).min(width.saturating_sub(line.width()));
+    line.append(&called(&name_line, target.as_ref(), room, palette));
 
     let rem = width.saturating_sub(line.width());
     if rem > sep_w {
@@ -1057,18 +1067,15 @@ fn tool_done_extra(
         <= width;
     let time = if fits { time } else { String::new() };
     let tail = tail_line(role, &outcome, &time, palette);
-    let name_line = Line::styled(&shown_as, palette.style(Role::Text).bold())
-        .truncated(width.saturating_sub(glyph_w + tail.width()));
     let mut line = Line::styled(glyph, palette.style(role));
-    line.append(&name_line);
-    if let Some(command) = command {
-        let room = width.saturating_sub(line.width() + tail.width() + 1);
-        let shown = target_line(name, command, palette).truncated(room);
-        if room >= 4 && !shown.is_empty() {
-            line.push_text(" ", palette.style(Role::Text));
-            line.append(&shown);
-        }
-    }
+    line.append(&called(
+        &Line::styled(&shown_as, palette.style(Role::Text).bold()),
+        command
+            .map(|command| target_line(name, command, palette))
+            .as_ref(),
+        width.saturating_sub(glyph_w + tail.width()),
+        palette,
+    ));
     line.append(&tail);
     line
 }
@@ -1087,7 +1094,8 @@ pub(crate) fn tool_done_sized(
     width: u16,
     palette: Palette,
 ) -> Line {
-    let Some(size) = size.filter(|s| !s.is_empty()) else {
+    let denied = matches!(end, ToolEnd::Outcome(ToolOutcome::DeniedByHook { .. }));
+    let Some(size) = size.filter(|s| !s.is_empty() && !denied) else {
         return tool_done_annotated(name, command, end, took, &[], tags, width, palette);
     };
     let (glyph, role, words) = tool_end_marks(end);
@@ -1120,18 +1128,15 @@ pub(crate) fn tool_done_sized(
     };
     let tail = tail_line(role, &outcome, &time, palette);
     let reserved = glyph_w + display_width(kept_size) + tail.width();
-    let name_line = Line::styled(&shown_as, palette.style(Role::Text).bold())
-        .truncated(width.saturating_sub(reserved));
     let mut line = Line::styled(glyph, palette.style(role));
-    line.append(&name_line);
-    if let Some(command) = command {
-        let room = width.saturating_sub(line.width() + display_width(kept_size) + tail.width() + 1);
-        let shown = target_line(name, command, palette).truncated(room);
-        if room >= 4 && !shown.is_empty() {
-            line.push_text(" ", palette.style(Role::Text));
-            line.append(&shown);
-        }
-    }
+    line.append(&called(
+        &Line::styled(&shown_as, palette.style(Role::Text).bold()),
+        command
+            .map(|command| target_line(name, command, palette))
+            .as_ref(),
+        width.saturating_sub(reserved),
+        palette,
+    ));
     if !kept_size.is_empty() {
         line.push_text(kept_size, palette.style(Role::Dim));
     }
@@ -3021,5 +3026,44 @@ mod tests {
             "· note: the work folder is /work; the system is linux x86_64…",
             "cuts at word boundary and trims trailing semicolon"
         );
+    }
+
+    #[test]
+    fn a_row_with_no_room_for_what_was_called_says_that_it_left_it_out() {
+        let target = r#"{"title":"error recovery"}"#;
+        let name = "mcp__github__create_issue";
+        let ends = [
+            ToolEnd::Outcome(ToolOutcome::Done { exit: None }),
+            ToolEnd::Outcome(ToolOutcome::Failed {
+                name: "mcp_timeout".to_owned(),
+            }),
+            ToolEnd::Outcome(ToolOutcome::DeniedByHook {
+                hook: "guard".to_owned(),
+                reason: Some("not in a public repository".to_owned()),
+            }),
+        ];
+        for width in 30..=100 {
+            for end in &ends {
+                for size in [None, Some("+3 −1")] {
+                    let row = tool_done_sized(
+                        name,
+                        Some(target),
+                        size,
+                        end,
+                        Took::Measured(1_200),
+                        HookTags::default(),
+                        width,
+                        palette(),
+                    );
+                    let text = row.plain();
+                    assert!(row.width() <= width, "{width} columns: {text:?}");
+                    let called = text.split("denied by").next().unwrap_or("");
+                    assert!(
+                        called.contains("error recovery") || called.contains('…'),
+                        "{width} columns: nothing says the arguments were left out: {text:?}"
+                    );
+                }
+            }
+        }
     }
 }

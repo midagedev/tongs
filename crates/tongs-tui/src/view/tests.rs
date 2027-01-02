@@ -2669,3 +2669,22 @@ fn a_wrapped_composer_draws_every_character_of_each_row_up_to_the_last_column_bu
         }
     }
 }
+
+#[test]
+fn a_call_that_runs_never_drops_its_arguments_without_a_mark() {
+    for width in 4..=60 {
+        let s = state(width, Motion::Reduced);
+        let row = live_row(
+            &s,
+            "mcp__github__create_issue",
+            Some(r#"{"title":"error recovery"}"#),
+            None,
+        );
+        let text = row.plain();
+        assert!(row.width() <= width, "{width} columns: {text:?}");
+        assert!(
+            text.contains("error recovery") || text.contains('…'),
+            "{width} columns: nothing says the arguments were left out: {text:?}"
+        );
+    }
+}
