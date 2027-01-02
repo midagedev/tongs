@@ -4,10 +4,8 @@ use std::path::{Path, PathBuf};
 use tongs_core::tools::{
     Engine, Kept, Probe, Protected, Sandbox, SandboxChoice, SandboxState, Unavailable,
 };
-#[cfg(target_os = "linux")]
-use tongs_core::workfolder::WorkFolder;
-
-use tongs_tui::SandboxShown;
+use tongs_core::workfolder::{Access, WorkFolder};
+use tongs_tui::{CommandWrites, SandboxShown};
 
 use super::{Held, base_of};
 use crate::app::tests::dir::TempDir;
@@ -369,4 +367,48 @@ fn a_chat_opens_with_the_named_state_when_its_protected_places_hold_its_config_f
         0,
         "no temp folder is made for commands that do not run confined"
     );
+}
+
+#[test]
+fn the_opening_says_where_a_command_may_write_from_the_state_it_runs_in() {
+    let base = TempDir::new("sandbox_writes");
+    let folder = |name: &str| {
+        let path = base.path().join(name);
+        std::fs::create_dir(&path).expect("made");
+        path
+    };
+    let (work, both, read) = (folder("work"), folder("both"), folder("read"));
+    let alone = WorkFolder::new([&work]).expect("a folder");
+    let more = WorkFolder::granting([
+        (work, Access::ReadWrite),
+        (both, Access::ReadWrite),
+        (read, Access::ReadOnly),
+    ])
+    .expect("folders");
+    let env = tmpdir(base.path());
+    let with = |choice, probe| Held::with(choice, &probe, &env, &[]).expect("held");
+    let confined = with(SandboxChoice::Default, works());
+    let off = with(SandboxChoice::Named(Sandbox::Off), works());
+    let none = with(SandboxChoice::Default, cannot());
+    let refused = with(SandboxChoice::Named(Sandbox::WorkFolder), cannot());
+    for (held, no_tools, work, says) in [
+        (
+            &confined,
+            false,
+            &alone,
+            CommandWrites::Confined { added: 0 },
+        ),
+        (
+            &confined,
+            false,
+            &more,
+            CommandWrites::Confined { added: 1 },
+        ),
+        (&off, false, &alone, CommandWrites::Anywhere),
+        (&none, false, &alone, CommandWrites::Anywhere),
+        (&refused, false, &alone, CommandWrites::Refused),
+        (&off, true, &alone, CommandWrites::NoTools),
+    ] {
+        assert_eq!(held.writes(no_tools, work), says);
+    }
 }

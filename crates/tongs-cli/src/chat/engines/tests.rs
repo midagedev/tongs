@@ -370,6 +370,8 @@ fn one_transition_moves_the_chat_and_every_reading_of_where_it_is_follows() {
         name: "second".to_owned(),
         engine: engine_of("m-two"),
         served_by: "host".to_owned(),
+        address: "host".to_owned(),
+        window: None,
         context: Context::Unknown,
         reasoning: ReasoningRule::Send,
         info: Vec::new(),

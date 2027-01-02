@@ -5784,8 +5784,11 @@ mod shell_line {
 }
 
 mod model_switch {
-    use super::super::Out;
+    use super::super::{Entry, Out};
     use super::*;
+    use tongs_core::tools::{AllPermit, ApprovalMode, ModeSeat};
+    use tongs_tui::{CommandWrites, StartFacts};
+
     use crate::chat::context::Context;
     use crate::chat::engines::{Connected, Moved};
 
@@ -5818,6 +5821,8 @@ mod model_switch {
                 fingerprint: "unknown".into(),
             },
             served_by: "api.z.ai".to_owned(),
+            address: "api.z.ai".to_owned(),
+            window: None,
             context: Context::Unknown,
             reasoning: ReasoningRule::Send,
             info: Vec::new(),
@@ -5840,6 +5845,51 @@ mod model_switch {
             Out::Open(_) | Out::Ended(_) => false,
         };
         assert!(held, "the move holds the session: a tree read waits for it");
+    }
+
+    #[test]
+    fn a_session_opened_after_a_move_is_headed_by_the_address_and_mode_of_now() {
+        let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
+        let mut rig = Rig::new();
+        rig.chat.modes(Arc::clone(&seat));
+        rig.chat.start_facts(StartFacts {
+            version: "1.2.3".to_owned(),
+            address: "127.0.0.1:18081".to_owned(),
+            window: Some(Tokens(262_144)),
+            mode: None,
+            writes: CommandWrites::Confined { added: 0 },
+        });
+        rig.chat.open(opening(Began::New));
+        drop(rig.chat.actions());
+        let text = rig.draw();
+        for said in [
+            "1.2.3",
+            "model   m ∙ 262k context",
+            "server  fake ∙ 127.0.0.1:18081",
+            "mode    ask ∙ shell writes only here",
+        ] {
+            assert!(text.contains(said), "{said}:\n{text}");
+        }
+        rig.chat.engines(
+            ["fast", "zai"].map(Engine::named).to_vec(),
+            Some("fast".to_owned()),
+        );
+        command(&mut rig, "/model zai");
+        drop(rig.prompts());
+        rig.chat.connected(Finish::Returned(moved()));
+        drop(rig.chat.actions());
+        seat.set(ApprovalMode::Plan).unwrap();
+        rig.chat.enter(
+            session(2),
+            Replay::default(),
+            Began::New,
+            Mono(rig.now),
+            Entry::Later,
+        );
+        let text = rig.draw();
+        for said in ["model   glm-4.6\n", "server  api.z.ai\n", "mode    plan ∙ "] {
+            assert!(text.contains(said), "{said}:\n{text}");
+        }
     }
 
     #[test]

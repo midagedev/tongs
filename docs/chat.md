@@ -213,7 +213,7 @@ is built.
 
   Every successful `write` or `edit` commits its row with its `+a −r` size and its applied change beneath it—whether
   approved on a card or allowed in `edits` or `all` mode—indented without the card's bracket, with one context line
-  above and below each hunk, at most 8 diff rows per call, and one dim row (`… N more lines not shown`)
+  above and below each hunk, at most 8 diff rows per call, and one dim row (`… N more lines not shown`; where that row would stand for one line, the line is drawn)
   when more lines were changed (the chat keeps no more of a change than it draws). Each row has one line number, the new one (the old one on a removed row), then `+`, `-` or nothing; a `⋮` row stands
   between two parts of the file that are not next to each other. On a terminal that draws the tints (true colour) the code of a language tongs
   knows wears its syntax colours, on the approval card too (a line longer than 4 KiB keeps one colour and has no mark on the changed word); elsewhere an added row is green and a removed one red. A tab is drawn as four spaces. It is `␉` and

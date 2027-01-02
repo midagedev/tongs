@@ -8,7 +8,7 @@ use tongs_tui::{
 };
 
 // WHY: what no scene sends. The test below holds that every event with a text in it is in a scene or here.
-const NOT_IN_A_SCENE: [&str; 39] = [
+const NOT_IN_A_SCENE: [&str; 41] = [
     r#"{"event":"told","title":"the work folder is your home","text":"it is wide"}"#,
     r#"{"event":"sandbox_is","shown":{"state":"unconfined","reason":"no bwrap"}}"#,
     r#"{"event":"sandbox_is","shown":{"state":"refused","reason":"no bwrap"}}"#,
@@ -48,6 +48,8 @@ const NOT_IN_A_SCENE: [&str; 39] = [
     r#"{"event":"jobs","jobs":[{"number":1,"command":"sleep 9","pid":4,"log":"/s/logs/1.log","ran_ms":4,"last":"a line"},{"number":2,"command":"sleep 9","pid":4,"log":"/s/logs/2.log","ran_ms":4,"last":"a line","end":{"words":"exit 0"}}]}"#,
     r#"{"event":"job_tail","number":1,"lines":["one","two"]}"#,
     r#"{"event":"workspace_info","git_branch":"main","project_file":"AGENTS.md"}"#,
+    r#"{"event":"starts_with","facts":{"version":"1.2.3","address":"127.0.0.1:8080","window":262144,"mode":"ask","writes":{"state":"confined","added":0}}}"#,
+    r#"{"event":"opened","model":"qwen","engine":"bloomery","folder":"~/w","held":"empty"}"#,
 ];
 
 fn extra() -> Vec<Msg> {

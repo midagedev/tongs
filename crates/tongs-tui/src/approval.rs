@@ -528,13 +528,16 @@ pub(crate) fn transcript_diff_rows(
     let inner = width.saturating_sub(pad).max(1);
     let all = DiffRows::new(diff, lang, inner, palette);
     let total = all.len();
-    let omitted = total
-        .saturating_sub(TRANSCRIPT_DIFF_MAX_ROWS)
-        .saturating_add(extra_more);
+    // WHY: a row that says one line is left out takes the room of that line.
+    let shown = if total == TRANSCRIPT_DIFF_MAX_ROWS + 1 && extra_more == 0 {
+        total
+    } else {
+        total.min(TRANSCRIPT_DIFF_MAX_ROWS)
+    };
+    let omitted = (total - shown).saturating_add(extra_more);
     let prefix = " ".repeat(usize::from(pad));
-    let mut out =
-        Vec::with_capacity(total.min(TRANSCRIPT_DIFF_MAX_ROWS) + usize::from(omitted > 0));
-    for hung in all.rows(0, TRANSCRIPT_DIFF_MAX_ROWS, Some(inner)) {
+    let mut out = Vec::with_capacity(shown + usize::from(omitted > 0));
+    for hung in all.rows(0, shown, Some(inner)) {
         let mut line = Line::styled(&prefix, Style::DEFAULT);
         line.append(&hung.line);
         out.push(line.truncated(width).with_fill_color(hung.line.fill()));
@@ -3821,6 +3824,22 @@ mod tests {
             rows.last().map(Line::plain).as_deref(),
             Some("  … 13 more lines not shown")
         );
+    }
+
+    #[test]
+    fn a_change_one_line_over_the_bound_is_shown_whole() {
+        let rows_of = |count: usize| {
+            let change = format!("@@ -1,0 +1,{count} @@\n{}", "+x\n".repeat(count));
+            let (_, rows) = transcript_diff_rows(&change, Lang::Plain, 0, 60, palette());
+            let last = rows.last().map(Line::plain).unwrap_or_default();
+            (rows.len(), last)
+        };
+        let (rows, last) = rows_of(TRANSCRIPT_DIFF_MAX_ROWS + 1);
+        assert_eq!(rows, TRANSCRIPT_DIFF_MAX_ROWS + 1);
+        assert!(!last.contains("not shown"), "{last}");
+        let (rows, last) = rows_of(TRANSCRIPT_DIFF_MAX_ROWS + 2);
+        assert_eq!(rows, TRANSCRIPT_DIFF_MAX_ROWS + 1);
+        assert_eq!(last, "  … 2 more lines not shown");
     }
 
     fn shell(text: &str, folder: Option<&str>) -> Approval {

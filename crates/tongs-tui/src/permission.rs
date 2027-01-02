@@ -151,6 +151,15 @@ pub(crate) fn mode_beside(mode: ApprovalMode, palette: Palette) -> Line {
     }
 }
 
+pub(crate) fn mode_word(mode: ApprovalMode, palette: Palette) -> Line {
+    let [_, bare] = mode_forms(mode, palette);
+    if mode == ApprovalMode::Ask {
+        Line::styled(mode.word(), palette.style(Role::Text))
+    } else {
+        bare
+    }
+}
+
 pub(crate) fn mode_line(mode: ApprovalMode, width: u16, palette: Palette) -> Line {
     let [full, bare] = mode_forms(mode, palette);
     if width >= FULL_FORM_FROM { full } else { bare }

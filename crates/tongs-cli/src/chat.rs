@@ -56,7 +56,9 @@ use tongs_core::tools::{
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, OutsideReads, WorkFolder};
-use tongs_tui::{Held, Motion, Notify, SandboxShown, Scheme, Theme, parse_theme};
+use tongs_tui::{
+    CommandWrites, Held, Motion, Notify, SandboxShown, Scheme, StartFacts, Theme, parse_theme,
+};
 
 pub(crate) use context::{Context, Window, unlisted_row};
 pub(crate) use controller::{Finish, Unworked};
@@ -673,6 +675,7 @@ pub(crate) fn chat(
         hooks,
         shell_names,
         sandbox_shown: sandbox.shown(),
+        writes: sandbox.writes(args.no_tools, &work),
         args,
         engaged: &engaged,
         journal,
@@ -793,6 +796,7 @@ struct Afloat<'a> {
     hooks: Arc<dyn Hooks>,
     shell_names: ShellNames,
     sandbox_shown: SandboxShown,
+    writes: CommandWrites,
     folder: String,
     home: Option<String>,
     look: runtime::Look,
@@ -866,6 +870,16 @@ impl Afloat<'_> {
             .collect()
     }
 
+    fn start_facts(&self, window: Window) -> StartFacts {
+        StartFacts {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            address: self.engaged.basis.config.endpoint().authority().to_owned(),
+            window: window.tokens().map(tongs_tui::Tokens),
+            mode: None,
+            writes: self.writes,
+        }
+    }
+
     fn header(&self, engine_id: &EngineId) -> controller::Header {
         controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
@@ -911,6 +925,7 @@ impl Afloat<'_> {
         let mut info = self.opening_info(&engine, window);
         let base_notes = self.base_notes(servers);
         let header = self.header(&engine_id);
+        let facts = self.start_facts(window);
         let asker = crate::effort::handle(&engine);
         let served = Served {
             engine,
@@ -1013,6 +1028,7 @@ impl Afloat<'_> {
                 servers: Arc::clone(servers),
                 mode,
                 sandbox: self.sandbox_shown,
+                start: facts,
             },
         };
         let ended = runtime::run(live).await;
