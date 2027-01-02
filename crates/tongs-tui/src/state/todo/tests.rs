@@ -579,7 +579,7 @@ fn a_waiting_card_is_drawn_alone_and_the_checklist_comes_back_with_the_run() {
         assert!(
             screen_rows
                 .iter()
-                .any(|row| row.contains("waiting: approval")),
+                .any(|row| row.contains("waiting for your answer")),
             "{cols}x{rows}: the rule says the run waits: {screen_rows:#?}"
         );
         let _ticked = s.tick(Mono(crate::approval::ARM_MS));

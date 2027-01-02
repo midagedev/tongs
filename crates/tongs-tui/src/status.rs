@@ -150,6 +150,8 @@ pub(crate) enum Shown<'a> {
     Here(&'a str),
 }
 
+const YOUR_ANSWER: &str = "your answer";
+
 pub(crate) fn wait_what(awaited: Awaited<'_>) -> String {
     match awaited {
         Awaited::Core(WaitKind::FirstToken) => "first token".to_owned(),
@@ -164,8 +166,8 @@ pub(crate) fn wait_what(awaited: Awaited<'_>) -> String {
             why,
         }) => retry_words(*why, *attempt, *of, *after_ms),
         Awaited::Core(WaitKind::Summary) => "summary".to_owned(),
-        Awaited::Decision(Shown::OnCard) => "approval".to_owned(),
-        Awaited::Decision(Shown::Here(what)) => format!("approval ({what})"),
+        Awaited::Decision(Shown::OnCard) => YOUR_ANSWER.to_owned(),
+        Awaited::Decision(Shown::Here(what)) => format!("{YOUR_ANSWER}: {what}"),
     }
 }
 
@@ -176,7 +178,7 @@ const fn wait_short(awaited: Awaited<'_>) -> &'static str {
         Awaited::Core(WaitKind::Tool { .. }) => "tool",
         Awaited::Core(WaitKind::Retry { .. }) => "retry",
         Awaited::Core(WaitKind::Summary) => "summary",
-        Awaited::Decision(Shown::OnCard | Shown::Here(_)) => "approval",
+        Awaited::Decision(Shown::OnCard | Shown::Here(_)) => YOUR_ANSWER,
     }
 }
 
@@ -189,10 +191,13 @@ pub(crate) fn wait_line(
     width: u16,
     palette: Palette,
 ) -> Line {
-    let time = format!("({})", elapsed(waited_ms));
+    let (lead_words, time) = match awaited {
+        Awaited::Core(_) => ("waiting: ", format!("({})", elapsed(waited_ms))),
+        Awaited::Decision(_) => ("waiting for ", elapsed(waited_ms)),
+    };
     let forms = [
-        format!("waiting: {} ", wait_what(awaited)),
-        format!("waiting: {} ", wait_short(awaited)),
+        format!("{lead_words}{} ", wait_what(awaited)),
+        format!("{lead_words}{} ", wait_short(awaited)),
         format!("{} ", wait_short(awaited)),
     ];
     let words = forms
@@ -603,7 +608,7 @@ mod tests {
         );
         assert_eq!(
             wait.plain(),
-            "▐▐ waiting: approval (shell cargo test) (0s)",
+            "▐▐ waiting for your answer: shell cargo test 0s",
             "an approval names what is approved"
         );
         let text: String = refusal_pieces("context_full", "compact, or branch earlier", palette())
@@ -1173,7 +1178,7 @@ mod tests {
                     72,
                     palette(),
                 ),
-                "(6s)",
+                "6s",
             ),
             (
                 "working, the word shown",
@@ -1217,7 +1222,7 @@ mod tests {
         }
         let decision = &cases[1].1;
         assert_eq!(
-            span_of(decision, "waiting: approval ").style(),
+            span_of(decision, "waiting for your answer ").style(),
             palette().style(Role::Text),
             "the words of a decision keep the text tone"
         );

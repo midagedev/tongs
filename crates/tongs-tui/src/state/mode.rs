@@ -2153,7 +2153,7 @@ mod tests {
         );
         assert_eq!(
             held[0].plain(),
-            "▐▐ waiting: approval (0s)",
+            "▐▐ waiting for your answer 0s",
             "the eyes narrowed to slits, in ash"
         );
         let working = run_of(&running()).eyes(&Stream::default(), DoingRow::NotDrawn);

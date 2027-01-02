@@ -3,7 +3,8 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › tidy the generated files
 
-╭─ shell wants to run
+╭─ Run this command?  in ~/src/parser
+│
 │  $ for f in generated/*.rs; do
 │        echo "tidying $f"
 │        sed -i 's/old_name/new_name/g' "$f"
@@ -27,7 +28,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-▐▐ waiting: approval (2s) ──────────────────────────────────────────────────────────────────────────
+▐▐ waiting for your answer 2s ──────────────────────────────────────────────────────────────────────
 ›
   ←→ choose  ⏎ confirm  esc reject
 --

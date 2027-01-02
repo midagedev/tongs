@@ -656,12 +656,10 @@ fn crumb(text: &str, crumb: &str) -> bool {
 
 fn armed(text: &str) -> bool {
     text.lines().any(|line| {
-        line.contains("waiting: approval")
-            && line
-                .rsplit_once(" (")
-                .and_then(|(_, rest)| rest.split_once("s)"))
-                .and_then(|(seconds, _)| seconds.parse::<u32>().ok())
-                .is_some_and(|seconds| seconds >= 1)
+        line.split_once("waiting for your answer ")
+            .and_then(|(_, rest)| rest.split_once('s'))
+            .and_then(|(seconds, _)| seconds.parse::<u32>().ok())
+            .is_some_and(|seconds| seconds >= 1)
     })
 }
 

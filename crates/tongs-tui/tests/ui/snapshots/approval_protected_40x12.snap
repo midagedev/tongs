@@ -3,14 +3,14 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › set the hook up
 
-╭─ write wants to change .git/hooks/pre…
+╭─ Change this file?  .git/hooks/pre-co…
 │  protected: .git
 │  @@ -0,0 +1,2 @@
 │  +#!/bin/sh
 │  +exit 0
 ╰─ y allow once   n reject
 
-waiting: approval (0s) ─────────────────
+waiting for your answer 0s ─────────────
 ›
   ←→ choose  ⏎ confirm  esc reject
 --
@@ -21,13 +21,13 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bg:badge+bold [2..17) bg:badge
- 2: [0..3) accent [3..8) bold [25..40) code
+ 2: [0..3) accent [3..20) bold [22..40) code
  3: [0..3) accent [3..18) warn
  4: [0..3) accent [3..18) cold+bg:code [18..40) bg:code
  5: [0..3) accent [3..13) ok+bg:add [13..40) bg:add
  6: [0..3) accent [3..10) ok+bg:add [10..40) bg:add
  7: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash
- 9: [18..22) ash [23..25) Rgb(255, 196, 107) [25..27) accent [27..29) Rgb(232, 98, 44) [29..31) Rgb(194, 65, 42) [31..33) Rgb(160, 64, 42) [33..40) faint
+ 9: [24..26) ash [27..29) Rgb(255, 196, 107) [29..31) accent [31..33) Rgb(232, 98, 44) [33..35) Rgb(194, 65, 42) [35..37) Rgb(160, 64, 42) [37..40) faint
 10: [0..2) faint
 11: [5..11) ash [15..22) ash [28..34) ash
 
@@ -36,12 +36,12 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bg:badge+bold [2..17) bg:badge
- 2: [0..3) accent [3..8) bold [25..40) code
+ 2: [0..3) accent [3..20) bold [22..40) code
  3: [0..3) accent [3..18) warn
  4: [0..3) accent [3..18) cold+bg:code [18..40) bg:code
  5: [0..3) accent [3..13) ok+bg:add [13..40) bg:add
  6: [0..3) accent [3..10) ok+bg:add [10..40) bg:add
  7: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..26) ash
- 9: [18..22) ash [23..25) Rgb(156, 58, 0) [25..27) accent [27..29) Rgb(186, 82, 26) [29..31) Rgb(194, 94, 53) [31..33) Rgb(196, 122, 94) [33..40) faint
+ 9: [24..26) ash [27..29) Rgb(156, 58, 0) [29..31) accent [31..33) Rgb(186, 82, 26) [33..35) Rgb(194, 94, 53) [35..37) Rgb(196, 122, 94) [37..40) faint
 10: [0..2) faint
 11: [5..11) ash [15..22) ash [28..34) ash

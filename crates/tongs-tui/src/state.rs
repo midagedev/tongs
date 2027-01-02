@@ -3359,7 +3359,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("▐▐ waiting: approval (0s) ───")),
+                .any(|r| r.starts_with("▐▐ waiting for your answer 0s ───")),
             "and the status line says a decision is awaited (the card above says what), behind the eyes narrowed to slits and a space: {rows:?}"
         );
         assert_eq!(
@@ -4422,7 +4422,7 @@ mod tests {
             "the approval card shrinks to one row but stays: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.contains("approval (0s)")),
+            rows.iter().any(|r| r.contains("your answer 0s")),
             "and the status line still says what is awaited, with its counter: {rows:?}"
         );
     }
@@ -6707,7 +6707,7 @@ mod tests {
         armed_card(&mut s);
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter().any(|r| r.contains("waiting: approval"))
+            rows.iter().any(|r| r.contains("waiting for your answer"))
                 && !rows.iter().any(|r| r.contains("tool shell")),
             "the person is what the turn waits for now: {rows:?}"
         );
