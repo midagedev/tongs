@@ -950,7 +950,7 @@ impl Afloat<'_> {
         };
         let budget = crate::effort::budget_rows(&session, &effort).map_err(Failure::Open)?;
         info.extend(budget.fell_back);
-        replay.budget = budget.in_force;
+        replay.budget = Some(budget.in_force);
         let first = session.id();
         let rules = if self.args.no_tools {
             Vec::new()

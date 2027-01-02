@@ -2858,7 +2858,10 @@ impl Controller {
                 self.header = self.header.take().map(|header| header.moved_to(&moved));
                 self.sent = None;
                 self.context = moved.context;
-                self.budget = moved.effort.default_line();
+                self.budget = Some(crate::effort::sends_line(
+                    &moved.effort,
+                    &moved.effort.reasoning,
+                ));
                 self.show(UiEvent::EngineSwitched {
                     name: moved.name,
                     model: moved.engine.served_model.as_str().to_owned(),

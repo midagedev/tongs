@@ -279,7 +279,7 @@ async fn open_in_chat(
     if let Some(row) = crate::effort::carry(&session, &saved.fixed.effort)? {
         replay.say(&[row]);
     }
-    replay.budget = crate::effort::budget_rows(&session, &saved.fixed.effort)?.in_force;
+    replay.budget = Some(crate::effort::budget_rows(&session, &saved.fixed.effort)?.in_force);
     if let Some(row) = saved.fixed.mail.tell_row(&session) {
         replay.say(&[row]);
     }
@@ -352,9 +352,9 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         .await
         .map_err(|failure| Refusal::of(&failure))?;
     replay.inform(notice);
-    replay.budget = crate::effort::budget_rows(&session, &saved.fixed.effort)
-        .map_err(|error| Refusal::of(&error.to_string()))?
-        .in_force;
+    let budget = crate::effort::budget_rows(&session, &saved.fixed.effort)
+        .map_err(|error| Refusal::of(&error.to_string()))?;
+    replay.budget = Some(budget.in_force);
     mail.attach(&session, ReadFrom::End)
         .await
         .map_err(|error| Refusal::of(&error.to_string()))?;

@@ -928,7 +928,7 @@ pub(crate) fn default_row(
 
 pub(crate) struct BudgetRows {
     pub(crate) fell_back: Option<String>,
-    pub(crate) in_force: Option<String>,
+    pub(crate) in_force: String,
 }
 
 // WHY: a budget the engine refused or did not answer for is a fallback, which stays in sight (R4); the others are in /config.
@@ -937,15 +937,35 @@ pub(crate) fn budget_rows(
     settled: &Settled,
 ) -> Result<BudgetRows, SessionError> {
     let row = default_row(session, settled)?;
-    let (fell_back, in_force) = if row == settled.unlearned_line() {
-        (row, None)
-    } else {
-        (None, row)
-    };
     Ok(BudgetRows {
-        fell_back,
-        in_force,
+        fell_back: row.filter(|_| settled.unlearned_line().is_some()),
+        in_force: sends_line(settled, &session.reasoning()?),
     })
+}
+
+// WHY: it is read off the fields a request of this session carries, not off the chat's own setting, which a reopened
+// session need not follow.
+pub(crate) fn sends_line(settled: &Settled, sent: &Reasoning) -> String {
+    let Some(budget) = &sent.budget else {
+        let beside = if settled.extra_body.is_empty() {
+            ""
+        } else {
+            " beside the entry's `extra_body`"
+        };
+        return format!("no thinking budget is sent{beside}");
+    };
+    let own = (*sent == settled.reasoning).then_some(settled);
+    if let Some(line) = own.and_then(Settled::default_line) {
+        return line;
+    }
+    let via = match sent.budget_field_name() {
+        "reasoning_budget" => String::new(),
+        field => format!(" via {field}"),
+    };
+    match budget {
+        ReasoningBudget::Tokens(tokens) => format!("budget {tokens}{via}"),
+        ReasoningBudget::Unbounded => format!("budget unbounded{via}"),
+    }
 }
 
 fn header_is_off(session: &Session) -> Result<bool, SessionError> {
