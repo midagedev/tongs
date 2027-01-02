@@ -27,8 +27,8 @@ use tongs_tui::title;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, HookListing, JobLine, JobLineEnd, Key,
     KeyCode, Mono, MoveKind, Msg, NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme,
-    SessionId as CardId, Show, ShowKey, SkillCommand, SkillListing, State, Stop, TodoChange,
-    TodoSwitch, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
+    SessionId as CardId, Show, ShowKey, SkillCommand, SkillListing, StartFacts, State, Stop,
+    TodoChange, TodoSwitch, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -245,6 +245,12 @@ enum Entry {
     Later,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModeKept {
+    Same,
+    Owed,
+}
+
 impl Header {
     fn moved_to(self, moved: &super::engines::Moved) -> Self {
         Self {
@@ -393,6 +399,7 @@ pub(crate) struct Controller {
     shift: u64,
     last: Mono,
     header: Option<Header>,
+    start: Option<StartFacts>,
     home: Option<String>,
     current: Option<SessionId>,
     sent: Option<SessionId>,
@@ -441,6 +448,7 @@ impl Controller {
             shift: 0,
             last: Mono(0),
             header: None,
+            start: None,
             home: None,
             current: None,
             sent: None,
@@ -635,6 +643,10 @@ impl Controller {
         self.show(UiEvent::SandboxIs { shown });
     }
 
+    pub(crate) fn start_facts(&mut self, facts: StartFacts) {
+        self.start = Some(facts);
+    }
+
     pub(crate) fn engines(&mut self, engines: Vec<Engine>, chosen: Option<String>) {
         self.show(UiEvent::Engines { engines, chosen });
     }
@@ -675,7 +687,14 @@ impl Controller {
         self.context = self.context.armed();
         self.here.tools = std::mem::take(&mut replay.tools);
         self.budget = replay.budget.take();
-        let recorded = replay.mode;
+        let (mode_rows, mode_kept) = self.mode_opened(replay.mode, entry);
+        if let Some(facts) = &self.start {
+            let facts = StartFacts {
+                mode: self.mode.as_ref().map(|seat| ui_mode(seat.get())),
+                ..facts.clone()
+            };
+            self.show(UiEvent::StartsWith { facts });
+        }
         if let Some(Header {
             model,
             engine,
@@ -698,39 +717,39 @@ impl Controller {
             change: TodoChange::Is { switch: todo },
         });
         self.play(replay, at);
-        self.mode_opened(recorded, entry);
+        for row in mode_rows {
+            self.show(row);
+        }
+        if mode_kept == ModeKept::Owed {
+            self.owe_mode();
+        }
         self.refresh(Request::plain(resumed, resumed));
     }
 
-    fn mode_opened(&mut self, recorded: Recorded, entry: Entry) {
-        let Some(seat) = self.mode.clone() else {
-            return;
+    fn mode_opened(&self, recorded: Recorded, entry: Entry) -> (Vec<UiEvent>, ModeKept) {
+        let Some(seat) = &self.mode else {
+            return (Vec::new(), ModeKept::Same);
         };
+        let mut rows = Vec::new();
+        let mut kept = ModeKept::Same;
         match entry {
             Entry::First(Some(mode)) => match seat.set(mode) {
                 Ok(()) => {
-                    self.show(mode_is(&seat, seat.get()));
                     if recorded.mode() != mode {
-                        self.owe_mode();
+                        kept = ModeKept::Owed;
                     }
                 }
-                Err(error) => {
-                    self.show(mode_refused(error));
-                    self.show(mode_is(&seat, seat.get()));
-                }
+                Err(error) => rows.push(mode_refused(error)),
             },
             Entry::First(None) => {
-                if let Recorded::Was(recorded) = recorded
-                    && let Some(row) = mode_reopened(seat.reopen(recorded))
-                {
-                    self.show(row);
+                if let Recorded::Was(recorded) = recorded {
+                    rows.extend(mode_reopened(seat.reopen(recorded)));
                 }
-                self.show(mode_is(&seat, seat.get()));
             }
-            Entry::Later => {
-                self.show(mode_is(&seat, seat.get()));
-            }
+            Entry::Later => {}
         }
+        rows.push(mode_is(seat, seat.get()));
+        (rows, kept)
     }
 
     fn cycle_mode(&mut self) {
@@ -2857,6 +2876,10 @@ impl Controller {
                 self.header = self.header.take().map(|header| header.moved_to(&moved));
                 self.sent = None;
                 self.context = moved.context;
+                if let Some(start) = &mut self.start {
+                    start.address = moved.address;
+                    start.window = moved.window;
+                }
                 self.budget = Some(crate::effort::sends_line(
                     &moved.effort,
                     &moved.effort.reasoning,

@@ -18,7 +18,7 @@ use tongs_core::sight::Sight;
 use tongs_core::store::Store;
 use tongs_core::units::Millis;
 use tongs_core::wire::ReasoningRule;
-use tongs_tui::{Engine as EngineRow, is_terminal_hazard};
+use tongs_tui::{Engine as EngineRow, Tokens, is_terminal_hazard};
 
 use super::context::{Context, Window, info_rows};
 use super::served_by;
@@ -556,6 +556,8 @@ pub(crate) struct Moved {
     pub(crate) name: String,
     pub(crate) engine: EngineId,
     pub(crate) served_by: String,
+    pub(crate) address: String,
+    pub(crate) window: Option<Tokens>,
     pub(crate) context: Context,
     pub(crate) info: Vec<String>,
     pub(crate) reach: Option<String>,
@@ -721,6 +723,8 @@ pub(crate) async fn switch(
         Ok(()) => Connected::Moved(Box::new(Moved {
             name: name.to_owned(),
             served_by: served_by(&id.backend, &prepared.endpoint),
+            address: prepared.config.endpoint().authority().to_owned(),
+            window: window.tokens().map(Tokens),
             context: Context::of(window.tokens(), prepared.compact_at),
             info,
             reach: reach::text(prepared.config.endpoint()),

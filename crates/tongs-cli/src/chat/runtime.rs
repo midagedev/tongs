@@ -30,7 +30,7 @@ use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{
     Config, Depth, HISTORY_LIMIT, Held, HookListing, Keys, Mono, Motion, Notify, SandboxShown,
-    Scheme, Show, Theme,
+    Scheme, Show, StartFacts, Theme,
 };
 
 use self::grace::{Graced, with_grace};
@@ -124,6 +124,7 @@ pub(crate) struct Saved {
     pub(crate) servers: Arc<Servers>,
     pub(crate) mode: Option<Arc<ModeSeat>>,
     pub(crate) sandbox: SandboxShown,
+    pub(crate) start: StartFacts,
 }
 
 #[derive(Clone)]
@@ -613,6 +614,7 @@ fn controller_for(
         controller.modes(Arc::clone(seat));
     }
     controller.sandbox(saved.sandbox.clone());
+    controller.start_facts(saved.start.clone());
     controller.open(opening);
     controller
 }

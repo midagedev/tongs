@@ -134,15 +134,25 @@ $ tongs chat
 see first:
 
 ```
-     ▗▘
-   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
-  ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
-  ▜   ▛   stub-model ∙ 127.0.0.1 ∙ ~/demo/work
+            ▖    ▄██▄▄ ▄█▀▀█▄ ██▀▀█▄ ▄█▀▀▀▀ ▄█▀▀▀▀
+         ▗▄█      ██   ██  ██ ██  ██ ██ ▀██  ▀▀▀█▄
+       ▄▟███▙     ▀█▄▄ ▀█▄▄█▀ ██  ██ ▀█▄▄██ ▄▄▄▄█▀  X.Y.Z
+    ▗▟███████
+  ▗▟████▀█▀██▌   model   stub-model ∙ 33k context
+  ██████ █ ███   server  127.0.0.1:8080
+  ▜██████████▛   folder  ~/demo/work (main) ∙ AGENTS.md
+   ▀▜██████▛▀    mode    ask ∙ commands write only here and in $TMPDIR
 ```
 
-The header names the model the server serves, the server's address and the work folder: the folder the tools may read
-and change. Gleed, the flame, stands beside it; it shows what the server still holds of a session you reopen (section
-10). If the server declares its context window, a row under the header says where the number came from.
+- `model`: the model the server serves, and its context window when the server or the config file names one.
+- `server`: what kind of server it is, when it says so, and its address.
+- `folder`: the work folder, which the tools may read and change; its git branch; and the project file the model reads.
+- `mode`: who is asked before a change or a command (section 6), and where a command may write. Without a sandbox it says
+  `commands write anywhere: no sandbox`. A narrow terminal has shorter words.
+
+The rows say what was so when the chat opened; the mode of now is at the bottom right. Gleed, the flame, shows what the server
+still holds of a session you reopen (section 10). On a terminal under 64 columns or 24 rows the drawing is smaller, with the
+model, the server and the folder on one row.
 
 Below is the composer, between two rows. The rule above it says what the chat is doing and, once the
 conversation has branches, where you are in it. The row under it names two keys, `/` for the commands and `?` for the keys, and, at the right, the mode (`ask`), the model, how full the context is and, once

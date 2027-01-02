@@ -37,6 +37,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **A change of blanks shows in a diff.** A tab made four spaces (a Makefile that stops working) gave two rows that looked the same. Where a diff holds both tabs and runs of spaces its tabs are drawn as `␉`; blanks at the end of an added line are `␠` and `␉`, mixed line endings show as `␍`, and a no-break space or a letter that draws nothing is written by its number in a changed row.
 - **The start is quieter.** The thinking budget the open session sends, or that it sends none, is the last line of `/config`, and the note that tells the model its folder, system and date is in `/inspect`. What a server refused is still said at the start, and an
   unknown context size says what to set. In `tongs-tui`, `UiEvent::Told` is new.
+- **The opening is larger and says more.** Beside a bigger Gleed stand the version and four rows: the model and its context window, the server and its address, the folder with its branch and project file, and the
+  mode with where a command may write. A terminal under 64 columns or 24 rows keeps the small drawing. In `tongs-tui`, `UiEvent::StartsWith`, `StartFacts` and `CommandWrites` are new.
+- **A change that is one line too long for its place is shown whole**, where a row said `… 1 more line not shown`.
 - **The bottom rows say less.** At rest the keys are `/ commands  ? keys`, and `?` on an empty line lists the rest. The mode is beside the model, `mode all` in the warning colour; a short or narrow terminal
   keeps it on the rule. The path through the conversation shows once it has branches. The wait for the first token is in `/stats`, and on the line where `show.speed` names it.
 - **Keys have one form**, `ctrl+e`, `shift+tab`, `enter`, `esc`, on the screen, in `--help` and in the docs. A narrow list leaves out whole hints, never part of a key's name.

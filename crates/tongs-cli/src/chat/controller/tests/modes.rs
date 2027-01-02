@@ -792,6 +792,8 @@ mod yours {
                 fingerprint: "unknown".into(),
             },
             served_by: "api.z.ai".to_owned(),
+            address: "api.z.ai".to_owned(),
+            window: None,
             context: Context::Unknown,
             reasoning: tongs_core::wire::ReasoningRule::Send,
             info: Vec::new(),

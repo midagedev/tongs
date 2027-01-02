@@ -6701,9 +6701,7 @@ fn a_new_session_after_a_move_runs_on_the_engine_the_chat_moved_to_and_is_found_
     chat.keys(b"/new\r")?;
     chat.until(
         "the new session open, its header the engine that serves now",
-        |text| {
-            text.matches("▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘").count() >= 2 && text.contains("m-two ∙ 127.0.0.1")
-        },
+        |text| text.matches("▄██▄▄ ▄█▀▀█▄").count() >= 2 && text.contains("model   m-two"),
     )?;
     chat.keys(b"fresh\r")?;
     chat.expect("Two says.")?;
@@ -7633,7 +7631,7 @@ fn a_switch_is_in_the_journal_before_the_chat_goes_on_and_a_new_session_records_
     }
     chat.command("/new")?;
     chat.until("the new session, still in plan", |text| {
-        mode_shown(text, "plan") && text.matches("tongs-fake ∙ 127.0.0.1").count() >= 2
+        mode_shown(text, "plan") && text.matches("model   tongs-fake").count() >= 2
     })?;
     assert_eq!(
         journals_recording_plan(&dir.0)?,

@@ -1,6 +1,6 @@
 use super::super::*;
 use super::{committed, enter, event, screen, state, type_text};
-use crate::event::{Ask, Held};
+use crate::event::{Ask, CommandWrites, Held};
 use crate::permission::{ApprovalMode, SandboxShown};
 
 fn unconfined() -> SandboxShown {
@@ -38,6 +38,44 @@ fn opened(cols: u16, rows: u16, shown: Option<SandboxShown>) -> State {
     }
     committed(&mut s);
     s
+}
+
+#[test]
+fn the_large_opening_stands_only_where_it_has_room_and_is_wanted() {
+    let large = |cols: u16, rows: u16, show: Show| {
+        let mut s = state(cols, rows);
+        event(&mut s, UiEvent::ShowIs { show });
+        let facts = StartFacts {
+            version: "1.2.3".to_owned(),
+            address: "127.0.0.1:8080".to_owned(),
+            window: None,
+            mode: Some(ApprovalMode::Ask),
+            writes: CommandWrites::Anywhere,
+        };
+        event(&mut s, UiEvent::StartsWith { facts });
+        event(
+            &mut s,
+            UiEvent::Opened {
+                model: "qwen-27b".to_owned(),
+                engine: "bloomery".to_owned(),
+                folder: "~/work".to_owned(),
+                held: Held::Empty,
+            },
+        );
+        let rows = committed(&mut s).join("\n");
+        assert!(rows.contains("qwen-27b"), "{cols}x{rows}");
+        rows.contains("server  bloomery")
+    };
+    for (cols, rows, wanted) in [
+        (64, 24, true),
+        (200, 60, true),
+        (63, 24, false),
+        (64, 23, false),
+    ] {
+        assert_eq!(large(cols, rows, Show::default()), wanted, "{cols}x{rows}");
+    }
+    let hidden = Show::default().set(ShowKey::Splash, "false").unwrap();
+    assert!(!large(100, 30, hidden), "the drawing was chosen away");
 }
 
 fn rule_row(s: &State) -> String {

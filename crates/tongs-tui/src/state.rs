@@ -27,8 +27,8 @@ use crate::composer::{
 use crate::esc::Keys;
 use crate::event::{
     Edited, Engine, Held, HookListing, HookRowKind, KeptTurn, McpListing, Mono, NodeId, ReadSpan,
-    Reason, ShellEnd, SkillCommand, SkillListing, Stop, Tokens, ToolFilter, ToolOutcome,
-    TreeSnapshot, UiEvent, UiImage, UiVerdict,
+    Reason, ShellEnd, SkillCommand, SkillListing, StartFacts, Stop, Tokens, ToolFilter,
+    ToolOutcome, TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::highlight::Lang;
 use crate::inspect::{InspectLog, InspectView};
@@ -37,6 +37,7 @@ use crate::mention::{Arrival, Files, Mention};
 use crate::menu::OpenMenu;
 use crate::meter::meter_rows;
 use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
+use crate::opening;
 use crate::permission::{ModeShown, SandboxShown, cycles_mode};
 use crate::program_status::{ProgramStatus, Rest};
 use crate::sessions::SessionsModel;
@@ -414,6 +415,7 @@ pub struct State {
     pub(crate) uncounted_images: u32,
     pub(crate) title: Option<String>,
     pub(crate) git_branch: Option<String>,
+    start: Option<StartFacts>,
     pub(crate) project_file: Option<String>,
     pub(crate) last_usage: Option<Reuse>,
     last_answer: String,
@@ -472,6 +474,7 @@ impl State {
             uncounted_images: 0,
             title: None,
             git_branch: None,
+            start: None,
             project_file: None,
             last_usage: None,
             last_answer: String::new(),
@@ -1680,6 +1683,21 @@ impl State {
     }
 
     fn open(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
+        if let Some(facts) = self.start.take()
+            && self.show.row(ShowKey::Splash) == Row::Shown
+            && opening::fits(self.cols, self.rows)
+        {
+            let serves = opening::Serves {
+                model,
+                engine,
+                folder,
+                branch: self.git_branch.as_deref(),
+                project: self.project_file.as_deref(),
+            };
+            let rows = opening::rows(&facts, &serves, held, self.cols, self.palette);
+            self.put(rows);
+            return;
+        }
         let mut place = folder.to_owned();
         if let Some(branch) = &self.git_branch {
             place.push_str(" (");
@@ -1769,6 +1787,7 @@ impl State {
                 folder,
                 held,
             } => self.session_opened(&model, &engine, &folder, held),
+            UiEvent::StartsWith { facts } => self.start = Some(facts),
             UiEvent::McpListed { listing } => self.mcp_listed(&listing),
             UiEvent::StatsListed { card } => self.stats_listed(&card),
             UiEvent::ConfigListed { text } => self.config_listed(&text),

@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tongs_core::tools::{Kept, Probe, Protected, SandboxChoice, SandboxState};
-use tongs_tui::SandboxShown;
+use tongs_core::workfolder::{Access, WorkFolder};
+use tongs_tui::{CommandWrites, SandboxShown};
 
 use crate::app::Env;
 use crate::config::Resolved;
@@ -79,6 +80,23 @@ impl Held {
 
     pub(crate) fn row(&self) -> Option<String> {
         self.row.clone()
+    }
+
+    pub(crate) fn writes(&self, no_tools: bool, work: &WorkFolder) -> CommandWrites {
+        if no_tools {
+            return CommandWrites::NoTools;
+        }
+        match &self.state {
+            SandboxState::Enforced { .. } => CommandWrites::Confined {
+                added: work
+                    .added()
+                    .iter()
+                    .filter(|added| added.access == Access::ReadWrite)
+                    .count(),
+            },
+            SandboxState::Off | SandboxState::NoSandbox(_) => CommandWrites::Anywhere,
+            SandboxState::Refused(_) => CommandWrites::Refused,
+        }
     }
 
     pub(crate) fn shown(&self) -> SandboxShown {
