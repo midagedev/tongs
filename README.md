@@ -6,7 +6,7 @@ tongs is a small agent harness for the terminal, written in Rust: a chat and a h
 edit files, run commands and call MCP tools in a folder you choose. It is built for people who run their own model
 server (`llama-server`, `bloomery-serve`, Strata), and it works with any OpenAI-compatible endpoint, local or hosted.
 
-- **It is small.** One binary of 7.8 to 9.8 MB, no runtime to install, about 13 MB of memory while it waits for you, and
+- **It is small.** One binary under 10 MB, no runtime to install, about 13 MB of memory while it waits for you, and
   a system text of 2,450 bytes. Your machine's memory is for the model ([below](#small)).
 - **It shows what the server's cache kept.** After each turn the status line says how much of the prompt the server
   had kept (`99% cached`), and `tongs doctor` checks a server's usage counts, cache reuse and tool calls before your first session.
