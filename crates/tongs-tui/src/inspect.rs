@@ -137,6 +137,12 @@ fn cap_utf8(text: &str, cap: usize) -> String {
     out
 }
 
+impl InspectEntry {
+    fn size(&self) -> usize {
+        self.title.len() + self.body.len()
+    }
+}
+
 impl InspectLog {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
@@ -235,19 +241,23 @@ impl InspectLog {
     }
 
     fn push_entry(&mut self, entry: InspectEntry) {
-        let size = entry.title.len() + entry.body.len();
+        let size = entry.size();
         self.entries.push_front(entry);
         self.total_bytes = self.total_bytes.saturating_add(size);
         while self.entries.len() > MAX_ENTRIES
             || (self.total_bytes > MAX_BYTES && self.entries.len() > 1)
         {
-            if let Some(old) = self.entries.pop_back() {
-                self.total_bytes = self
-                    .total_bytes
-                    .saturating_sub(old.title.len() + old.body.len());
-            } else {
+            let last = self.entries.len().saturating_sub(1);
+            let oldest = self
+                .entries
+                .iter()
+                .rposition(|entry| entry.kind != EntryKind::Told)
+                .filter(|at| *at > 0)
+                .unwrap_or(last);
+            let Some(old) = self.entries.remove(oldest) else {
                 break;
-            }
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(old.size());
         }
     }
 
@@ -731,6 +741,31 @@ mod tests {
             !bodies[1].contains("reason"),
             "a call with nothing to say has no reason line: {}",
             bodies[1]
+        );
+    }
+
+    #[test]
+    fn what_the_start_told_outlives_the_calls_that_push_the_oldest_out() {
+        let mut log = InspectLog::default();
+        log.push_told("the work folder is your home", "it is wide");
+        for at in 0..MAX_ENTRIES * 2 {
+            log.push_tool("read", Some(&format!("{at}.rs")), "ok", None, None, None);
+        }
+        let big = "x".repeat(MAX_ENTRY_BYTES);
+        for _ in 0..8 {
+            log.push_shell("cat big", "exit 0", &big, None);
+        }
+        assert!(
+            log.entries
+                .iter()
+                .any(|entry| entry.title == "the work folder is your home"),
+            "the note is said once, so nothing brings it back"
+        );
+        assert!(
+            log.entries.len() <= MAX_ENTRIES && log.total_bytes <= MAX_BYTES,
+            "and the bounds hold: {} entries, {} bytes",
+            log.entries.len(),
+            log.total_bytes
         );
     }
 }
