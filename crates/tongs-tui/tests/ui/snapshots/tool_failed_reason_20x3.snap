@@ -6,7 +6,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ✓ shell ls d…  12 ms
 ✗ shell cp …  exit 1
   cp: cannot create…
-✗ shell  exit 101
+✗ shell c…  exit 101
   test one ... ok
   test empty ... FA…
     left: 1

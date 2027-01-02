@@ -7,7 +7,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 │  12   fn parse(src: &str) -> Result<V…
 │  13 +     if src.is_empty() {
 │  14 +         return Ok(Vec::new());
-│  … 3 more lines · v shows all
+│  … 4 more lines · v shows all
 ╰─ y allow once   a always   n reject
 
 waiting for your answer 0s ─────────────

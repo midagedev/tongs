@@ -3,11 +3,11 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › tokenize everything
 
-╭─ Change this file?  src/lexer.rs  +37…
+╭─ Change src/lexer.rs?  +37 −2
 │  40   fn next_token(&mut self) -> Opt…
 │  41 +     let t0 = self.take_while(|c…
 │  42 +     let t1 = self.take_while(|c…
-│  … 38 more lines · v shows all
+│  … 39 more lines · v shows all
 ╰─ y allow once   a always   n reject
 
 waiting for your answer 0s ─────────────
@@ -21,7 +21,7 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bg:badge+bold [2..21) bg:badge
- 2: [0..3) accent [3..20) bold [22..34) code [36..39) ok
+ 2: [0..3) accent [3..10) bold [10..22) code [22..23) bold [25..28) ok [29..31) error+bold
  3: [0..3) accent [3..8) ash [8..10) keyword [11..21) code [23..26) keyword [27..31) keyword [36..40) warn
  4: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..40) bg:add
  5: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..40) bg:add
@@ -36,7 +36,7 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bg:badge+bold [2..21) bg:badge
- 2: [0..3) accent [3..20) bold [22..34) code [36..39) ok
+ 2: [0..3) accent [3..10) bold [10..22) code [22..23) bold [25..28) ok [29..31) error+bold
  3: [0..3) accent [3..8) ash [8..10) keyword [11..21) function [23..26) keyword [27..31) keyword [36..40) type
  4: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..40) bg:add
  5: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..40) bg:add
