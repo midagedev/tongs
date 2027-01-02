@@ -64,11 +64,11 @@ impl Window {
         match self {
             Self::File(_) | Self::Alone(_) | Self::Smaller { .. } | Self::Server(_) => None,
             Self::Unnamed => Some(
-                "the context window is unknown, so the chat never compacts on its own — set `context` in the engine's entry"
+                "context size unknown, so tongs cannot compact on its own\nset `context` for this engine in the config file"
                     .to_owned(),
             ),
             Self::Differ { file, server } => Some(format!(
-                "the config file names a context window of {file} and the server declares {} (at {}): the chat uses the file's {file} — fix `context` in the engine's entry, or remove it to use the server's",
+                "the config file names a context window of {file} and the server declares {} (at {}): the chat uses the file's {file}\nfix `context` in the engine's entry, or remove it to use the server's",
                 server.tokens,
                 server.route.name()
             )),

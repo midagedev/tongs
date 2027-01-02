@@ -948,7 +948,15 @@ impl Afloat<'_> {
             Ok(started) => started,
             Err(exit) => return Ok(Err(exit)),
         };
-        info.extend(crate::effort::default_row(&session, &effort).map_err(Failure::Open)?);
+        let budget = crate::effort::default_row(&session, &effort).map_err(Failure::Open)?;
+        // WHY: a budget the engine refused or did not answer for is a fallback, which stays in sight (R4).
+        let (fell_back, budget): (Option<String>, Option<String>) =
+            if budget == effort.unlearned_line() {
+                (budget, None)
+            } else {
+                (None, budget)
+            };
+        info.extend(fell_back);
         let first = session.id();
         let rules = if self.args.no_tools {
             Vec::new()
@@ -973,6 +981,7 @@ impl Afloat<'_> {
                 replay,
                 info,
                 notes: self.engaged.notes(&engine_id, notes),
+                budget,
                 start_mode: self.args.mode,
             },
             session,

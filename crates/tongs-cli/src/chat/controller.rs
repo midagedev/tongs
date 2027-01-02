@@ -264,6 +264,7 @@ pub(crate) struct Opening {
     pub(crate) replay: Replay,
     pub(crate) info: Vec<String>,
     pub(crate) notes: Vec<String>,
+    pub(crate) budget: Option<String>,
     pub(crate) start_mode: Option<ApprovalMode>,
 }
 
@@ -412,6 +413,7 @@ pub(crate) struct Controller {
     chosen: Show,
     chosen_here: Vec<ShowKey>,
     entries: Vec<Listed>,
+    budget: Option<String>,
     workspace: Workspace,
     titled: Titled,
     reported: Option<ProgramStatus>,
@@ -459,6 +461,7 @@ impl Controller {
             chosen: Show::default(),
             chosen_here: Vec::new(),
             entries: Vec::new(),
+            budget: None,
             workspace: Workspace::unread(),
             titled: Titled::default(),
             reported: None,
@@ -640,6 +643,7 @@ impl Controller {
     pub(crate) fn open(&mut self, opening: Opening) {
         self.home = opening.home;
         self.header = Some(opening.header);
+        self.budget = opening.budget;
         self.enter(
             opening.session,
             opening.replay,
@@ -2682,9 +2686,14 @@ impl Controller {
                 Effect::ListServer => self.actions.push(Action::Server {
                     after_miss: self.here.last_missed,
                 }),
-                Effect::ListConfig => self.show(UiEvent::ConfigListed {
-                    text: chat_text(&self.entries, self.chosen, &self.chosen_here),
-                }),
+                Effect::ListConfig => {
+                    let mut text = chat_text(&self.entries, self.chosen, &self.chosen_here);
+                    if let Some(budget) = &self.budget {
+                        text.push_str(budget);
+                        text.push('\n');
+                    }
+                    self.show(UiEvent::ConfigListed { text });
+                }
                 Effect::Set { key, value } => self.set(&key, &value),
                 Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),
@@ -2850,6 +2859,7 @@ impl Controller {
                 self.header = self.header.take().map(|header| header.moved_to(&moved));
                 self.sent = None;
                 self.context = moved.context;
+                self.budget = moved.effort.default_line();
                 self.show(UiEvent::EngineSwitched {
                     name: moved.name,
                     model: moved.engine.served_model.as_str().to_owned(),

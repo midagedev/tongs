@@ -55,6 +55,7 @@ pub(crate) enum EntryKind {
     Thought,
     Tool,
     Shell,
+    Told,
 }
 
 impl EntryKind {
@@ -63,6 +64,7 @@ impl EntryKind {
             Self::Thought => "thought",
             Self::Tool => "tool",
             Self::Shell => "shell",
+            Self::Told => "note",
         }
     }
 
@@ -71,6 +73,7 @@ impl EntryKind {
             Self::Thought => Role::Accent,
             Self::Tool => Role::Code,
             Self::Shell => Role::Warn,
+            Self::Told => Role::Dim,
         }
     }
 }
@@ -222,6 +225,15 @@ impl InspectLog {
         });
     }
 
+    pub(crate) fn push_told(&mut self, title: &str, text: &str) {
+        self.push_entry(InspectEntry {
+            kind: EntryKind::Told,
+            title: clean(title),
+            body: cap_utf8(text, MAX_ENTRY_BYTES),
+            took_ms: None,
+        });
+    }
+
     fn push_entry(&mut self, entry: InspectEntry) {
         let size = entry.title.len() + entry.body.len();
         self.entries.push_front(entry);
@@ -247,12 +259,13 @@ impl InspectLog {
     }
 
     fn counts(&self) -> (usize, usize) {
-        let thoughts = self
-            .entries
-            .iter()
-            .filter(|e| e.kind == EntryKind::Thought)
-            .count();
-        (thoughts, self.entries.len().saturating_sub(thoughts))
+        let count = |tab: InspectTab| {
+            self.entries
+                .iter()
+                .filter(|entry| tab.matches(entry.kind))
+                .count()
+        };
+        (count(InspectTab::Thoughts), count(InspectTab::Tools))
     }
 }
 

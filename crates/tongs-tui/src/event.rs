@@ -795,6 +795,10 @@ pub enum UiEvent {
     Noted {
         text: String,
     },
+    Told {
+        title: String,
+        text: String,
+    },
     Checked {
         line: String,
     },

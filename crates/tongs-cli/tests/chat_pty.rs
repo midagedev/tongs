@@ -6751,9 +6751,11 @@ fn a_chat_on_a_budget_engine_with_no_effort_says_its_default_at_the_start_and_at
         vec![Reply::text("Two says.")],
     )?;
     let mut chat = pair.chat(&[])?;
+    chat.keys(b"/config\r")?;
+    chat.expect("budget 4096")?;
     assert!(
         one_line(&chat.text()).contains(DEFAULT_ROW),
-        "the first screen says what the engine is asked for:\n{}",
+        "/config says what the engine is asked for:\n{}",
         chat.text()
     );
     chat.keys(b"hello\r")?;
@@ -6904,9 +6906,11 @@ fn a_chat_on_an_engine_whose_entry_declares_nothing_takes_the_default_from_the_s
     drop(chat);
 
     let mut chat = pair.chat(&["--engine", "second"])?;
+    chat.keys(b"/config\r")?;
+    chat.expect("budget 4096 (medium, /props")?;
     assert!(
         one_line(&chat.text()).contains("budget 4096 (medium, /props; --effort max lifts it)"),
-        "the first screen says what the engine is asked for, and whose word it is:\n{}",
+        "/config says what the engine is asked for, and whose word it is:\n{}",
         chat.text()
     );
     chat.keys(b"again\r")?;
@@ -6936,8 +6940,15 @@ fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_
     )?;
     let mut chat = pair.chat_asking(&["--engine", "second"])?;
     assert!(
+        !chat.text().contains("budget"),
+        "the first screen asks the person for nothing:\n{}",
+        chat.text()
+    );
+    chat.keys(b"/config\r")?;
+    chat.expect("thinking_budget_asked")?;
+    assert!(
         one_line(&chat.text()).contains("thinking_budget_asked: 4096 (medium, 2xx unconfirmed)"),
-        "the first screen says that one request was made, once:\n{}",
+        "/config says that one request was made:\n{}",
         chat.text()
     );
     chat.keys(b"hello\r")?;
@@ -6953,6 +6964,8 @@ fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_
     drop(chat);
 
     let mut chat = pair.chat_asking(&["--engine", "second"])?;
+    chat.keys(b"/config\r")?;
+    chat.expect("budget 4096 (medium, 2xx")?;
     assert!(
         one_line(&chat.text())
             .contains("budget 4096 (medium, 2xx unconfirmed; --effort max lifts it)")

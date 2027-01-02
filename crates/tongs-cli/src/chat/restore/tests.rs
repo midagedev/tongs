@@ -87,6 +87,7 @@ fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
         },
         began: Began::New,
         home: None,
+        budget: None,
         start_mode: None,
         replay,
         info: Vec::new(),
@@ -220,6 +221,7 @@ async fn a_reopened_session_shows_the_todo_rows_it_committed_and_draws_no_live_c
         },
         began: Began::New,
         home: None,
+        budget: None,
         start_mode: None,
         replay: replay(&tree),
         info: Vec::new(),
@@ -546,11 +548,8 @@ async fn a_command_in_a_journal_replays_as_the_shell_rows_it_was_drawn_as_live()
     }
 }
 
-// RE-PIN(2026-12-16): the place note replayed as its own words, `the work folder is /w.`, which the row cut at the
-// width: `· note: the work folder is /private/tmp/…/work; the…`, a half sentence under every first message (the
-// start-screen audit). The row is now the whole sentence `told the model the folder, system and date`; what the
-// assertion held (a note replays without its lead, as a dim row where the journal holds it, before the message) is
-// asserted of the unattended note, which is a person's sentence, as before.
+// RE-PIN(2027-01-02): the place note replayed as the row `told the model the folder, system and date` under every first
+// message, which asks the person for nothing. Its words are in the inspector now; the unattended note keeps its row.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it() {
     let dir = Dir::new("note");
@@ -589,7 +588,16 @@ async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it()
             })
             .unwrap_or_else(|| panic!("`{text}` is replayed without its lead: {events:?}"))
     };
-    let place = noted("told the model the folder, system and date");
+    let place = events
+        .iter()
+        .position(|event| {
+            *event
+                == UiEvent::Told {
+                    title: "told the model the folder, system and date".to_owned(),
+                    text: "the work folder is /w.".to_owned(),
+                }
+        })
+        .unwrap();
     let unattended = noted("this run is unattended.");
     let asked = events
         .iter()
@@ -601,7 +609,7 @@ async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it()
     );
     let text = drawn(&tree);
     assert!(
-        text.contains("· note: told the model the folder, system and date")
+        !text.contains("told the model")
             && text.contains("· note: this run is unattended.")
             && text.contains("› hello"),
         "drawn as rows and the message:\n{text}"
@@ -1971,6 +1979,7 @@ fn draw_replay_and_inspect(id: SessionId, replay: super::Replay) -> (String, Str
         },
         began: Began::New,
         home: None,
+        budget: None,
         start_mode: None,
         replay,
         info: Vec::new(),

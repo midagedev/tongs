@@ -1885,6 +1885,7 @@ impl State {
             UiEvent::Letter { text } => return self.send(&text).into_iter().collect(),
             UiEvent::UserMessage { text } => self.restore_message(&text),
             UiEvent::Noted { text } => self.noted(&text),
+            UiEvent::Told { title, text } => self.inspect.push_told(&title, &text),
             UiEvent::Checked { line } => self.checked(&line),
             UiEvent::Hooked { line, kind } => self.hooked(&line, kind),
             UiEvent::Jobs { jobs } => self.jobs.told(jobs, self.now),
@@ -5553,6 +5554,55 @@ mod tests {
             noted[0]
         );
         assert_eq!(noted[1].as_str(), "· note: this run is unattended.");
+    }
+
+    #[test]
+    fn an_information_row_with_a_next_step_is_marked_and_says_the_step_under_it() {
+        let mut s = state(40, 20);
+        event(
+            &mut s,
+            UiEvent::Info {
+                text: "the size is unknown, so nothing compacts\nset `context` in the file"
+                    .to_owned(),
+            },
+        );
+        let lines: Vec<Line> = commit(&mut s)
+            .into_iter()
+            .filter(|line| !line.plain().is_empty())
+            .collect();
+        let rows: Vec<String> = lines.iter().map(Line::plain).collect();
+        assert_eq!(
+            rows,
+            [
+                "! the size is unknown, so nothing",
+                "  compacts",
+                "  set `context` in the file",
+            ]
+        );
+        let palette = Palette::new(Theme::Dark, Depth::TrueColor);
+        assert_eq!(
+            lines[0].spans()[0].style(),
+            palette.style(crate::style::Role::Warn)
+        );
+    }
+
+    #[test]
+    fn what_the_model_was_told_is_in_the_inspector_and_draws_no_row() {
+        let mut s = state(60, 20);
+        event(
+            &mut s,
+            UiEvent::Told {
+                title: "told the model the folder".to_owned(),
+                text: "the work folder is /w.".to_owned(),
+            },
+        );
+        assert_eq!(committed(&mut s), Vec::<String>::new());
+        s.update(Msg::Key(Key::ctrl('x')), Mono(1));
+        let shown = screen(&s).0.join("\n");
+        assert!(
+            shown.contains("told the model the folder") && shown.contains("the work folder is /w."),
+            "{shown}"
+        );
     }
 
     #[test]

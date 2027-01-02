@@ -225,7 +225,24 @@ pub(crate) fn note_rows(
 }
 
 pub(crate) fn info_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
-    wrap_pieces(&[(text.to_owned(), palette.style(Role::Dim))], width)
+    let dim = palette.style(Role::Dim);
+    let Some((said, next_step)) = text.split_once('\n') else {
+        return wrap_pieces(&[(text.to_owned(), dim)], width);
+    };
+    let room = width.saturating_sub(2);
+    let mut out = Vec::new();
+    for (text, style) in [(said, palette.style(Role::Text)), (next_step, dim)] {
+        for row in wrap_pieces(&[(text.to_owned(), style)], room) {
+            let mut line = if out.is_empty() {
+                Line::styled("! ", palette.style(Role::Warn))
+            } else {
+                Line::styled("  ", Style::DEFAULT)
+            };
+            line.append(&row);
+            out.push(line.truncated(width));
+        }
+    }
+    out
 }
 
 pub(crate) fn copied_row(chars: Option<usize>, width: u16, palette: Palette) -> Line {

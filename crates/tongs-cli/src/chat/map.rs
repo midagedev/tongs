@@ -1114,8 +1114,11 @@ pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
             .into_iter()
             .map(|text| UiEvent::Noted { text })
             .collect(),
-        NoteKind::Place
-        | NoteKind::Memory
+        NoteKind::Place => vec![UiEvent::Told {
+            title: crate::situation::said(note, text).to_owned(),
+            text: note_said(text).to_owned(),
+        }],
+        NoteKind::Memory
         | NoteKind::Unattended
         | NoteKind::Attended
         | NoteKind::Limit
