@@ -4,7 +4,7 @@ use std::fmt;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
-use crate::width::{exact, is_invisible_format, is_terminal_hazard};
+use crate::width::{exact, is_terminal_hazard, is_unseen};
 
 const PREFIX: &str = "mcp__";
 const JOINT: &str = "__";
@@ -60,17 +60,11 @@ fn visible(text: &str) -> String {
         match c {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
-            c if draws_nothing(c) => out.extend(c.escape_unicode()),
+            c if is_unseen(c) || is_terminal_hazard(c) => out.extend(c.escape_unicode()),
             c => out.push(c),
         }
     }
     out
-}
-
-fn draws_nothing(c: char) -> bool {
-    is_terminal_hazard(c)
-        || is_invisible_format(c)
-        || matches!(c, '\u{200c}' | '\u{200d}' | '\u{2028}' | '\u{2029}')
 }
 
 struct Arguments<'a>(Vec<(String, &'a RawValue)>);
