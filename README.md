@@ -17,10 +17,11 @@ server (`llama-server`, `bloomery-serve`, Strata), and it works with any OpenAI-
 - **Sessions are plain files.** Each is an append-only journal that every request is made from. A reopened session
   keeps its exact system text and tool list, so a server that still holds that prefix can reuse it.
 
-<img src="docs/assets/chat.gif" alt="A tongs session in a terminal, at real speed: the question, the model reading a file, the line-numbered diff it asks to apply, and the meter of how much of the server's cache the turn reused" width="820">
+<img src="docs/assets/chat.gif" alt="A tongs session in a terminal, at real speed: the opening with the model, the server, the folder and the mode; a question about a failing test; the command and the line-numbered diff that wait for a yes; the answer; and the meter of how much of the prompt the server had kept" width="820">
 
-Recorded on 2026-12-13 with tongs 0.1.0 against a local model server (Qwen4-35B-A3B on `bloomery-serve`), cut between
-whole steps. Stills: [dark](docs/assets/chat-dark.png), [light](docs/assets/chat-light.png).
+Recorded on 2027-01-02 with tongs 0.1.17 against a model server on the same machine (Qwen4-35B-A3B on `bloomery-serve`
+0.4.8), at real speed and with nothing cut out. A script typed the two messages and pressed `y` on each card.
+Stills: [dark](docs/assets/chat-dark.png), [light](docs/assets/chat-light.png).
 
 ## Install
 
