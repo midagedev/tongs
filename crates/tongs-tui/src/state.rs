@@ -3370,7 +3370,7 @@ mod tests {
         );
         let mut buf = Buffer::new(1, 1);
         let mut frames = |s: &mut State, name: &str, key: Option<Key>| {
-            let mut took: Vec<_> = (0..20)
+            let mut times: Vec<_> = (0..20)
                 .map(|_| {
                     let began = std::time::Instant::now();
                     if let Some(key) = key {
@@ -3380,8 +3380,8 @@ mod tests {
                     began.elapsed()
                 })
                 .collect();
-            took.sort_unstable();
-            println!("cost {change}, {name}: median {:?} a frame", took[10]);
+            times.sort_unstable();
+            println!("cost {change}, {name}: median {:?} a frame", times[10]);
         };
         frames(&mut s, "card", None);
         at(&mut s, crate::approval::ARM_MS);
