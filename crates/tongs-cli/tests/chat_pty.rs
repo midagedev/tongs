@@ -789,7 +789,7 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
 
     chat.keys(b"write a note\r")?;
     chat.expect("y allow once")?;
-    chat.expect("write wants to change note.txt  +1")?;
+    chat.expect("Change this file?  note.txt  +1")?;
     chat.expect("│      1 │ +hi")?;
     chat.until("the approval armed", armed)?;
     chat.keys(b"y")?;
@@ -882,7 +882,7 @@ fn a_tall_card_leaves_the_conversation_on_screen_when_it_is_answered() -> Res<()
     chat.keys(b"hello\r")?;
     chat.expect("Hello from the fake.")?;
     chat.keys(b"write a long file\r")?;
-    chat.expect("write wants to change long.txt  +40")?;
+    chat.expect("Change this file?  long.txt  +40")?;
     chat.until("the approval armed", armed)?;
     let open = chat.screen();
     chat.keys(b"y")?;
@@ -4680,10 +4680,9 @@ fn an_mcp_tool_is_offered_asked_for_called_with_its_arguments_and_its_server_is_
     chat.expect("y allow once")?;
     let card = one_line(&chat.text());
     for wanted in [
-        "mcp__fake__echo wants to run",
+        "Call this MCP tool? fake · echo",
         r#"$ {"x":1}"#,
-        "in MCP server fake",
-        "a always allows any call of echo on the MCP server fake",
+        "a always allow any call of this tool",
     ] {
         assert!(card.contains(wanted), "{wanted:?} is on the card:\n{card}");
     }
@@ -4704,7 +4703,7 @@ fn an_mcp_tool_is_offered_asked_for_called_with_its_arguments_and_its_server_is_
         log.contains(r#""arguments":{"x":1}"#),
         "with the arguments the model sent:\n{log}"
     );
-    chat.expect("mcp__fake__env wants to run")?;
+    chat.expect("Call this MCP tool?  fake · env")?;
     answer(&mut chat, b"y")?;
     chat.expect("Echoed.")?;
     chat.keys(b"\x04")?;
@@ -4762,13 +4761,13 @@ fn mcp_call_the_person_rejects_never_reaches_the_server_and_an_always_covers_tha
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
     chat.expect("send")?;
     chat.keys(b"go\r")?;
-    chat.expect("mcp__fake__echo wants to run")?;
+    chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"n")?;
     chat.until("c1 rejected and c2 asking", |text| {
-        text.contains("⊘ fake · echo  rejected") && text.contains("wants to run")
+        text.contains("⊘ fake · echo  rejected") && text.contains("Call this MCP tool?")
     })?;
     answer(&mut chat, b"a")?;
-    chat.expect("mcp__fake__fail wants to run")?;
+    chat.expect("Call this MCP tool?  fake · fail")?;
     assert_eq!(
         logged_calls(&dir.0, "fake", "echo"),
         2,
@@ -4809,7 +4808,7 @@ fn mcp_server_that_dies_mid_call_is_named_everywhere_and_a_new_session_keeps_the
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
     chat.expect("send")?;
     chat.keys(b"crash it\r")?;
-    chat.expect("mcp__fake__crash wants to run")?;
+    chat.expect("Call this MCP tool?  fake · crash")?;
     answer(&mut chat, b"y")?;
     chat.expect("It died.")?;
     let died = bodies(&server).last().cloned().ok_or("no request")?;
@@ -4835,7 +4834,7 @@ fn mcp_server_that_dies_mid_call_is_named_everywhere_and_a_new_session_keeps_the
                 .any(|line| line.contains("crash it"))
     })?;
     chat.keys(b"again\r")?;
-    chat.expect("mcp__fake__echo wants to run")?;
+    chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"y")?;
     chat.expect("Still named.")?;
     let again = bodies(&server).last().cloned().ok_or("no request")?;
@@ -5331,7 +5330,7 @@ fn an_mcp_call_s_row_shows_the_arguments_the_model_sent_cut_to_the_width() -> Re
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
     chat.expect("send")?;
     chat.keys(b"echo\r")?;
-    chat.expect("mcp__fake__echo wants to run")?;
+    chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"y")?;
     chat.expect("Done.")?;
     let screen = chat.text();
@@ -5543,7 +5542,7 @@ fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_se
     let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
     chat.expect("send")?;
     chat.keys(b"echo\r")?;
-    chat.expect("mcp__fake__echo wants to run")?;
+    chat.expect("Call this MCP tool?  fake · echo")?;
     answer(&mut chat, b"y")?;
     chat.expect("First.")?;
     chat.keys(b"\x04")?;
@@ -7803,11 +7802,11 @@ fn an_mcp_tool_rule_by_name_allows_it_unasked_a_deny_rule_refuses_it_and_plan_mo
         "no card for either call:\n{text}"
     );
     assert!(
-        a_line_with(&text, &["✓", "mcp__fake__echo"]),
+        a_line_with(&text, &["✓", "fake · echo"]),
         "the allowed call ran, with no question:\n{text}"
     );
     assert!(
-        a_line_with(&text, &["⊘", "mcp__fake__fail", "denied by rule"]),
+        a_line_with(&text, &["⊘", "fake · fail", "denied by rule"]),
         "the denied call says so:\n{text}"
     );
     assert_eq!(
@@ -8976,7 +8975,7 @@ fn remember_under_ask_shows_the_line_and_the_file_waits_and_writes_only_when_all
     chat.expect("y allow once")?;
     let card = chat.text();
     assert!(
-        card.contains("remember wants to") && card.contains("tests run with just test"),
+        card.contains("Allow remember?") && card.contains("tests run with just test"),
         "the card names the tool and shows the line:\n{card}"
     );
     assert!(

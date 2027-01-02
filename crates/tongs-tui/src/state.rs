@@ -5671,7 +5671,7 @@ mod tests {
         assert!(frame.overlay, "the whole call is on the alternate screen");
         assert!(
             rows.first()
-                .is_some_and(|r| r.starts_with("edit wants to change src/lexer.rs  +40")
+                .is_some_and(|r| r.starts_with("Change this file?  src/lexer.rs  +40")
                     && r.ends_with("↑↓ scroll  esc back")),
             "what the call wants, and the way back before the wordmark: {rows:?}"
         );

@@ -390,7 +390,7 @@ fn hook_forced_approval_card_says_who_asked_in_first_line_and_has_no_always() {
         .position(|l| l.starts_with("╭─ "))
         .expect("approval card header must render");
     assert_eq!(
-        lines.get(head_at + 1).map(String::as_str),
+        lines.get(head_at + 2).map(String::as_str),
         Some("│  hook review asks: confirm push"),
         "first body line of approval card must say who asked: {lines:?}"
     );
@@ -637,7 +637,7 @@ fn rewritten_call_shows_rewritten_by_hook_on_approval_card_and_tool_row() {
         .position(|l| l.starts_with("╭─ "))
         .expect("approval card header must render");
     assert_eq!(
-        lines.get(head_at + 1).map(String::as_str),
+        lines.get(head_at + 2).map(String::as_str),
         Some("│  rewritten by hook sanitize"),
         "approval card first body line must say rewritten by hook <name>: {lines:?}"
     );

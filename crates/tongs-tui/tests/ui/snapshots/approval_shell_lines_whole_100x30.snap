@@ -11,7 +11,7 @@ tongs · shell wants to run                                                     
     parser crate and its tests"
     in ~/src/parser
 
-  a always allows this command in ~/src/parser
+  a always allows this exact command
 
 
 
@@ -46,7 +46,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [2..4) faint [4..95) code
  7: [2..4) faint [4..31) code
  8: [2..19) ash
-10: [2..3) hot+bold [3..46) ash
+10: [2..3) hot+bold [3..36) ash
 29: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [26..27) hot+bold [28..34) ash
 
 == styles, light ==
@@ -61,5 +61,5 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [2..4) faint [4..95) code
  7: [2..4) faint [4..31) code
  8: [2..19) ash
-10: [2..3) hot+bold [3..46) ash
+10: [2..3) hot+bold [3..36) ash
 29: [0..1) hot+bg:selected+bold [1..2) bg:selected [2..12) bg:selected+bold+underline [15..16) hot+bold [17..23) ash [26..27) hot+bold [28..34) ash

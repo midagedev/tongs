@@ -1,6 +1,9 @@
+use std::borrow::Cow;
+
 use crate::buffer::Buffer;
 use crate::command;
 use crate::event::{Ask, Mono};
+use crate::mcp_call::shown_name;
 use crate::msg::{Decision, Key, KeyCode};
 use crate::sessions::{hints, put_pair};
 use crate::style::{Palette, Role, Style, Tint};
@@ -710,30 +713,79 @@ fn bracket(arm: Arm, palette: Palette) -> Style {
 
 fn head(approval: &Approval, width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("╭─ ", bracket(approval.arm, palette));
-    line.append(&head_words(approval, palette));
+    line.append(&head_words(
+        approval,
+        place_of(approval, width, palette),
+        palette,
+    ));
     line.truncated(width)
 }
 
-fn head_words(approval: &Approval, palette: Palette) -> Line {
-    let mut line = Line::styled(&clean(&approval.tool), palette.style(Role::Text).bold());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Head,
+    Row,
+    Whole,
+}
+
+fn place_of(approval: &Approval, width: u16, palette: Palette) -> Place {
+    let words = head_words(approval, Place::Head, palette);
+    if words.width().saturating_add(BODY_LEAD) <= width {
+        Place::Head
+    } else {
+        Place::Row
+    }
+}
+
+fn place_words(approval: &Approval) -> Option<String> {
     match &approval.ask {
-        Ask::Command { .. } | Ask::Mcp { .. } => {
-            line.push_text(" wants to run", palette.style(Role::Text));
+        Ask::Command { folder, .. } => folder
+            .as_ref()
+            .map(|folder| format!("in {}", clean(folder))),
+        Ask::Mcp { server, .. } => {
+            let tool = approval
+                .tool
+                .strip_prefix(&format!("mcp__{server}__"))
+                .map_or_else(
+                    || shown_name(&approval.tool).into_owned(),
+                    |tool| format!("{server} · {tool}"),
+                );
+            Some(clean(&tool))
         }
-        Ask::Diff { path, diff } => {
-            line.push_text(" wants to change ", palette.style(Role::Text));
-            line.push_text(&clean(path), palette.style(Role::Code));
-            let (added, removed) = diff_size(diff);
-            if added > 0 {
-                line.push_text("  ", Style::DEFAULT);
-                line.push_text(&format!("+{added}"), palette.style(Role::Ok));
-            }
-            if removed > 0 {
-                line.push_text(if added > 0 { " " } else { "  " }, Style::DEFAULT);
-                line.push_text(&format!("−{removed}"), palette.style(Role::Error));
-            }
+        Ask::Diff { .. } | Ask::Other { .. } => None,
+    }
+}
+
+fn head_words(approval: &Approval, place: Place, palette: Palette) -> Line {
+    let bold = palette.style(Role::Text).bold();
+    let mut line = match &approval.ask {
+        Ask::Command { .. } if approval.tool == "shell" => Line::styled("Run this command?", bold),
+        Ask::Command { .. } => Line::styled(
+            &format!("Run this command with {}?", clean(&approval.tool)),
+            bold,
+        ),
+        Ask::Mcp { .. } => Line::styled("Call this MCP tool?", bold),
+        Ask::Diff { .. } => Line::styled("Change this file?", bold),
+        Ask::Other { .. } => Line::styled(&format!("Allow {}?", clean(&approval.tool)), bold),
+    };
+    if let Ask::Diff { path, diff } = &approval.ask {
+        line.push_text("  ", Style::DEFAULT);
+        line.push_text(&clean(path), palette.style(Role::Code));
+        let (added, removed) = diff_size(diff);
+        if added > 0 {
+            line.push_text("  ", Style::DEFAULT);
+            line.push_text(&format!("+{added}"), palette.style(Role::Ok));
         }
-        Ask::Other { .. } => line.push_text(" wants to", palette.style(Role::Text)),
+        if removed > 0 {
+            line.push_text(if added > 0 { " " } else { "  " }, Style::DEFAULT);
+            line.push_text(&format!("−{removed}"), palette.style(Role::Error));
+        }
+    }
+    if place == Place::Head
+        && let Some(words) = place_words(approval)
+    {
+        line.push_text("  ", Style::DEFAULT);
+        line.push_text(&words, palette.style(Role::Dim));
     }
     line
 }
@@ -766,31 +818,43 @@ fn command_parts(text: &str, inner: u16, palette: Palette) -> Vec<Line> {
         .collect()
 }
 
-fn command_rows(
-    text: &str,
-    folder: Option<&str>,
-    (inner, whole): (u16, bool),
-    palette: Palette,
-) -> Vec<Line> {
-    let mut rows = Vec::new();
-    for (i, part) in command_parts(text, inner, palette).iter().enumerate() {
-        let mut line = Line::styled(if i == 0 { "$ " } else { "  " }, palette.style(Role::Faint));
-        line.append(part);
-        rows.push(line);
-    }
-    if let Some(folder) = folder {
-        let mut line = Line::styled("  in ", palette.style(Role::Dim));
-        let folder = clean(folder);
-        // WHY: the whole view wraps what the card cuts, and a card that cuts a path keeps its tail, at a `/`.
-        let shown = if whole {
-            folder
-        } else {
-            fit_ending_path(&folder, inner.saturating_sub(line.width()))
-        };
-        line.push_text(&shown, palette.style(Role::Dim));
-        rows.push(line);
-    }
-    rows
+fn command_rows(text: &str, inner: u16, palette: Palette) -> Vec<Line> {
+    command_parts(text, inner, palette)
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let mark = if i == 0 { "$ " } else { "  " };
+            let mut line = Line::styled(mark, palette.style(Role::Faint));
+            line.append(part);
+            line
+        })
+        .collect()
+}
+
+fn folder_row(approval: &Approval, place: Place, inner: u16, palette: Palette) -> Option<Line> {
+    let words = place_words(approval)?;
+    let dim = palette.style(Role::Dim);
+    let mut line = Line::styled("  ", dim);
+    // WHY: the whole view wraps what the card cuts, and a card that cuts a path keeps its tail, at a `/`.
+    let shown = match place {
+        Place::Head => return None,
+        Place::Row => fit_ending_path(&words, inner.saturating_sub(line.width())),
+        Place::Whole => words,
+    };
+    line.push_text(&shown, dim);
+    Some(line)
+}
+
+fn called_rows(approval: &Approval, place: Place, inner: u16, palette: Palette) -> Vec<Line> {
+    let words = match place {
+        Place::Head => None,
+        Place::Row | Place::Whole => place_words(approval),
+    };
+    words
+        .iter()
+        .flat_map(|words| wrap_words(words, inner))
+        .map(|part| Line::styled(&part, palette.style(Role::Text)))
+        .collect()
 }
 
 fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
@@ -806,37 +870,35 @@ fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
 }
 
 fn body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Line> {
-    hung_body(approval, cols, (inner, inner), false, palette)
-        .into_iter()
-        .map(|row| row.line)
-        .collect()
+    hung_body(
+        approval,
+        cols,
+        (inner, inner),
+        place_of(approval, cols, palette),
+        palette,
+    )
+    .into_iter()
+    .map(|row| row.line)
+    .collect()
 }
 
 fn hung_body(
     approval: &Approval,
     cols: u16,
     (inner, command_inner): (u16, u16),
-    whole: bool,
+    place: Place,
     palette: Palette,
 ) -> Vec<Hung> {
     let flush = |rows: Vec<Line>| rows.into_iter().map(Hung::flush).collect::<Vec<_>>();
     let mut rows = flush(guard_rows(approval, inner, palette));
     match &approval.ask {
-        Ask::Command { command, folder } => {
-            rows.extend(flush(command_rows(
-                command,
-                folder.as_deref(),
-                (command_inner, whole),
-                palette,
-            )));
+        Ask::Command { command, .. } => {
+            rows.extend(flush(command_rows(command, command_inner, palette)));
+            rows.extend(folder_row(approval, place, command_inner, palette).map(Hung::flush));
         }
-        Ask::Mcp { server, arguments } => {
-            rows.extend(flush(command_rows(
-                arguments,
-                Some(&format!("MCP server {server}")),
-                (command_inner, whole),
-                palette,
-            )));
+        Ask::Mcp { arguments, .. } => {
+            rows.extend(flush(called_rows(approval, place, inner, palette)));
+            rows.extend(flush(command_rows(arguments, command_inner, palette)));
         }
         Ask::Diff { diff, .. } => {
             rows.extend(rich_diff_rows(diff, cols, inner, palette));
@@ -850,30 +912,57 @@ fn hung_body(
     rows
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlwaysSaid {
+    InChoice,
+    Above,
+}
+
+fn always_said(approval: &Approval, width: u16, palette: Palette) -> AlwaysSaid {
+    let row = choices_words(approval, AlwaysSaid::InChoice, palette);
+    if row.width().saturating_add(BODY_LEAD) <= width {
+        AlwaysSaid::InChoice
+    } else {
+        AlwaysSaid::Above
+    }
+}
+
 fn choices_row(approval: &Approval, width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("╰─ ", bracket(approval.arm, palette));
-    line.append(&choices_words(approval, palette));
+    line.append(&choices_words(
+        approval,
+        always_said(approval, width, palette),
+        palette,
+    ));
     line.truncated(width)
 }
 
-fn choices_words(approval: &Approval, palette: Palette) -> Line {
+fn choices_words(approval: &Approval, said: AlwaysSaid, palette: Palette) -> Line {
     let mut line = Line::new();
     for (i, choice) in approval.choices().into_iter().enumerate() {
         if i > 0 {
             line.push_text("   ", Style::DEFAULT);
         }
         let (key, word) = key_and_word(choice);
+        let word = match (&approval.always, choice, said) {
+            (Some(always), Decision::AllowAlways, AlwaysSaid::InChoice) => {
+                Cow::Owned(format!("{word} allow {}", clean(always)))
+            }
+            (_, Decision::AllowOnce | Decision::AllowAlways | Decision::Reject, _) => {
+                Cow::Borrowed(word)
+            }
+        };
         if choice == approval.selected {
             line.push_text(key, palette.on(Role::Hot, Tint::Selected).bold());
             line.push_text(" ", palette.surface_style(Tint::Selected));
             line.push_text(
-                word,
+                &word,
                 palette.on(Role::Text, Tint::Selected).bold().underline(),
             );
         } else {
             line.push_text(key, palette.style(Role::Hot));
             line.push_text(" ", Style::DEFAULT);
-            line.push_text(word, palette.style(Role::Dim));
+            line.push_text(&word, palette.style(Role::Dim));
         }
     }
     line
@@ -932,7 +1021,7 @@ fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
 fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
     let inner = whole_inner(width);
     let rooms = (inner, inner.saturating_sub(COMMAND_MARK_CELLS));
-    let mut rows: Vec<Line> = hung_body(approval, width, rooms, true, palette)
+    let mut rows: Vec<Line> = hung_body(approval, width, rooms, Place::Whole, palette)
         .iter()
         .flat_map(|row| wrap_cells(&row.line, &row.hang, inner))
         .collect();
@@ -984,13 +1073,13 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
     if w == 0 || h == 0 {
         return;
     }
-    let choices = choices_words(approval, palette);
+    let choices = choices_words(approval, AlwaysSaid::Above, palette);
     if h == 1 {
         buf.put_line(0, 0, &choices.truncated(w), w);
         return;
     }
     let keys = hints(&[("↑↓", "scroll"), ("esc", "back")], palette);
-    let words = head_words(approval, palette);
+    let words = head_words(approval, Place::Head, palette);
     let mut title = Line::styled("tongs", palette.style(Role::Accent).bold());
     title.push_text(" · ", palette.style(Role::Faint));
     title.append(&words);
@@ -1021,6 +1110,14 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
 }
 
 const ALWAYS_FIRST_ROOM: usize = 3;
+const BLANK_ROWS: usize = 2;
+
+fn above(approval: &Approval, width: u16, palette: Palette) -> Option<&String> {
+    match always_said(approval, width, palette) {
+        AlwaysSaid::InChoice => None,
+        AlwaysSaid::Above => approval.always.as_ref(),
+    }
+}
 
 pub(crate) fn approval_rows(
     approval: &Approval,
@@ -1036,9 +1133,7 @@ pub(crate) fn approval_rows(
         };
     }
     let mut body = body(approval, width, card_inner(width), palette);
-    let always = approval
-        .always
-        .as_ref()
+    let always = above(approval, width, palette)
         .map(|always| always_line(always, Some(width.saturating_sub(BODY_LEAD)), palette));
     let room = usize::from(rows - 2);
     let first = matches!(approval.ask, Ask::Mcp { .. }) && room >= ALWAYS_FIRST_ROOM;
@@ -1057,7 +1152,12 @@ pub(crate) fn approval_rows(
         cut.push_text(" shows all", palette.style(Role::Dim));
         body.push(cut);
     }
+    let spaced = body.len() + usize::from(always_fits) + BLANK_ROWS <= room;
+    let blank = || Line::styled("│", bracket(approval.arm, palette));
     let mut out = vec![head(approval, width, palette)];
+    if spaced {
+        out.push(blank());
+    }
     out.extend(
         body.iter()
             .map(|row| body_row(approval.arm, row, width, palette)),
@@ -1065,14 +1165,17 @@ pub(crate) fn approval_rows(
     if always_fits && let Some(always) = always {
         out.push(body_row(approval.arm, &always, width, palette));
     }
+    if spaced {
+        out.push(blank());
+    }
     out.push(choices_row(approval, width, palette));
     out
 }
 
 pub(crate) fn approval_height(approval: &Approval, width: u16, palette: Palette) -> u16 {
     let body = body(approval, width, card_inner(width), palette).len()
-        + usize::from(approval.always.is_some());
-    u16::try_from(body + 2).unwrap_or(u16::MAX)
+        + usize::from(above(approval, width, palette).is_some());
+    u16::try_from(body + BLANK_ROWS + 2).unwrap_or(u16::MAX)
 }
 
 pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette) -> Line {
@@ -1099,7 +1202,7 @@ pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette
             }
         }
         if name_room > 0 {
-            let text = clean(&approval.tool);
+            let text = clean(&shown_name(&approval.tool));
             let style = palette.style(Role::Text);
             let name = Line::styled(&text, style);
             if name.width() > name_room {
@@ -1127,22 +1230,11 @@ fn name_within(text: &str, style: Style, ask: &Ask, room: u16) -> Line {
     let Ask::Mcp { .. } = ask else {
         return cut();
     };
-    let head = text
-        .split_inclusive("__")
-        .next()
-        .filter(|head| head.len() < text.len())
-        .unwrap_or_default();
-    let kept = if display_width(head) + 2 <= room {
-        head
-    } else {
-        ""
-    };
-    let end_room = room.saturating_sub(display_width(kept) + 1);
-    let end = suffix_within(text.get(kept.len()..).unwrap_or_default(), end_room);
+    let end = suffix_within(text, room.saturating_sub(1)).trim_start_matches([' ', '·']);
     if end.is_empty() {
         return cut();
     }
-    Line::styled(&format!("{kept}…{end}"), style)
+    Line::styled(&format!("…{end}"), style)
 }
 
 #[cfg(test)]
@@ -1206,10 +1298,12 @@ mod tests {
         assert_eq!(
             rows,
             [
-                "╭─ edit wants to run",
+                "╭─ Run this command with edit?",
+                "│",
                 "│  $ touch notes.txt",
                 "│    in …/nightly/2026-12-16/4081/checkout/parser/tools/work",
                 "│  a always allows edit writing in …/checkout/parser/tools/work",
+                "│",
                 "╰─ y allow once   a always   n reject",
             ],
             "the folder is what a person judges: the tail that fits stays whole folders, cut at a `/`"
@@ -1273,15 +1367,36 @@ mod tests {
     #[test]
     fn a_command_card_reads_top_to_bottom() {
         assert_eq!(
-            plain(&approval_rows(&command(true), 8, 60, palette())),
+            plain(&approval_rows(&command(true), 8, 70, palette())),
             [
-                "╭─ shell wants to run",
+                "╭─ Run this command?  in ~/src/parser",
+                "│",
                 "│  $ rm -rf target && cargo build --release",
-                "│    in ~/src/parser",
+                "│",
+                "╰─ y allow once   a always allow this exact command   n reject",
+            ],
+            "the question and where, what would run, each choice with what it does"
+        );
+        assert_eq!(
+            plain(&approval_rows(&command(true), 4, 70, palette())),
+            [
+                "╭─ Run this command?  in ~/src/parser",
+                "│  $ rm -rf target && cargo build --release",
+                "╰─ y allow once   a always allow this exact command   n reject",
+            ],
+            "the blank rows go before a word does"
+        );
+        assert_eq!(
+            plain(&approval_rows(&command(true), 8, 44, palette())),
+            [
+                "╭─ Run this command?  in ~/src/parser",
+                "│",
+                "│  $ rm -rf target && cargo build --release",
                 "│  a always allows this exact command",
+                "│",
                 "╰─ y allow once   a always   n reject",
             ],
-            "who asks, what would run where, what always covers, the choices"
+            "where the choices do not fit with what always covers, it has its own row"
         );
         assert_eq!(
             plain(&approval_rows(&command(false), 8, 60, palette()))
@@ -1306,11 +1421,11 @@ mod tests {
         assert_eq!(
             at(6),
             [
-                "╭─ mcp__files__search wants to run",
+                "╭─ Call this MCP tool?  files · search",
                 "│  $ {\"query\":\"error recovery after an",
                 "│    unclosed bracket in the",
-                "│  … 5 more lines · v shows all",
-                "│  a always allows any call of search o…",
+                "│  … 4 more lines · v shows all",
+                "│  a always allows any call of this tool",
                 "╰─ y allow once   a always   n reject",
             ],
         );
@@ -1318,10 +1433,10 @@ mod tests {
         assert_eq!(
             three,
             [
-                "╭─ mcp__files__search wants to run",
+                "╭─ Call this MCP tool?  files · search",
                 "│  $ {\"query\":\"error recovery after an",
-                "│  … 6 more lines · v shows all",
-                "│  a always allows any call of search o…",
+                "│  … 5 more lines · v shows all",
+                "│  a always allows any call of this tool",
                 "╰─ y allow once   a always   n reject",
             ],
             "the floor keeps the line and gives the arguments one row"
@@ -1338,10 +1453,9 @@ mod tests {
         );
         let whole = at(20);
         assert!(
-            whole.iter().any(|row| row == "│    in MCP server files")
-                && whole
-                    .iter()
-                    .any(|row| row.starts_with("│  a always allows ")),
+            whole
+                .iter()
+                .any(|row| row == "│  a always allows any call of this tool"),
             "a card with room shows all of it: {whole:?}"
         );
     }
@@ -1379,12 +1493,12 @@ mod tests {
         }
         assert_eq!(
             approval_compact(&mcp(LONG_ARGUMENTS, "files"), 20, palette()).plain(),
-            "? mcp__…arch [y/a/n]",
+            "? …search [y/a/n]",
             "the name is cut to what the tag leaves, and an MCP tool's name keeps its end, which tells it from the others"
         );
         assert_eq!(
             approval_compact(&mcp(LONG_ARGUMENTS, "files"), 24, palette()).plain(),
-            "? mcp__…__search [y/a/n]",
+            "? files · search [y/a/n]",
             "with more room more of the end stays"
         );
         assert_eq!(
@@ -1419,10 +1533,10 @@ mod tests {
     }
 
     #[test]
-    fn an_mcp_tools_name_keeps_its_first_part_and_its_end_down_to_the_room_for_them() {
+    fn an_mcp_tools_name_keeps_its_end_down_to_the_last_cell() {
         let name = |room: u16| {
             name_within(
-                "mcp__files__search",
+                "files · search",
                 Style::DEFAULT,
                 &Ask::Mcp {
                     server: "files".to_owned(),
@@ -1433,25 +1547,13 @@ mod tests {
             .plain()
         };
         assert_eq!(
-            name(17),
-            "mcp__…les__search",
+            name(13),
+            "…les · search",
             "one cell short of the whole name"
         );
-        assert_eq!(
-            name(10),
-            "mcp__…arch",
-            "the head, the ellipsis, the end that fits"
-        );
-        assert_eq!(
-            name(7),
-            "mcp__…h",
-            "one cell of the end is the least that keeps it"
-        );
-        assert_eq!(
-            name(6),
-            "…earch",
-            "no room for the head and an end: the end alone"
-        );
+        assert_eq!(name(9), "…search");
+        assert_eq!(name(7), "…search", "the tool is what tells two calls apart");
+        assert_eq!(name(6), "…earch");
         assert_eq!(name(2), "…h");
         assert_eq!(name(1), "…", "one cell is the ellipsis");
     }
@@ -1517,19 +1619,19 @@ mod tests {
         let rows = plain(&approval_rows(&diff(), 20, 60, palette()));
         assert_eq!(
             rows.first().map(String::as_str),
-            Some("╭─ edit wants to change src/parse.rs  +3 −1"),
+            Some("╭─ Change this file?  src/parse.rs  +3 −1"),
             "the head names the file and the size of the change"
         );
         assert_eq!(
             rows.len(),
-            9,
-            "seven lines of the change between the head and the choices: {rows:?}"
+            11,
+            "seven lines of the change and a blank row on each side: {rows:?}"
         );
         let short = plain(&approval_rows(&diff(), 5, 60, palette()));
         assert_eq!(
             short,
             [
-                "╭─ edit wants to change src/parse.rs  +3 −1",
+                "╭─ Change this file?  src/parse.rs  +3 −1",
                 "│  @@ -12,3 +12,6 @@",
                 "│  12 12 │  fn parse(src: &str) {",
                 "│  … 5 more lines · v shows all",
@@ -1546,7 +1648,7 @@ mod tests {
             plain(&approval_rows(&added_only, 20, 60, palette()))
                 .first()
                 .map(String::as_str),
-            Some("╭─ edit wants to change src/parse.rs  +1"),
+            Some("╭─ Change this file?  src/parse.rs  +1"),
             "a side with no lines is left out"
         );
         let mut dashes = diff();
@@ -1558,10 +1660,12 @@ mod tests {
         assert_eq!(
             plain(&approval_rows(&dashes, 20, 60, palette())),
             [
-                "╭─ edit wants to change src/parse.rs  −1",
+                "╭─ Change this file?  src/parse.rs  −1",
+                "│",
                 "│  @@ -1,2 +1 @@",
                 "│   1    │ --- a comment",
                 "│   2  1 │  x",
+                "│",
                 "╰─ y allow once   n reject",
             ],
             "the file header goes; a removed line that starts with dashes keeps its line number"
@@ -1581,8 +1685,8 @@ mod tests {
             Mono(0),
         );
         let rows = approval_rows(&edit, 10, 60, palette());
-        let del_row = &rows[2];
-        let add_row = &rows[3];
+        let del_row = &rows[3];
+        let add_row = &rows[4];
         assert!(
             del_row.spans().iter().any(|s| s.text() == "100"
                 && s.style() == palette().on(Role::Error, Tint::DiffDelWord).bold()),
@@ -1595,7 +1699,7 @@ mod tests {
         );
         let narrow = plain(&approval_rows(&edit, 10, 20, palette()));
         assert!(
-            narrow[2].starts_with("│  -let"),
+            narrow[3].starts_with("│  -let"),
             "narrow screens drop line numbers to preserve diff text: {narrow:?}"
         );
     }
@@ -1629,7 +1733,7 @@ mod tests {
         let shown = |width| plain(&approval_rows(&card, 12, width, palette()));
         for width in [20u16, 40, 59] {
             let rows = shown(width);
-            for row in &rows[2..5] {
+            for row in &rows[3..6] {
                 assert_eq!(
                     row.matches('│').count(),
                     1,
@@ -1637,7 +1741,7 @@ mod tests {
                 );
             }
         }
-        let at_40 = &shown(40)[2];
+        let at_40 = &shown(40)[3];
         assert!(
             at_40.starts_with("│   CTX") && at_40.ends_with('…'),
             "40 columns: the code starts one marker column after the bar, with no numbers: {at_40:?}"
@@ -1647,18 +1751,18 @@ mod tests {
             code_cells, 35,
             "40 columns less the bar's three, the marker and the ellipsis: 35 characters of code, where the gutter left 27"
         );
-        let at_60 = &shown(60)[2];
+        let at_60 = &shown(60)[3];
         assert!(
             at_60.starts_with("│   1  1 │  CTX"),
             "60 columns: the gutter is back, with both numbers: {at_60:?}"
         );
-        let at_59 = &shown(59)[3];
+        let at_59 = &shown(59)[4];
         assert!(
             at_59.starts_with("│  -DEL"),
             "59 columns: the mark and the code, no numbers: {at_59:?}"
         );
         assert!(
-            shown(60)[3].starts_with("│   2    │ -DEL"),
+            shown(60)[4].starts_with("│   2    │ -DEL"),
             "60 columns: a removed row is numbered on the old side"
         );
     }
@@ -1827,7 +1931,7 @@ mod tests {
         }
         let lines = plain(&approval_rows(&protected(), 24, 80, palette()));
         assert_eq!(
-            lines.get(1).map(|line| line.trim_start_matches(['│', ' '])),
+            lines.get(2).map(|line| line.trim_start_matches(['│', ' '])),
             Some("protected: .git"),
             "the reason is the first body row, under the head: {lines:?}"
         );
@@ -1853,7 +1957,7 @@ mod tests {
                 server: server.to_owned(),
                 arguments: arguments.to_owned(),
             },
-            Some(format!("any call of search on the MCP server {server}")),
+            Some("any call of this tool".to_owned()),
             Mono(0),
         )
     }
@@ -1871,7 +1975,7 @@ mod tests {
             ));
             assert_eq!(
                 rows.first().map(String::as_str),
-                Some("╭─ mcp__files__search wants to run"),
+                Some("╭─ Call this MCP tool?  files · search"),
                 "{width} columns: who asks"
             );
             for row in &rows {
@@ -1880,15 +1984,16 @@ mod tests {
                     "{width} columns: every row fits: {row:?}"
                 );
             }
-            let server = rows
+            let end = rows
                 .iter()
-                .position(|row| row == "│    in MCP server files")
-                .unwrap_or_else(|| panic!("{width} columns: the server is named: {rows:?}"));
+                .rposition(|row| row == "│")
+                .unwrap_or_else(|| panic!("{width} columns: a blank row ends the body: {rows:?}"));
+            let end = end - usize::from(width == 40);
             let shown: String = rows
                 .iter()
                 .skip(1)
-                .take(server - 1)
-                .flat_map(|row| row.trim_start_matches("│  ").chars())
+                .take(end - 1)
+                .flat_map(|row| row.trim_start_matches('│').chars())
                 .filter(|c| !c.is_whitespace())
                 .collect();
             let wanted: String = format!("${LONG_ARGUMENTS}")
@@ -1899,10 +2004,9 @@ mod tests {
                 shown, wanted,
                 "{width} columns: the whole argument is shown, none cut"
             );
-            let always = rows.get(server + 1).map_or("", String::as_str);
             assert!(
-                always.starts_with("│  a always allows "),
-                "{width} columns: the card says what an always covers: {always:?}"
+                rows.iter().any(|row| row.contains("any call of this tool")),
+                "{width} columns: the card says what an always covers: {rows:?}"
             );
             let whole: Vec<String> = whole_rows(&mcp(LONG_ARGUMENTS, "files"), width, palette())
                 .iter()
@@ -1914,12 +2018,16 @@ mod tests {
                 .filter(|c| !c.is_whitespace())
                 .collect();
             assert!(
-                flat.contains("aalwaysallowsanycallofsearchontheMCPserverfiles"),
+                flat.contains("files·search") && flat.contains("aalwaysallowsanycallofthistool"),
                 "{width} columns: the whole view names the one tool of the one server an always covers: {whole:?}"
             );
             assert_eq!(
                 rows.last().map(String::as_str),
-                Some("╰─ y allow once   a always   n reject")
+                Some(if width == 40 {
+                    "╰─ y allow once   a always   n reject"
+                } else {
+                    "╰─ y allow once   a always allow any call of this tool   n reject"
+                })
             );
         }
     }
@@ -1935,7 +2043,7 @@ mod tests {
                 server: "ev\u{1b}il".to_owned(),
                 arguments: hostile.to_owned(),
             },
-            Some("any call of x on the MCP server ev\u{1b}il".to_owned()),
+            Some("any call of this tool".to_owned()),
             Mono(0),
         );
         for width in [80_u16, 40] {

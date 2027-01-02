@@ -548,7 +548,7 @@ fn a_waiting_card_is_drawn_alone_and_the_checklist_comes_back_with_the_run() {
             command: "cargo test".to_owned(),
             folder: Some("~/src/parser".to_owned()),
         },
-        always: Some("this command in ~/src/parser".to_owned()),
+        always: Some("this exact command".to_owned()),
         guard: None,
     };
     for (cols, rows) in [(80, 24), (40, 12)] {
@@ -561,14 +561,15 @@ fn a_waiting_card_is_drawn_alone_and_the_checklist_comes_back_with_the_run() {
         );
         let screen_rows = screen(&s).0;
         let at = |needle: &str| screen_rows.iter().position(|row| row.contains(needle));
-        let (top, choices) = (at("wants to run"), at("y allow once"));
+        let (top, choices) = (at("Run this command?"), at("y allow once"));
         assert!(
             top.is_some(),
             "{cols}x{rows}: the card is on screen: {screen_rows:#?}"
         );
+        let always_row = usize::from(cols == 40);
         assert_eq!(
             choices,
-            top.map(|top| top + 4),
+            top.map(|top| top + 4 + always_row),
             "{cols}x{rows}: the card's rows are whole, its choices in their row: {screen_rows:#?}"
         );
         assert!(

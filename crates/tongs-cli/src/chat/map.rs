@@ -667,9 +667,7 @@ fn always_words(key: &AlwaysKey, home: Option<&str>) -> String {
             }
             KeyPart::Network { tool, host } => format!("{tool} reaching {host}"),
             KeyPart::Host { tool, class } => format!("{tool} doing {class}"),
-            KeyPart::Mcp { server, tool } => {
-                format!("any call of {tool} on the MCP server {server}")
-            }
+            KeyPart::Mcp { .. } => "any call of this tool".to_owned(),
         })
         .collect::<Vec<_>>()
         .join(", ")

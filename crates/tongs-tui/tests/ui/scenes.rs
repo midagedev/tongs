@@ -494,7 +494,7 @@ pub(crate) fn approval() -> Vec<Msg> {
             command: "rm -rf target && cargo build --release".to_owned(),
             folder: Some("~/src/parser".to_owned()),
         },
-        always: Some("this command in ~/src/parser".to_owned()),
+        always: Some("this exact command".to_owned()),
         guard: None,
     })
     .wait(2_000);
@@ -512,7 +512,7 @@ pub(crate) fn approval_mcp() -> Vec<Msg> {
             server: "files".to_owned(),
             arguments: r#"{"query":"error recovery after an unclosed bracket in the lexer","paths":["src/lexer.rs","src/parser.rs","tests/recovery.rs"],"max_results":50,"include_hidden":false}"#.to_owned(),
         },
-        always: Some("any call of search on the MCP server files".to_owned()),
+        always: Some("any call of this tool".to_owned()),
         guard: None,
     })
     .wait(2_000);
@@ -2687,7 +2687,7 @@ fn approval_lines(s: &mut Script) -> &mut Script {
             command: APPROVED_LINES.to_owned(),
             folder: Some("~/src/parser".to_owned()),
         },
-        always: Some("this command in ~/src/parser".to_owned()),
+        always: Some("this exact command".to_owned()),
         guard: None,
     })
     .wait(2_000)
