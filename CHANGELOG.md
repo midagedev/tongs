@@ -23,9 +23,10 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - **A row shows its outcome at a glance.** The time is always dim and only a failure is red, and the error's name is said once. A stop check that passed has a green `✓` row, one that failed a red `✗` row.
 - **`/mode`, `/model` and `/help` are easier to read.** `/mode` and `/model` mark the row `in use`, `/model` lists each engine's model and host, and `/help` groups the commands with one short row each and its shortcut at the right.
   `/` lists `/new` before `/sessions` now. In `tongs-tui`, `Engine` has `model` and `host`.
-- **A failed command shows its last lines.** The row under it has up to five lines of output, where it had one; the model reads what it read before. In `tongs-core`, the line of `Said` may hold several.
+- **A failed command shows its last lines.** The row under it has up to five lines of output, where it had one; the model reads what it read before. A reopened session shows the same rows, also where the call stopped jobs first or left one running.
+  In `tongs-core`, the line of `Said` may hold several, `said_in` reads it from a result's text, and `JobStarted` has no `row`.
 - **A diff reads as code.** It has the language's colours on a terminal with true colour, one line number a row, and a `⋮` where lines are left out, in place of the `@@` row.
-- **The start is quieter.** The thinking budget is the last line of `/config`, and the note that tells the model its folder, system and date is in `/inspect`. What a server refused is still said at the start, and an
+- **The start is quieter.** The thinking budget the open session sends, or that it sends none, is the last line of `/config`, and the note that tells the model its folder, system and date is in `/inspect`. What a server refused is still said at the start, and an
   unknown context size says what to set. In `tongs-tui`, `UiEvent::Told` is new.
 - **The bottom rows say less.** At rest the keys are `/ commands  ? keys`, and `?` on an empty line lists the rest. The mode is beside the model, `mode all` in the warning colour; a short or narrow terminal
   keeps it on the rule. The path through the conversation shows once it has branches. The wait for the first token is in `/stats`, and on the line where `show.speed` names it.
