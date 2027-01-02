@@ -475,7 +475,7 @@ pub(crate) fn transcript_diff_rows(
         let noun = if omitted == 1 { "line" } else { "lines" };
         let mut cut = Line::styled(&prefix, Style::DEFAULT);
         cut.push_text(
-            &format!("… {omitted} more {noun} · ctrl+x shows all"),
+            &format!("… {omitted} more {noun} not shown"),
             palette.style(Role::Dim),
         );
         out.push(cut.truncated(width));
@@ -2676,3 +2676,50 @@ mod tests {
         );
     }
 }
+
+    #[test]
+    fn the_mark_of_a_file_with_no_last_newline_has_no_number_and_takes_none() {
+        let change = "@@ -1,2 +1,2 @@\n a\n-let z = 1;\n\\ No newline at end of file\n+let z = 2;\n\\ No newline at end of file\n";
+        let p = palette();
+        let rows = rich_diff_rows(change, Lang::Rust, 60, p);
+        let lines: Vec<Line> = rows.into_iter().map(|row| row.line).collect();
+        assert_eq!(
+            plain(&lines),
+            [
+                " 1   a",
+                " 2 - let z = 1;",
+                "     \\ No newline at end of file",
+                " 2 + let z = 2;",
+                "     \\ No newline at end of file",
+            ]
+        );
+        for (row, word) in [(1, Tint::DiffDelWord), (3, Tint::DiffAddWord)] {
+            assert!(
+                lines[row]
+                    .spans()
+                    .iter()
+                    .any(|span| span.style().bg == p.tint(word)),
+                "row {row}: the changed word is still marked"
+            );
+        }
+        assert!(
+            [2, 4]
+                .iter()
+                .all(|row| lines[*row]
+                    .spans()
+                    .iter()
+                    .all(|span| span.text().trim().is_empty()
+                        || span.style().fg == p.style(Role::Dim).fg)),
+            "the mark is no code"
+        );
+    }
+
+    #[test]
+    fn a_cut_change_in_the_transcript_points_at_no_place_that_does_not_hold_it() {
+        let change = format!("~ +20 -0 +13\n@@ -1,0 +1,20 @@\n{}", "+x\n".repeat(7));
+        let (_, rows) = transcript_diff_rows(&change, Lang::Plain, 0, 60, palette());
+        assert_eq!(
+            rows.last().map(Line::plain).as_deref(),
+            Some("  … 13 more lines not shown")
+        );
+    }

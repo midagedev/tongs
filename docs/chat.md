@@ -211,8 +211,8 @@ is built.
 
   Every successful `write` or `edit` commits its row with its `+a −r` size and its applied change beneath it—whether
   approved on a card or allowed in `edits` or `all` mode—indented without the card's bracket, with one context line
-  above and below each hunk, at most 8 diff rows per call, and one dim row (`… N more lines · ctrl+x shows all`)
-  when more lines were changed. Each row has one line number, the new one (the old one on a removed row), then `+`, `-` or nothing; a `⋮` row stands
+  above and below each hunk, at most 8 diff rows per call, and one dim row (`… N more lines not shown`)
+  when more lines were changed (the chat keeps no more of a change than it draws). Each row has one line number, the new one (the old one on a removed row), then `+`, `-` or nothing; a `⋮` row stands
   between two parts of the file that are not next to each other. On a terminal that draws the tints (true colour) the code of a language tongs
   knows wears its syntax colours, on the approval card too; elsewhere an added row is green and a removed one red. Failed, rejected, or interrupted writes show no diff. The journal format is unchanged
   and does not store the before-bytes or applied diff, so a resumed session shows the edit row as before, with no size

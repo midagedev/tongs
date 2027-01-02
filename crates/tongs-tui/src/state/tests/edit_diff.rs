@@ -69,8 +69,8 @@ fn an_all_mode_edit_commits_its_row_then_at_most_8_diff_rows_and_the_cut_row() {
     }
     assert_eq!(
         lines.last().map(String::as_str),
-        Some("  … 6 more lines · ctrl+x shows all"),
-        "cut row names the remaining line count and ctrl+x at the same indent: {lines:?}"
+        Some("  … 6 more lines not shown"),
+        "cut row names the remaining line count, and no place that does not hold them, at the same indent: {lines:?}"
     );
 }
 

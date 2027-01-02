@@ -12,7 +12,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   16 +     let trimmed = src.trim();
   17 +     if trimmed.is_empty() {
   18 +         return Ok(Vec::new());
-  … 5 more lines · ctrl+x shows all
+  … 5 more lines not shown
 
 Handled empty and blank input in parse.rs.
 
@@ -48,7 +48,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  8: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..29) bg:add [29..33) code+bg:add [33..36) bg:add
  9: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..13) keyword+bg:add [13..22) bg:add [22..30) code+bg:add [30..34) bg:add
 10: [2..5) ash [5..7) ok+bg:add [7..15) bg:add [15..21) keyword+bg:add [21..22) bg:add [22..24) code+bg:add [24..25) bg:add [25..28) warn+bg:add [28..30) bg:add [30..33) code+bg:add [33..37) bg:add
-11: [2..35) ash
+11: [2..26) ash
 27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..12) ash [16..20) ash
@@ -67,7 +67,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  8: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..29) bg:add [29..33) function+bg:add [33..36) bg:add
  9: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..13) keyword+bg:add [13..22) bg:add [22..30) function+bg:add [30..34) bg:add
 10: [2..5) ash [5..7) ok+bg:add [7..15) bg:add [15..21) keyword+bg:add [21..22) bg:add [22..24) function+bg:add [24..25) bg:add [25..28) type+bg:add [28..30) bg:add [30..33) function+bg:add [33..37) bg:add
-11: [2..35) ash
+11: [2..26) ash
 27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..12) ash [16..20) ash
