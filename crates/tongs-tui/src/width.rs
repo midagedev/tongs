@@ -272,7 +272,7 @@ impl Rows {
     }
 }
 
-const SHOWN_SPACE: char = '\u{2420}';
+pub(crate) const SHOWN_SPACE: char = '\u{2420}';
 pub(crate) const SHOWN_TAB: char = '\u{2409}';
 
 // WHY: a letter that draws nothing, or a blank that is no plain space, makes one name look like another.

@@ -5,7 +5,7 @@ use unicode_segmentation::GraphemeCursor;
 
 use crate::buffer::Buffer;
 use crate::command;
-use crate::diff_blanks::{changed_line, tabs_of};
+use crate::diff_blanks::{changed_line, drawn_in};
 use crate::event::{Ask, Mono};
 use crate::highlight::{HlState, Lang, highlight_line};
 use crate::mcp_call::shown_name;
@@ -393,7 +393,7 @@ enum DiffItem<'d> {
 }
 
 fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
-    let tabs = tabs_of(&diff_lines(diff));
+    let drawn = drawn_in(&diff_lines(diff));
     let mut items = Vec::new();
     let mut lines: Option<(u32, u32)> = None;
     let mut max_num = 0u32;
@@ -435,7 +435,7 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
             number,
             body: match side {
                 Side::Both => clean_cow(body.strip_suffix('\r').unwrap_or(body)),
-                Side::Removed | Side::Added => changed_line(body, tabs),
+                Side::Removed | Side::Added => changed_line(body, drawn),
             },
         });
     }
@@ -2010,7 +2010,7 @@ mod tests {
 
     #[test]
     fn a_change_shows_its_blanks_where_they_could_be_missed_and_the_count_is_the_rows() {
-        let cases: [(&[&str], &[&str], &[&str]); 11] = [
+        let cases: [(&[&str], &[&str], &[&str]); 22] = [
             (
                 &["\tcc a.c"],
                 &["# note", "    cc -O2 a.c"],
@@ -2051,6 +2051,33 @@ mod tests {
                 &[r"a\u{a0}b", r"a\u{3000}b"],
             ),
             (&["a\r"], &["a"], &["a␍", "a"]),
+            (
+                &["\tcc a.c"],
+                &["    cc -O2 a.c", "\techo done"],
+                &["␉   cc a.c", "    cc -O2 a.c", "␉   echo done"],
+            ),
+            (
+                &["\tif a {"],
+                &["\tif b {", "\t\treturn nil", "\t}"],
+                &["    if a {", "    if b {", "        return nil", "    }"],
+            ),
+            (
+                &["\tgo(a b)"],
+                &["\tif ok {", "\t\tgo(a b)", "\t}"],
+                &["    go(a b)", "    if ok {", "        go(a b)", "    }"],
+            ),
+            (&["\tone\r"], &["\ttwo\r"], &["    one", "    two"]),
+            (&["a\rb\r"], &["ab\r"], &["a␍b", "ab"]),
+            (
+                &["gcc a.c \\"],
+                &["gcc a.c \\ "],
+                &["gcc a.c \\", "gcc a.c \\␠"],
+            ),
+            (&["a ", "b"], &["a", "b "], &["a␠", "b", "a", "b␠"]),
+            (&["old  \r"], &["new  \r"], &["old  ", "new  "]),
+            (&["\tx"], &[" x"], &["␉   x", " x"]),
+            (&["\t x"], &[" \tx"], &["␉    x", " ␉   x"]),
+            (&["x\t"], &["x"], &["x␉   ", "x"]),
             (
                 &["\treturn nil, err"],
                 &["\treturn nil, wrap(err)"],

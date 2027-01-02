@@ -1,56 +1,86 @@
-use crate::width::{SHOWN_TAB, clean, clean_cow, display_width, is_unseen};
+use crate::width::{SHOWN_SPACE, SHOWN_TAB, clean, clean_cow, display_width, is_unseen};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+// WHY: which blanks of its changed rows a diff draws: one fact for the whole diff, as a swap may stand far from its pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tabs {
-    AsSpaces,
-    Drawn,
+pub(crate) struct Drawn {
+    tabs: bool,
+    ends: bool,
+    returns: bool,
 }
 
-type ByWords<'d> = BTreeMap<String, Vec<&'d str>>;
+const BLANKS: [char; 2] = [' ', '\t'];
 
-// WHY: a tab made spaces can stand anywhere in a change, beside other words, so one sign of it draws every tab.
-pub(crate) fn tabs_of<'d>(lines: &(impl Iterator<Item = &'d str> + Clone)) -> Tabs {
-    let of = |sign: char| {
-        lines
-            .clone()
-            .filter_map(move |line| line.strip_prefix(sign))
-    };
-    let count = |sign| {
-        of(sign)
-            .map(|line| line.matches('\t').count())
-            .sum::<usize>()
-    };
-    if of('-').next().is_none() || of('+').next().is_none() {
-        return Tabs::AsSpaces;
-    }
-    let (removed, added) = (count('-'), count('+'));
-    if removed != added {
-        return Tabs::Drawn;
-    }
-    if removed == 0 {
-        return Tabs::AsSpaces;
-    }
-    let by_words = |sign| {
-        let mut out = ByWords::new();
-        for line in of(sign) {
-            out.entry(line.split_whitespace().collect())
-                .or_default()
-                .push(line);
+type ByWords = BTreeMap<String, BTreeSet<String>>;
+
+fn without_return(line: &str) -> &str {
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+// WHY: tabs alone before or between words are left out: one more or one fewer moves the words, which is seen.
+fn words_and_blanks(line: &str) -> (String, String) {
+    let (mut words, mut blanks) = (String::new(), String::new());
+    let mut rest = line;
+    loop {
+        let word = rest.trim_start_matches(BLANKS);
+        let (run, _) = rest.split_at(rest.len() - word.len());
+        if run.contains(' ') || word.is_empty() {
+            blanks.push_str(run);
         }
-        for lines in out.values_mut() {
-            lines.sort_unstable();
+        if word.is_empty() {
+            return (words, blanks);
         }
-        out
+        let (word, after) = word.split_at(word.find(BLANKS).unwrap_or(word.len()));
+        words.push_str(word);
+        words.push('\n');
+        blanks.push('\n');
+        rest = after;
+    }
+}
+
+fn by_words<'d>(lines: impl Iterator<Item = &'d str>) -> ByWords {
+    let mut out = ByWords::new();
+    for (words, blanks) in lines.map(words_and_blanks) {
+        out.entry(words).or_default().insert(blanks);
+    }
+    out
+}
+
+fn is_indented_by_tabs_alone(line: &str) -> bool {
+    let code = line.trim_start_matches('\t');
+    !code.is_empty() && !code.contains('\t') && !code.starts_with(' ') && !code.ends_with(' ')
+}
+
+fn spaces_at_the_ends<'d>(lines: impl Iterator<Item = &'d str>) -> Vec<usize> {
+    let spaces = |line: &str| line.len() - line.trim_end_matches(' ').len();
+    let mut out: Vec<usize> = lines.map(spaces).filter(|count| *count > 0).collect();
+    crate::sort::ord(&mut out);
+    out
+}
+
+pub(crate) fn drawn_in<'d>(lines: &(impl Iterator<Item = &'d str> + Clone)) -> Drawn {
+    let raw = |sign: char| {
+        let lines = lines.clone();
+        lines.filter_map(move |line| line.strip_prefix(sign))
     };
-    let (removed, added) = (by_words('-'), by_words('+'));
-    let is_swapped =
-        |(words, old): (&String, &Vec<&str>)| added.get(words).is_some_and(|new| new != old);
-    if removed.iter().any(is_swapped) {
-        Tabs::Drawn
-    } else {
-        Tabs::AsSpaces
+    let of = |sign| raw(sign).map(without_return);
+    let all = || of('-').chain(of('+'));
+    let differ_in_blanks = || {
+        let (removed, added) = (by_words(of('-')), by_words(of('+')));
+        removed
+            .iter()
+            .any(|(words, old)| added.get(words).is_some_and(|new| new != old))
+    };
+    let returns = || raw('-').chain(raw('+')).map(|line| line.ends_with('\r'));
+    let has_both = of('-').next().is_some() && of('+').next().is_some();
+    let (old_ends, new_ends) = (spaces_at_the_ends(of('-')), spaces_at_the_ends(of('+')));
+    Drawn {
+        tabs: all().any(|line| line.contains('\t'))
+            && (all().any(|line| line.contains("  "))
+                || (has_both && !all().all(is_indented_by_tabs_alone) && differ_in_blanks())),
+        ends: has_both && (old_ends != new_ends || (!old_ends.is_empty() && differ_in_blanks())),
+        returns: returns().any(|has| has) && !returns().all(|has| has),
     }
 }
 
@@ -76,9 +106,21 @@ fn is_of_an_emoji(before: &str, c: char, after: &str) -> bool {
     }
 }
 
-pub(crate) fn changed_line(line: &str, tabs: Tabs) -> Cow<'_, str> {
-    let draws_tabs = tabs == Tabs::Drawn && line.contains('\t');
-    if !draws_tabs && (line.is_ascii() || !line.contains(is_unseen)) {
+pub(crate) fn changed_line(line: &str, drawn: Drawn) -> Cow<'_, str> {
+    let line = if drawn.returns {
+        line
+    } else {
+        without_return(line)
+    };
+    let text = without_return(line);
+    let words = if drawn.ends {
+        text.trim_end_matches(' ').len()
+    } else {
+        text.len()
+    };
+    let draws_tabs = drawn.tabs && line.contains('\t');
+    let has_unseen = !line.is_ascii() && line.contains(is_unseen);
+    if !draws_tabs && !has_unseen && words == text.len() {
         return clean_cow(line);
     }
     let mut out = String::with_capacity(line.len());
@@ -90,6 +132,7 @@ pub(crate) fn changed_line(line: &str, tabs: Tabs) -> Cow<'_, str> {
                 out.push(SHOWN_TAB);
                 out.push_str("   ");
             }
+            ' ' if (words..text.len()).contains(&at) => out.push(SHOWN_SPACE),
             c if is_unseen(c) && !is_of_an_emoji(before, c, after) => {
                 out.extend(c.escape_unicode());
             }

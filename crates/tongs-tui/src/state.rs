@@ -3431,6 +3431,27 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "prints the cost of a card with a rewrite of a megabyte; run by hand with --release"]
+    fn cost_of_a_frame_of_a_rewrite_indented_by_tabs() {
+        use std::fmt::Write as _;
+        for (name, end) in [("tabs", ""), ("tabs, one before a comment", "\t// why")] {
+            let mut diff = String::from("@@ -1,20000 +1,20000 @@\n");
+            for (sign, word) in [('-', "old"), ('+', "new")] {
+                for at in 0..20_000 {
+                    writeln!(
+                        diff,
+                        "{sign}\t\tif {word}.item[{at}] != nil && ready(ctx) {{"
+                    )
+                    .unwrap();
+                }
+            }
+            writeln!(diff, "+\tdone(){end}").unwrap();
+            let path = "items.go".to_owned();
+            print_the_cost_of_frames(name, "edit", Ask::Diff { path, diff });
+        }
+    }
+
+    #[test]
     #[ignore = "prints the cost of a card with a very long word; run by hand with --release"]
     fn cost_of_a_frame_of_a_command_of_one_long_word() {
         for (name, word) in [
