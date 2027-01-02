@@ -745,7 +745,7 @@ mod tests {
     #[test]
     fn only_the_command_of_an_entry_is_drawn_exactly_and_output_and_prose_carry_no_sign() {
         let deep = format!("{}rm  x", " ".repeat(60));
-        let command = format!("ls\n{deep}\ncp a\r\nmv \"ClientA\"");
+        let command = format!("ls\n{deep}\ncp a\r\nmv \"Client\u{a0}A\"");
         let padded =
             "CONTAINER ID   IMAGE          \n3f2a1b         한글 이미지 이름이 아주 긴 것   ";
         let prose = "이 명령은 작업 폴더 밖의 파일을 지우므로 먼저 확인해 주세요";
@@ -763,7 +763,9 @@ mod tests {
             let at = drawn.find("command:").expect("the command follows");
             assert!(!drawn[..at].contains('\u{2420}'), "a reason at {width}");
             let tail = about.concat();
-            assert!(tail.contains('\u{240d}'), "{width}: {about:?}");
+            for sign in ["\u{240d}", "\\u{a0}"] {
+                assert!(tail.contains(sign), "{sign} at {width}: {about:?}");
+            }
             let drawn = rows[2].concat();
             let at = drawn.find("status:").unwrap_or(drawn.len());
             assert!(!drawn[at..].contains('\u{2420}'), "output at {width}");

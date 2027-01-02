@@ -2502,8 +2502,11 @@ mod tests {
             }
             let text = rows.join("");
             assert!(
-                text.contains('\u{241b}') && text.contains('\u{2407}') && text.contains('\u{fffd}'),
-                "{width} columns: each is shown as its visible symbol or the replacement character: {text:?}"
+                text.contains('\u{241b}')
+                    && text.contains('\u{2407}')
+                    && text.contains(r"\u{9b}")
+                    && text.contains(r"\u{202e}"),
+                "{width} columns: each is shown as its visible symbol or its number: {text:?}"
             );
         }
     }
@@ -2583,6 +2586,11 @@ mod tests {
             change("crates/Client  A/src\t/lexer/recovery.rs "),
             change("crates/\u{1b}[31m/\u{7}\u{8}\u{b}src/lexer/recovery.rs"),
             change(&format!("crates/{}/recovery.rs", "\u{7}".repeat(60))),
+            run(
+                "rm -rf \"Client\u{a0}A\" no\u{200b}tes",
+                Some("~/Client\u{a0}A"),
+            ),
+            change("crates/Client\u{a0}A/le\u{200b}xer\u{3000}/recovery.rs"),
         ];
         let grants = [
             None,
@@ -2716,6 +2724,11 @@ mod tests {
         let signs = |text: &str| text.replace('\u{2420}', " ").replace('\u{2409}', "\t");
         let mut rows = rows.iter().map(|row| row.trim_end()).peekable();
         text.split('\n').all(|line| {
+            let line = line
+                .replace('\u{a0}', r"\u{a0}")
+                .replace('\u{200b}', r"\u{200b}")
+                .replace('\u{200d}', r"\u{200d}")
+                .replace('\u{3000}', r"\u{3000}");
             let line = clean(&line.replace('\t', "\u{2409}")).replace('\u{2409}', "\t");
             let indent = line.len() - line.trim_start_matches(' ').len();
             let hangs = indent + usize::from(HANG_MIN_ROOM) <= usize::from(width);

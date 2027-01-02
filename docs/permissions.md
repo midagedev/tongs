@@ -286,9 +286,10 @@ as you scroll, and the one-row card never offers it. A warning stands above what
 the row that counts what is missing says `with a warning`.
 
 A command and a path are shown with every space they have. A tab is drawn as `␉`. A space is drawn as `␠` where it could
-not be seen: at the end of a line, before the first word of a path, or where a row ends inside a run of two or more. The
-reason a hook gives, a thought and what a command printed are text to read, not to decide on letter by letter: they wrap
-at their words and carry no such sign.
+not be seen: at the end of a line, before the first word of a path, or where a row ends inside a run of two or more. Any
+other blank (a no-break space, a wide space) and any letter that draws nothing (a zero-width space) is written by its
+number, as in `Client\u{a0}A`, for it would pass for another name. The reason a hook gives, a thought and what a command
+printed are text to read, not to decide on letter by letter: they wrap at their words and carry no such sign.
 
 ## Headless: `tongs run PROMPT`
 

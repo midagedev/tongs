@@ -275,9 +275,35 @@ impl Rows {
 const SHOWN_SPACE: char = '\u{2420}';
 const SHOWN_TAB: char = '\u{2409}';
 
-// WHY: a command or a path is read to decide on it, so a tab and a space at a line's end, which no one sees, are signs.
+// WHY: a letter that draws nothing, or a blank that is no plain space, makes one name look like another.
+pub(crate) fn is_unseen(c: char) -> bool {
+    if c.is_ascii() {
+        return false;
+    }
+    let joins = |c| {
+        matches!(c, '\u{1160}'..='\u{11ff}' | '\u{d7b0}'..='\u{d7ff}')
+            || unicode_normalization::char::is_combining_mark(c)
+    };
+    c.is_whitespace()
+        || is_terminal_hazard(c)
+        || is_invisible_format(c)
+        || matches!(
+            c,
+            '\u{2800}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
+        || (c.width().unwrap_or(0) == 0 && !joins(c))
+}
+
+// WHY: a command or a path is read to decide on it, so what no one sees there is drawn: a tab and a space at a line's
+// end as signs, any other blank or invisible letter by its number.
 pub(crate) fn exact_lines(text: &str) -> Cow<'_, str> {
-    if !text.contains('\t') && !text.ends_with(' ') && !text.contains(" \n") {
+    let is_plain = !text.contains('\t') && !text.ends_with(' ') && !text.contains(" \n");
+    if is_plain && (text.is_ascii() || !text.contains(is_unseen)) {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
@@ -286,7 +312,13 @@ pub(crate) fn exact_lines(text: &str) -> Cow<'_, str> {
             out.push('\n');
         }
         let seen = line.trim_end_matches(' ');
-        out.extend(seen.chars().map(|c| if c == '\t' { SHOWN_TAB } else { c }));
+        for c in seen.chars() {
+            match c {
+                '\t' => out.push(SHOWN_TAB),
+                c if is_unseen(c) => out.extend(c.escape_unicode()),
+                c => out.push(c),
+            }
+        }
         out.extend(std::iter::repeat_n(SHOWN_SPACE, line.len() - seen.len()));
     }
     Cow::Owned(out)
