@@ -3213,7 +3213,7 @@ async fn an_mcp_tool_call_works_and_the_server_is_ended_gracefully_when_the_run_
     assert!(
         ran.stderr
             .lines()
-            .any(|line| line.contains("mcp__fake__echo")),
+            .any(|line| line.contains("✓ fake · echo x: 1")),
         "its row: {}",
         ran.stderr
     );

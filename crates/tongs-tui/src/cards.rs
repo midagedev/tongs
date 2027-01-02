@@ -4,6 +4,7 @@ use crate::art::Art;
 use crate::event::{Cost, Held, KeptTurn, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage};
 use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::link;
+use crate::mcp_call::{shown_name, shown_target};
 use crate::meter::{at_most, format_tokens, push_estimate};
 use crate::status::elapsed;
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
@@ -767,8 +768,9 @@ pub(crate) fn failed_words(name: &str) -> String {
 }
 
 fn target_line(tool: &str, target: &str, palette: Palette) -> Line {
+    let href = link::of_tool(tool, target);
     Line::from(
-        Span::new(target, palette.style(Role::Code)).with_arc_href(link::of_tool(tool, target)),
+        Span::new(&shown_target(tool, target), palette.style(Role::Code)).with_arc_href(href),
     )
 }
 
@@ -955,11 +957,14 @@ fn tool_denied_by_hook(
     let min_tail_w = sep_w + display_width(&min_denial);
 
     let mut line = Line::styled("⊘ ", palette.style(Role::Warn));
-    let name_line = Line::styled(&clean(name), palette.style(Role::Text).bold())
+    let name_line = Line::styled(&clean(&shown_name(name)), palette.style(Role::Text).bold())
         .truncated(width.saturating_sub(line.width()));
     line.append(&name_line);
 
-    if let Some(cmd) = command.map(clean).filter(|s| !s.is_empty()) {
+    if let Some(cmd) = command
+        .map(|command| clean(&shown_target(name, command)))
+        .filter(|s| !s.is_empty())
+    {
         let cmd_w = display_width(&cmd);
         let room_with_full = width.saturating_sub(line.width() + 1 + full_tail_w);
         let room_with_min = width.saturating_sub(line.width() + 1 + min_tail_w);
@@ -1045,11 +1050,12 @@ fn tool_done_extra(
         format!("  {time}")
     };
     let glyph_w = display_width(glyph);
-    let fits =
-        glyph_w + display_width(name) + display_width(&outcome) + display_width(&time) <= width;
+    let shown_as = shown_name(name);
+    let fits = glyph_w + display_width(&shown_as) + display_width(&outcome) + display_width(&time)
+        <= width;
     let time = if fits { time } else { String::new() };
     let tail = tail_line(role, &outcome, &time, palette);
-    let name_line = Line::styled(name, palette.style(Role::Text).bold())
+    let name_line = Line::styled(&shown_as, palette.style(Role::Text).bold())
         .truncated(width.saturating_sub(glyph_w + tail.width()));
     let mut line = Line::styled(glyph, palette.style(role));
     line.append(&name_line);
@@ -1098,7 +1104,8 @@ pub(crate) fn tool_done_sized(
     };
     let size_part = format!(" {size}");
     let glyph_w = display_width(glyph);
-    let name_w = display_width(name);
+    let shown_as = shown_name(name);
+    let name_w = display_width(&shown_as);
     let size_w = display_width(&size_part);
     let outcome_w = display_width(&outcome);
     let time_w = display_width(&time);
@@ -1111,7 +1118,7 @@ pub(crate) fn tool_done_sized(
     };
     let tail = tail_line(role, &outcome, &time, palette);
     let reserved = glyph_w + display_width(kept_size) + tail.width();
-    let name_line = Line::styled(name, palette.style(Role::Text).bold())
+    let name_line = Line::styled(&shown_as, palette.style(Role::Text).bold())
         .truncated(width.saturating_sub(reserved));
     let mut line = Line::styled(glyph, palette.style(role));
     line.append(&name_line);
@@ -2221,13 +2228,14 @@ mod tests {
         glyph.width() == Some(1) && glyph.width_cjk() == Some(1)
     }
 
-    const STILL_AMBIGUOUS: [(&str, &str); 22] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 23] = [
         ("title.rs", "·●"),
         ("approval.rs", "·…↑↓─│╭╰"),
         ("cards.rs", "·×–─┬┴╰○◐"),
         ("command.rs", "·…"),
         ("esc.rs", "⇧"),
         ("inspect.rs", "→"),
+        ("mcp_call.rs", "·"),
         ("jobs.rs", "·…↑↓"),
         ("layout.rs", "…↑"),
         ("markdown.rs", "•─▎▏"),
@@ -2634,6 +2642,38 @@ mod tests {
             "◐ shell sleep 9  interrupted  2s",
             "a call the turn outlived says so"
         );
+    }
+
+    #[test]
+    fn an_mcp_call_reads_as_its_server_its_tool_and_its_arguments() {
+        let done = ToolEnd::Outcome(ToolOutcome::Done { exit: None });
+        let row = |arguments: &str, width: u16| {
+            let took = Took::Measured(420);
+            tool_done(
+                "mcp__files__search",
+                Some(arguments),
+                &done,
+                took,
+                &[],
+                width,
+                palette(),
+            )
+            .plain()
+        };
+        assert_eq!(
+            row(r#"{"query":"an unclosed bracket"}"#, 80),
+            "✓ files · search an unclosed bracket  420 ms"
+        );
+        assert_eq!(
+            row(r#"{"query":"an unclosed bracket","limit":5}"#, 80),
+            "✓ files · search query: an unclosed bracket · limit: 5  420 ms"
+        );
+        assert_eq!(
+            row(r#"{"query":"an unclosed bracket","limit":5}"#, 45),
+            "✓ files · search query: an unclosed …  420 ms",
+            "what does not fit is cut with a mark, never left out in silence"
+        );
+        assert_eq!(row("{}", 80), "✓ files · search  420 ms");
     }
 
     #[test]

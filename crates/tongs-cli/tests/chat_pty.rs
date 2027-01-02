@@ -4693,7 +4693,7 @@ fn an_mcp_tool_is_offered_asked_for_called_with_its_arguments_and_its_server_is_
         "nothing reached the server before the person answered"
     );
     answer(&mut chat, b"y")?;
-    chat.expect("✓ mcp__fake__echo")?;
+    chat.expect("✓ fake · echo")?;
     assert_eq!(
         logged_calls(&dir.0, "fake", "echo"),
         1,
@@ -4765,7 +4765,7 @@ fn mcp_call_the_person_rejects_never_reaches_the_server_and_an_always_covers_tha
     chat.expect("mcp__fake__echo wants to run")?;
     answer(&mut chat, b"n")?;
     chat.until("c1 rejected and c2 asking", |text| {
-        text.contains("⊘ mcp__fake__echo {}  rejected") && text.contains("wants to run")
+        text.contains("⊘ fake · echo  rejected") && text.contains("wants to run")
     })?;
     answer(&mut chat, b"a")?;
     chat.expect("mcp__fake__fail wants to run")?;
@@ -5336,7 +5336,7 @@ fn an_mcp_call_s_row_shows_the_arguments_the_model_sent_cut_to_the_width() -> Re
     chat.expect("Done.")?;
     let screen = chat.text();
     assert!(
-        screen.contains(r#"✓ mcp__fake__echo {"x":7}"#),
+        screen.contains("✓ fake · echo x: 7"),
         "the row of a call that ran names the tool and what it was sent:\n{screen}"
     );
     chat.keys(b"\x04")?;
@@ -7707,8 +7707,7 @@ fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -
     chat.expect("Planned.")?;
     let text = chat.text();
     assert!(
-        a_line_with(&text, &["⊘", "mcp__fake__echo", "plan mode"])
-            && !text.contains("y allow once"),
+        a_line_with(&text, &["⊘", "fake · echo", "plan mode"]) && !text.contains("y allow once"),
         "the call's row says plan mode and no card asked:\n{text}"
     );
     assert_eq!(
@@ -7760,7 +7759,7 @@ fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -
     chat.until("the downgrade row, the refused call and mode ask", |text| {
         text.contains("mode_downgraded")
             && mode_on_rule(text, "ask")
-            && a_line_with(text, &["⊘", "mcp__fake__echo", "plan mode"])
+            && a_line_with(text, &["⊘", "fake · echo", "plan mode"])
     })?;
     for row in [
         "mcp_tools_unavailable",
@@ -7837,7 +7836,7 @@ fn an_mcp_tool_rule_by_name_allows_it_unasked_a_deny_rule_refuses_it_and_plan_mo
     chat.keys(b"again\r")?;
     chat.expect("Planned again.")?;
     assert!(
-        a_line_with(&chat.text(), &["⊘", "mcp__fake__echo", "plan mode"]),
+        a_line_with(&chat.text(), &["⊘", "fake · echo", "plan mode"]),
         "the allowed tool is refused in plan mode:\n{}",
         chat.text()
     );

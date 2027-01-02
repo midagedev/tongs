@@ -12,6 +12,7 @@ use crate::jobs::{self, JobsView};
 use crate::layout::{
     HINT_MIN_ROWS, MenuShare, MenuWant, POPUP_MIN_ROWS, Wants, above_line, popup_max, share, window,
 };
+use crate::mcp_call::{shown_name, shown_target};
 use crate::mention::forms as mention_forms;
 use crate::menu::how_to;
 use crate::meter::{at_most, estimate_words, format_tokens, percent_warm};
@@ -1098,7 +1099,7 @@ fn live_row(state: &State, name: &str, command: Option<&str>, since: Option<Mono
     let mut line = Line::styled(glyph, style);
     line.push_text(" ", Style::DEFAULT);
     line.append(&glowing_word(
-        name,
+        &shown_name(name),
         state.now,
         state.motion,
         palette,
@@ -1111,8 +1112,11 @@ fn live_row(state: &State, name: &str, command: Option<&str>, since: Option<Mono
     let tail_w = tail.as_deref().map_or(0, display_width);
     let room = width.saturating_sub(line.width() + tail_w + 1);
     if let Some(command) = command {
-        let shown =
-            Line::styled(&command::headline(command), palette.style(Role::Code)).truncated(room);
+        let shown = Line::styled(
+            &command::headline(&shown_target(name, command)),
+            palette.style(Role::Code),
+        )
+        .truncated(room);
         if !shown.is_empty() {
             line.push_text(" ", Style::DEFAULT);
             line.append(&shown);

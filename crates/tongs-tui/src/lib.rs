@@ -17,6 +17,7 @@ mod layout;
 mod link;
 mod log;
 mod markdown;
+mod mcp_call;
 mod mention;
 mod menu;
 mod meter;
