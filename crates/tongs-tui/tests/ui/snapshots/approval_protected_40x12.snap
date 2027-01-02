@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › set the hook up
 
-╭─ Change this file?  .git/hooks/pre-co…
+╭─ Change .git/hooks/pre-commit?  +2
 │  protected: .git
 │  @@ -0,0 +1,2 @@
 │  +#!/bin/sh
@@ -21,7 +21,7 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bg:badge+bold [2..17) bg:badge
- 2: [0..3) accent [3..20) bold [22..40) code
+ 2: [0..3) accent [3..10) bold [10..31) code [31..32) bold [34..36) ok
  3: [0..3) accent [3..18) warn
  4: [0..3) accent [3..18) cold+bg:code [18..40) bg:code
  5: [0..3) accent [3..13) ok+bg:add [13..40) bg:add
@@ -36,7 +36,7 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bg:badge+bold [2..17) bg:badge
- 2: [0..3) accent [3..20) bold [22..40) code
+ 2: [0..3) accent [3..10) bold [10..31) code [31..32) bold [34..36) ok
  3: [0..3) accent [3..18) warn
  4: [0..3) accent [3..18) cold+bg:code [18..40) bg:code
  5: [0..3) accent [3..13) ok+bg:add [13..40) bg:add

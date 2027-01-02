@@ -519,6 +519,23 @@ pub(crate) fn approval_mcp() -> Vec<Msg> {
     s.msgs
 }
 
+pub(crate) fn approval_hooked() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("file it").enter().wait(160);
+    s.ev(UiEvent::ApprovalRequested {
+        id: 4,
+        tool: "mcp__github__create_issue".to_owned(),
+        ask: Ask::Mcp {
+            server: "github".to_owned(),
+            arguments: r#"{"owner":"acme","repo":"parser","title":"error recovery after an unclosed bracket","body":"The lexer stops at the first one."}"#.to_owned(),
+        },
+        always: None,
+        guard: Some("hook `release-guard` asks: this repository is public, so an issue made here is read by everyone; say yes only when the text names no customer and no host".to_owned()),
+    })
+    .wait(2_000);
+    s.msgs
+}
+
 pub(crate) fn approval_diff() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("fix it").enter().wait(160);
@@ -809,6 +826,7 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("approval", approval()),
         ("approval_diff", approval_diff()),
         ("approval_protected", approval_protected()),
+        ("approval_hooked", approval_hooked()),
         ("approval_mcp", approval_mcp()),
         ("approval_long", approval_long()),
         ("approval_whole", approval_whole()),

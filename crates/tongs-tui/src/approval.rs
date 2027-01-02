@@ -7,7 +7,7 @@ use crate::mcp_call::shown_name;
 use crate::msg::{Decision, Key, KeyCode};
 use crate::sessions::{hints, put_pair};
 use crate::style::{Palette, Role, Style, Tint};
-use crate::text::Line;
+use crate::text::{Line, first_fitting};
 use crate::width::{
     clean, display_width, fit_ending_path, prefix_within, suffix_within, wrap_words,
 };
@@ -24,6 +24,12 @@ pub(crate) enum Arm {
 pub(crate) enum CardView {
     Inline,
     Whole { top: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sight {
+    Named,
+    Unnamed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,10 +94,14 @@ impl Approval {
         view: &mut CardView,
         (key, at): (Key, Mono),
         (cols, rows): (u16, u16),
+        card_rows: u16,
         palette: Palette,
     ) -> Response {
         let top = match view {
-            CardView::Inline => return self.card_key(view, key, at),
+            CardView::Inline => {
+                let sight = sight_of(self, card_rows, cols, palette);
+                return self.card_key(view, key, at, sight);
+            }
             CardView::Whole { top } => top,
         };
         let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
@@ -120,36 +130,40 @@ impl Approval {
             | KeyCode::Right
             | KeyCode::Backspace
             | KeyCode::Delete
-            | KeyCode::Esc => return self.card_key(view, key, at),
+            | KeyCode::Esc => return self.card_key(view, key, at, whole_sight(rows)),
         };
         *top = scrolled.min(max);
         Response::Kept
     }
 
-    fn card_key(&mut self, view: &mut CardView, key: Key, at: Mono) -> Response {
+    fn card_key(&mut self, view: &mut CardView, key: Key, at: Mono, sight: Sight) -> Response {
+        let offered = self.choices(sight);
         match key.code {
             KeyCode::Char('c') if key.mods.ctrl => Response::Stop,
             KeyCode::Char(_) if key.mods.ctrl || key.mods.alt => Response::Kept,
             KeyCode::Char('y' | 'Y') => self.once_armed(Decision::AllowOnce, at),
-            KeyCode::Char('a' | 'A') if self.always.is_some() => {
+            KeyCode::Char('a' | 'A') if offered.contains(&Decision::AllowAlways) => {
                 self.once_armed(Decision::AllowAlways, at)
             }
             KeyCode::Char('n' | 'N') => self.once_armed(Decision::Reject, at),
-            KeyCode::Enter => self.once_armed(self.selected, at),
+            KeyCode::Enter if offered.contains(&self.selected) => {
+                self.once_armed(self.selected, at)
+            }
             KeyCode::Esc => Response::Decided(Decision::Reject),
             KeyCode::Char('v' | 'V') => {
                 *view = CardView::Whole { top: 0 };
                 Response::Kept
             }
             KeyCode::Left => {
-                self.step(false);
+                self.step(&offered, false);
                 Response::Kept
             }
             KeyCode::Right | KeyCode::Tab => {
-                self.step(true);
+                self.step(&offered, true);
                 Response::Kept
             }
             KeyCode::Char(_)
+            | KeyCode::Enter
             | KeyCode::Backspace
             | KeyCode::Delete
             | KeyCode::Up
@@ -169,17 +183,16 @@ impl Approval {
         }
     }
 
-    pub(crate) fn choices(&self) -> Vec<Decision> {
+    fn choices(&self, sight: Sight) -> Vec<Decision> {
         let mut out = vec![Decision::AllowOnce];
-        if self.always.is_some() {
+        if self.always.is_some() && sight == Sight::Named {
             out.push(Decision::AllowAlways);
         }
         out.push(Decision::Reject);
         out
     }
 
-    pub(crate) fn step(&mut self, right: bool) {
-        let choices = self.choices();
+    fn step(&mut self, choices: &[Decision], right: bool) {
         let at = choices
             .iter()
             .position(|choice| *choice == self.selected)
@@ -204,6 +217,14 @@ fn key_and_word(decision: Decision) -> (&'static str, &'static str) {
         Decision::AllowOnce => ("y", "allow once"),
         Decision::AllowAlways => ("a", "always"),
         Decision::Reject => ("n", "reject"),
+    }
+}
+
+fn short_word(decision: Decision) -> &'static str {
+    match decision {
+        Decision::AllowOnce => "once",
+        Decision::AllowAlways => "always",
+        Decision::Reject => "no",
     }
 }
 
@@ -711,14 +732,15 @@ fn bracket(arm: Arm, palette: Palette) -> Style {
     }
 }
 
-fn head(approval: &Approval, width: u16, palette: Palette) -> Line {
-    let mut line = Line::styled("╭─ ", bracket(approval.arm, palette));
-    line.append(&head_words(
-        approval,
-        place_of(approval, width, palette),
-        palette,
-    ));
-    line.truncated(width)
+// WHY: fewer cells of a name or a command than this tell one call from another no more than the mark alone does.
+const NAME_MIN: u16 = 6;
+
+fn holds(text: &str, room: u16) -> bool {
+    room >= NAME_MIN.min(display_width(text))
+}
+
+fn head_start(approval: &Approval, palette: Palette) -> Line {
+    Line::styled("╭─ ", bracket(approval.arm, palette))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -729,12 +751,100 @@ enum Place {
 }
 
 fn place_of(approval: &Approval, width: u16, palette: Palette) -> Place {
-    let words = head_words(approval, Place::Head, palette);
-    if words.width().saturating_add(BODY_LEAD) <= width {
-        Place::Head
-    } else {
-        Place::Row
+    let room = width.saturating_sub(BODY_LEAD);
+    let fits = match &approval.ask {
+        Ask::Command { .. } => head_words(approval, Place::Head, palette).width() <= room,
+        Ask::Mcp { .. } | Ask::Diff { .. } => named_forms(approval, palette)
+            .iter()
+            .any(|form| form.width() <= room),
+        Ask::Other { .. } => true,
+    };
+    if fits { Place::Head } else { Place::Row }
+}
+
+fn named_forms(approval: &Approval, palette: Palette) -> Vec<Line> {
+    let mut forms = vec![head_words(approval, Place::Head, palette)];
+    if let Some((verb, name)) = subject(approval) {
+        let short = short_head(verb, &name, palette);
+        let mut with_size = short.clone();
+        with_size.append(&sizes(approval, palette));
+        let bare = Line::styled(&name, palette.style(Role::Code));
+        forms.extend([with_size, short, bare]);
     }
+    forms
+}
+
+fn short_head(verb: &str, name: &str, palette: Palette) -> Line {
+    let bold = palette.style(Role::Text).bold();
+    let mut line = Line::styled(verb, bold);
+    line.push_text(name, palette.style(Role::Code));
+    line.push_text("?", bold);
+    line
+}
+
+fn subject(approval: &Approval) -> Option<(&'static str, String)> {
+    match &approval.ask {
+        Ask::Mcp { .. } => place_words(approval).map(|name| ("Call ", name)),
+        Ask::Diff { path, .. } => Some(("Change ", clean(path))),
+        Ask::Command { .. } | Ask::Other { .. } => None,
+    }
+}
+
+fn head(approval: &Approval, room: u16, body: BodyShown, palette: Palette) -> (Line, Sight) {
+    let sight = |named: bool| if named { Sight::Named } else { Sight::Unnamed };
+    if let Some((verb, name)) = subject(approval) {
+        let forms = named_forms(approval, palette);
+        if let Some(form) = forms.into_iter().find(|form| form.width() <= room) {
+            return (form, Sight::Named);
+        }
+        let name_room = room.saturating_sub(display_width(verb) + 2);
+        if holds(&name, name_room) {
+            let cut = format!("…{}", suffix_within(&name, name_room));
+            return (short_head(verb, &cut, palette), Sight::Named);
+        }
+        let end = format!("…{}", suffix_within(&name, room.saturating_sub(1)));
+        let bare = Line::styled(&end, palette.style(Role::Code)).truncated(room);
+        return (bare, sight(holds(&name, room.saturating_sub(1))));
+    }
+    let what = clean(
+        command::body(approval.ask.summary())
+            .split('\n')
+            .next()
+            .unwrap_or(""),
+    );
+    match body {
+        BodyShown::Some => {
+            let question = head_words(
+                approval,
+                place_of(approval, room.saturating_add(BODY_LEAD), palette),
+                palette,
+            );
+            let under = room.saturating_sub(COMMAND_MARK_CELLS);
+            (question.truncated(room), sight(holds(&what, under)))
+        }
+        BodyShown::None => {
+            let code = palette.style(Role::Code);
+            let verb = match &approval.ask {
+                Ask::Other { .. } => format!("Allow {} ", clean(&approval.tool)),
+                Ask::Command { .. } | Ask::Mcp { .. } | Ask::Diff { .. } => "Run ".to_owned(),
+            };
+            let verb = if holds(&what, room.saturating_sub(display_width(&verb))) {
+                verb
+            } else {
+                String::new()
+            };
+            let mut line = Line::styled(&verb, palette.style(Role::Text).bold());
+            line.push_text(&what, code);
+            let named = holds(&what, room.saturating_sub(display_width(&verb)));
+            (line.truncated(room), sight(named))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyShown {
+    Some,
+    None,
 }
 
 fn place_words(approval: &Approval) -> Option<String> {
@@ -768,24 +878,33 @@ fn head_words(approval: &Approval, place: Place, palette: Palette) -> Line {
         Ask::Diff { .. } => Line::styled("Change this file?", bold),
         Ask::Other { .. } => Line::styled(&format!("Allow {}?", clean(&approval.tool)), bold),
     };
-    if let Ask::Diff { path, diff } = &approval.ask {
+    if let Ask::Diff { path, .. } = &approval.ask {
         line.push_text("  ", Style::DEFAULT);
         line.push_text(&clean(path), palette.style(Role::Code));
-        let (added, removed) = diff_size(diff);
-        if added > 0 {
-            line.push_text("  ", Style::DEFAULT);
-            line.push_text(&format!("+{added}"), palette.style(Role::Ok));
-        }
-        if removed > 0 {
-            line.push_text(if added > 0 { " " } else { "  " }, Style::DEFAULT);
-            line.push_text(&format!("−{removed}"), palette.style(Role::Error));
-        }
+        line.append(&sizes(approval, palette));
     }
     if place == Place::Head
         && let Some(words) = place_words(approval)
     {
         line.push_text("  ", Style::DEFAULT);
         line.push_text(&words, palette.style(Role::Dim));
+    }
+    line
+}
+
+fn sizes(approval: &Approval, palette: Palette) -> Line {
+    let mut line = Line::new();
+    let Ask::Diff { diff, .. } = &approval.ask else {
+        return line;
+    };
+    let (added, removed) = diff_size(diff);
+    if added > 0 {
+        line.push_text("  ", Style::DEFAULT);
+        line.push_text(&format!("+{added}"), palette.style(Role::Ok));
+    }
+    if removed > 0 {
+        line.push_text(if added > 0 { " " } else { "  " }, Style::DEFAULT);
+        line.push_text(&format!("−{removed}"), palette.style(Role::Error));
     }
     line
 }
@@ -900,7 +1019,20 @@ fn hung_body(
             rows.extend(flush(called_rows(approval, place, inner, palette)));
             rows.extend(flush(command_rows(arguments, command_inner, palette)));
         }
-        Ask::Diff { diff, .. } => {
+        Ask::Diff { path, diff } => {
+            let named = match place {
+                Place::Head => true,
+                Place::Row => false,
+                Place::Whole => display_width(path).saturating_add(WHOLE_TITLE_TAKES) <= cols,
+            };
+            if !named {
+                let code = palette.style(Role::Code);
+                rows.extend(
+                    wrap_words(&clean(path), inner)
+                        .iter()
+                        .map(|part| Hung::flush(Line::styled(part, code))),
+                );
+            }
             rows.extend(rich_diff_rows(diff, cols, inner, palette));
         }
         Ask::Other { summary } => {
@@ -916,10 +1048,12 @@ fn hung_body(
 enum AlwaysSaid {
     InChoice,
     Above,
+    Short,
+    Keys,
 }
 
 fn always_said(approval: &Approval, width: u16, palette: Palette) -> AlwaysSaid {
-    let row = choices_words(approval, AlwaysSaid::InChoice, palette);
+    let row = choices_words(approval, Sight::Named, AlwaysSaid::InChoice, palette);
     if row.width().saturating_add(BODY_LEAD) <= width {
         AlwaysSaid::InChoice
     } else {
@@ -927,41 +1061,63 @@ fn always_said(approval: &Approval, width: u16, palette: Palette) -> AlwaysSaid 
     }
 }
 
-fn choices_row(approval: &Approval, width: u16, palette: Palette) -> Line {
+fn choices_row(approval: &Approval, sight: Sight, width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("╰─ ", bracket(approval.arm, palette));
-    line.append(&choices_words(
+    let said = always_said(approval, width, palette);
+    line.append(&choices_within(
         approval,
-        always_said(approval, width, palette),
+        sight,
+        said,
+        width.saturating_sub(BODY_LEAD),
         palette,
     ));
     line.truncated(width)
 }
 
-fn choices_words(approval: &Approval, said: AlwaysSaid, palette: Palette) -> Line {
+fn choices_within(
+    approval: &Approval,
+    sight: Sight,
+    said: AlwaysSaid,
+    room: u16,
+    palette: Palette,
+) -> Line {
+    first_fitting(
+        [said, AlwaysSaid::Short, AlwaysSaid::Keys]
+            .map(|said| choices_words(approval, sight, said, palette)),
+        room,
+    )
+}
+
+fn choices_words(approval: &Approval, sight: Sight, said: AlwaysSaid, palette: Palette) -> Line {
     let mut line = Line::new();
-    for (i, choice) in approval.choices().into_iter().enumerate() {
+    let gap = match said {
+        AlwaysSaid::InChoice | AlwaysSaid::Above => "   ",
+        AlwaysSaid::Short | AlwaysSaid::Keys => "  ",
+    };
+    for (i, choice) in approval.choices(sight).into_iter().enumerate() {
         if i > 0 {
-            line.push_text("   ", Style::DEFAULT);
+            line.push_text(gap, Style::DEFAULT);
         }
         let (key, word) = key_and_word(choice);
-        let word = match (&approval.always, choice, said) {
-            (Some(always), Decision::AllowAlways, AlwaysSaid::InChoice) => {
+        let word = match (said, &approval.always) {
+            (AlwaysSaid::InChoice, Some(always)) if choice == Decision::AllowAlways => {
                 Cow::Owned(format!("{word} allow {}", clean(always)))
             }
-            (_, Decision::AllowOnce | Decision::AllowAlways | Decision::Reject, _) => {
-                Cow::Borrowed(word)
-            }
+            (AlwaysSaid::InChoice | AlwaysSaid::Above, _) => Cow::Borrowed(word),
+            (AlwaysSaid::Short, _) => Cow::Borrowed(short_word(choice)),
+            (AlwaysSaid::Keys, _) => Cow::Borrowed(""),
         };
+        let between = if word.is_empty() { "" } else { " " };
         if choice == approval.selected {
             line.push_text(key, palette.on(Role::Hot, Tint::Selected).bold());
-            line.push_text(" ", palette.surface_style(Tint::Selected));
+            line.push_text(between, palette.surface_style(Tint::Selected));
             line.push_text(
                 &word,
                 palette.on(Role::Text, Tint::Selected).bold().underline(),
             );
         } else {
             line.push_text(key, palette.style(Role::Hot));
-            line.push_text(" ", Style::DEFAULT);
+            line.push_text(between, Style::DEFAULT);
             line.push_text(&word, palette.style(Role::Dim));
         }
     }
@@ -1057,6 +1213,19 @@ fn whole_frame(rows: u16) -> (u16, usize) {
     (top, usize::from(rows.saturating_sub(top + 1)))
 }
 
+// WHY: with no row under its title the whole view names nothing it can be held to.
+fn whole_sight(rows: u16) -> Sight {
+    if whole_frame(rows).1 > 0 {
+        Sight::Named
+    } else {
+        Sight::Unnamed
+    }
+}
+
+const TITLE_MIN: u16 = 24;
+// WHY: `Change `, `?` and the keys at the right stand beside the path in the title.
+const WHOLE_TITLE_TAKES: u16 = 28;
+
 pub(crate) fn whole_max_top(approval: &Approval, cols: u16, rows: u16, palette: Palette) -> usize {
     let (_, room) = whole_frame(rows);
     whole_rows(approval, cols, palette)
@@ -1073,13 +1242,18 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
     if w == 0 || h == 0 {
         return;
     }
-    let choices = choices_words(approval, AlwaysSaid::Above, palette);
+    let choices = choices_within(approval, whole_sight(h), AlwaysSaid::Above, w, palette);
     if h == 1 {
         buf.put_line(0, 0, &choices.truncated(w), w);
         return;
     }
     let keys = hints(&[("↑↓", "scroll"), ("esc", "back")], palette);
-    let words = head_words(approval, Place::Head, palette);
+    let beside = w.saturating_sub(keys.width() + 2);
+    let words = if beside >= TITLE_MIN {
+        head(approval, beside, BodyShown::Some, palette).0
+    } else {
+        head(approval, w, BodyShown::Some, palette).0
+    };
     let mut title = Line::styled("tongs", palette.style(Role::Accent).bold());
     title.push_text(" · ", palette.style(Role::Faint));
     title.append(&words);
@@ -1115,7 +1289,122 @@ const BLANK_ROWS: usize = 2;
 fn above(approval: &Approval, width: u16, palette: Palette) -> Option<&String> {
     match always_said(approval, width, palette) {
         AlwaysSaid::InChoice => None,
-        AlwaysSaid::Above => approval.always.as_ref(),
+        AlwaysSaid::Above | AlwaysSaid::Short | AlwaysSaid::Keys => approval.always.as_ref(),
+    }
+}
+
+struct CardRows {
+    head: Line,
+    body: Vec<Line>,
+    always: Option<Line>,
+    sight: Sight,
+    hint: Option<Line>,
+    spaced: bool,
+}
+
+fn hint_form(lead: &str, tail: &str, palette: Palette) -> Line {
+    let mut line = Line::styled(lead, palette.style(Role::Dim));
+    line.push_text("v", palette.style(Role::Hot));
+    line.push_text(tail, palette.style(Role::Dim));
+    line
+}
+
+fn cut_row(more: usize, width: u16, palette: Palette) -> Line {
+    let unit = if more == 1 { "line" } else { "lines" };
+    let mut full = Line::styled(&format!("… {more} more {unit}"), palette.style(Role::Dim));
+    full.push_text(" · ", palette.style(Role::Faint));
+    full.append(&hint_form("", " shows all", palette));
+    first_fitting(
+        [
+            full,
+            hint_form("… ", " all", palette),
+            hint_form("", " all", palette),
+        ],
+        width,
+    )
+}
+
+fn reason_and_hint(reason: &Line, inner: u16, palette: Palette) -> Line {
+    let mut hint = Line::styled(" ", Style::DEFAULT);
+    hint.append(&hint_form("", " all", palette));
+    let mut line = reason.clone();
+    line.push_text("…", palette.style(Role::Warn));
+    let mut line = line.truncated(inner.saturating_sub(hint.width()));
+    line.append(&hint);
+    line
+}
+
+fn card_rows(approval: &Approval, rows: u16, width: u16, palette: Palette) -> CardRows {
+    let inner = card_inner(width);
+    let mut body = body(approval, width, inner, palette);
+    let always = above(approval, width, palette)
+        .map(|always| always_line(always, Some(width.saturating_sub(BODY_LEAD)), palette));
+    let room = usize::from(rows - 2);
+    let guards = guard_rows(approval, inner, palette).len();
+    let asks = body.len() - guards;
+    let all = body.len() + usize::from(always.is_some());
+    let head_room = width.saturating_sub(BODY_LEAD);
+    if all <= room {
+        let (head, sight) = head(approval, head_room, BodyShown::Some, palette);
+        let elided = |line: &Line| line.width() > head_room || line.plain().contains('…');
+        let hint = (body.iter().chain(&always).any(elided)).then(|| {
+            first_fitting(
+                [
+                    hint_form("", " shows all", palette),
+                    hint_form("", " all", palette),
+                ],
+                head_room,
+            )
+        });
+        return CardRows {
+            head,
+            body,
+            always: always.filter(|_| sight == Sight::Named),
+            sight,
+            hint,
+            spaced: all + BLANK_ROWS <= room,
+        };
+    }
+    let always_first = matches!(approval.ask, Ask::Mcp { .. }) && room >= ALWAYS_FIRST_ROOM;
+    let always = always.filter(|_| always_first);
+    let left = room - 1 - usize::from(always.is_some());
+    let least = usize::from(left >= 2 || guards == 0).min(left);
+    let guards_kept = guards.min(left - least);
+    let asks_kept = asks.min(left - guards_kept);
+    let more = all - guards_kept - asks_kept - usize::from(always.is_some());
+    let reason = body.first().cloned().filter(|_| left == 0 && guards > 0);
+    body.drain(guards_kept..guards);
+    body.truncate(guards_kept + asks_kept);
+    if guards_kept < guards
+        && let Some(last) = guards_kept.checked_sub(1).and_then(|at| body.get_mut(at))
+    {
+        last.push_text("…", palette.style(Role::Warn));
+    }
+    body.push(match reason {
+        Some(reason) => reason_and_hint(&reason, head_room, palette),
+        None => cut_row(more, head_room, palette),
+    });
+    let shown = if asks_kept > 0 {
+        BodyShown::Some
+    } else {
+        BodyShown::None
+    };
+    let (head, sight) = head(approval, head_room, shown, palette);
+    CardRows {
+        head,
+        body,
+        always: always.filter(|_| sight == Sight::Named),
+        sight,
+        hint: None,
+        spaced: false,
+    }
+}
+
+fn sight_of(approval: &Approval, rows: u16, width: u16, palette: Palette) -> Sight {
+    match rows {
+        0 => Sight::Unnamed,
+        1 | 2 => compact(approval, width, palette).1,
+        rows => card_rows(approval, rows, width, palette).sight,
     }
 }
 
@@ -1132,43 +1421,39 @@ pub(crate) fn approval_rows(
             vec![approval_compact(approval, width, palette)]
         };
     }
-    let mut body = body(approval, width, card_inner(width), palette);
-    let always = above(approval, width, palette)
-        .map(|always| always_line(always, Some(width.saturating_sub(BODY_LEAD)), palette));
-    let room = usize::from(rows - 2);
-    let first = matches!(approval.ask, Ask::Mcp { .. }) && room >= ALWAYS_FIRST_ROOM;
-    let always_fits = always.is_some() && (body.len() < room || first);
-    let body_room = room - usize::from(always_fits);
-    let guard_len = guard_rows(approval, card_inner(width), palette).len();
-    if guard_len > 0 && body_room <= guard_len {
-        body.truncate(body_room);
-    } else if body.len() > body_room {
-        let keep = body_room.saturating_sub(1).max(guard_len);
-        let more = body.len() - keep;
-        body.truncate(keep);
-        let mut cut = Line::styled(&format!("… {more} more lines"), palette.style(Role::Dim));
-        cut.push_text(" · ", palette.style(Role::Faint));
-        cut.push_text("v", palette.style(Role::Hot));
-        cut.push_text(" shows all", palette.style(Role::Dim));
-        body.push(cut);
-    }
-    let spaced = body.len() + usize::from(always_fits) + BLANK_ROWS <= room;
+    let card = card_rows(approval, rows, width, palette);
     let blank = || Line::styled("│", bracket(approval.arm, palette));
-    let mut out = vec![head(approval, width, palette)];
-    if spaced {
+    let mut head = head_start(approval, palette);
+    head.append(&card.head);
+    let mut out = vec![head.truncated(width)];
+    if card.spaced {
         out.push(blank());
     }
     out.extend(
-        body.iter()
+        card.body
+            .iter()
+            .chain(&card.always)
             .map(|row| body_row(approval.arm, row, width, palette)),
     );
-    if always_fits && let Some(always) = always {
-        out.push(body_row(approval.arm, &always, width, palette));
-    }
-    if spaced {
+    if card.spaced {
         out.push(blank());
     }
-    out.push(choices_row(approval, width, palette));
+    let mut choices = choices_row(approval, card.sight, width, palette);
+    if let Some(hint) = card.hint {
+        let beside = choices.width() + 3 + hint.width();
+        if beside <= width {
+            choices.push_text("   ", Style::DEFAULT);
+            choices.append(&hint);
+        } else {
+            let row = body_row(approval.arm, &hint, width, palette);
+            let full = out.len() + 1 >= usize::from(rows);
+            match out.last_mut() {
+                Some(last) if card.spaced || full => *last = row,
+                _ => out.push(row),
+            }
+        }
+    }
+    out.push(choices);
     out
 }
 
@@ -1179,60 +1464,97 @@ pub(crate) fn approval_height(approval: &Approval, width: u16, palette: Palette)
 }
 
 pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette) -> Line {
-    let tag = if approval.always.is_some() {
-        "[y/a/n]"
-    } else {
-        "[y/n]"
-    };
-    let tag_style = palette.style(Role::Hot);
-    let mut line = Line::styled("? ", palette.style(Role::Warn));
-    let tag_width = display_width(tag);
-    let Some(room) = width.checked_sub(line.width() + tag_width) else {
-        return Line::styled(tag, tag_style).truncated(width);
-    };
-    let mut tail = tag.to_owned();
-    if let Some(mut name_room) = room.checked_sub(1).filter(|room| *room > 0) {
-        if let Some(guard) = &approval.guard {
-            let reason =
-                Line::styled(&clean(guard), palette.style(Role::Warn)).truncated(name_room);
-            name_room = name_room.saturating_sub(reason.width() + 1);
-            line.append(&reason);
-            if name_room > 0 {
-                line.push_text(" ", Style::DEFAULT);
-            }
-        }
-        if name_room > 0 {
-            let text = clean(&shown_name(&approval.tool));
-            let style = palette.style(Role::Text);
-            let name = Line::styled(&text, style);
-            if name.width() > name_room {
-                line.append(&name_within(&text, style, &approval.ask, name_room));
-            } else {
-                line.append(&name);
-                let summary_room = name_room.saturating_sub(name.width() + 1);
-                if summary_room > 0 {
-                    line.push_text(" ", style);
-                    line.append(
-                        &Line::styled(&clean(approval.ask.summary()), palette.style(Role::Code))
-                            .truncated(summary_room),
-                    );
-                }
-            }
-        }
-        tail.insert(0, ' ');
-    }
-    line.push_text(&tail, tag_style);
-    line
+    compact(approval, width, palette).0
 }
 
-fn name_within(text: &str, style: Style, ask: &Ask, room: u16) -> Line {
-    let cut = || Line::styled(text, style).truncated(room);
-    let Ask::Mcp { .. } = ask else {
-        return cut();
+const ASKS: &str = "? ";
+
+fn compact(approval: &Approval, width: u16, palette: Palette) -> (Line, Sight) {
+    let hot = palette.style(Role::Hot);
+    let lead = || Line::styled(ASKS, palette.style(Role::Warn));
+    let tags = match approval.always {
+        Some(_) => [("[y/a/n/v]", Sight::Named), ("[y/n/v]", Sight::Unnamed)],
+        None => [("[y/n/v]", Sight::Named), ("[y/n/v]", Sight::Unnamed)],
     };
+    for (tag, sight) in tags {
+        let Some(room) = width.checked_sub(display_width(ASKS) + display_width(tag) + 1) else {
+            continue;
+        };
+        let (words, seen) = compact_words(approval, room, palette);
+        if seen == sight || sight == Sight::Unnamed {
+            let mut line = lead();
+            line.append(&words);
+            if !words.is_empty() {
+                line.push_text(" ", hot);
+            }
+            line.push_text(tag, hot);
+            return (line, sight);
+        }
+    }
+    let tag = first_fitting(
+        ["[y/n/v]", "[y/n]"].map(|tag| Line::styled(tag, hot)),
+        width,
+    );
+    (tag, Sight::Unnamed)
+}
+
+fn compact_words(approval: &Approval, room: u16, palette: Palette) -> (Line, Sight) {
+    let text = palette.style(Role::Text);
+    let code = palette.style(Role::Code);
+    let subject = match subject(approval) {
+        Some((_, name)) => name,
+        None => clean(approval.ask.summary()),
+    };
+    let tool = match &approval.ask {
+        Ask::Mcp { .. } => None,
+        Ask::Command { .. } | Ask::Diff { .. } | Ask::Other { .. } => Some(clean(&approval.tool)),
+    };
+    let least = NAME_MIN.min(display_width(&subject));
+    let mut line = Line::new();
+    if let Some(guard) = &approval.guard {
+        let guard = Line::styled(&clean(guard), palette.style(Role::Warn));
+        let spare = room.saturating_sub(least + 1);
+        if spare >= NAME_MIN {
+            line.append(&guard.truncated(spare));
+            line.push_text(" ", Style::DEFAULT);
+        }
+    }
+    let left = room.saturating_sub(line.width());
+    if let Some(tool) = tool.filter(|tool| display_width(tool) + 1 + least <= left) {
+        line.push_text(&tool, text);
+        line.push_text(" ", text);
+    }
+    let left = room.saturating_sub(line.width());
+    let named = if left >= least {
+        Sight::Named
+    } else {
+        Sight::Unnamed
+    };
+    match &approval.ask {
+        Ask::Mcp { arguments, .. } => {
+            line.append(&name_within(&subject, text, left));
+            let left = room.saturating_sub(line.width());
+            if left > 1 && !arguments.is_empty() {
+                line.push_text(" ", text);
+                line.append(&Line::styled(&clean(arguments), code).truncated(left - 1));
+            }
+        }
+        Ask::Diff { .. } => line.append(&name_within(&subject, code, left)),
+        Ask::Command { .. } | Ask::Other { .. } => {
+            line.append(&Line::styled(&subject, code).truncated(left));
+        }
+    }
+    (line, named)
+}
+
+fn name_within(text: &str, style: Style, room: u16) -> Line {
+    let whole = Line::styled(text, style);
+    if whole.width() <= room {
+        return whole;
+    }
     let end = suffix_within(text, room.saturating_sub(1)).trim_start_matches([' ', '·']);
     if end.is_empty() {
-        return cut();
+        return whole.truncated(room);
     }
     Line::styled(&format!("…{end}"), style)
 }
@@ -1304,7 +1626,7 @@ mod tests {
                 "│    in …/nightly/2026-12-16/4081/checkout/parser/tools/work",
                 "│  a always allows edit writing in …/checkout/parser/tools/work",
                 "│",
-                "╰─ y allow once   a always   n reject",
+                "╰─ y allow once   a always   n reject   v shows all",
             ],
             "the folder is what a person judges: the tail that fits stays whole folders, cut at a `/`"
         );
@@ -1487,34 +1809,34 @@ mod tests {
             let row = approval_compact(&mcp(LONG_ARGUMENTS, "files"), width, palette());
             let text = row.plain();
             assert!(
-                row.width() <= width && text.ends_with(" [y/a/n]"),
+                row.width() <= width && text.ends_with(" [y/a/n/v]"),
                 "at {width} columns the tag stays: {text:?}"
             );
         }
         assert_eq!(
             approval_compact(&mcp(LONG_ARGUMENTS, "files"), 20, palette()).plain(),
-            "? …search [y/a/n]",
+            "? …search [y/a/n/v]",
             "the name is cut to what the tag leaves, and an MCP tool's name keeps its end, which tells it from the others"
         );
         assert_eq!(
             approval_compact(&mcp(LONG_ARGUMENTS, "files"), 24, palette()).plain(),
-            "? files · search [y/a/n]",
+            "? …es · search [y/a/n/v]",
             "with more room more of the end stays"
         );
         assert_eq!(
             approval_compact(&command(true), 60, palette()).plain(),
-            "? shell rm -rf target && cargo build --release [y/a/n]",
+            "? shell rm -rf target && cargo build --release [y/a/n/v]",
             "a short name and a summary that fits are as they were"
         );
         assert_eq!(
             approval_compact(&command(true), 20, palette()).plain(),
-            "? shell rm … [y/a/n]",
-            "the summary gives way to the tag"
+            "? rm -rf … [y/a/n/v]",
+            "the tool gives way to the command, and the command to the tag"
         );
     }
 
     #[test]
-    fn a_built_in_tools_name_is_cut_at_its_end_as_it_was() {
+    fn a_tools_long_name_gives_way_to_the_command_it_would_run() {
         let long = Approval::new(
             2,
             "a_built_in_tool_with_a_long_name".to_owned(),
@@ -1527,25 +1849,14 @@ mod tests {
         );
         assert_eq!(
             approval_compact(&long, 20, palette()).plain(),
-            "? a_built_i… [y/a/n]",
-            "only an MCP tool's name keeps its end"
+            "? x [y/a/n/v]",
+            "the command is what is asked about"
         );
     }
 
     #[test]
     fn an_mcp_tools_name_keeps_its_end_down_to_the_last_cell() {
-        let name = |room: u16| {
-            name_within(
-                "files · search",
-                Style::DEFAULT,
-                &Ask::Mcp {
-                    server: "files".to_owned(),
-                    arguments: String::new(),
-                },
-                room,
-            )
-            .plain()
-        };
+        let name = |room: u16| name_within("files · search", Style::DEFAULT, room).plain();
         assert_eq!(
             name(13),
             "…les · search",
@@ -1563,47 +1874,29 @@ mod tests {
         let row =
             |approval: &Approval, width: u16| approval_compact(approval, width, palette()).plain();
         let with_always = mcp(LONG_ARGUMENTS, "files");
-        assert_eq!(
-            row(&with_always, 11),
-            "? … [y/a/n]",
-            "a cell of name is the ellipsis"
-        );
-        assert_eq!(
-            row(&with_always, 10),
-            "? [y/a/n]",
-            "no room for a name: the prefix and the tag"
-        );
-        assert_eq!(row(&with_always, 9), "? [y/a/n]");
-        assert_eq!(
-            row(&with_always, 8),
-            "[y/a/n]",
-            "the prefix gives way before the tag does"
-        );
-        assert_eq!(
-            row(&with_always, 7),
-            "[y/a/n]",
-            "seven columns: the narrowest the whole tag fits"
-        );
-        assert_eq!(
-            row(&with_always, 6),
-            "[y/a/…",
-            "below its own width the tag is cut, as any row is"
-        );
         let without = {
             let mut approval = mcp(LONG_ARGUMENTS, "files");
             approval.always = None;
             approval
         };
-        assert_eq!(row(&without, 9), "? … [y/n]");
-        assert_eq!(row(&without, 8), "? [y/n]");
-        assert_eq!(row(&without, 7), "? [y/n]");
-        assert_eq!(row(&without, 6), "[y/n]");
         assert_eq!(
-            row(&without, 5),
-            "[y/n]",
-            "five columns: the narrowest the whole tag fits"
+            row(&with_always, 18),
+            "? …earch [y/a/n/v]",
+            "the narrowest that names the tool, so the narrowest with an always"
         );
-        assert_eq!(row(&without, 4), "[y/…");
+        assert_eq!(
+            row(&with_always, 17),
+            "? …search [y/n/v]",
+            "no always for a name cut shorter than that"
+        );
+        for card in [&with_always, &without] {
+            assert_eq!(row(card, 11), "? … [y/n/v]");
+            assert_eq!(row(card, 10), "? [y/n/v]", "the prefix and the tag");
+            assert_eq!(row(card, 9), "[y/n/v]");
+            assert_eq!(row(card, 7), "[y/n/v]", "the narrowest the whole tag fits");
+            assert_eq!(row(card, 6), "[y/n]", "`v` goes before the answers do");
+            assert_eq!(row(card, 4), "[y/…");
+        }
         for width in 1..=30 {
             let line = approval_compact(&with_always, width, palette());
             assert!(
@@ -1835,7 +2128,7 @@ mod tests {
     fn the_selected_choice_is_bold_and_underlined_and_moves() {
         let mut card = command(true);
         let style_of = |card: &Approval, word: &str| {
-            let row = choices_row(card, 80, palette());
+            let row = choices_row(card, Sight::Named, 80, palette());
             row.spans()
                 .iter()
                 .find(|span| span.text() == word)
@@ -1860,9 +2153,10 @@ mod tests {
             palette().style(Role::Accent),
             "armed bracket settles to the signature ember"
         );
-        card.step(true);
-        card.step(true);
-        card.step(true);
+        let all = card.choices(Sight::Named);
+        card.step(&all, true);
+        card.step(&all, true);
+        card.step(&all, true);
         assert_eq!(
             card.selected,
             Decision::Reject,
@@ -1873,7 +2167,7 @@ mod tests {
             Some(selected),
             "the mark follows"
         );
-        card.step(false);
+        card.step(&all, false);
         assert_eq!(card.selected, Decision::AllowAlways, "left walks back");
     }
 
@@ -1881,7 +2175,7 @@ mod tests {
     fn a_short_screen_gets_one_row() {
         assert_eq!(
             plain(&approval_rows(&command(true), 2, 40, palette())),
-            ["? shell rm -rf target && cargo … [y/a/n]"],
+            ["? shell rm -rf target && carg… [y/a/n/v]"],
             "the one-row form keeps the keys"
         );
         assert!(
@@ -1939,7 +2233,7 @@ mod tests {
         assert!(
             one.len() == 1
                 && one[0].starts_with("? protected: .git write")
-                && one[0].ends_with("[y/n]"),
+                && one[0].ends_with("[y/n/v]"),
             "the one-row form carries the reason and the two keys: {one:?}"
         );
         let ordinary = plain(&approval_rows(&diff(), 12, 60, palette())).join("\n");
@@ -2060,5 +2354,109 @@ mod tests {
                 "{width} columns: each is shown as its visible symbol or the replacement character: {text:?}"
             );
         }
+    }
+
+    const HOOK: &str = "hook `release-guard` asks: this repository is public, so an issue made here is read by everyone; say yes only when the text names no customer and no host";
+
+    fn kinds() -> Vec<(Approval, &'static str)> {
+        let of = |tool: &str, ask: Ask, always: Option<&str>| {
+            Approval::new(9, tool.to_owned(), ask, always.map(str::to_owned), Mono(0))
+        };
+        let issue = || {
+            Ask::Mcp {
+            server: "github".to_owned(),
+            arguments: r#"{"owner":"acme","repo":"parser","title":"error recovery after an unclosed bracket","body":"The lexer stops at the first one."}"#.to_owned(),
+        }
+        };
+        let long = || Ask::Command {
+            command:
+                "cargo build --release && cargo test --workspace --all-targets\ncargo doc --no-deps"
+                    .to_owned(),
+            folder: Some(DEEP.to_owned()),
+        };
+        let change = || {
+            Ask::Diff {
+            path: "crates/parser/src/lexer/recovery.rs".to_owned(),
+            diff: "@@ -12,2 +12,4 @@\n fn parse(src: &str) {\n+    if src.is_empty() {\n+        return Ok(Vec::with_capacity(src.len() / 4 + 16));\n+    }\n-    todo()\n".to_owned(),
+        }
+        };
+        let page = || Ask::Other {
+            summary: "https://example.com/reference/grammar.html".to_owned(),
+        };
+        let tool = Some("any call of this tool");
+        let same = Some("this exact command");
+        let hooked = |card: Approval| card.guarded(Some(HOOK.to_owned()));
+        vec![
+            (of("mcp__github__create_issue", issue(), tool), "issue"),
+            (
+                hooked(of("mcp__github__create_issue", issue(), tool)),
+                "issue",
+            ),
+            (of("shell", long(), same), "cargo"),
+            (hooked(of("shell", long(), None)), "cargo"),
+            (of("edit", change(), None), "ry.rs"),
+            (hooked(of("edit", change(), None)), "ry.rs"),
+            (
+                of("fetch", page(), Some("any page of example.com")),
+                "https",
+            ),
+            (hooked(of("fetch", page(), None)), "https"),
+        ]
+    }
+
+    #[test]
+    fn a_card_of_any_size_says_what_it_asks_about_or_offers_no_always() {
+        for (card, about) in kinds() {
+            for width in 1_u16..=100 {
+                for rows in 1_u16..=24 {
+                    let shown = plain(&approval_rows(&card, rows, width, palette())).join("\n");
+                    let says = shown.contains(about);
+                    let always = shown.contains("/a") || shown.contains(" a al");
+                    assert!(
+                        says || !always,
+                        "{width}x{rows}: an always for what the card does not name:\n{shown}"
+                    );
+                    assert!(
+                        says || width < 28,
+                        "{width}x{rows}: the card does not say what it asks about:\n{shown}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_that_cuts_anything_offers_the_whole_view() {
+        for (card, _) in kinds() {
+            for width in 20_u16..=100 {
+                for rows in 1_u16..=24 {
+                    let shown = plain(&approval_rows(&card, rows, width, palette())).join("\n");
+                    let offers = shown.contains("v shows all")
+                        || shown.contains("v all")
+                        || shown.contains("/v]");
+                    assert!(
+                        offers || (rows > 2 && !shown.contains('…')),
+                        "{width}x{rows}: something is cut and `v` is not offered:\n{shown}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hooks_long_reason_leaves_the_tool_and_its_arguments_on_the_card() {
+        let (card, _) = kinds().remove(1);
+        let rows = plain(&approval_rows(&card, 8, 40, palette()));
+        assert_eq!(rows[0], "╭─ Call github · create_issue?");
+        assert!(rows[1].starts_with("│  hook `release-guard`"), "{rows:?}");
+        assert!(
+            rows.iter().any(|row| row.starts_with("│  $ {\"owner\"")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.ends_with("more lines · v shows all")),
+            "{rows:?}"
+        );
     }
 }

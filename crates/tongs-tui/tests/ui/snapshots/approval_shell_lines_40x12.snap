@@ -7,7 +7,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 │  $ for f in generated/*.rs; do
 │        echo "tidying $f"
 │        sed -i 's/old_name/new_name/g'
-│  … 6 more lines · v shows all
+│  … 7 more lines · v shows all
 ╰─ y allow once   a always   n reject
 
 waiting for your answer 2s ─────────────

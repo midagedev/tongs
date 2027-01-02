@@ -59,25 +59,28 @@ config file). The other servers serve as usual.
 
 **What a call does.** Every MCP call asks, unless the chat's mode or a rule of the config file decides it first
 (`docs/permissions.md`: mode `plan` and a deny rule refuse it before anyone is asked, an allow rule or mode `all` lets
-it through; `edits` is about files, so a call still asks), and the card shows the tool, the arguments as the model sent
+it through unless a hook says to ask; `edits` is about files, so a call still asks), and the card shows the tool, the arguments as the model sent
 them, and the server; `a` covers that one tool of that one server on the branch you are on,
 whatever arguments it is given later, and is kept in the journal's `policy` entries, so a reopened session keeps the
-grants of its active path. The card's head names both (`Call this MCP tool?  files · search`), and the choice says what it covers, `a always allow any call of this tool`, or the line
+grants of its active path. The card's head names both (`Call this MCP tool?  files · search`, `Call files · search?` where that does not
+fit, and a name longer than the row keeps its end after `…`), and the choice says what it covers, `a always allow any call of this tool`, or the line
 `a always allows any call of this tool` above the choices where they do not fit beside it
 (`crates/tongs-tui/tests/ui/snapshots/approval_mcp_40x12.snap`). The arguments the card shows are the head of one
 compact line of at most 2,048 bytes, then `… N more bytes`: a call with longer arguments is approved on that head, and
-the server gets all of them. A card that has to cut its arguments keeps the line `a always allows …`, which says what
+the server gets all of them. A card that shows less than all of it says so with `v shows all`. One that has to cut its arguments keeps the line `a always allows …`, which says what
 `a` covers: an argument row gives way to it while the card has three rows between its head and its choices, and below
-that the card is as every card is, the body first. At one row (`? NAME SUMMARY [y/a/n]`) the choices win: a tool name
+that the card is as every card is, the body first. At one row (`? NAME SUMMARY [y/a/n/v]`) the choices win: a tool name
 too long for the row loses its start and keeps its end (`…search`), since the end is what tells
-two tools of a server apart; a built-in tool's name is cut at its end. Below 9 columns the `? ` goes, and the choices
-are cut only below their own width: seven columns for `[y/a/n]`, five for `[y/n]`
+two tools of a server apart; a built-in tool's name gives way to the command or the path it asks about. A card too small
+to name what it asks about in six cells offers no `a`, and the key does nothing there. Below 10 columns the `? ` goes, and the
+choices are cut only below their own width: seven columns for `[y/n/v]`, five for `[y/n]`
 (`the_one_row_card_keeps_the_tag_down_to_the_width_the_tag_itself_needs` in `crates/tongs-tui/src/approval.rs` pins
 both). After the call is allowed, its row in the transcript reads `SERVER · TOOL` and the arguments (the text alone when there is one, `key: value` pairs when
-there are several), cut with `…` to the width, in the chat that ran it and in a reopened session alike (both make the line with `ShownArguments`;
+there are several), cut with `…` to the width, and a bare `…` where there is no room at all, in the chat that ran it and in a reopened session alike (both make the line with `ShownArguments`;
 `an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed` pins that the text is equal). A control
 character or a bidirectional override in the arguments, a tool's name or a server's name is drawn as its visible symbol
-or U+FFFD, never as itself.
+or U+FFFD, never as itself; in the row, a character of the arguments that draws nothing or turns the text is written by
+its code (`\u{200f}`), and a number, a key and a nested value keep the spelling they were sent in.
 
 **`/mcp`.** One row for each server of the config file: its name, how it stands (`running`, `failed`, `cancelled`,
 `exited`; read when the command is typed, so a server that died says so), how many tools it offers, the tools skipped

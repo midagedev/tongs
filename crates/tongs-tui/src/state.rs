@@ -2065,12 +2065,14 @@ impl State {
             }
         }
         let screen = (self.cols, self.rows);
+        let card_rows = crate::view::plan(self).approval;
         let edit_before = self.editing();
         let (mode, keyed) = mem::take(&mut self.mode).key(
             (key, at),
             &mut self.tree,
             &self.inspect,
             screen,
+            card_rows,
             self.palette,
         );
         self.mode = mode;
@@ -3291,6 +3293,52 @@ mod tests {
     }
 
     #[test]
+    fn a_card_too_small_to_name_what_it_asks_about_takes_no_always() {
+        let asked = |cols, rows| {
+            let mut s = state(cols, rows);
+            type_text(&mut s, "run");
+            enter(&mut s);
+            event(
+                &mut s,
+                UiEvent::ApprovalRequested {
+                    id: 7,
+                    tool: "mcp__github__create_issue".to_owned(),
+                    ask: Ask::Mcp {
+                        server: "github".to_owned(),
+                        arguments: "{}".to_owned(),
+                    },
+                    always: Some("any call of this tool".to_owned()),
+                    guard: None,
+                },
+            );
+            at(&mut s, crate::approval::ARM_MS);
+            s
+        };
+        let always = |mut s: State| reduce(&mut s, Msg::Key(Key::char('a')));
+        assert!(
+            always(asked(9, 12)).is_empty(),
+            "nothing on it says the tool"
+        );
+        assert_eq!(
+            always(asked(40, 5)).len(),
+            1,
+            "the smallest usual card names the tool, so always is there"
+        );
+        let mut walked = asked(9, 12);
+        reduce(&mut walked, Msg::Key(Key::plain(KeyCode::Right)));
+        assert!(
+            !matches!(
+                reduce(&mut walked, Msg::Key(Key::plain(KeyCode::Enter))).as_slice(),
+                [Effect::Decide {
+                    decision: Decision::AllowAlways,
+                    ..
+                }]
+            ),
+            "nor can it be walked to"
+        );
+    }
+
+    #[test]
     fn a_chord_on_an_armed_card_decides_nothing() {
         let mut s = state(60, 12);
         type_text(&mut s, "run");
@@ -4418,8 +4466,8 @@ mod tests {
             "the last row is the composer: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("? shell")),
-            "the approval card shrinks to one row but stays: {rows:?}"
+            rows.iter().any(|r| r.starts_with("? rm -rf")),
+            "the approval card shrinks to one row, which names the command: {rows:?}"
         );
         assert!(
             rows.iter().any(|r| r.contains("your answer 0s")),

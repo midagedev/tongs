@@ -721,6 +721,7 @@ impl Activity {
         tree: &mut TreeModel,
         inspect: &InspectLog,
         screen: (u16, u16),
+        card_rows: u16,
         palette: Palette,
     ) -> (Activity, Keyed) {
         let (key, _) = typed;
@@ -735,7 +736,7 @@ impl Activity {
                 (Activity::Free { stage, overlay }, keyed)
             }
             Activity::Deciding { mut card, mut view } => {
-                match card.respond(&mut view, typed, screen, palette) {
+                match card.respond(&mut view, typed, screen, card_rows, palette) {
                     Response::Kept => (
                         Activity::Deciding { card, view },
                         Keyed::Effects(Vec::new()),
@@ -1059,6 +1060,7 @@ impl Mode {
         tree: &mut TreeModel,
         inspect: &InspectLog,
         screen: (u16, u16),
+        card_rows: u16,
         palette: Palette,
     ) -> (Mode, Keyed) {
         let (key, _) = typed;
@@ -1077,8 +1079,8 @@ impl Mode {
                 },
             },
             Mode::Running(mut run) => {
-                let (activity, keyed) =
-                    mem::take(&mut run.activity).key(typed, tree, inspect, screen, palette);
+                let (activity, keyed) = mem::take(&mut run.activity)
+                    .key(typed, tree, inspect, screen, card_rows, palette);
                 run.activity = activity;
                 (Mode::Running(run), keyed)
             }
@@ -1468,6 +1470,7 @@ mod tests {
             &mut TreeModel::default(),
             &InspectLog::default(),
             (80, 24),
+            10,
             palette,
         )
     }
