@@ -66,7 +66,7 @@ python3 tools/explore/chat.py --binary PATH --order 'idle: say term' --pace fast
 
 - **Places**: before the answer, in a thought, in the text, in a call, on an approval card (as soon as it shows, and once it takes
   keys), while a command runs, in the wait after a 503, after a cut connection, as the answer ends, at rest, in `/compact`.
-- **Acts**: a message, a pasted one of two lines, a `!` line, a draft; Esc, Ctrl-C, Up, `y`, `n`, Shift-Tab, Ctrl-B; `/new`,
+- **Acts**: a message, a pasted one of two lines, a `!` line, a draft; `esc`, `ctrl+c`, `↑`, `y`, `n`, `shift+tab`, `ctrl+b`; `/new`,
   `/compact`, `/tree`, the session list, `/inspect`; a smaller window; and as the last act a quit, SIGTERM, SIGHUP, SIGKILL or a
   terminal that goes away. Two or more acts are typed twice: each after the screen has answered the one before (`slow`), and at once (`fast`).
 - **After the acts** the chat is brought to rest, what the composer holds is sent, one more message is sent, the chat is quit, and the
@@ -78,20 +78,20 @@ python3 tools/explore/chat.py --binary PATH --order 'idle: say term' --pace fast
 
 Not in it: the words and colours of a screen, Markdown, the editor, the prompt search, `/model`, a changed scheme, how another
 terminal wraps lines again after a resize (the script's own does not). Left out of the rules: an answer
-drawn twice after a resize; the order of the texts once Up is used, and a draft that Up put an earlier prompt over (Down brings it back);
-processes left by SIGKILL; what was typed and not yet sent when the chat is ended. One thing is known: where a Ctrl-C byte and a
+drawn twice after a resize; the order of the texts once `↑` is used, and a draft that `↑` put an earlier prompt over (`↓` brings it back);
+processes left by SIGKILL; what was typed and not yet sent when the chat is ended. One thing is known: where a `ctrl+c` byte and a
 signal that ends the chat arrive within microseconds, the kernel can throw away the last output, the sequences that give the
-terminal back with it (8 and 9 of 600 such runs in two orders). Ctrl-C again and again, 2, 10 or 33 ms apart, until the chat was gone never did
+terminal back with it (8 and 9 of 600 such runs in two orders). `ctrl+c` again and again, 2, 10 or 33 ms apart, until the chat was gone never did
 (2,400 runs; both aarch64 Linux, 2027-01-01).
 
 ### The chat's controller, in the process
 
 `chat.py` cannot aim at an instant between two events. `crates/tongs-cli/src/chat/controller/tests/orders.rs` can: it is a unit test that puts events into the
-chat's controller itself, in every order. The person sends a message or a `!` line, types, presses Enter, Esc, Ctrl-C, Ctrl-D or Up, asks for `/compact`, `/new` or `/model`, goes to another turn in the tree, retries it or edits its message, opens another session, and allows a command; a signal comes;
+chat's controller itself, in every order. The person sends a message or a `!` line, types, presses `enter`, `esc`, `ctrl+c`, `ctrl+d` or `↑`, asks for `/compact`, `/new` or `/model`, goes to another turn in the tree, retries it or edits its message, opens another session, and allows a command; a signal comes;
 the runtime starts the work, makes or refuses the branch, opens the session or does not, takes the message into the session, asks for an approval, ends the run, returns, fails, or is dropped. After every event: one piece of work at most is out, and the chat and its
-screen know whether it runs; Esc, at most four times, stops it. In the end: every text was sent once, stands in the composer, was cleared by Ctrl-C or by an Esc that gives up an edit, or a row says that it was not sent; and the chat quits.
+screen know whether it runs; `esc`, at most four times, stops it. In the end: every text was sent once, stands in the composer, was cleared by `ctrl+c` or by an `esc` that gives up an edit, or a row says that it was not sent; and the chat quits.
 
-`cargo test` runs the orders of up to two acts of a person, and of three where they are a message, a `!` line, Esc, Ctrl-C, Ctrl-D, `/new` or a signal, with every step of the
+`cargo test` runs the orders of up to two acts of a person, and of three where they are a message, a `!` line, `esc`, `ctrl+c`, `ctrl+d`, `/new` or a signal, with every step of the
 runtime between them. All acts, three of them, and two beside a letter or a job, on a release candidate (1,472,744 orders, 133 s on 20 cores of aarch64, 2027-01-02; `TONGS_ORDERS=4` in front plays four, which nobody has timed):
 
 ```
@@ -119,7 +119,7 @@ Not in it: colours and link targets, a resize while text comes, fewer than 4 ope
 
 ### The composer's keys
 
-`crates/tongs-tui/src/state/tests/keys.rs` puts 32 acts at the composer into every order: words typed, Korean letter by letter, a paste, a command, a `!` line, an `@` word, the editing keys, undo and redo, Up and Down, the history
+`crates/tongs-tui/src/state/tests/keys.rs` puts 32 acts at the composer into every order: words typed, Korean letter by letter, a paste, a command, a `!` line, an `@` word, the editing keys, undo and redo, `↑` and `↓`, the history
 search, the editor, the two menus, a run that ends or is stopped, the earlier prompts and the file list arriving, and a narrower screen. The rules, after each order:
 
 - a word that was typed is in the composer, under a recalled prompt or a search, in the queue, or sent; where the last key takes words away, undo has it
@@ -278,14 +278,14 @@ after 5 s, whatever its timeout, and did not say so. `/hooks trust` with a wrong
 
 The orders of the controller found five more. Where the chat ended, a message that waited for the turn was not said to be unsent; one sent while a `!` line was being stopped was
 drawn as sent and thrown away; and what was typed while `/new` ran was gone. Where a run had ended but not returned, and returned with an error, the next message ran on a screen that
-looked idle, where Esc stopped nothing; and a message stopped there was not said to be out of the session.
+looked idle, where `esc` stopped nothing; and a message stopped there was not said to be out of the session.
 
 With the tree and the list of sessions in the orders it found three more: a draft was gone once an earlier message was chosen for an edit; an edited message whose branch
 was refused was not said to be unsent; and what was typed while a move was out was gone when the chat ended before the move did.
 
 The pieces of Markdown, and the review of them, found four in how a long answer is drawn while it comes: a list numbered `1.` throughout began again at 1, blanks or a closing mark at the end of a paragraph became a row
 of their own before code, a table or a title, CRLF in code drew an empty row, and the underline of a title stayed under it as a row. It also found that a table on a narrow screen, drawn with its cells one under another, cut the long ones.
-The composer's keys found one: a draft under a prompt brought back by Up was lost, past undo, when that prompt was changed or sent.
+The composer's keys found one: a draft under a prompt brought back by `↑` was lost, past undo, when that prompt was changed or sent.
 
 ## What a clean run does not show
 

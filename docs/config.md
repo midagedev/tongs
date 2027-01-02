@@ -28,7 +28,7 @@ A file that changes how a run is bounded and what the chat shows:
   // before a turn ends, run the project's own checks for the files they name
   "stop_checks": [ { "name": "check", "command": "cargo check", "when": "**/*.rs" } ],
   "show": {
-    // the end-of-turn line says how long the turn took and how fast the first token came, and no more
+    // the end-of-turn line says how long the turn took and how long the first token took, and no more
     "speed": ["first_token"],
     "meter": false,
     "splash": false
@@ -231,10 +231,10 @@ thought that was always shown, `true` in an older file).
 
 | key | what it removes when it is off | what it never removes |
 |---|---|---|
-| `speed` | the parts of the speed figures after `done in` on the end-of-turn line and in the summary of `tongs run`: `off` leaves `done in 17s`; a list keeps the parts it names | the time itself; `/stats` and `--json` carry every figure whatever this says |
+| `speed` | the parts of the speed figures after `done in` on the end-of-turn line and in the summary of `tongs run`: `off` leaves `done in 17s`; a list keeps the parts it names, and the chat's line has the first token's time only where a list names it | the time itself; `/stats` and `--json` carry every figure whatever this says |
 | `meter` | the reuse meter row after a turn; off is the default | the share kept, on the status line; a turn whose reuse fell below the floor the engine promised is drawn as `missed` whatever this says, and the row that reads a move of the conversation |
-| `thinking` | the model's reasoning: `full` (the default) draws its text as it arrives, in dim rows under a head row (`· thinking 12s`), and folds it to one summary row (`· thought for 3s`) when it ends, `^E` keeping every row in the scrollback; `line` is one row a thought; `off` none | the answer; the elapsed time on the status rule keeps counting; the whole of every thought is in `/inspect` |
-| `notes` | the dim `note:` rows that say what tongs told the model | the model is still told: a note is journaled whether it is drawn or not |
+| `thinking` | the model's reasoning: `full` (the default) draws its text as it arrives, in dim rows under a head row (`· thinking 12s`), and folds it to one summary row (`· thought for 3s`) when it ends, `ctrl+e` keeping every row in the scrollback; `line` is one row a thought; `off` none | the answer; the elapsed time on the status rule keeps counting; the whole of every thought is in `/inspect` |
+| `notes` | the dim `note:` rows that say what tongs told the model (the place it works in has no row: it is in `/inspect`) | the model is still told: a note is journaled whether it is drawn or not |
 | `splash` | the drawing that opens a chat: it opens with the one-row header instead | the header |
 | `eyes` | Gleed's eyes at the left of the status rule: the rule is drawn as a narrow terminal's is, its words from the first cell, at every width | the words, and the rule's own glow |
 | `endpoint` | the line, at the start of a chat or `tongs run PROMPT` and after a move to another engine, that says the engine is not on this machine (`SECURITY.md` says how an address is told) | the engine is still sent the conversation; nothing is said for an engine on this machine either way |
@@ -495,9 +495,9 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 
 | key | what it is |
 |---|---|
-| `speed` | `all` (the default), `off`, or a list of `decode`, `prompt` and `first_token`: which parts of the speed figures stand after `done in` on the end-of-turn line and in the summary of `tongs run`; `/stats` and `--json` always carry every figure |
+| `speed` | `all` (the default), `off`, or a list of `decode`, `prompt` and `first_token`: which parts of the speed figures stand after `done in` on the end-of-turn line and in the summary of `tongs run` (the chat's line has the first token's time only where a list names it); `/stats` and `--json` always carry every figure |
 | `meter` | `true` or `false` (the default): the reuse meter row after every turn; the status line has the share kept either way, and a turn whose reuse fell below the floor is drawn whatever this says |
-| `thinking` | `full` (the default), `line` or `off` (`true` and `false` in a file written before `full` existed are `line` and `off`): the model's reasoning, whole while it is thought and one summary row (`thought for 3s`) in the scrollback after, all its rows if `^E` opened them; one row a thought; or none. `/thinking` moves to the next for this chat only |
+| `thinking` | `full` (the default), `line` or `off` (`true` and `false` in a file written before `full` existed are `line` and `off`): the model's reasoning, whole while it is thought and one summary row (`thought for 3s`) in the scrollback after, all its rows if `ctrl+e` opened them; one row a thought; or none. `/thinking` moves to the next for this chat only |
 | `notes` | `true` (the default) or `false`: the dim rows that say what tongs told the model |
 | `splash` | `true` (the default) or `false`: the drawing that opens a chat; `false` opens it with the one-row header |
 | `eyes` | `true` (the default) or `false`: Gleed's eyes at the left of the status rule; `false` draws the rule as a narrow terminal has it, the words from its first cell |
@@ -644,7 +644,7 @@ Each key maps to an array of at most 16 hook objects, run sequentially in config
   device attributes `CSI c`) and waits for the answer at most this long. The device answer ends the wait at once: a
   terminal that has the protocol sends its flags first, and one that has not sends only the device answer. A terminal
   that has said nothing when the time is up is read as one without the protocol, whose keys are the legacy ones
-  (Ctrl-J adds a line, where Shift-Enter does with the protocol). The number is a choice, not a measurement: raise it
+  (`ctrl+j` adds a line, where `shift+enter` does with the protocol). The number is a choice, not a measurement: raise it
   for a slow link (a phone under ssh), lower it for a terminal that never answers. `off` asks nothing and writes
   nothing to the terminal before the first frame. Keys typed while the question waits are kept and read in order;
   bytes of an answer cut by the time are dropped and never reach the input. Another value is refused by key path.
@@ -676,7 +676,7 @@ Each key maps to an array of at most 16 hook objects, run sequentially in config
   A `context` in the file is your own word, except above what the server loaded: then the start is one warning with
   both numbers (and for Ollama the server setting to change), and tongs plans against the loaded number, which is the
   one the server refuses requests over. A `context` below the loaded number stands, and the chat names both.
-  Where the server names no loaded window, the start says so once and the file's number stands. The window lets the status line show the share of the
+  Where the server names no loaded window, the start says so once, with what to set, and the file's number stands. The window lets the status line show the share of the
   window the last prompt took, and it is what makes automatic compaction possible. `compact_at` is the percent of that
   window (1 to 99) at which the chat compacts by itself between turns, or `"off"`; with none written it is 75. A run, in
   the chat and in `tongs run PROMPT`, also compacts its own tool loop between two rounds at the same line

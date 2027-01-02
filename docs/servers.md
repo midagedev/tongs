@@ -98,8 +98,9 @@ says; tongs does not start or stop one.
   kept for the engine (its address and model) in the state directory, where `tongs doctor --save` keeps its facts, so no
   later start probes again:
   - **2xx:** the server did not refuse the field, which gives no sign it read it (a server may accept and ignore an unknown
-    field). Each request asks for the budget via that field from then on, and the start states only what tongs did and that
-    the 2xx gave no sign it was read (`thinking_budget_asked: 4096 (medium, 2xx unconfirmed)`). Set
+    field). Each request asks for the budget via that field from then on, and tongs states only what it did and that
+    the 2xx gave no sign it was read (`thinking_budget_asked: 4096 (medium, 2xx unconfirmed)`): in a chat the last
+    line of `/config`, in `tongs run` a line on standard error. Set
     `budget_field` in the engine's entry if the server reads another name.
   - **400 or 422:** the server refused the field. Nothing is sent, the refusal is kept as the fact `refused`, and the start
     says so once (`thinking_budget_refused: …`). An `--effort low|medium|…` is then refused naming why. `tongs doctor
@@ -113,7 +114,7 @@ says; tongs does not start or stop one.
   requests have (the bullet on a server that says "not now", below): after 1, 2, 4, 8 and 16 seconds and for a `429` once
   more after 30, or after the server's `Retry-After`, the last time within 75 seconds, and each is given 10. `tongs run`
   says each wait on standard error (`rate limited · retry 1 of 6 in 1s`; not with `--json` or `--quiet`) and `tongs chat`
-  on one line before it opens, and Ctrl-C ends it at once. A `--timeout` then counts from this
+  on one line before it opens, and `ctrl+c` ends it at once. A `--timeout` then counts from this
   question: a wait that the time left cannot hold is not begun, and a server still silent at its end is exit 81. The effort
   is never dropped: where the server settled nothing, the start ends before its first turn as `effort_unsettled`, naming
   what it answered, exit 75 (69 when it is gone or the quota is spent); after a 401, 403 or 404 it ends as
@@ -138,9 +139,9 @@ says; tongs does not start or stop one.
 - **A server that is not ready** is named by what it is doing, with its own next step, never by a bare status. While
   it loads its model (`llama-server` and `bloomery-serve` answer 503 `unavailable_error` "Loading model" until it is
   loaded), `tongs chat` shows one live line, `tongs: ADDRESS is loading the model · 48 s`, and opens by itself when the
-  server is ready; Ctrl-C (exit 130) or Ctrl-D (exit 0) stops waiting, since the chat has not taken the terminal yet,
-  and the line says so (`(^C or ^D quits)`) when the terminal is wide enough. On Windows there is no Ctrl-D watcher, and
-  the line says `(^C quits)`. When the server's 503 body names a step or counts bytes (`bloomery-serve` does: `phase`,
+  server is ready; `ctrl+c` (exit 130) or `ctrl+d` (exit 0) stops waiting, since the chat has not taken the terminal yet,
+  and the line says so (`(ctrl+c or ctrl+d quits)`) when the terminal is wide enough, else `(ctrl+c quits)`. On Windows there is no `ctrl+d` watcher, and
+  the line says `(ctrl+c quits)`. When the server's 503 body names a step or counts bytes (`bloomery-serve` does: `phase`,
   `bytes_done`, `bytes_total`), the line adds them (`· 48 s · load 12.5 of 31.4 GB`); the server's words are written out
   (no control character reaches the terminal), a count past its total reads as the total, and a narrow terminal drops the
   way out first, then the bytes. A line typed while it waits is kept and is the composer's when the chat opens. `tongs run` says it once on
@@ -196,7 +197,7 @@ says; tongs does not start or stop one.
   retries made and those that still fit) in the chat's status row, one
   line on stderr in `tongs run` (`--quiet` hides it), a `waiting` event of `kind` `retry` in `--json`, and `retries`
   and `retry_wait_ms` in the `result`. The retried request is byte for byte the first, so the cache prefix and the
-  journal are what they would have been without the wait; `--timeout` counts the waits, and Esc, Ctrl-C or a signal ends
+  journal are what they would have been without the wait; `--timeout` counts the waits, and `esc`, `ctrl+c` or a signal ends
   one at once. When the retries run out the run ends `rate_limited` (429 request-rate, 529) or `engine_unavailable` (the
   rest), exit 75, with the server's own message and the next step; a `Retry-After` over 60 seconds is not waited for,
   and the run says how long the server asked.
@@ -258,7 +259,7 @@ server neither; tongs reads the number with the rest of `/props` and never tries
   digest, and not to the count route (`/chat/completions/input_tokens`); a server that declares no `cache_release` gets
   the same bytes as before, so the wire version is unchanged.
 - **One `POST /cache/release` with `{"cache_key":"…"}`** when the session is done with: at the end of every
-  `tongs run PROMPT` (an answer, an error, `--timeout`, Ctrl-C or SIGTERM, or any failure once the session is open),
+  `tongs run PROMPT` (an answer, an error, `--timeout`, `ctrl+c` or SIGTERM, or any failure once the session is open),
   after its jobs are stopped, and in `tongs chat` on quit, `/new` and opening another session when the engine's entry
   says `cache_release = "end"` ([config.md](config.md#every-key); off by default, so `tongs chat -c` finds the cache
   warm).
@@ -281,7 +282,7 @@ not parse says `unreadable: ...` for that section only. Nothing is invented: a f
 Every string the server sent is written out before it is printed (a control character shows as `\u{1b}`), and a row
 is cut to 80 display columns with `…`.
 
-The routes are asked at the same time under one bound of 10 seconds, and Ctrl-C ends a reading at once. A route that
+The routes are asked at the same time under one bound of 10 seconds, and `ctrl+c` ends a reading at once. A route that
 answered 404 or 501 is not asked again by a later `/server` or watch tick of the same engine. The two Ollama routes
 are asked only when `/props` did not answer: `/api/version` first, once, and `/api/ps` only if it answers.
 
@@ -348,7 +349,7 @@ cache
 "unreadable" | "unreachable", ...}` with `data` when it answered, `status` when it refused and `detail` when it could not
 be read. The `data` keys are the server's own field names (above); a list that held entries without an `id` carries an
 `unreadable` count, and `metrics` carries `series` (every series by its full name and labels), `unreadable_lines` and
-`cut_at_lines`. `--watch SECONDS` (1 or more) reprints the reading every SECONDS seconds until interrupted (Ctrl-C exits
+`cut_at_lines`. `--watch SECONDS` (1 or more) reprints the reading every SECONDS seconds until interrupted (`ctrl+c` exits
 130).
 
 Exit codes follow `tongs doctor` (`docs/doctor.md`): 69 when no route could be reached, else the code of the first

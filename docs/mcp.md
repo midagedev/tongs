@@ -31,15 +31,15 @@ different list later, changes nothing of it. `--no-mcp` starts none and says not
 it starts no server either, and `/mcp` names the flag.
 
 **While they start.** The terminal is not taken yet, so one plain line on the screen names the servers:
-`tongs: starting MCP servers: files, notes (Ctrl-C cancels them)`, never wider than the terminal. It is erased when the
+`tongs: starting MCP servers: files, notes (ctrl+c cancels them)`, never wider than the terminal. It is erased when the
 start ends. The terminal is not the chat's yet, so it is cooked: what is typed meanwhile is echoed after that line and
-waits in the terminal's input, and the chat reads it as keys once it opens, so it is in the composer as typed. An Enter
-among those keys arrives as a line break in the composer (`^J`), never as the key that sends, so nothing is sent without a
+waits in the terminal's input, and the chat reads it as keys once it opens, so it is in the composer as typed. An `enter`
+among those keys arrives as a line break in the composer (`ctrl+j`), never as the key that sends, so nothing is sent without a
 look; its echo moves the cursor off the start line, which the erase then leaves on the screen with what was typed after
-it. The first Ctrl-C
+it. The first `ctrl+c`
 cancels the starts under way: each one is reported by name (`mcp_start_failed: NAME: mcp_start_cancelled: …`) and the
 chat opens without them. A second signal, and a first SIGTERM, SIGHUP or SIGQUIT, end the chat with that signal's exit; the
-servers still starting are ended first. Esc is not a cancel there: no key is read before the terminal is taken. A start
+servers still starting are ended first. `esc` is not a cancel there: no key is read before the terminal is taken. A start
 that takes longer than the start timeout fails as `mcp_start_timeout`. A signal that comes while the chat connects to the
 engine, before any server starts, ends the chat with its exit: the signals are listened for from the first line of the
 chat's work, and the connect is one of the things a signal ends.
@@ -116,7 +116,7 @@ input is closed and each is waited for; the ones that are not gone get SIGTERM a
 The first wait is over before the grace when the server is gone, and when its process has exited while something the
 server started holds its output open (a helper that inherited the pipe): the exit is seen as it happens, and the SIGTERM
 follows at once instead of after the grace ("Ending a server whose helper holds its output" below). The line `tongs:
-ending MCP servers: NAME (Ctrl-C ends them at once)` is written on the terminal the chat gave back when the first step
+ending MCP servers: NAME (ctrl+c ends them at once)` is written on the terminal the chat gave back when the first step
 left a server that is not gone: it names each server whose process is still running once that step's grace ran out on
 it, and each whose process exited while something it started holds its output open (there the line is on the screen for
 only the moment the second step takes). A server that is gone at its input's close never makes it. The signals are still
@@ -326,7 +326,7 @@ not answer `initialize` at all cannot be told from a hung one without speaking 2
 
 ## Known gaps
 
-- **The echo of an Enter typed while servers start is not tested.** Its echo moves the cursor off the start line, which
+- **The echo of an `enter` typed while servers start is not tested.** Its echo moves the cursor off the start line, which
   the erase then leaves on the screen with what was typed after it (see "While they start"). The rest of that section is
   tested, in `chat_pty`.
 - **No pty test drives an error the chat ends with.** It needs a terminal that fails in the middle of a chat, and the

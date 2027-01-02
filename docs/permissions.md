@@ -96,9 +96,9 @@ and gets back one line of counts, so its plan lists no effect. It is neither mor
 
 ## Switching
 
-- **Shift-Tab** cycles `ask`, `edits`, `plan`, `ask`. It never enters `all`; from `all` it goes to `ask`. It is the
-  chat's key, not the composer's: with the `@` row or the history search (Ctrl-R) open it still moves the mode and
-  changes nothing of the row, the search or the text (plain Tab still writes the picked path).
+- **`shift+tab`** cycles `ask`, `edits`, `plan`, `ask`. It never enters `all`; from `all` it goes to `ask`. It is the
+  chat's key, not the composer's: with the `@` row or the history search (`ctrl+r`) open it still moves the mode and
+  changes nothing of the row, the search or the text (plain `tab` still writes the picked path).
 - **`/mode NAME`** sets any of the four. `/mode` alone lists them and marks the one in force.
 - **`--mode MODE` at start (command-line flag only):** `tongs chat --mode <ask|edits|plan|all>` starts the chat in that
   mode (`--no-tools` excludes `--mode`). The config file has no `mode` key and cannot set a starting mode. On a
@@ -107,16 +107,17 @@ and gets back one line of counts, so its plan lists no effect. It is neither mor
   is refused with a row that names `--allow-all` as the way out, and `--mode all` is refused before the chat starts (exit 64). `--allow-all` alone
   only permits the choice: without `--mode`, a new chat still starts in `ask`, and the config file cannot permit `all`.
   Starting with `tongs chat --allow-all --mode all` opens directly in `all`, shows `mode all` on the first frame, and
-  records the mode in the journal before the first judged call. A session opened inside a running chat (Ctrl-O, `/new`)
+  records the mode in the journal before the first judged call. A session opened inside a running chat (`ctrl+o`, `/new`)
   keeps the mode the chat is in. One session is the exception when `--mode` is not given: a session that was left in
   `all` and is reopened (`--session`, `-c`) in a chat started with `--allow-all` is in `all` again, and the chat says so
   (a start row). Without the flag it comes back in `ask` (`mode_downgraded`).
-- **The status line always says the mode, in words.** It is the right end of the rule above the composer: `mode ask`,
-  or the word alone (`ask`) on a row narrower than 40 cells. On a narrow row the mode word comes first, the words at
-  the left are cut to fit beside it, and the breadcrumb takes what is left. The one exception is an approval card's
+- **The screen always says the mode, in words.** It stands beside the model on the row under the composer: `ask`, `edits`, `plan`,
+  and `mode all` with `all` bold and in the warning colour. Where that row has no room for it, or the terminal is under eight rows and has no
+  such row, it is the right end of the rule above the composer: `mode ask`, or the word alone (`ask`) on a row narrower than 40 cells. There the
+  mode word comes first, the words at the left are cut to fit beside it, and the breadcrumb takes what is left. The one exception is an approval card's
   question, when the terminal is too short for the card and the question is on that row: the question is read whole
-  and the mode word gives way. The model's name is on the hint row, so it never competes with the mode.
-- **A chat with no tools** (`--no-tools`) has no mode: the status line shows none, Shift-Tab rings the bell and
+  and the mode word gives way.
+- **A chat with no tools** (`--no-tools`) has no mode: the screen shows none, `shift+tab` rings the bell and
   `/mode` says so. The rows about a wide work folder (`work_folder_is_home`, `work_folder_is_root`) are about what mode
   `edits` writes unasked, so such a chat shows none.
 - **A switch applies from the next call.** A call already running is not touched, and an approval card already open
@@ -127,14 +128,14 @@ and gets back one line of counts, so its plan lists no effect. It is neither mor
 A switch is a `policy` entry of the session's journal, `{"mode":{"mode":"plan"}}`, written when the mode differs from
 the last one recorded.
 
-- **At the switch.** Shift-Tab and `/mode` write the entry into the session on screen at once, when nothing holds the
+- **At the switch.** `shift+tab` and `/mode` write the entry into the session on screen at once, when nothing holds the
   session. While a run or a move holds it the switch waits and is written when that ends. What you type while the entry
   is written waits for it (a few milliseconds) and goes on.
 - **At the quit.** A chat that is quit while a switch waits writes it before it ends: the quit stops the run, the run's
   end starts the entry, and the chat ends when the entry has been written. The write has the grace a move has, so a
   chat does not hang on it.
 - **Before the first call a session judges.** A session that comes on screen under a mode other than its record (one
-  opened with Ctrl-O or `/new` in a chat in `edits`, say) gets its entry before the first call judged in it, so the
+  opened with `ctrl+o` or `/new` in a chat in `edits`, say) gets its entry before the first call judged in it, so the
   journal says which mode every call ran under.
 - **If the entry cannot be written** the switch still holds for this chat, and a row says so by name
   (`mode_not_recorded`: a session reopened later may start in the mode it had before). A chat that ends says it on the
@@ -147,12 +148,12 @@ Which mode a session is in when it opens:
 
 - **The session the chat starts with** (`--session ID`, `-c`) is put back in the mode it was left in unless `--mode`
   overrides it, and a row says so
-  when that is not `ask` (a dim row, not a refusal: `this session was left in mode edits and is in it again — Shift-Tab or
+  when that is not `ask` (a dim row, not a refusal: `this session was left in mode edits and is in it again — shift+tab or
   /mode changes it`). A session left in
   `all` is in `all` only if this chat was started with `--allow-all`; otherwise it is in `ask` with a row
   (`mode_downgraded`). The downgrade is not a switch and nothing is written for it: a call judged in that chat writes
   `ask`, and a chat with no call leaves the journal at `all`, which `--allow-all` brings back.
-- **A session opened inside the running chat** (Ctrl-O, `/new`, a branch move) keeps the chat's current mode, whatever
+- **A session opened inside the running chat** (`ctrl+o`, `/new`, a branch move) keeps the chat's current mode, whatever
   that session recorded, and gets its record by the rule above.
 - **A session that never recorded a mode** goes on in the mode the chat is in. A tongs built before modes does not know
   the entry and refuses such a journal as it refuses any policy event it does not know.
@@ -492,8 +493,8 @@ run unconfined; …`), and the commands run unconfined: you did not ask for the 
 work, and it is not hidden either. **With `work-folder` set by name**, in the file or by the flag, nothing runs
 unconfined: the chat starts, the start line names the reason, and every `shell` call of the model returns the named error
 (`… commands cannot run in this chat, use the file tools instead and tell the user`) and starts nothing. The two are
-different states of the session, never a switch. Both are on the status rule too, beside the mode word (`no sandbox:
-sandbox_kernel_too_old · mode ask`, or `sandbox refused: sandbox_kernel_too_old · mode ask`); on a row too narrow for both, the
+different states of the session, never a switch. Both are on the status rule too (`no sandbox:
+sandbox_kernel_too_old`, or `sandbox refused: sandbox_kernel_too_old`); where the mode is on that rule as well and there is no room for both, the
 sandbox's words stay and the mode word goes. A `tongs run PROMPT` takes the same two cases: with the key unset it says the
 state on stderr and goes on unconfined; with `work-folder` set by name it ends before its first request with exit 78,
 since a run that started would only refuse every `shell` call. A sandbox applied to one command that cannot be set up (the work folder

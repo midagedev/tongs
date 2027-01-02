@@ -11,7 +11,7 @@ STATE/sessions/ID/logs/shell-N.log the whole output of a shell call whose result
 STATE/sessions/history/           the prompt history, a file for each work folder
 STATE/memory/user.md              the notes for every folder (plain text, yours to edit)
 STATE/memory/projects/KEY.md      the notes of one work folder; KEY names the folder as its prompt history's does
-STATE/tmp/                        the files of your editor while Ctrl-G or /edit has it
+STATE/tmp/                        the files of your editor while ctrl+g or /edit has it
 ```
 
 - The journal is the truth: every request is made from it, a branch is a path in it, and `tongs chat --session ID`
