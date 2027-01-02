@@ -51,7 +51,7 @@ look, other), a row each, with the key that does the same at the right.
 - `/model` lists the engines of the config file as a menu, each with its model and host, and `in use` at the one the chat is
   on. Where the file names one engine or none, or while a turn runs, it is a row: the model and engine the header names, then `(config: NAME)` when the chat is on an engine of the config
   file (`--engine NAME`, or the file's `default`, or the one a switch moved it to; a chat started with an address alone
-  names none).
+  names none), then the engines of the config file by name where it has more than one.
 - `/model NAME` switches the chat to engine `NAME` of the config file, between turns, and the session goes on there with
   its whole history:
   - **What it does.** The chat connects to the engine (the same connect a start makes, bounded as it is), then moves the
