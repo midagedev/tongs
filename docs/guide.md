@@ -257,9 +257,9 @@ directory asks in `ask` and `edits`. A mode is not a sandbox (section 13). `docs
 
 ```
 › /mode
-  mode  what a rule or an earlier "always" allows is not asked
-  ▸ ask    reads files here; asks for everything else  in use
-    edits  edits files here too; asks for commands, MCP calls, the rest
+  mode  a rule, a hook or an earlier "always" can change this
+  ▸ ask    reads here; asks for edits, commands, MCP, outside  in use
+    edits  edits here; asks for commands, MCP, outside, protected paths
     plan   reads only, changes nothing
 ```
 

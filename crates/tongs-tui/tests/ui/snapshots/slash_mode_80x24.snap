@@ -7,9 +7,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser
 
-  mode  what a rule or an earlier "always" allows is not asked
-    ask    reads files here; asks for everything else
-  ▸ edits  edits files here too; asks for commands, MCP calls, the rest  in use
+  mode  a rule, a hook or an earlier "always" can change this
+    ask    reads here; asks for edits, commands, MCP, outside
+  ▸ edits  edits here; asks for commands, MCP, outside, protected paths  in use
     plan   reads only, changes nothing
     all    asks only about a frozen path or when a hook says so
 
@@ -36,8 +36,8 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 6: [2..6) bold [6..62) ash
- 7: [2..4) accent+bold [9..53) ash
+ 6: [2..6) bold [6..61) ash
+ 7: [2..4) accent+bold [9..61) ash
  8: [0..2) bg:selected [2..4) accent+bg:selected+bold [4..9) bg:selected+bold [9..71) ash+bg:selected [71..73) bg:selected [73..79) accent+bg:selected+bold [79..80) bg:selected
  9: [2..4) accent+bold [9..38) ash
 10: [2..4) accent+bold [9..63) ash
@@ -53,8 +53,8 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 6: [2..6) bold [6..62) ash
- 7: [2..4) accent+bold [9..53) ash
+ 6: [2..6) bold [6..61) ash
+ 7: [2..4) accent+bold [9..61) ash
  8: [0..2) bg:selected [2..4) accent+bg:selected+bold [4..9) bg:selected+bold [9..71) ash+bg:selected [71..73) bg:selected [73..79) accent+bg:selected+bold [79..80) bg:selected
  9: [2..4) accent+bold [9..38) ash
 10: [2..4) accent+bold [9..63) ash
