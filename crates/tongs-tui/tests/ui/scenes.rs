@@ -1116,7 +1116,7 @@ pub(crate) fn slash_model() -> Vec<Msg> {
     slash_session(&mut s);
     s.ev(UiEvent::Engines {
         engines: config_engines(),
-        chosen: None,
+        chosen: Some("fast".to_owned()),
     });
     s.typed("/model").enter().wait(160);
     s.msgs
@@ -1131,12 +1131,7 @@ pub(crate) fn model_menu(downs: usize) -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
     s.ev(UiEvent::Engines {
-        engines: MANY_ENGINES
-            .into_iter()
-            .map(|name| Engine {
-                name: name.to_owned(),
-            })
-            .collect(),
+        engines: MANY_ENGINES.into_iter().map(Engine::named).collect(),
         chosen: None,
     });
     s.typed("/model").enter().wait(160);
@@ -1199,12 +1194,18 @@ pub(crate) fn sessions_many(downs: usize) -> Vec<Msg> {
 }
 
 fn config_engines() -> Vec<Engine> {
-    ["fast", "local", "zai"]
-        .into_iter()
-        .map(|name| Engine {
-            name: name.to_owned(),
-        })
-        .collect()
+    [
+        ("fast", "qwen3.8-27b q4", "127.0.0.1:8080"),
+        ("local", "qwen3.8-4b", "127.0.0.1:8081"),
+        ("zai", "glm-4.6", "api.example.com"),
+    ]
+    .into_iter()
+    .map(|(name, model, host)| Engine {
+        model: Some(model.to_owned()),
+        host: Some(host.to_owned()),
+        ..Engine::named(name)
+    })
+    .collect()
 }
 
 fn model_session(s: &mut Script) {

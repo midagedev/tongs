@@ -15,7 +15,7 @@ use tongs_core::tools::{Decision, Recorded};
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_core::wire::ReasoningRule;
 use tongs_tui::{
-    Config, Depth, Held, Key, KeyCode, Keys, LeftOut, Mods, Mono, Motion, Msg, NodeId,
+    Config, Depth, Engine, Held, Key, KeyCode, Keys, LeftOut, Mods, Mono, Motion, Msg, NodeId,
     Price as TreePrice, SessionCard, SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode,
     TreeSnapshot, UiEvent,
 };
@@ -4374,7 +4374,7 @@ fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as
 fn model_lists_the_config_s_engines_the_chat_was_told_of() {
     let mut rig = Rig::with_tree(Shown::default());
     rig.chat
-        .engines(vec!["fast".to_owned(), "local".to_owned()], None);
+        .engines(["fast", "local"].map(Engine::named).to_vec(), None);
     command(&mut rig, "/model");
     let text = rig.draw();
     assert!(
@@ -4396,7 +4396,7 @@ fn model_lists_the_config_s_engines_the_chat_was_told_of() {
 
 fn listed(text: &str, name: &str) -> bool {
     text.lines()
-        .any(|line| line.trim_start_matches([' ', '▸', '✓']).trim() == name)
+        .any(|line| line.trim_start_matches([' ', '▸']).split("  ").next() == Some(name))
 }
 
 fn rig_with_an_unreadable_tree() -> Rig {
@@ -4541,25 +4541,26 @@ fn a_typed_escaped_line_held_while_a_session_opens_stays_as_typed_in_the_draft()
 fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_chat_without_one() {
     let mut named = Rig::with_tree(Shown::default());
     named.chat.engines(
-        vec!["fast".to_owned(), "local".to_owned()],
+        ["fast", "local"].map(Engine::named).to_vec(),
         Some("local".to_owned()),
     );
     command(&mut named, "/model");
     let text = named.draw();
     assert!(
-        text.contains("model m · engine fake (config: local)")
+        text.contains("  ▸ local  m  in use")
+            && !text.contains("engine fake")
             && ["fast", "local"].iter().all(|name| listed(&text, name)),
-        "the engine of the file the chat started on, beside the engine in use:\n{text}"
+        "the engine of the file the chat started on, with the model it serves:\n{text}"
     );
     let mut bare = Rig::with_tree(Shown::default());
     bare.chat
-        .engines(vec!["fast".to_owned(), "local".to_owned()], None);
+        .engines(["fast", "local"].map(Engine::named).to_vec(), None);
     command(&mut bare, "/model");
     let text = bare.draw();
     assert!(
         text.contains("model m · engine fake")
             && ["fast", "local"].iter().all(|name| listed(&text, name))
-            && !text.contains("(config:"),
+            && !text.contains("in use"),
         "a chat started with an address alone names no engine of the file:\n{text}"
     );
 }
@@ -5740,7 +5741,7 @@ mod model_switch {
     fn connecting() -> (Rig, CancellationToken) {
         let mut rig = Rig::with_tree(Shown::default());
         rig.chat.engines(
-            vec!["fast".to_owned(), "local".to_owned(), "zai".to_owned()],
+            ["fast", "local", "zai"].map(Engine::named).to_vec(),
             Some("fast".to_owned()),
         );
         rig.typed("/model zai");
@@ -5864,7 +5865,7 @@ mod model_switch {
         for (set, shown) in [(None, true), (Some("/set endpoint false"), false)] {
             let mut rig = Rig::with_tree(Shown::default());
             rig.chat.engines(
-                vec!["fast".to_owned(), "zai".to_owned()],
+                ["fast", "zai"].map(Engine::named).to_vec(),
                 Some("fast".to_owned()),
             );
             if let Some(set) = set {
@@ -5898,7 +5899,7 @@ mod model_switch {
      {
         let mut rig = Rig::with_tree(Shown::default());
         rig.chat.engines(
-            vec!["fast".to_owned(), "zai".to_owned()],
+            ["fast", "zai"].map(Engine::named).to_vec(),
             Some("fast".to_owned()),
         );
         drop(rig.send("x"));
@@ -5939,7 +5940,7 @@ mod model_switch {
         command(&mut rig, "/model");
         let text = rig.draw();
         assert!(
-            text.contains("(config: fast)"),
+            text.contains("  ▸ fast   m  in use"),
             "and /model still names the engine the chat started on:\n{text}"
         );
     }
@@ -5958,7 +5959,7 @@ mod model_switch {
     fn a_quit_before_the_runtime_took_the_connection_withdraws_it() {
         let mut rig = Rig::with_tree(Shown::default());
         rig.chat
-            .engines(vec!["fast".to_owned(), "zai".to_owned()], None);
+            .engines(["fast", "zai"].map(Engine::named).to_vec(), None);
         rig.typed("/model zai");
         rig.key(Key::plain(KeyCode::Enter));
         rig.chat.wake(Wake::Signal(Exit::Terminated), rig.at());
@@ -6040,7 +6041,7 @@ mod model_switch {
     fn a_move_asked_while_an_opening_is_out_is_refused_by_name_and_starts_nothing() {
         let mut rig = Rig::with_tree(Shown::default());
         rig.chat.engines(
-            vec!["fast".to_owned(), "zai".to_owned()],
+            ["fast", "zai"].map(Engine::named).to_vec(),
             Some("fast".to_owned()),
         );
         rig.list();

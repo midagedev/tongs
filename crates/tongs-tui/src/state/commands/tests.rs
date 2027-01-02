@@ -297,12 +297,7 @@ fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several(
 }
 
 fn engines(names: &[&str]) -> Vec<Engine> {
-    names
-        .iter()
-        .map(|name| Engine {
-            name: (*name).to_owned(),
-        })
-        .collect()
+    names.iter().map(|name| Engine::named(name)).collect()
 }
 
 fn switching_state() -> State {
@@ -356,12 +351,11 @@ fn model_with_the_name_of_an_engine_of_the_config_asks_the_host_to_switch_and_th
     );
     let rows = model_answer(&mut s);
     assert!(
-        names_the_engines(
-            &rows,
-            "  model qwen-7b · engine llama-server (config: fast)",
-            &["fast", "local"]
-        ),
-        "`/model` names the new model and engine, and the engine of the config it is on: {rows:?}"
+        names_the_engines(&rows, "  model", &["fast", "local"])
+            && rows
+                .iter()
+                .any(|row| row.trim_end() == "  ▸ fast   qwen-7b  in use"),
+        "`/model` names the new model at the engine of the config it is on: {rows:?}"
     );
 }
 
@@ -1218,7 +1212,7 @@ fn names_the_engines(rows: &[String], title: &str, engines: &[&str]) -> bool {
     rows.iter().any(|row| row == title)
         && engines.iter().all(|name| {
             rows.iter()
-                .any(|row| row.trim_start_matches([' ', '▸', '✓']).trim() == *name)
+                .any(|row| row.trim_start_matches([' ', '▸']).split("  ").next() == Some(*name))
         })
 }
 
@@ -1233,12 +1227,8 @@ fn model_names_the_engine_of_the_config_the_chat_was_started_on_and_nothing_more
         },
     );
     assert!(
-        names_the_engines(
-            &model_answer(&mut s),
-            "  model qwen-27b · engine bloomery (config: local)",
-            &["fast", "local"]
-        ),
-        "the engine of the file the chat is on is named beside the engine in use, above the list the menu is"
+        names_the_engines(&model_answer(&mut s), "  model", &["fast", "local"]),
+        "the engines of the file, without the address line of a chat that is on none of them"
     );
     event(
         &mut s,

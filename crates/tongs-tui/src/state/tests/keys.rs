@@ -121,9 +121,7 @@ impl Desk {
                 held: Held::Empty,
             },
         );
-        let engines = ["fast", "local"].map(|name| Engine {
-            name: name.to_owned(),
-        });
+        let engines = ["fast", "local"].map(Engine::named);
         event(
             &mut state,
             UiEvent::Engines {

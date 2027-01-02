@@ -221,11 +221,7 @@ mod tests {
     fn the_three_menus_draw_the_cursor_row_with_one_look() {
         let palette = dark();
         let width = 60;
-        let engines: Vec<Engine> = ["fast", "local", "zai"]
-            .map(|name| Engine {
-                name: name.to_owned(),
-            })
-            .to_vec();
+        let engines: Vec<Engine> = ["fast", "local", "zai"].map(Engine::named).to_vec();
         let menus = [
             (
                 "/mode",

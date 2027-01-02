@@ -758,7 +758,7 @@ mod yours {
         assert!(seat.set(mode).is_ok(), "{mode:?} is a mode the seat takes");
         let mut rig = opened_on(&seat, Recorded::Never);
         rig.chat.engines(
-            vec!["fast".to_owned(), "zai".to_owned()],
+            ["fast", "zai"].map(Engine::named).to_vec(),
             Some("fast".to_owned()),
         );
         (rig, seat)

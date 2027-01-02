@@ -200,29 +200,40 @@ pub(crate) fn engine_menu(
     width: u16,
     palette: Palette,
 ) -> Rows {
-    let ash = palette.style(Role::Dim);
-    let text = palette.style(Role::Text);
-    let faint = palette.style(Role::Faint);
-    let mut title = Line::styled("  ", Style::DEFAULT);
-    title.push_text("model", ash);
-    title.push_text(&format!(" {}", clean(model)), text.bold());
-    title.push_text(" · ", faint);
-    title.push_text("engine ", ash);
-    title.push_text(&clean(engine), text);
-    if let Some(chosen) = chosen {
-        title.push_text(&format!(" (config: {})", clean(chosen)), ash);
-    }
     let in_force = chosen.and_then(|chosen| engines.iter().position(|e| e.name == chosen));
+    let mut title = Line::styled("  ", Style::DEFAULT);
+    title.push_text("model", palette.style(Role::Text).bold());
+    if in_force.is_none() {
+        title.push_text(
+            &format!(" {} · engine {}", clean(model), clean(engine)),
+            palette.style(Role::Dim),
+        );
+    }
+    let name_cells = engines
+        .iter()
+        .map(|engine| display_width(&clean(&engine.name)))
+        .max()
+        .unwrap_or(0);
     let options = engines
         .iter()
         .enumerate()
         .map(|(index, engine)| {
+            let served = if in_force == Some(index) {
+                Some(model)
+            } else {
+                engine.model.as_deref()
+            };
+            let says: Vec<String> = [served, engine.host.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(clean)
+                .collect();
             option_row(
                 Mark::of(index, cursor, in_force),
                 &engine.name,
-                0,
+                name_cells,
                 None,
-                "",
+                &says.join(" · "),
                 width,
                 palette,
             )

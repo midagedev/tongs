@@ -70,6 +70,36 @@ fn basis_of(line: &str, file: &std::path::Path) -> (Basis, ChatArgs) {
 }
 
 #[test]
+fn the_list_for_the_menu_has_each_model_and_host_and_an_entry_that_cannot_be_used_has_its_name_alone()
+ {
+    let dir = TempDir::new("engines-listed");
+    let file = dir.write(
+        "c.json",
+        r#"{"default": "near", "engines": {
+            "near": {"endpoint": "http://127.0.0.1:8080"},
+            "far": {"endpoint": "https://api.example.com/v1", "model": "m-large"},
+            "locked": {"endpoint": "https://api.example.com/v1", "key_env": "NOT_SET_ANYWHERE"}
+        }}"#,
+    );
+    let names = ["near", "far", "locked"].map(str::to_owned);
+    assert_eq!(
+        held_of("chat", &file).listed(&names),
+        [
+            EngineRow {
+                host: Some("127.0.0.1:8080".to_owned()),
+                ..EngineRow::named("near")
+            },
+            EngineRow {
+                model: Some("m-large".to_owned()),
+                host: Some("api.example.com".to_owned()),
+                ..EngineRow::named("far")
+            },
+            EngineRow::named("locked"),
+        ]
+    );
+}
+
+#[test]
 fn a_session_last_on_another_engine_of_the_file_resolves_the_settings_again_on_it() {
     let dir = TempDir::new("engines-reopen");
     let file = config_of(

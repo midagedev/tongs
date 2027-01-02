@@ -40,11 +40,18 @@ fn opened(cols: u16, rows: u16) -> State {
     event(
         &mut s,
         UiEvent::Engines {
-            engines: ["fast", "local", "zai"]
-                .map(|name| Engine {
-                    name: name.to_owned(),
-                })
-                .to_vec(),
+            engines: vec![
+                Engine::named("fast"),
+                Engine {
+                    host: Some("127.0.0.1:8081".to_owned()),
+                    ..Engine::named("local")
+                },
+                Engine {
+                    model: Some("glm-4.6".to_owned()),
+                    host: Some("api.example.com".to_owned()),
+                    ..Engine::named("zai")
+                },
+            ],
             chosen: Some("local".to_owned()),
         },
     );
@@ -109,14 +116,17 @@ fn enter_on_the_model_menu_asks_for_the_switch_the_typed_line_asks_for() {
     let mut s = opened(80, 24);
     assert_eq!(run_line(&mut s, "/model"), []);
     assert!(
-        has(&s, "model qwen-27b · engine bloomery (config: local)"),
+        has(&s, "  ▸ local  qwen-27b · 127.0.0.1:8081"),
         "{:?}",
         rows(&s)
     );
     assert!(has(&s, "▸ local"), "the cursor starts on the engine in use");
     press(&mut s, KeyCode::Down);
     assert!(
-        has(&s, "▸ zai") && has(&s, "    local  in use"),
+        has(&s, "▸ zai")
+            && has(&s, "    local  qwen-27b · 127.0.0.1:8081")
+            && has(&s, "  in use")
+            && has(&s, "  ▸ zai    glm-4.6 · api.example.com"),
         "{:?}",
         rows(&s)
     );
@@ -356,9 +366,7 @@ fn a_menu_is_for_an_idle_chat_with_something_to_choose_from() {
     event(
         &mut one,
         UiEvent::Engines {
-            engines: vec![Engine {
-                name: "local".to_owned(),
-            }],
+            engines: vec![Engine::named("local")],
             chosen: Some("local".to_owned()),
         },
     );

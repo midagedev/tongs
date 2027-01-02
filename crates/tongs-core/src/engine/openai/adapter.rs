@@ -68,6 +68,11 @@ impl OpenAiConfig {
         &self.endpoint
     }
 
+    #[must_use]
+    pub const fn named_model(&self) -> Option<&ModelName> {
+        self.model.as_ref()
+    }
+
     pub fn status_transport(&self) -> Result<Transport, SetupError> {
         Transport::new(&self.endpoint, self.bearer.clone(), self.timeouts)
     }

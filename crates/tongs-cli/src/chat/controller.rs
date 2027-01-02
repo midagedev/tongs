@@ -633,8 +633,7 @@ impl Controller {
         self.show(UiEvent::SandboxIs { shown });
     }
 
-    pub(crate) fn engines(&mut self, names: Vec<String>, chosen: Option<String>) {
-        let engines = names.into_iter().map(|name| Engine { name }).collect();
+    pub(crate) fn engines(&mut self, engines: Vec<Engine>, chosen: Option<String>) {
         self.show(UiEvent::Engines { engines, chosen });
     }
 

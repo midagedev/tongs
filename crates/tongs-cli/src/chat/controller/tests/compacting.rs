@@ -875,7 +875,7 @@ fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
     rig.chat
         .context(Context::of(Some(1_000), CompactAt::DEFAULT));
     rig.chat.engines(
-        vec!["fast".to_owned(), "zai".to_owned()],
+        ["fast", "zai"].map(Engine::named).to_vec(),
         Some("fast".to_owned()),
     );
     rig.typed("/model zai");
