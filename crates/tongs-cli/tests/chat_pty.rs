@@ -1629,10 +1629,9 @@ fn an_engine_of_the_config_file_gives_the_chat_its_model_without_a_flag() -> Res
         request.body
     );
     chat.keys(b"/model\r")?;
-    chat.until(
-        "the engine of the config named beside the engine in use",
-        |text| one_line(text).contains("(config: mine)"),
-    )?;
+    chat.until("the model and the engine of the config in use", |text| {
+        one_line(text).contains("(config: mine)")
+    })?;
     chat.keys(b"/model mine\r")?;
     chat.until("the engine already in use said so", |text| {
         one_line(text).contains("already on mine · cfg-model")
@@ -3463,7 +3462,7 @@ fn a_command_line_is_answered_on_screen_and_reaches_neither_the_server_nor_the_j
     chat.expect("send")?;
     chat.keys(b"/help\r")?;
     chat.until("the commands listed", |text| {
-        text.contains("/sessions") && text.contains("leave the chat (Ctrl-D)")
+        text.contains("/sessions") && text.contains("leave the chat")
     })?;
     chat.keys(b"/sesions\r")?;
     chat.until("the unknown word refused with the nearest name", |text| {

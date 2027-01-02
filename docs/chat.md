@@ -269,27 +269,27 @@ is built.
   | command | what it does |
   |---|---|
   | `/help` | list these commands |
-  | `/sessions` | the saved sessions of this folder; Enter opens one (Ctrl-O) |
-  | `/tree` | the conversation's tree; Enter goes to a node (Ctrl-T) |
-  | `/new` | a new session in this folder, here; this one stays saved |
-  | `/edit` | write the message in your editor (Ctrl-G) |
-  | `/compact` | summarize the conversation so far to free context |
-  | `/model [NAME]` | the model and engine in use; a name switches to another engine of the config |
-  | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) |
-  | `/mcp` | the MCP servers of the config file and how each started |
-  | `/memory` | the notes earlier sessions saved, and the files they are in |
-  | `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs |
-  | `/jobs [action]` | the background jobs in a list: Enter follows a log, x twice stops; N shows a log's end, kill N or all stops |
-  | `/skills` | the Agent Skills loaded for this session |
-  | `/hooks [trust]` | the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks |
-  | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
-  | `/server` | what the server reports now: health, slots, cache and metrics |
-  | `/config` | the settings in force, each with where it came from |
-  | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
-  | `/theme [NAME]` | the colour palette in use; a name switches it for this chat |
-  | `/thinking` | how the model's reasoning is shown: whole, one row a thought, or not at all (show.thinking); each press is the next |
-  | `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) |
-  | `/quit` | leave the chat (Ctrl-D) |
+  | `/sessions` | open a saved session (^O) |
+  | `/tree` | go back to an earlier message (^T) |
+  | `/new` | start a new session; this one stays saved |
+  | `/edit` | write the message in your editor (^G) |
+  | `/compact` | summarize to free context |
+  | `/model [NAME]` | switch the model |
+  | `/mode [NAME]` | what may run without asking (Shift-Tab) |
+  | `/mcp` | MCP servers and how each started |
+  | `/memory` | notes that earlier sessions saved |
+  | `/todo [change]` | the todo list; add TEXT, done N, drop N or clear |
+  | `/jobs [action]` | background jobs; N shows a log, kill N or all stops |
+  | `/skills` | skills loaded for this session |
+  | `/hooks [trust]` | hooks that run; trust or untrust the repository's |
+  | `/stats` | speed of the last run and the session |
+  | `/server` | what the server reports now |
+  | `/config` | settings in force and where each came from |
+  | `/set KEY VALUE` | change what is shown, in this chat only |
+  | `/theme [NAME]` | change the colours |
+  | `/thinking` | show reasoning whole, in one row or not at all |
+  | `/inspect` | look through the reasoning and tool runs (^X) |
+  | `/quit` | leave the chat (^D) |
 
   Loaded Agent Skills can also be invoked directly as `/<name>` or `/<name> <text>`, which sends a user message asking
   the model to use that skill (a built-in command always wins on a name clash, and `//<name>` sends `/<name>` as plain

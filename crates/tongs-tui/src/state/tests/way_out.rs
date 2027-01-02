@@ -274,7 +274,7 @@ fn esc_closes_the_slash_popup_of_one_name_or_of_several_and_it_returns_with_the_
     );
     type_text(&mut s, "s");
     assert!(
-        shown(&s, "the saved sessions"),
+        shown(&s, "open a saved session"),
         "the next character brings it back"
     );
     plain(&mut s, KeyCode::Backspace);

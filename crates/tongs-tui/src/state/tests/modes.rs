@@ -569,11 +569,11 @@ fn slash_popup_steps_with_down_and_completes_with_tab() {
     press(&mut s, Key::plain(KeyCode::Down));
     let rows = screen(&s).0;
     assert!(
-        rows.iter().any(|row| row.contains("▸ /sessions")),
+        rows.iter().any(|row| row.contains("▸ /new")),
         "the stepped command is highlighted in the popup: {rows:?}"
     );
     press(&mut s, Key::plain(KeyCode::Tab));
-    assert_eq!(s.composer.text(), "/sessions");
+    assert_eq!(s.composer.text(), "/new");
 }
 
 #[test]

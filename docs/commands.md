@@ -9,27 +9,27 @@ fails by name when one of them disagrees with it.
 | command | what it does | what it asks of the chat |
 |---|---|---|
 | `/help` | list these commands | nothing: its rows are drawn in the transcript, never journaled and never sent |
-| `/sessions` | the saved sessions of this folder; Enter opens one (Ctrl-O) | the saved sessions listed, as Ctrl-O asks it |
-| `/tree` | the conversation's tree; Enter goes to a node (Ctrl-T) | the tree asked for as Ctrl-T asks it: opened, or the reason there is none |
-| `/new` | a new session in this folder, here; this one stays saved | a new session in this folder, once no turn is running and no card is waiting |
-| `/edit` | write the message in your editor (Ctrl-G) | the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent |
-| `/compact` | summarize the conversation so far to free context | the engine asked for a summary of the earlier turns, once no turn is running: one compaction entry replaces them in what is sent, and the transcript keeps every row |
-| `/model [NAME]` | the model and engine in use; a name switches to another engine of the config | nothing for the bare command: it is answered from what the screen holds; a name connects to that engine of the config file and moves the session onto it, between turns |
-| `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) | the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed |
-| `/mcp` | the MCP servers of the config file and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
-| `/memory` | the notes earlier sessions saved, and the files they are in | the notes files read now: the chat answers with each file's path and lines, in the transcript |
-| `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs | nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message |
-| `/jobs [action]` | the background jobs in a list: Enter follows a log, x twice stops; N shows a log's end, kill N or all stops | the list is drawn from what the screen holds and its follow view reads the log's last 16 KiB once a second; N reads the end of that job's log, and kill stops the job's process group (SIGTERM, then SIGKILL after the grace), during a turn too |
-| `/skills` | the Agent Skills loaded for this session | the loaded, unlisted, skipped and shadowed skills: the chat answers with their list, which the UI draws in the transcript |
-| `/hooks [trust]` | the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks | the configured hooks and whether any failed in the last run, or repository hooks trusted/untrusted and persisted to your config file |
-| `/stats` | last run and session speed: tokens a second, prompt processing, first token | the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript |
-| `/server` | what the server reports now: health, slots, cache and metrics | the server's status read now: the chat answers with its rows, apart from what was typed and never sent |
-| `/config` | the settings in force, each with where it came from | the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript |
-| `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written | the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file |
-| `/theme [NAME]` | the colour palette in use; a name switches it for this chat | nothing: the palette changes in this chat's screen at once, or a bare /theme lists the palettes |
-| `/thinking` | how the model's reasoning is shown: whole, one row a thought, or not at all (show.thinking); each press is the next | the next value of show.thinking for this chat only, as /set thinking VALUE makes it: the chat answers with the choice in a row, and nothing is written to the config file |
-| `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) | nothing: opens the inspector overlay over this session's recorded thoughts and tool runs |
-| `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
+| `/sessions` | open a saved session (^O) | the saved sessions listed, as Ctrl-O asks it |
+| `/tree` | go back to an earlier message (^T) | the tree asked for as Ctrl-T asks it: opened, or the reason there is none |
+| `/new` | start a new session; this one stays saved | a new session in this folder, once no turn is running and no card is waiting |
+| `/edit` | write the message in your editor (^G) | the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent |
+| `/compact` | summarize to free context | the engine asked for a summary of the earlier turns, once no turn is running: one compaction entry replaces them in what is sent, and the transcript keeps every row |
+| `/model [NAME]` | switch the model | nothing for the bare command: it is answered from what the screen holds; a name connects to that engine of the config file and moves the session onto it, between turns |
+| `/mode [NAME]` | what may run without asking (Shift-Tab) | the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed |
+| `/mcp` | MCP servers and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
+| `/memory` | notes that earlier sessions saved | the notes files read now: the chat answers with each file's path and lines, in the transcript |
+| `/todo [change]` | the todo list; add TEXT, done N, drop N or clear | nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message |
+| `/jobs [action]` | background jobs; N shows a log, kill N or all stops | the list is drawn from what the screen holds and its follow view reads the log's last 16 KiB once a second; N reads the end of that job's log, and kill stops the job's process group (SIGTERM, then SIGKILL after the grace), during a turn too |
+| `/skills` | skills loaded for this session | the loaded, unlisted, skipped and shadowed skills: the chat answers with their list, which the UI draws in the transcript |
+| `/hooks [trust]` | hooks that run; trust or untrust the repository's | the configured hooks and whether any failed in the last run, or repository hooks trusted/untrusted and persisted to your config file |
+| `/stats` | speed of the last run and the session | the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript |
+| `/server` | what the server reports now | the server's status read now: the chat answers with its rows, apart from what was typed and never sent |
+| `/config` | settings in force and where each came from | the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript |
+| `/set KEY VALUE` | change what is shown, in this chat only | the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file |
+| `/theme [NAME]` | change the colours | nothing: the palette changes in this chat's screen at once, or a bare /theme lists the palettes |
+| `/thinking` | show reasoning whole, in one row or not at all | the next value of show.thinking for this chat only, as /set thinking VALUE makes it: the chat answers with the choice in a row, and nothing is written to the config file |
+| `/inspect` | look through the reasoning and tool runs (^X) | nothing: opens the inspector overlay over this session's recorded thoughts and tool runs |
+| `/quit` | leave the chat (^D) | the chat ended, as Ctrl-D on an empty composer ends it |
 
 - `/todo` shows the todo list with its numbers; `/todo add TEXT`, `/todo done N`, `/todo drop N` and `/todo clear` change
   it, once no run is going (while one runs the change is refused by name, and the run goes on). Each change is recorded
