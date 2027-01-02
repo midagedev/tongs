@@ -3,10 +3,11 @@ use std::borrow::Cow;
 use crate::buffer::Buffer;
 use crate::command;
 use crate::event::{Ask, Mono};
+use crate::highlight::{HlState, Lang, highlight_line};
 use crate::mcp_call::shown_name;
 use crate::msg::{Decision, Key, KeyCode};
 use crate::sessions::{hints, put_pair};
-use crate::style::{Palette, Role, Style, Tint};
+use crate::style::{Color, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{
     clean, display_width, fit_ending_path, prefix_within, suffix_within, wrap_words,
@@ -349,84 +350,66 @@ fn inline_changed_spans(a: &str, b: &str) -> Option<((usize, usize), (usize, usi
     Some(((pre, a_end), (pre, b_end)))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Both,
+    Removed,
+    Added,
+}
+
 enum DiffItem {
-    Hunk(String),
-    Context {
-        old: Option<u32>,
-        new: Option<u32>,
-        body: String,
+    Hunk {
+        at: Option<u32>,
     },
-    Del {
-        old: Option<u32>,
-        body: String,
-    },
-    Add {
-        new: Option<u32>,
+    Row {
+        side: Side,
+        number: Option<u32>,
         body: String,
     },
 }
 
-fn parse_diff_items(diff: &str) -> (Vec<DiffItem>, u32, bool) {
+fn parse_diff_items(diff: &str) -> (Vec<DiffItem>, u32) {
     let mut items = Vec::new();
-    let mut old_line: Option<u32> = None;
-    let mut new_line: Option<u32> = None;
+    let mut lines: Option<(u32, u32)> = None;
     let mut max_num = 0u32;
-    let mut has_hunks = false;
     for raw in diff_lines(diff) {
         if raw.starts_with("@@") {
-            if let Some((o, n)) = parse_hunk_header(raw) {
-                old_line = Some(o);
-                new_line = Some(n);
-                has_hunks = true;
-            }
-            items.push(DiffItem::Hunk(clean(raw)));
-        } else if let Some(rest) = raw.strip_prefix('-') {
-            let num = old_line;
-            if let Some(n) = &mut old_line {
-                max_num = max_num.max(*n);
-                *n = n.saturating_add(1);
-            }
-            items.push(DiffItem::Del {
-                old: num,
-                body: clean(rest),
+            lines = parse_hunk_header(raw);
+            items.push(DiffItem::Hunk {
+                at: lines.map(|(_, new)| new),
             });
-        } else if let Some(rest) = raw.strip_prefix('+') {
-            let num = new_line;
-            if let Some(n) = &mut new_line {
-                max_num = max_num.max(*n);
-                *n = n.saturating_add(1);
-            }
-            items.push(DiffItem::Add {
-                new: num,
-                body: clean(rest),
-            });
-        } else {
-            let o = old_line;
-            let n = new_line;
-            if let Some(val) = &mut old_line {
-                max_num = max_num.max(*val);
-                *val = val.saturating_add(1);
-            }
-            if let Some(val) = &mut new_line {
-                max_num = max_num.max(*val);
-                *val = val.saturating_add(1);
-            }
-            items.push(DiffItem::Context {
-                old: o,
-                new: n,
-                body: clean(raw),
-            });
+            continue;
         }
+        let (side, body) = if let Some(rest) = raw.strip_prefix('-') {
+            (Side::Removed, rest)
+        } else if let Some(rest) = raw.strip_prefix('+') {
+            (Side::Added, rest)
+        } else {
+            (Side::Both, raw.strip_prefix(' ').unwrap_or(raw))
+        };
+        let number = lines.as_mut().map(|(old, new)| {
+            let number = if side == Side::Removed { *old } else { *new };
+            if side != Side::Added {
+                *old = old.saturating_add(1);
+            }
+            if side != Side::Removed {
+                *new = new.saturating_add(1);
+            }
+            number
+        });
+        max_num = max_num.max(number.unwrap_or(0));
+        items.push(DiffItem::Row {
+            side,
+            number,
+            body: clean(body),
+        });
     }
-    (items, max_num, has_hunks)
+    (items, max_num)
 }
 
-// PIN(2026-12-13): design value read off the snapshots. The gutter is 8 columns (two numbers of two digits, a bar and the
-// space after it). At 40 columns (`approval_diff_40x12`) it left a row 27 visible characters of code where the same row
-// without it holds 35, so `Result<Vec<I…` became `Resu…`, and a wrapped row lost its alignment (`approval_whole_40x12`). It
-// trades the line numbers on a narrow screen, where the hunk header (`@@ -12,6 +12,9 @@`) still gives where each change
-// starts, for those 8 columns of code on every row.
-const DIFF_GUTTER_MIN_COLS: u16 = 60;
+// PIN(2027-01-02): design value read off the snapshots. The number column takes 3 cells (two digits and a space), so a
+// 20-column card keeps 12 of code beside it. Where it does not fit, the row between two parts says the line instead.
+const DIFF_CODE_MIN_COLS: u16 = 14;
 
 pub(crate) const TRANSCRIPT_DIFF_MAX_ROWS: usize = 8;
 
@@ -466,6 +449,7 @@ fn parse_change_payload(change: &str) -> (Option<String>, &str, usize) {
 
 pub(crate) fn transcript_diff_rows(
     change: &str,
+    lang: Lang,
     indent: u16,
     width: u16,
     palette: Palette,
@@ -473,7 +457,7 @@ pub(crate) fn transcript_diff_rows(
     let (size, diff, extra_more) = parse_change_payload(change);
     let pad = indent.saturating_add(2);
     let inner = width.saturating_sub(pad).max(1);
-    let all = rich_diff_rows(diff, width, inner, palette);
+    let all = rich_diff_rows(diff, lang, inner, palette);
     let total = all.len();
     let omitted = total
         .saturating_sub(TRANSCRIPT_DIFF_MAX_ROWS)
@@ -510,216 +494,190 @@ impl Hung {
             hang: Line::new(),
         }
     }
-
-    fn diff(line: Line, gutter: u16, tint: Option<Tint>, palette: Palette) -> Self {
-        let mut hang = Line::new();
-        hang.push_known(" ".repeat(usize::from(gutter)), Style::DEFAULT);
-        hang.push_known(
-            " ".to_owned(),
-            tint.map_or(Style::DEFAULT, |tint| palette.surface_style(tint)),
-        );
-        Self { line, hang }
-    }
 }
 
-fn push_diff_body(
-    line: &mut Line,
-    sign: &str,
-    body: &str,
-    role: Role,
-    tints: (Tint, Tint),
-    changed: Option<(usize, usize)>,
-    palette: Palette,
-) {
-    let base = palette.on(role, tints.0);
-    line.push_known(sign.to_owned(), base);
-    if let Some((start, end)) = changed {
-        if let Some(pre) = body.get(..start)
-            && !pre.is_empty()
-        {
-            line.push_known(pre.to_owned(), base);
-        }
-        if let Some(mid) = body.get(start..end)
-            && !mid.is_empty()
-        {
-            line.push_known(mid.to_owned(), palette.on(role, tints.1).bold());
-        }
-        if let Some(suf) = body.get(end..)
-            && !suf.is_empty()
-        {
-            line.push_known(suf.to_owned(), base);
-        }
-    } else if !body.is_empty() {
-        line.push_known(body.to_owned(), base);
-    }
-}
-
-fn push_diff_gutter(
-    line: &mut Line,
-    old: Option<u32>,
-    new: Option<u32>,
-    digits: usize,
-    palette: Palette,
-) {
-    let o_txt = old.map_or_else(|| " ".repeat(digits), |v| format!("{v:>digits$}"));
-    let n_txt = new.map_or_else(|| " ".repeat(digits), |v| format!("{v:>digits$}"));
-    line.push_known(format!("{o_txt} {n_txt}"), palette.style(Role::Dim));
-    line.push_known(" │".to_owned(), palette.style(Role::Faint));
-}
-
-fn push_change_block(
-    dels: &[DiffItem],
-    adds: &[DiffItem],
+struct DiffLook {
     digits: Option<usize>,
+    lang: Lang,
     palette: Palette,
-    out: &mut Vec<Hung>,
-) {
-    let gutter = gutter_cols(digits);
-    let pairs = dels.len().min(adds.len());
-    let mut del_spans = vec![None; dels.len()];
-    let mut add_spans = vec![None; adds.len()];
-    for p in 0..pairs {
-        if let (Some(DiffItem::Del { body: old_b, .. }), Some(DiffItem::Add { body: new_b, .. })) =
-            (dels.get(p), adds.get(p))
-            && let Some((ds, as_)) = inline_changed_spans(old_b, new_b)
-        {
-            if let Some(slot) = del_spans.get_mut(p) {
-                *slot = Some(ds);
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sides {
+    old: HlState,
+    new: HlState,
+}
+
+impl DiffLook {
+    fn gutter(&self) -> usize {
+        self.digits.map_or(0, |digits| digits + 1)
+    }
+
+    fn gap(&self, at: Option<u32>) -> Hung {
+        let dim = self.palette.style(Role::Dim);
+        let line = match (self.digits, at) {
+            (Some(digits), _) => Line::styled(&format!("{:>digits$}", "⋮"), dim),
+            (None, Some(at)) => Line::styled(&format!("⋮ line {at}"), dim),
+            (None, None) => Line::styled("⋮", dim),
+        };
+        Hung::flush(line)
+    }
+
+    fn runs<'b>(&self, side: Side, body: &'b str, state: &mut Sides) -> Vec<(&'b str, Role)> {
+        if self.lang == Lang::Plain {
+            let role = match side {
+                Side::Both => Role::Dim,
+                Side::Removed => Role::Error,
+                Side::Added => Role::Ok,
+            };
+            return vec![(body, role)];
+        }
+        match side {
+            Side::Removed => {
+                let (runs, next) = highlight_line(body, self.lang, state.old);
+                state.old = next;
+                runs
             }
-            if let Some(slot) = add_spans.get_mut(p) {
-                *slot = Some(as_);
+            Side::Added => {
+                let (runs, next) = highlight_line(body, self.lang, state.new);
+                state.new = next;
+                runs
+            }
+            Side::Both => {
+                let (runs, next) = highlight_line(body, self.lang, state.new);
+                state.old = if state.old == state.new {
+                    next
+                } else {
+                    highlight_line(body, self.lang, state.old).1
+                };
+                state.new = next;
+                runs
             }
         }
     }
-    let (del_sign, add_sign) = if digits.is_some() {
-        (" -", " +")
-    } else {
-        ("-", "+")
+
+    fn row(
+        &self,
+        (side, number, body): (Side, Option<u32>, &str),
+        changed: Option<(usize, usize)>,
+        state: &mut Sides,
+    ) -> Hung {
+        let palette = self.palette;
+        let (sign, role, tints) = match side {
+            Side::Both => (" ", Role::Dim, None),
+            Side::Removed => ("-", Role::Error, Some((Tint::DiffDel, Tint::DiffDelWord))),
+            Side::Added => ("+", Role::Ok, Some((Tint::DiffAdd, Tint::DiffAddWord))),
+        };
+        let on = |role: Role| {
+            tints.map_or_else(|| palette.style(role), |(row, _)| palette.on(role, row))
+        };
+        let mut line = Line::new();
+        let mut hang = Line::new();
+        let mut signs = 1;
+        if let Some(digits) = self.digits {
+            let number = number.map_or_else(String::new, |number| number.to_string());
+            line.push_known(format!("{number:>digits$} "), palette.style(Role::Dim));
+            hang.push_known(" ".repeat(self.gutter()), Style::DEFAULT);
+            signs = 2;
+        }
+        line.push_known(format!("{sign:<signs$}"), on(role));
+        hang.push_known(
+            " ".repeat(signs),
+            tints.map_or(Style::DEFAULT, |(row, _)| palette.surface_style(row)),
+        );
+        let mut at = 0;
+        for (run, role) in self.runs(side, body, state) {
+            let (from, to) = changed.unwrap_or((usize::MAX, usize::MAX));
+            let (start, end) = (
+                from.clamp(at, at + run.len()) - at,
+                to.clamp(at, at + run.len()) - at,
+            );
+            at += run.len();
+            let word = tints.map_or_else(Style::default, |(_, word)| palette.on(role, word));
+            for (piece, style) in [
+                (run.get(..start), on(role)),
+                (run.get(start..end), word.bold()),
+                (run.get(end..), on(role)),
+            ] {
+                if let Some(piece) = piece.filter(|piece| !piece.is_empty()) {
+                    line.push_known(piece.to_owned(), style);
+                }
+            }
+        }
+        if let Some((row, _)) = tints {
+            line = line.with_row_tint(row, palette);
+        }
+        Hung { line, hang }
+    }
+}
+
+fn changed_words(items: &[DiffItem]) -> Vec<Option<(usize, usize)>> {
+    let mut spans = vec![None; items.len()];
+    let side_at = |at: usize| match items.get(at) {
+        Some(DiffItem::Row { side, body, .. }) => Some((*side, body.as_str())),
+        Some(DiffItem::Hunk { .. }) | None => None,
     };
-    for (offset, item) in dels.iter().enumerate() {
-        if let DiffItem::Del { old, body } = item {
-            let mut line = Line::new();
-            if let Some(d) = digits {
-                push_diff_gutter(&mut line, *old, None, d, palette);
-            }
-            push_diff_body(
-                &mut line,
-                del_sign,
-                body,
-                Role::Error,
-                (Tint::DiffDel, Tint::DiffDelWord),
-                del_spans.get(offset).copied().flatten(),
-                palette,
-            );
-            out.push(Hung::diff(
-                line.with_row_tint(Tint::DiffDel, palette),
-                gutter,
-                Some(Tint::DiffDel),
-                palette,
-            ));
+    let run_from = |mut at: usize, of: Side| {
+        while side_at(at).is_some_and(|(side, _)| side == of) {
+            at += 1;
         }
-    }
-    for (offset, item) in adds.iter().enumerate() {
-        if let DiffItem::Add { new, body } = item {
-            let mut line = Line::new();
-            if let Some(d) = digits {
-                push_diff_gutter(&mut line, None, *new, d, palette);
-            }
-            push_diff_body(
-                &mut line,
-                add_sign,
-                body,
-                Role::Ok,
-                (Tint::DiffAdd, Tint::DiffAddWord),
-                add_spans.get(offset).copied().flatten(),
-                palette,
-            );
-            out.push(Hung::diff(
-                line.with_row_tint(Tint::DiffAdd, palette),
-                gutter,
-                Some(Tint::DiffAdd),
-                palette,
-            ));
+        at
+    };
+    let mut at = 0;
+    while at < items.len() {
+        let added = run_from(at, Side::Removed);
+        if added == at {
+            at += 1;
+            continue;
         }
+        let end = run_from(added, Side::Added);
+        for (old_at, new_at) in (at..added).zip(added..end) {
+            if let (Some((_, old)), Some((_, new))) = (side_at(old_at), side_at(new_at))
+                && let Some((old_span, new_span)) = inline_changed_spans(old, new)
+            {
+                for (place, span) in [(old_at, old_span), (new_at, new_span)] {
+                    if let Some(slot) = spans.get_mut(place) {
+                        *slot = Some(span);
+                    }
+                }
+            }
+        }
+        at = end;
     }
+    spans
 }
 
-fn gutter_cols(digits: Option<usize>) -> u16 {
-    digits.map_or(0, |d| u16::try_from(d * 2 + 4).unwrap_or(u16::MAX))
+pub(crate) fn lang_of(path: &str) -> Lang {
+    path.rsplit_once('.')
+        .map_or(Lang::Plain, |(_, ending)| Lang::from_info(ending))
 }
 
-pub(crate) fn rich_diff_rows(diff: &str, cols: u16, inner: u16, palette: Palette) -> Vec<Hung> {
-    let (items, max_num, has_hunks) = parse_diff_items(diff);
+// WHY: without the tints only the colour of a whole row tells added from removed at a glance, so the code's own colours
+// wait for them.
+fn rich_diff_rows(diff: &str, lang: Lang, inner: u16, palette: Palette) -> Vec<Hung> {
+    let (items, max_num) = parse_diff_items(diff);
     let digits = digit_count(max_num).max(2);
-    let gutter_width = u16::try_from(digits * 2 + 4).unwrap_or(u16::MAX);
-    let num_digits =
-        (has_hunks && cols >= DIFF_GUTTER_MIN_COLS && inner >= gutter_width.saturating_add(14))
-            .then_some(digits);
-    let gutter = gutter_cols(num_digits);
-    let dim = palette.style(Role::Dim);
-    let add_sign = if num_digits.is_some() { " +" } else { "+" };
-
+    let fits = usize::from(inner) >= digits + 1 + usize::from(DIFF_CODE_MIN_COLS);
+    let tinted = palette.tint(Tint::DiffAdd) != Color::Default;
+    let look = DiffLook {
+        digits: (max_num > 0 && fits).then_some(digits),
+        lang: if tinted { lang } else { Lang::Plain },
+        palette,
+    };
+    let spans = changed_words(&items);
+    let mut state = Sides::default();
     let mut out = Vec::with_capacity(items.len());
-    let mut i = 0usize;
-    while i < items.len() {
-        match items.get(i) {
-            Some(DiffItem::Hunk(text)) => {
-                out.push(Hung::flush(
-                    Line::styled(text, palette.on(Role::Cold, Tint::Code))
-                        .with_row_tint(Tint::Code, palette),
-                ));
-                i += 1;
-            }
-            Some(DiffItem::Context { old, new, body }) => {
-                let mut line = Line::new();
-                if let Some(d) = num_digits {
-                    push_diff_gutter(&mut line, *old, *new, d, palette);
-                    line.push_known(" ".to_owned(), dim);
+    for (item, changed) in items.iter().zip(spans) {
+        match item {
+            DiffItem::Hunk { at } => {
+                state = Sides::default();
+                if !out.is_empty() || (look.digits.is_none() && at.is_some_and(|at| at > 1)) {
+                    out.push(look.gap(*at));
                 }
-                line.push_known(body.clone(), dim);
-                out.push(Hung::diff(line, gutter, None, palette));
-                i += 1;
             }
-            Some(DiffItem::Del { .. }) => {
-                let del_start = i;
-                while matches!(items.get(i), Some(DiffItem::Del { .. })) {
-                    i += 1;
-                }
-                let add_start = i;
-                while matches!(items.get(i), Some(DiffItem::Add { .. })) {
-                    i += 1;
-                }
-                push_change_block(
-                    items.get(del_start..add_start).unwrap_or(&[]),
-                    items.get(add_start..i).unwrap_or(&[]),
-                    num_digits,
-                    palette,
-                    &mut out,
-                );
+            DiffItem::Row { side, number, body } => {
+                out.push(look.row((*side, *number, body), changed, &mut state));
             }
-            Some(DiffItem::Add { new, body }) => {
-                let mut line = Line::new();
-                if let Some(d) = num_digits {
-                    push_diff_gutter(&mut line, None, *new, d, palette);
-                }
-                push_diff_body(
-                    &mut line,
-                    add_sign,
-                    body,
-                    Role::Ok,
-                    (Tint::DiffAdd, Tint::DiffAddWord),
-                    None,
-                    palette,
-                );
-                out.push(Hung::diff(
-                    line.with_row_tint(Tint::DiffAdd, palette),
-                    gutter,
-                    Some(Tint::DiffAdd),
-                    palette,
-                ));
-                i += 1;
-            }
-            None => break,
         }
     }
     out
@@ -1033,7 +991,7 @@ fn hung_body(
                         .map(|part| Hung::flush(Line::styled(part, code))),
                 );
             }
-            rows.extend(rich_diff_rows(diff, cols, inner, palette));
+            rows.extend(rich_diff_rows(diff, lang_of(path), inner, palette));
         }
         Ask::Other { summary } => {
             for part in wrap_words(&clean(summary), inner) {
@@ -1917,17 +1875,17 @@ mod tests {
         );
         assert_eq!(
             rows.len(),
-            11,
-            "seven lines of the change and a blank row on each side: {rows:?}"
+            10,
+            "six lines of the change and a blank row on each side: {rows:?}"
         );
         let short = plain(&approval_rows(&diff(), 5, 60, palette()));
         assert_eq!(
             short,
             [
                 "╭─ Change this file?  src/parse.rs  +3 −1",
-                "│  @@ -12,3 +12,6 @@",
-                "│  12 12 │  fn parse(src: &str) {",
-                "│  … 5 more lines · v shows all",
+                "│  12   fn parse(src: &str) {",
+                "│  13 +     if src.is_empty() {",
+                "│  … 4 more lines · v shows all",
                 "╰─ y allow once   n reject",
             ],
             "a short screen keeps the head, line-numbered context and choices"
@@ -1955,9 +1913,8 @@ mod tests {
             [
                 "╭─ Change this file?  src/parse.rs  −1",
                 "│",
-                "│  @@ -1,2 +1 @@",
-                "│   1    │ --- a comment",
-                "│   2  1 │  x",
+                "│   1 - -- a comment",
+                "│   1   x",
                 "│",
                 "╰─ y allow once   n reject",
             ],
@@ -1978,22 +1935,22 @@ mod tests {
             Mono(0),
         );
         let rows = approval_rows(&edit, 10, 60, palette());
-        let del_row = &rows[3];
-        let add_row = &rows[4];
+        let del_row = &rows[2];
+        let add_row = &rows[3];
         assert!(
             del_row.spans().iter().any(|s| s.text() == "100"
-                && s.style() == palette().on(Role::Error, Tint::DiffDelWord).bold()),
-            "removed token `100` gets DiffDelWord+bold: {del_row:?}"
+                && s.style() == palette().on(Role::Number, Tint::DiffDelWord).bold()),
+            "removed token `100` gets DiffDelWord+bold in its own colour: {del_row:?}"
         );
         assert!(
             add_row.spans().iter().any(|s| s.text() == "250"
-                && s.style() == palette().on(Role::Ok, Tint::DiffAddWord).bold()),
+                && s.style() == palette().on(Role::Number, Tint::DiffAddWord).bold()),
             "added token `250` gets DiffAddWord+bold: {add_row:?}"
         );
-        let narrow = plain(&approval_rows(&edit, 10, 20, palette()));
+        let narrow = plain(&approval_rows(&edit, 10, 19, palette()));
         assert!(
-            narrow[3].starts_with("│  -let"),
-            "narrow screens drop line numbers to preserve diff text: {narrow:?}"
+            narrow[2] == "│  ⋮ line 10" && narrow[3].starts_with("│  -let"),
+            "a screen too narrow for the numbers says where the change starts: {narrow:?}"
         );
     }
 
@@ -2020,44 +1977,130 @@ mod tests {
     }
 
     #[test]
-    fn a_diff_has_its_line_number_gutter_from_60_columns_and_not_below_so_narrow_code_keeps_its_room()
-     {
-        let (card, _) = long_rows_diff();
-        let shown = |width| plain(&approval_rows(&card, 12, width, palette()));
-        for width in [20u16, 40, 59] {
-            let rows = shown(width);
-            for row in &rows[3..6] {
-                assert_eq!(
-                    row.matches('│').count(),
-                    1,
-                    "{width} columns: only the card's own bar, no gutter bar: {row:?}"
-                );
+    fn a_diff_has_one_number_a_row_the_new_one_and_the_old_one_where_it_was_removed() {
+        let card = diff_card(
+            "src/a.rs",
+            "@@ -8,3 +9,3 @@\n fn a() {\n-    b();\n+    c();\n }\n@@ -40,2 +40,1 @@\n-x\n y\n",
+        );
+        for width in [24u16, 40, 80] {
+            let rows = plain(&approval_rows(&card, 14, width, palette()));
+            assert_eq!(
+                rows[2..9],
+                [
+                    "│   9   fn a() {",
+                    "│   9 -     b();",
+                    "│  10 +     c();",
+                    "│  11   }",
+                    "│   ⋮",
+                    "│  40 - x",
+                    "│  40   y",
+                ],
+                "{width} columns: no header row, and a gap where lines are left out"
+            );
+        }
+    }
+
+    fn diff_card(path: &str, diff: &str) -> Approval {
+        Approval::new(
+            3,
+            "edit".to_owned(),
+            Ask::Diff {
+                path: path.to_owned(),
+                diff: diff.to_owned(),
+            },
+            None,
+            Mono(0),
+        )
+    }
+
+    fn role_runs(line: &Line) -> Vec<(String, Style)> {
+        line.spans()
+            .iter()
+            .map(|span| (span.text().to_owned(), span.style()))
+            .collect()
+    }
+
+    #[test]
+    fn a_diff_wears_the_code_s_colours_on_the_row_s_tint_and_its_sign_says_the_side() {
+        let p = palette();
+        let rows = rich_diff_rows(
+            "@@ -1,2 +1,2 @@\n-let a = 1;\n+// gone\n fn b() {}\n",
+            Lang::Rust,
+            60,
+            p,
+        );
+        let has = |row: usize, text: &str, style: Style| {
+            let runs = role_runs(&rows[row].line);
+            assert!(
+                runs.iter()
+                    .any(|(run, worn)| run.contains(text) && *worn == style),
+                "row {row}: `{text}` as {style:?} in {runs:?}"
+            );
+        };
+        has(0, "-", p.on(Role::Error, Tint::DiffDel));
+        has(0, "let", p.on(Role::Keyword, Tint::DiffDel));
+        has(1, "+", p.on(Role::Ok, Tint::DiffAdd));
+        has(1, "// gone", p.on(Role::Comment, Tint::DiffAdd));
+        has(2, "fn", p.style(Role::Keyword));
+    }
+
+    #[test]
+    fn a_file_of_no_known_language_and_a_screen_without_tints_keep_one_colour_a_row() {
+        let change = "@@ -1,2 +1,2 @@\n-let a = 1;\n+let b = 2;\n fn c() {}\n";
+        let bare = palette().with_surfaces(false);
+        for (path, p) in [
+            ("notes.txt", palette()),
+            ("Makefile", palette()),
+            ("a.rs", bare),
+        ] {
+            let rows = rich_diff_rows(change, lang_of(path), 60, p);
+            for (row, role) in [(0, Role::Error), (1, Role::Ok), (2, Role::Dim)] {
+                for (text, style) in role_runs(&rows[row].line).into_iter().skip(1) {
+                    assert_eq!(style.fg, p.style(role).fg, "{path} row {row}: {text:?}");
+                }
             }
         }
-        let at_40 = &shown(40)[3];
-        assert!(
-            at_40.starts_with("│   CTX") && at_40.ends_with('…'),
-            "40 columns: the code starts one marker column after the bar, with no numbers: {at_40:?}"
+    }
+
+    #[test]
+    fn a_comment_open_on_one_side_of_a_diff_does_not_colour_the_other() {
+        let p = palette();
+        let rows = rich_diff_rows(
+            "@@ -1,2 +1,2 @@\n-/* open\n+let a = 1;\n let b = 2;\n@@ -9,1 +9,1 @@\n let c = 3;\n",
+            Lang::Rust,
+            60,
+            p,
         );
-        let code_cells = at_40.chars().count() - "│   ".chars().count() - 1;
-        assert_eq!(
-            code_cells, 35,
-            "40 columns less the bar's three, the marker and the ellipsis: 35 characters of code, where the gutter left 27"
-        );
-        let at_60 = &shown(60)[3];
-        assert!(
-            at_60.starts_with("│   1  1 │  CTX"),
-            "60 columns: the gutter is back, with both numbers: {at_60:?}"
-        );
-        let at_59 = &shown(59)[4];
-        assert!(
-            at_59.starts_with("│  -DEL"),
-            "59 columns: the mark and the code, no numbers: {at_59:?}"
-        );
-        assert!(
-            shown(60)[4].starts_with("│   2    │ -DEL"),
-            "60 columns: a removed row is numbered on the old side"
-        );
+        for (row, style) in [
+            (1, p.on(Role::Keyword, Tint::DiffAdd)),
+            (2, p.style(Role::Keyword)),
+            (4, p.style(Role::Keyword)),
+        ] {
+            let runs = role_runs(&rows[row].line);
+            assert!(
+                runs.iter()
+                    .any(|(run, worn)| run == "let" && *worn == style),
+                "row {row}: {runs:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "prints the cost of a large diff; run by hand with --release"]
+    fn cost_of_a_large_diff() {
+        let mut change = String::from("@@ -1,4000 +1,8000 @@\n");
+        for at in 0..4000 {
+            change.push_str(&format!(
+                " fn item_{at}(src: &str) -> Result<Vec<u8>, Error> {{\n-    let x = src.len() + {at};\n+    let y = src.len() * {at}; // why\n"
+            ));
+        }
+        for (name, lang) in [("plain", Lang::Plain), ("rust", Lang::Rust)] {
+            let began = std::time::Instant::now();
+            for _ in 0..20 {
+                std::hint::black_box(rich_diff_rows(&change, lang, 97, palette()));
+            }
+            println!("{name}: {:?} for 12000 rows", began.elapsed() / 20);
+        }
     }
 
     #[test]
@@ -2079,7 +2122,7 @@ mod tests {
                 let mut rebuilt: String = first_row.chars().skip(col).collect();
                 let mut wrapped = 0;
                 for row in rows[first + 1..].iter().take_while(|row| !row.is_empty()) {
-                    if !row.starts_with(&" ".repeat(col)) || row.contains("@@") {
+                    if !row.starts_with(&" ".repeat(col)) || row.contains('⋮') {
                         break;
                     }
                     rebuilt.extend(row.chars().skip(col));
@@ -2114,7 +2157,7 @@ mod tests {
         let sign_column = &next.spans()[1];
         assert_eq!(
             (sign_column.text(), sign_column.style().bg),
-            (" ", palette().tint(Tint::DiffAdd)),
+            ("  ", palette().tint(Tint::DiffAdd)),
             "the sign's column of a continuation is inside the band: {next:?}"
         );
         assert_eq!(

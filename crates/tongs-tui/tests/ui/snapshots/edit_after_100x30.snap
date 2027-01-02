@@ -4,15 +4,15 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 › handle empty input in parse.rs
 
 ✓ edit src/parse.rs +10 −1  11 ms
-  @@ -12,4 +12,13 @@
-  12 12 │  fn parse(src: &str) -> Result<Vec<Item>, Error> {
-  13    │ -    scan(src)
-     13 │ +    if src.is_empty() {
-     14 │ +        return Ok(Vec::new());
-     15 │ +    }
-     16 │ +    let trimmed = src.trim();
-     17 │ +    if trimmed.is_empty() {
-  … 6 more lines · ctrl-x shows the call
+  12   fn parse(src: &str) -> Result<Vec<Item>, Error> {
+  13 -     scan(src)
+  13 +     if src.is_empty() {
+  14 +         return Ok(Vec::new());
+  15 +     }
+  16 +     let trimmed = src.trim();
+  17 +     if trimmed.is_empty() {
+  18 +         return Ok(Vec::new());
+  … 5 more lines · ctrl-x shows the call
 
 Handled empty and blank input in parse.rs.
 
@@ -40,14 +40,14 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
  2: [0..2) ok [2..6) bold [7..19) code [19..33) ash
- 3: [2..20) cold+bg:code
- 4: [2..7) ash [7..9) faint [9..60) ash
- 5: [2..7) ash [7..9) faint [9..24) error+bg:del+bold
- 6: [2..7) ash [7..9) faint [9..34) ok+bg:add
- 7: [2..7) ash [7..9) faint [9..41) ok+bg:add
- 8: [2..7) ash [7..9) faint [9..16) ok+bg:add
- 9: [2..7) ash [7..9) faint [9..40) ok+bg:add
-10: [2..7) ash [7..9) faint [9..38) ok+bg:add
+ 3: [2..7) ash [7..9) keyword [10..15) code [22..25) warn [30..36) warn [37..40) warn [41..45) warn [48..53) warn
+ 4: [2..5) ash [5..7) error+bg:del+bold [7..11) bg:del [11..15) code+bg:del [15..20) bg:del
+ 5: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..13) keyword+bg:add [13..18) bg:add [18..26) code+bg:add [26..30) bg:add
+ 6: [2..5) ash [5..7) ok+bg:add [7..15) bg:add [15..21) keyword+bg:add [21..22) bg:add [22..24) code+bg:add [24..25) bg:add [25..28) warn+bg:add [28..30) bg:add [30..33) code+bg:add [33..37) bg:add
+ 7: [2..5) ash [5..7) ok+bg:add [7..12) bg:add
+ 8: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..29) bg:add [29..33) code+bg:add [33..36) bg:add
+ 9: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..13) keyword+bg:add [13..22) bg:add [22..30) code+bg:add [30..34) bg:add
+10: [2..5) ash [5..7) ok+bg:add [7..15) bg:add [15..21) keyword+bg:add [21..22) bg:add [22..24) code+bg:add [24..25) bg:add [25..28) warn+bg:add [28..30) bg:add [30..33) code+bg:add [33..37) bg:add
 11: [2..40) ash
 27: [0..100) faint
 28: [0..2) accent+bold
@@ -59,14 +59,14 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
  2: [0..2) ok [2..6) bold [7..19) code [19..33) ash
- 3: [2..20) cold+bg:code
- 4: [2..7) ash [7..9) faint [9..60) ash
- 5: [2..7) ash [7..9) faint [9..24) error+bg:del+bold
- 6: [2..7) ash [7..9) faint [9..34) ok+bg:add
- 7: [2..7) ash [7..9) faint [9..41) ok+bg:add
- 8: [2..7) ash [7..9) faint [9..16) ok+bg:add
- 9: [2..7) ash [7..9) faint [9..40) ok+bg:add
-10: [2..7) ash [7..9) faint [9..38) ok+bg:add
+ 3: [2..7) ash [7..9) keyword [10..15) function [22..25) type [30..36) type [37..40) type [41..45) type [48..53) type
+ 4: [2..5) ash [5..7) error+bg:del+bold [7..11) bg:del [11..15) function+bg:del [15..20) bg:del
+ 5: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..13) keyword+bg:add [13..18) bg:add [18..26) function+bg:add [26..30) bg:add
+ 6: [2..5) ash [5..7) ok+bg:add [7..15) bg:add [15..21) keyword+bg:add [21..22) bg:add [22..24) function+bg:add [24..25) bg:add [25..28) type+bg:add [28..30) bg:add [30..33) function+bg:add [33..37) bg:add
+ 7: [2..5) ash [5..7) ok+bg:add [7..12) bg:add
+ 8: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..14) keyword+bg:add [14..29) bg:add [29..33) function+bg:add [33..36) bg:add
+ 9: [2..5) ash [5..7) ok+bg:add [7..11) bg:add [11..13) keyword+bg:add [13..22) bg:add [22..30) function+bg:add [30..34) bg:add
+10: [2..5) ash [5..7) ok+bg:add [7..15) bg:add [15..21) keyword+bg:add [21..22) bg:add [22..24) function+bg:add [24..25) bg:add [25..28) type+bg:add [28..30) bg:add [30..33) function+bg:add [33..37) bg:add
 11: [2..40) ash
 27: [0..100) faint
 28: [0..2) accent+bold

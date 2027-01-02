@@ -11,7 +11,7 @@ use std::mem;
 use self::lent::{Lent, Put};
 use self::todo::Todo;
 use self::window::Window;
-use crate::approval::{Approval, Arm, CardView, transcript_diff_rows};
+use crate::approval::{Approval, Arm, CardView, lang_of, transcript_diff_rows};
 use crate::cards::{
     ForkNote, HookTags, MoveRead, Opening, Took, ToolEnd, apply_read_range, check_rows,
     compaction_rows, copied_row, dim_rows, fold_row, fork_rows, header, hook_action_rows,
@@ -30,6 +30,7 @@ use crate::event::{
     Reason, ShellEnd, SkillCommand, SkillListing, Stop, Tokens, ToolFilter, ToolOutcome,
     TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
+use crate::highlight::Lang;
 use crate::inspect::{InspectLog, InspectView};
 use crate::jobs::{self, JobsSeen, JobsStep};
 use crate::mention::{Arrival, Files, Mention};
@@ -1177,7 +1178,13 @@ impl State {
                 && images.is_empty()
                 && let Some(change) = change.filter(|diff| !diff.is_empty())
             {
-                let (size, diff_rows) = transcript_diff_rows(change, 0, self.cols, self.palette);
+                let (size, diff_rows) = transcript_diff_rows(
+                    change,
+                    tool.command.as_deref().map_or(Lang::Plain, lang_of),
+                    0,
+                    self.cols,
+                    self.palette,
+                );
                 let row = tool_done_sized(
                     &tool.name,
                     command,

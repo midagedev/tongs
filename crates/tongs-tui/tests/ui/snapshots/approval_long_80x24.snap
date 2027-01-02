@@ -4,16 +4,16 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 › tokenize everything
 
 ╭─ Change this file?  src/lexer.rs  +37 −2
-│  @@ -40,8 +40,46 @@ impl Lexer {
-│  40 40 │  fn next_token(&mut self) -> Option<Token> {
-│     41 │ +    let t0 = self.take_while(|c| c.is_alphanumeric());
-│     42 │ +    let t1 = self.take_while(|c| c.is_alphanumeric());
-│     43 │ +    let t2 = self.take_while(|c| c.is_alphanumeric());
-│     44 │ +    let t3 = self.take_while(|c| c.is_alphanumeric());
-│     45 │ +    let t4 = self.take_while(|c| c.is_alphanumeric());
-│     46 │ +    let t5 = self.take_while(|c| c.is_alphanumeric());
-│     47 │ +    let t6 = self.take_while(|c| c.is_alphanumeric());
-│  … 33 more lines · v shows all
+│  40   fn next_token(&mut self) -> Option<Token> {
+│  41 +     let t0 = self.take_while(|c| c.is_alphanumeric());
+│  42 +     let t1 = self.take_while(|c| c.is_alphanumeric());
+│  43 +     let t2 = self.take_while(|c| c.is_alphanumeric());
+│  44 +     let t3 = self.take_while(|c| c.is_alphanumeric());
+│  45 +     let t4 = self.take_while(|c| c.is_alphanumeric());
+│  46 +     let t5 = self.take_while(|c| c.is_alphanumeric());
+│  47 +     let t6 = self.take_while(|c| c.is_alphanumeric());
+│  48 +     let t7 = self.take_while(|c| c.is_alphanumeric());
+│  … 32 more lines · v shows all
 ╰─ y allow once   a always allow edits under src/   n reject
 
 
@@ -34,15 +34,15 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bg:badge+bold [2..21) bg:badge
  2: [0..3) accent [3..20) bold [22..34) code [36..39) ok [40..42) error+bold
- 3: [0..3) accent [3..34) cold+bg:code [34..80) bg:code
- 4: [0..3) accent [3..8) ash [8..10) faint [10..55) ash
- 5: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
- 6: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
- 7: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
- 8: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
- 9: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
-10: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
-11: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
+ 3: [0..3) accent [3..8) ash [8..10) keyword [11..21) code [23..26) keyword [27..31) keyword [36..42) warn [43..48) warn
+ 4: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..80) bg:add
+ 5: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..80) bg:add
+ 6: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..80) bg:add
+ 7: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..80) bg:add
+ 8: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..80) bg:add
+ 9: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..80) bg:add
+10: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..80) bg:add
+11: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) code+bg:add [36..43) bg:add [43..58) code+bg:add [58..80) bg:add
 12: [0..3) accent [3..18) ash [18..21) faint [21..22) hot+bold [22..32) ash
 13: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..49) ash [52..53) hot+bold [54..60) ash
 21: [0..2) ash [27..29) ash [30..32) Rgb(255, 196, 107) [32..34) accent [34..36) Rgb(232, 98, 44) [36..38) Rgb(194, 65, 42) [38..40) Rgb(160, 64, 42) [40..80) faint
@@ -55,15 +55,15 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bg:badge+bold [2..21) bg:badge
  2: [0..3) accent [3..20) bold [22..34) code [36..39) ok [40..42) error+bold
- 3: [0..3) accent [3..34) cold+bg:code [34..80) bg:code
- 4: [0..3) accent [3..8) ash [8..10) faint [10..55) ash
- 5: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
- 6: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
- 7: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
- 8: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
- 9: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
-10: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
-11: [0..3) accent [3..8) ash [8..10) faint [10..66) ok+bg:add [66..80) bg:add
+ 3: [0..3) accent [3..8) ash [8..10) keyword [11..21) function [23..26) keyword [27..31) keyword [36..42) type [43..48) type
+ 4: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..80) bg:add
+ 5: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..80) bg:add
+ 6: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..80) bg:add
+ 7: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..80) bg:add
+ 8: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..80) bg:add
+ 9: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..80) bg:add
+10: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..80) bg:add
+11: [0..3) accent [3..6) ash [6..8) ok+bg:add [8..12) bg:add [12..15) keyword+bg:add [15..21) bg:add [21..25) keyword+bg:add [25..26) bg:add [26..36) function+bg:add [36..43) bg:add [43..58) function+bg:add [58..80) bg:add
 12: [0..3) accent [3..18) ash [18..21) faint [21..22) hot+bold [22..32) ash
 13: [0..3) accent [3..4) hot+bg:selected+bold [4..5) bg:selected [5..15) bg:selected+bold+underline [18..19) hot+bold [20..49) ash [52..53) hot+bold [54..60) ash
 21: [0..2) ash [27..29) ash [30..32) Rgb(156, 58, 0) [32..34) accent [34..36) Rgb(186, 82, 26) [36..38) Rgb(194, 94, 53) [38..40) Rgb(196, 122, 94) [40..80) faint

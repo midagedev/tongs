@@ -361,7 +361,7 @@ const FORGE_LIGHT: Tones = Tones {
         diff_add: rgb_of(0xE8_F5_EC),
         diff_add_word: rgb_of(0xD3_EC_DA),
         diff_del: rgb_of(0xFC_E9_E7),
-        diff_del_word: rgb_of(0xF8_D6_D3),
+        diff_del_word: rgb_of(0xFA_DE_DB),
         selected: rgb_of(0xEA_EE_F4),
         badge: rgb_of(0xEC_ED_F0),
     },
@@ -509,7 +509,7 @@ const CATPPUCCIN_LIGHT: Tones = Tones {
         diff_add: rgb_of(0xE8_F5_EC),
         diff_add_word: rgb_of(0xD3_EC_DA),
         diff_del: rgb_of(0xFC_E9_EE),
-        diff_del_word: rgb_of(0xF8_D5_DE),
+        diff_del_word: rgb_of(0xF9_D9_E1),
         selected: rgb_of(0xEC_E8_F7),
         badge: rgb_of(0xED_EC_F4),
     },
@@ -583,7 +583,7 @@ const ROSE_PINE_LIGHT: Tones = Tones {
         diff_add: rgb_of(0xE8_F3_F4),
         diff_add_word: rgb_of(0xD2_E8_EA),
         diff_del: rgb_of(0xFC_EA_EE),
-        diff_del_word: rgb_of(0xF8_D6_DE),
+        diff_del_word: rgb_of(0xF9_DA_E1),
         selected: rgb_of(0xF1_EA_EE),
         badge: rgb_of(0xF0_EB_ED),
     },
@@ -989,6 +989,20 @@ mod tests {
                     "{variant} {role} on Tint::Code {:?}: {ratio:.2} < 4.5",
                     s.code
                 );
+            }
+            for (role, tone) in code_roles {
+                for (name, bg) in [
+                    ("DiffAdd", s.diff_add),
+                    ("DiffAddWord", s.diff_add_word),
+                    ("DiffDel", s.diff_del),
+                    ("DiffDelWord", s.diff_del_word),
+                ] {
+                    let ratio = contrast(tone.rgb, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{variant} {role} on {name} {bg:?}: {ratio:.2} < 4.5"
+                    );
+                }
             }
             for (name, fg, bg) in [
                 ("ok on DiffAdd", tones.ok.rgb, s.diff_add),

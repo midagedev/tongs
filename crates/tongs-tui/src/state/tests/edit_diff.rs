@@ -69,7 +69,7 @@ fn an_all_mode_edit_commits_its_row_then_at_most_8_diff_rows_and_the_cut_row() {
     }
     assert_eq!(
         lines.last().map(String::as_str),
-        Some("  … 7 more lines · ctrl-x shows the call"),
+        Some("  … 6 more lines · ctrl-x shows the call"),
         "cut row names the remaining line count and ctrl-x at the same indent: {lines:?}"
     );
 }
