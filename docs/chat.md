@@ -216,10 +216,10 @@ is built.
   above and below each hunk, at most 8 diff rows per call, and one dim row (`… N more lines not shown`)
   when more lines were changed (the chat keeps no more of a change than it draws). Each row has one line number, the new one (the old one on a removed row), then `+`, `-` or nothing; a `⋮` row stands
   between two parts of the file that are not next to each other. On a terminal that draws the tints (true colour) the code of a language tongs
-  knows wears its syntax colours, on the approval card too (a line longer than 4 KiB keeps one colour and has no mark on the changed word); elsewhere an added row is green and a removed one red. A tab is drawn as four spaces. In the changed rows it is `␉` and
-  three spaces when those rows hold both a tab and two or more spaces in a row, or when a removed and an added row have the same words and other blanks. A space at the end of a changed row
-  is `␠` when the removed and the added rows differ in such spaces, and a carriage return is `␍` when not every changed row ends with one. A blank that is no plain space and a letter that
-  draws nothing are written by their number there (`\u{200b}`). Failed, rejected, or interrupted writes show no diff. The journal format is unchanged
+  knows wears its syntax colours, on the approval card too (a line longer than 4 KiB keeps one colour and has no mark on the changed word); elsewhere an added row is green and a removed one red. A tab is drawn as four spaces. It is `␉` and
+  three spaces in every row when the diff holds a tab and also two or more spaces in a row, in the indent of a row or anywhere in a changed one, or when a removed and an added row have the
+  same words and other blanks. Blanks at the end of an added row are always drawn (`␠`, `␉`), and on a removed row when the added row in its place ends otherwise. A carriage return is `␍`
+  when not every row ends with one. A changed row writes a blank that is no plain space, and a letter that draws nothing, by its number (`\u{200b}`). Failed, rejected, or interrupted writes show no diff. The journal format is unchanged
   and does not store the before-bytes or applied diff, so a resumed session shows the edit row as before, with no size
   and no diff.
 - **The reuse meter.** How many prompt tokens of the last request the server reused and how many it read again, as the

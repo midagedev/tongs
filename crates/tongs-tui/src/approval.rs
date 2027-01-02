@@ -5,7 +5,7 @@ use unicode_segmentation::GraphemeCursor;
 
 use crate::buffer::Buffer;
 use crate::command;
-use crate::diff_blanks::{changed_line, drawn_in};
+use crate::diff_blanks::{Row, blanks_at_end, drawn_in, drawn_line};
 use crate::event::{Ask, Mono};
 use crate::highlight::{HlState, Lang, highlight_line};
 use crate::mcp_call::shown_name;
@@ -392,12 +392,30 @@ enum DiffItem<'d> {
     },
 }
 
+fn block_in(lines: &[&str], at: usize) -> Block {
+    let run_from = |at: usize, sign: char| {
+        let run = lines.iter().skip(at);
+        at + run.take_while(|line| line.starts_with(sign)).count()
+    };
+    let removed = run_from(at, '-');
+    let is_marked = lines
+        .get(removed)
+        .is_some_and(|line| line.starts_with('\\'));
+    let added = removed + usize::from(is_marked);
+    Block {
+        removed: at..removed,
+        added: added..run_from(added, '+'),
+    }
+}
+
 fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
-    let drawn = drawn_in(&diff_lines(diff));
+    let all: Vec<&str> = diff_lines(diff).collect();
+    let drawn = drawn_in(&all);
+    let mut block = Block::default();
     let mut items = Vec::new();
     let mut lines: Option<(u32, u32)> = None;
     let mut max_num = 0u32;
-    for raw in diff_lines(diff) {
+    for (at, raw) in all.iter().copied().enumerate() {
         if raw.starts_with("@@") {
             lines = parse_hunk_header(raw);
             items.push(DiffItem::Hunk {
@@ -419,6 +437,21 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
         } else {
             (Side::Both, raw.strip_prefix(' ').unwrap_or(raw))
         };
+        if side == Side::Removed && at >= block.removed.end {
+            block = block_in(&all, at);
+        }
+        let row = match side {
+            Side::Both => Row::Kept,
+            Side::Added => Row::ChangedAtItsEnd,
+            Side::Removed => {
+                let added = block.other(at).and_then(|at| all.get(at));
+                if added.is_some_and(|added| blanks_at_end(added) != blanks_at_end(body)) {
+                    Row::ChangedAtItsEnd
+                } else {
+                    Row::Changed
+                }
+            }
+        };
         let number = lines.as_mut().map(|(old, new)| {
             let number = if side == Side::Removed { *old } else { *new };
             if side != Side::Added {
@@ -433,10 +466,7 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem<'_>>, u32) {
         items.push(DiffItem::Row {
             side,
             number,
-            body: match side {
-                Side::Both => clean_cow(body.strip_suffix('\r').unwrap_or(body)),
-                Side::Removed | Side::Added => changed_line(body, drawn),
-            },
+            body: drawn_line(body, row, drawn),
         });
     }
     (items, max_num)
@@ -1995,9 +2025,9 @@ mod tests {
         DiffRows::new(diff, lang, inner, palette).rows(0, usize::MAX, None)
     }
 
-    fn change_of(removed: &[&str], added: &[&str]) -> String {
+    fn change_of(kept: &str, removed: &[&str], added: &[&str]) -> String {
         let (old, new) = (removed.len() + 1, added.len() + 1);
-        let mut diff = format!("--- a/f\n+++ b/f\n@@ -1,{old} +1,{new} @@\n \tkept\n");
+        let mut diff = format!("--- a/f\n+++ b/f\n@@ -1,{old} +1,{new} @@\n {kept}\n");
         for (sign, lines) in [('-', removed), ('+', added)] {
             for line in lines {
                 diff.push(sign);
@@ -2008,91 +2038,155 @@ mod tests {
         diff
     }
 
+    // WHY: the row that did not change, the removed and the added rows, and what the changed ones show.
+    type Change = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+
+    const CHANGES: [Change; 31] = [
+        (
+            "kept",
+            &["\tcc a.c"],
+            &["# note", "    cc -O2 a.c"],
+            &["␉   cc a.c", "# note", "    cc -O2 a.c"],
+        ),
+        (
+            "kept",
+            &["id1\tname1"],
+            &["id2    name2"],
+            &["id1␉   name1", "id2    name2"],
+        ),
+        (
+            "kept",
+            &["\tcc a.c", "    echo b", "x"],
+            &["y", "\techo b", "    cc a.c"],
+            &[
+                "␉   cc a.c",
+                "    echo b",
+                "x",
+                "y",
+                "␉   echo b",
+                "    cc a.c",
+            ],
+        ),
+        (
+            "kept",
+            &[],
+            &["ok = \"admin\u{200b}\"", "\tx"],
+            &[r#"ok = "admin\u{200b}""#, "    x"],
+        ),
+        (
+            "kept",
+            &["Note: x"],
+            &["⚠️ Note: x"],
+            &["Note: x", "⚠️ Note: x"],
+        ),
+        ("kept", &["a"], &["👩🏽‍💻 ❤️‍🔥 1️⃣ 🏴‍☠️"], &["a", "👩🏽‍💻 ❤️‍🔥 1️⃣ 🏴‍☠️"]),
+        (
+            "kept",
+            &["ad\u{200d}min\u{fe0f}"],
+            &["⚠\u{fe0f}\u{fe0f}\u{200d}x"],
+            &[r"ad\u{200d}min\u{fe0f}", "⚠️\\u{fe0f}\\u{200d}x"],
+        ),
+        (
+            "kept",
+            &["a\u{a0}b"],
+            &["a\u{3000}b"],
+            &[r"a\u{a0}b", r"a\u{3000}b"],
+        ),
+        ("kept", &["a\r"], &["a"], &["a␍", "a"]),
+        (
+            "kept",
+            &["\tcc a.c"],
+            &["    cc -O2 a.c", "\techo done"],
+            &["␉   cc a.c", "    cc -O2 a.c", "␉   echo done"],
+        ),
+        (
+            "kept",
+            &["\tif a {"],
+            &["\tif b {", "\t\treturn nil", "\t}"],
+            &["    if a {", "    if b {", "        return nil", "    }"],
+        ),
+        (
+            "kept",
+            &["\tgo(a b)"],
+            &["\tif ok {", "\t\tgo(a b)", "\t}"],
+            &["    go(a b)", "    if ok {", "        go(a b)", "    }"],
+        ),
+        (
+            "kept\r",
+            &["\tone\r"],
+            &["\ttwo\r"],
+            &["    one", "    two"],
+        ),
+        ("kept\r", &["a\rb\r"], &["ab\r"], &["a␍b", "ab"]),
+        (
+            "kept",
+            &["gcc a.c \\"],
+            &["gcc a.c \\ "],
+            &["gcc a.c \\", "gcc a.c \\␠"],
+        ),
+        ("kept", &["a ", "b"], &["a", "b "], &["a␠", "b", "a", "b␠"]),
+        ("kept\r", &["old  \r"], &["new  \r"], &["old  ", "new␠␠"]),
+        ("kept", &["\tx"], &[" x"], &["␉   x", " x"]),
+        ("kept", &["\t x"], &[" \tx"], &["␉    x", " ␉   x"]),
+        ("kept", &["x\t"], &["x"], &["x␉   ", "x"]),
+        (
+            "kept",
+            &["\treturn nil, err"],
+            &["\treturn nil, wrap(err)"],
+            &["    return nil, err", "    return nil, wrap(err)"],
+        ),
+        (
+            "kept",
+            &["\tgone", "\t\tgone"],
+            &[],
+            &["    gone", "        gone"],
+        ),
+        (
+            "kept",
+            &["gcc a.c \\"],
+            &["gcc -O2 a.c \\\t"],
+            &["gcc a.c \\", "gcc -O2 a.c \\␉   "],
+        ),
+        ("echo", &[], &["#!/bin/sh\r"], &["#!/bin/sh␍"]),
+        ("\tcc a.c", &[], &["    ld a.o"], &["    ld a.o"]),
+        ("    ld a.o", &[], &["\tcc a.c"], &["␉   cc a.c"]),
+        ("kept", &[], &["gcc a.c \\ "], &["gcc a.c \\␠"]),
+        (
+            "kept",
+            &["gcc a.c \\ "],
+            &["gcc -O2 a.c \\"],
+            &["gcc a.c \\␠", "gcc -O2 a.c \\"],
+        ),
+        ("kept", &["gone "], &[], &["gone "]),
+        (
+            "\tName string   // the name",
+            &["\treturn a"],
+            &["\treturn b"],
+            &["    return a", "    return b"],
+        ),
+        ("\tkept\r", &["\ta\r"], &["\tb\r"], &["    a", "    b"]),
+    ];
+
     #[test]
     fn a_change_shows_its_blanks_where_they_could_be_missed_and_the_count_is_the_rows() {
-        let cases: [(&[&str], &[&str], &[&str]); 22] = [
-            (
-                &["\tcc a.c"],
-                &["# note", "    cc -O2 a.c"],
-                &["␉   cc a.c", "# note", "    cc -O2 a.c"],
-            ),
-            (
-                &["id1\tname1"],
-                &["id2    name2"],
-                &["id1␉   name1", "id2    name2"],
-            ),
-            (
-                &["\tcc a.c", "    echo b", "x"],
-                &["y", "\techo b", "    cc a.c"],
-                &[
-                    "␉   cc a.c",
-                    "    echo b",
-                    "x",
-                    "y",
-                    "␉   echo b",
-                    "    cc a.c",
-                ],
-            ),
-            (
-                &[],
-                &["ok = \"admin\u{200b}\"", "\tx"],
-                &[r#"ok = "admin\u{200b}""#, "    x"],
-            ),
-            (&["Note: x"], &["⚠️ Note: x"], &["Note: x", "⚠️ Note: x"]),
-            (&["a"], &["👩🏽‍💻 ❤️‍🔥 1️⃣ 🏴‍☠️"], &["a", "👩🏽‍💻 ❤️‍🔥 1️⃣ 🏴‍☠️"]),
-            (
-                &["ad\u{200d}min\u{fe0f}"],
-                &["⚠\u{fe0f}\u{fe0f}\u{200d}x"],
-                &[r"ad\u{200d}min\u{fe0f}", "⚠️\\u{fe0f}\\u{200d}x"],
-            ),
-            (
-                &["a\u{a0}b"],
-                &["a\u{3000}b"],
-                &[r"a\u{a0}b", r"a\u{3000}b"],
-            ),
-            (&["a\r"], &["a"], &["a␍", "a"]),
-            (
-                &["\tcc a.c"],
-                &["    cc -O2 a.c", "\techo done"],
-                &["␉   cc a.c", "    cc -O2 a.c", "␉   echo done"],
-            ),
-            (
-                &["\tif a {"],
-                &["\tif b {", "\t\treturn nil", "\t}"],
-                &["    if a {", "    if b {", "        return nil", "    }"],
-            ),
-            (
-                &["\tgo(a b)"],
-                &["\tif ok {", "\t\tgo(a b)", "\t}"],
-                &["    go(a b)", "    if ok {", "        go(a b)", "    }"],
-            ),
-            (&["\tone\r"], &["\ttwo\r"], &["    one", "    two"]),
-            (&["a\rb\r"], &["ab\r"], &["a␍b", "ab"]),
-            (
-                &["gcc a.c \\"],
-                &["gcc a.c \\ "],
-                &["gcc a.c \\", "gcc a.c \\␠"],
-            ),
-            (&["a ", "b"], &["a", "b "], &["a␠", "b", "a", "b␠"]),
-            (&["old  \r"], &["new  \r"], &["old  ", "new  "]),
-            (&["\tx"], &[" x"], &["␉   x", " x"]),
-            (&["\t x"], &[" \tx"], &["␉    x", " ␉   x"]),
-            (&["x\t"], &["x"], &["x␉   ", "x"]),
-            (
-                &["\treturn nil, err"],
-                &["\treturn nil, wrap(err)"],
-                &["    return nil, err", "    return nil, wrap(err)"],
-            ),
-            (&["\tgone", "\t\tgone"], &[], &["    gone", "        gone"]),
-        ];
-        for (removed, added, shown) in cases {
-            let diff = change_of(removed, added);
+        for (kept, removed, added, shown) in CHANGES {
+            let diff = change_of(kept, removed, added);
             for lang in [Lang::Plain, Lang::Rust] {
                 let rows = rich_diff_rows(&diff, lang, 60, palette());
                 let lines: Vec<Line> = rows.into_iter().map(|row| row.line).collect();
                 let text = plain(&lines);
                 let bodies: Vec<&str> = text.iter().map(|row| &row[5..]).collect();
-                assert_eq!(bodies[0], "    kept", "the row that did not change");
+                let top = if kept == "\tcc a.c" {
+                    "␉   cc a.c".to_owned()
+                } else {
+                    clean(kept.trim_end_matches('\r'))
+                };
+                assert_eq!(bodies[0], top, "the row that did not change");
                 assert_eq!(bodies[1..], *shown, "{removed:?} to {added:?}");
             }
             let path = "f.rs".to_owned();

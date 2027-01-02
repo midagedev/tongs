@@ -2,12 +2,18 @@ use crate::width::{SHOWN_SPACE, SHOWN_TAB, clean, clean_cow, display_width, is_u
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-// WHY: which blanks of its changed rows a diff draws: one fact for the whole diff, as a swap may stand far from its pair.
+// WHY: one fact for the whole diff, as what shows that a blank matters may stand in a row that did not change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Drawn {
     tabs: bool,
-    ends: bool,
     returns: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Row {
+    Kept,
+    Changed,
+    ChangedAtItsEnd,
 }
 
 const BLANKS: [char; 2] = [' ', '\t'];
@@ -18,18 +24,24 @@ fn without_return(line: &str) -> &str {
     line.strip_suffix('\r').unwrap_or(line)
 }
 
+fn without_end(line: &str) -> &str {
+    without_return(line).trim_end_matches(BLANKS)
+}
+
+pub(crate) fn blanks_at_end(line: &str) -> &str {
+    let line = without_return(line);
+    line.get(without_end(line).len()..).unwrap_or("")
+}
+
 // WHY: tabs alone before or between words are left out: one more or one fewer moves the words, which is seen.
 fn words_and_blanks(line: &str) -> (String, String) {
     let (mut words, mut blanks) = (String::new(), String::new());
-    let mut rest = line;
-    loop {
+    let mut rest = without_end(line);
+    while !rest.is_empty() {
         let word = rest.trim_start_matches(BLANKS);
         let (run, _) = rest.split_at(rest.len() - word.len());
-        if run.contains(' ') || word.is_empty() {
+        if run.contains(' ') {
             blanks.push_str(run);
-        }
-        if word.is_empty() {
-            return (words, blanks);
         }
         let (word, after) = word.split_at(word.find(BLANKS).unwrap_or(word.len()));
         words.push_str(word);
@@ -37,49 +49,50 @@ fn words_and_blanks(line: &str) -> (String, String) {
         blanks.push('\n');
         rest = after;
     }
-}
-
-fn by_words<'d>(lines: impl Iterator<Item = &'d str>) -> ByWords {
-    let mut out = ByWords::new();
-    for (words, blanks) in lines.map(words_and_blanks) {
-        out.entry(words).or_default().insert(blanks);
-    }
-    out
+    (words, blanks)
 }
 
 fn is_indented_by_tabs_alone(line: &str) -> bool {
-    let code = line.trim_start_matches('\t');
-    !code.is_empty() && !code.contains('\t') && !code.starts_with(' ') && !code.ends_with(' ')
+    let code = without_end(line).trim_start_matches('\t');
+    !code.contains('\t') && !code.starts_with(' ')
 }
 
-fn spaces_at_the_ends<'d>(lines: impl Iterator<Item = &'d str>) -> Vec<usize> {
-    let spaces = |line: &str| line.len() - line.trim_end_matches(' ').len();
-    let mut out: Vec<usize> = lines.map(spaces).filter(|count| *count > 0).collect();
-    crate::sort::ord(&mut out);
-    out
+fn differ_in_blanks(lines: &[&str]) -> bool {
+    let by_words = |sign: char| {
+        let mut out = ByWords::new();
+        for line in lines.iter().filter_map(|line| line.strip_prefix(sign)) {
+            let (words, blanks) = words_and_blanks(line);
+            out.entry(words).or_default().insert(blanks);
+        }
+        out
+    };
+    let (removed, added) = (by_words('-'), by_words('+'));
+    removed
+        .iter()
+        .any(|(words, old)| added.get(words).is_some_and(|new| new != old))
 }
 
-pub(crate) fn drawn_in<'d>(lines: &(impl Iterator<Item = &'d str> + Clone)) -> Drawn {
-    let raw = |sign: char| {
-        let lines = lines.clone();
-        lines.filter_map(move |line| line.strip_prefix(sign))
+pub(crate) fn drawn_in(lines: &[&str]) -> Drawn {
+    let rows = || {
+        let is_row = |line: &&&str| !line.starts_with(['@', '\\']);
+        lines.iter().filter(is_row).copied()
     };
-    let of = |sign| raw(sign).map(without_return);
-    let all = || of('-').chain(of('+'));
-    let differ_in_blanks = || {
-        let (removed, added) = (by_words(of('-')), by_words(of('+')));
-        removed
-            .iter()
-            .any(|(words, old)| added.get(words).is_some_and(|new| new != old))
+    let changed = || rows().filter_map(|line| line.strip_prefix(['-', '+']));
+    let has_run = |line: &str| {
+        let kept = line.strip_prefix(' ').unwrap_or(line);
+        let indent = kept.len() - kept.trim_start_matches(BLANKS).len();
+        kept.get(..indent)
+            .is_some_and(|indent| indent.contains("  "))
     };
-    let returns = || raw('-').chain(raw('+')).map(|line| line.ends_with('\r'));
-    let has_both = of('-').next().is_some() && of('+').next().is_some();
-    let (old_ends, new_ends) = (spaces_at_the_ends(of('-')), spaces_at_the_ends(of('+')));
+    let is_evidence = |line: &str| match line.strip_prefix(['-', '+']) {
+        Some(line) => line.contains("  "),
+        None => has_run(line),
+    };
+    let returns = || rows().map(|line| line.ends_with('\r'));
     Drawn {
-        tabs: all().any(|line| line.contains('\t'))
-            && (all().any(|line| line.contains("  "))
-                || (has_both && !all().all(is_indented_by_tabs_alone) && differ_in_blanks())),
-        ends: has_both && (old_ends != new_ends || (!old_ends.is_empty() && differ_in_blanks())),
+        tabs: rows().any(|line| line.contains('\t'))
+            && (rows().any(is_evidence)
+                || (!changed().all(is_indented_by_tabs_alone) && differ_in_blanks(lines))),
         returns: returns().any(|has| has) && !returns().all(|has| has),
     }
 }
@@ -106,21 +119,19 @@ fn is_of_an_emoji(before: &str, c: char, after: &str) -> bool {
     }
 }
 
-pub(crate) fn changed_line(line: &str, drawn: Drawn) -> Cow<'_, str> {
+pub(crate) fn drawn_line(line: &str, row: Row, drawn: Drawn) -> Cow<'_, str> {
     let line = if drawn.returns {
         line
     } else {
         without_return(line)
     };
-    let text = without_return(line);
-    let words = if drawn.ends {
-        text.trim_end_matches(' ').len()
-    } else {
-        text.len()
+    let end = match row {
+        Row::Kept | Row::Changed => line.len(),
+        Row::ChangedAtItsEnd => without_end(line).len(),
     };
     let draws_tabs = drawn.tabs && line.contains('\t');
-    let has_unseen = !line.is_ascii() && line.contains(is_unseen);
-    if !draws_tabs && !has_unseen && words == text.len() {
+    let has_unseen = row != Row::Kept && !line.is_ascii() && line.contains(is_unseen);
+    if !draws_tabs && !has_unseen && end == line.len() {
         return clean_cow(line);
     }
     let mut out = String::with_capacity(line.len());
@@ -128,12 +139,12 @@ pub(crate) fn changed_line(line: &str, drawn: Drawn) -> Cow<'_, str> {
         let (before, rest) = line.split_at(at);
         let after = rest.strip_prefix(c).unwrap_or("");
         match c {
-            '\t' if draws_tabs => {
+            '\t' if draws_tabs || at >= end => {
                 out.push(SHOWN_TAB);
                 out.push_str("   ");
             }
-            ' ' if (words..text.len()).contains(&at) => out.push(SHOWN_SPACE),
-            c if is_unseen(c) && !is_of_an_emoji(before, c, after) => {
+            ' ' if at >= end => out.push(SHOWN_SPACE),
+            c if has_unseen && is_unseen(c) && !is_of_an_emoji(before, c, after) => {
                 out.extend(c.escape_unicode());
             }
             c => out.push(c),
