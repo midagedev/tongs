@@ -339,8 +339,9 @@ pub(crate) fn compaction_rows(
             + [summary, read]
                 .into_iter()
                 .flatten()
-                .map(|note| 3 + display_width(note))
-                .sum::<u16>()
+                .fold(0u16, |sum, note| {
+                    sum.saturating_add(3 + display_width(note))
+                })
     };
     let mut branch = Line::styled(lead, palette.style(Role::Accent).bold());
     if let Some((words, summary, read)) = forms.iter().find(|form| size(form) <= width) {
@@ -420,7 +421,8 @@ pub(crate) fn stopped_line(
     forms.push(vec![fact]);
     let width_of = |form: &[String]| {
         let seps = u16::try_from(form.len().saturating_sub(1)).unwrap_or(u16::MAX);
-        form.iter().map(|piece| display_width(piece)).sum::<u16>() + 3 * seps
+        let widths = form.iter().map(|piece| display_width(piece));
+        widths.fold(3 * seps, u16::saturating_add)
     };
     let shortest = vec![verb.to_owned()];
     let pieces = forms

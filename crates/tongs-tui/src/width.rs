@@ -21,18 +21,27 @@ pub(crate) fn grapheme_width(grapheme: &str) -> u16 {
     u16::try_from(width.min(2)).unwrap_or(2)
 }
 
+// PIN(2027-01-02): design value. A width stops here: wider than any screen, and eight of them add up within a `u16`,
+// so a row may sum the widths of its pieces whatever text a model, a tool or a person sent.
+pub(crate) const WIDEST: u16 = u16::MAX / 8;
+
 #[must_use]
 pub fn display_width(text: &str) -> u16 {
     if is_printable_ascii(text) {
-        return u16::try_from(text.len()).unwrap_or(u16::MAX);
+        return u16::try_from(text.len()).unwrap_or(WIDEST).min(WIDEST);
     }
     if text.is_ascii() {
         let count = text.bytes().filter(|b| (0x20..=0x7e).contains(b)).count();
-        return u16::try_from(count).unwrap_or(u16::MAX);
+        return u16::try_from(count).unwrap_or(WIDEST).min(WIDEST);
     }
-    text.graphemes(true).fold(0u16, |sum, grapheme| {
-        sum.saturating_add(grapheme_width(grapheme))
-    })
+    let mut sum = 0u16;
+    for grapheme in text.graphemes(true) {
+        sum = sum.saturating_add(grapheme_width(grapheme));
+        if sum >= WIDEST {
+            return WIDEST;
+        }
+    }
+    sum
 }
 
 #[must_use]
@@ -93,20 +102,29 @@ pub(crate) fn clean(text: &str) -> String {
 }
 
 pub(crate) fn prefix_within(text: &str, max: u16) -> &str {
-    if is_printable_ascii(text) {
-        return text.get(..usize::from(max).min(text.len())).unwrap_or("");
+    prefix_and_width(text, max).0
+}
+
+pub(crate) fn prefix_and_width(text: &str, max: u16) -> (&str, u16) {
+    // WHY: a text may be a line of a megabyte that is asked for one row at a time, so only what may fit is looked at.
+    let most = usize::from(max);
+    if let Some(row) = text.get(..most.saturating_add(1).min(text.len()))
+        && is_printable_ascii(row)
+    {
+        let row = row.get(..most.min(row.len())).unwrap_or("");
+        return (row, u16::try_from(row.len()).unwrap_or(max));
     }
     let mut used = 0u16;
     let mut end = 0usize;
     for (start, grapheme) in text.grapheme_indices(true) {
         let next = used.saturating_add(grapheme_width(grapheme));
         if next > max {
-            return text.get(..start).unwrap_or("");
+            return (text.get(..start).unwrap_or(""), used);
         }
         used = next;
         end = start + grapheme.len();
     }
-    text.get(..end).unwrap_or("")
+    (text.get(..end).unwrap_or(""), used)
 }
 
 fn trim_trailing_cut(text: &str) -> &str {
@@ -178,45 +196,80 @@ pub(crate) fn suffix_within(text: &str, max: u16) -> &str {
 }
 
 pub(crate) fn wrap_words(text: &str, width: u16) -> Vec<String> {
-    let width = width.max(1);
-    let mut rows: Vec<String> = Vec::new();
-    let mut row = String::new();
-    let mut used = 0u16;
+    let mut rows = Rows::new(width);
     for word in text.split(' ').filter(|word| !word.is_empty()) {
-        let mut rest = word;
-        loop {
-            let gap = u16::from(used > 0);
-            let need = display_width(rest);
-            if used + gap + need <= width {
-                if gap == 1 {
-                    row.push(' ');
-                }
-                row.push_str(rest);
-                used += gap + need;
-                break;
+        let gap = u16::from(rows.used > 0);
+        if rows.holds(word, gap) {
+            if gap == 1 {
+                rows.push(" ", 1);
             }
-            if used > 0 {
-                rows.push(std::mem::take(&mut row));
-                used = 0;
-                continue;
-            }
-            let part = prefix_within(rest, width);
-            let part = if part.is_empty() {
-                rest.graphemes(true).next().unwrap_or("")
-            } else {
-                part
-            };
-            rows.push(part.to_owned());
-            rest = rest.get(part.len()..).unwrap_or("");
-            if rest.is_empty() {
-                break;
-            }
+        } else {
+            rows.start();
+        }
+        rows.word(word);
+    }
+    rows.done()
+}
+
+struct Rows {
+    done: Vec<String>,
+    row: String,
+    used: u16,
+    width: u16,
+}
+
+impl Rows {
+    fn new(width: u16) -> Rows {
+        Rows {
+            done: Vec::new(),
+            row: String::new(),
+            used: 0,
+            width: width.max(1),
         }
     }
-    if !row.is_empty() || rows.is_empty() {
-        rows.push(row);
+
+    fn holds(&self, word: &str, beside: u16) -> bool {
+        let (piece, cells) = prefix_and_width(word, self.width);
+        let taken = self.used.saturating_add(beside);
+        piece.len() == word.len() && taken.saturating_add(cells) <= self.width
     }
-    rows
+
+    fn push(&mut self, text: &str, cells: u16) {
+        self.row.push_str(text);
+        self.used = self.used.saturating_add(cells);
+    }
+
+    fn start(&mut self) {
+        if self.used > 0 {
+            self.done.push(std::mem::take(&mut self.row));
+            self.used = 0;
+        }
+    }
+
+    fn word(&mut self, word: &str) {
+        let mut rest = word;
+        while !rest.is_empty() {
+            let room = self.width.saturating_sub(self.used);
+            let (mut piece, mut cells) = prefix_and_width(rest, room);
+            if piece.is_empty() && self.used > 0 {
+                self.start();
+                continue;
+            }
+            if piece.is_empty() {
+                piece = rest.graphemes(true).next().unwrap_or(rest);
+                cells = grapheme_width(piece).max(1);
+            }
+            self.push(piece, cells);
+            rest = rest.get(piece.len()..).unwrap_or("");
+        }
+    }
+
+    fn done(mut self) -> Vec<String> {
+        if !self.row.is_empty() || self.done.is_empty() {
+            self.done.push(self.row);
+        }
+        self.done
+    }
 }
 
 #[cfg(test)]
@@ -381,6 +434,20 @@ mod tests {
             "한",
             "NFD Hangul comes out as the one precomposed syllable"
         );
+    }
+
+    #[test]
+    fn a_word_longer_than_any_count_of_cells_wraps_and_adds_up() {
+        for word in ["x".repeat(70_000), "한".repeat(35_000)] {
+            let text = format!("echo {word} | base64 -d");
+            assert!(display_width(&word) > 200);
+            let all = display_width(&word) + display_width(&text) + display_width(&word);
+            assert!(all > 200, "widths add up");
+            for width in [1, 2, 80, u16::MAX] {
+                let joined: String = wrap_words(&text, width).concat();
+                assert_eq!(joined.replace(' ', ""), text.replace(' ', ""), "{width}");
+            }
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 mod anchor;
 mod images;
+mod long;
 mod presenter;
 mod replay;
 mod scenes;
